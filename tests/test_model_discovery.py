@@ -218,8 +218,8 @@ class TestModelDiscovery(unittest.TestCase):
         self.assertEqual(schema["api"]["pro_model_id"], "gemini-custom-heavy")
         self.assertEqual(schema["stt_model_endpoint"], "gemini-custom-transcribe")
         self.assertEqual(schema["api"]["stt_model_id"], "gemini-custom-transcribe")
-        self.assertEqual(schema["tts_model_endpoint"], "gemini-custom-tts")
-        self.assertEqual(schema["api"]["tts_model_id"], "gemini-custom-tts")
+        self.assertEqual(schema["tts_model_endpoint"], "gemini_live")
+        self.assertEqual(schema["api"]["tts_model_id"], "gemini_live")
 
     def test_chronological_model_sorting(self):
         models = [

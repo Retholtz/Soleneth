@@ -450,7 +450,10 @@ class TTRPGService:
         linked_project_id: str = "",
         campaign_id: Optional[str] = None,
         initial_files: Optional[List[Dict[str, Any]]] = None,
-        module_adherence: str = "strict"
+        module_adherence: str = "strict",
+        dm_voice: str = "",
+        dm_accent: str = "default",
+        npc_voices: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         clean_title = (title or "").strip()
         # If title is blank but an initial file was uploaded, derive title from module/adventure file
@@ -507,6 +510,9 @@ class TTRPGService:
             "difficulty": difficulty or "helpful",
             "linked_project_id": linked_project_id or "",
             "module_adherence": adh_val,
+            "dm_voice": str(dm_voice or "").strip(),
+            "dm_accent": str(dm_accent or "default").strip() or "default",
+            "npc_voices": self._sanitize_npc_voices(npc_voices),
             "party_count": 0,
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         }
@@ -592,7 +598,10 @@ class TTRPGService:
         difficulty: Optional[str] = None,
         linked_project_id: Optional[str] = None,
         dice_mode: Optional[str] = None,
-        module_adherence: Optional[str] = None
+        module_adherence: Optional[str] = None,
+        dm_voice: Optional[str] = None,
+        dm_accent: Optional[str] = None,
+        npc_voices: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Updates an existing campaign's metadata in data/campaigns.json."""
         cid = campaign_id or self.manifest.get("active_campaign")
@@ -642,6 +651,12 @@ class TTRPGService:
                 meta["module_adherence"] = "balanced"
             else:
                 meta["module_adherence"] = "strict"
+        if dm_voice is not None:
+            meta["dm_voice"] = str(dm_voice).strip()
+        if dm_accent is not None:
+            meta["dm_accent"] = str(dm_accent).strip() or "default"
+        if npc_voices is not None:
+            meta["npc_voices"] = self._sanitize_npc_voices(npc_voices)
 
         meta["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.save_manifest()
@@ -653,6 +668,69 @@ class TTRPGService:
             "campaign": meta,
             "state": self.active_state
         }
+
+    @staticmethod
+    def _sanitize_npc_voices(raw_list: Any) -> List[Dict[str, str]]:
+        if not isinstance(raw_list, list):
+            return []
+        cleaned: List[Dict[str, str]] = []
+        seen = set()
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            voice = str(item.get("voice") or "").strip()
+            if not name or not voice:
+                continue
+            low = name.lower()
+            if low in seen:
+                continue
+            seen.add(low)
+            accent = str(item.get("accent") or "default").strip() or "default"
+            npc_id = str(item.get("id") or re.sub(r"[^a-z0-9_]+", "_", low).strip("_") or f"npc_{len(cleaned)+1}").strip()
+            cleaned.append({
+                "id": npc_id,
+                "name": name,
+                "voice": voice,
+                "accent": accent,
+            })
+        return cleaned
+
+    def get_campaign_voices(self, campaign_id: Optional[str] = None) -> Dict[str, Any]:
+        cid = campaign_id or self.manifest.get("active_campaign")
+        campaigns = self.manifest.get("campaigns", {})
+        meta = campaigns.get(cid, {}) if cid else {}
+        return {
+            "campaign_id": cid or "",
+            "dm_voice": str(meta.get("dm_voice") or "").strip(),
+            "dm_accent": str(meta.get("dm_accent") or "default").strip() or "default",
+            "npc_voices": self._sanitize_npc_voices(meta.get("npc_voices")),
+        }
+
+    def get_active_campaign_voices(self) -> Dict[str, Any]:
+        return self.get_campaign_voices(self.manifest.get("active_campaign"))
+
+    def save_campaign_voices(
+        self,
+        campaign_id: Optional[str] = None,
+        dm_voice: Optional[str] = None,
+        dm_accent: Optional[str] = None,
+        npc_voices: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        cid = campaign_id or self.manifest.get("active_campaign")
+        campaigns = self.manifest.get("campaigns", {})
+        if not cid or cid not in campaigns:
+            return {"status": "error", "message": f"Campaign '{cid}' not found."}
+        meta = campaigns[cid]
+        if dm_voice is not None:
+            meta["dm_voice"] = str(dm_voice).strip()
+        if dm_accent is not None:
+            meta["dm_accent"] = str(dm_accent).strip() or "default"
+        if npc_voices is not None:
+            meta["npc_voices"] = self._sanitize_npc_voices(npc_voices)
+        meta["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.save_manifest()
+        return {"status": "success", **self.get_campaign_voices(cid)}
 
     def set_dice_mode(self, mode: str, campaign_id: Optional[str] = None) -> Dict[str, Any]:
         """Sets dice rolling mode ('physical' or 'digital') for the campaign."""
@@ -3473,6 +3551,14 @@ Respond in JSON with schema:
         ]
         if meta.get("setting_overview"):
             lines.append(f"- Setting & Premise: {meta['setting_overview']}")
+        npc_cast = self._sanitize_npc_voices(meta.get("npc_voices"))
+        if npc_cast:
+            npc_names = ", ".join(n["name"] for n in npc_cast)
+            lines.append(
+                f"\n[MULTI-VOICE NPC NARRATION TAGS]\n"
+                f"* Dedicated voices are configured for these NPCs: {npc_names}.\n"
+                f"* When narrating as the DM, you may optionally prefix DM narration with `[DM]` and MUST prefix direct spoken dialogue by any of those named NPCs with `[NPC:<Exact Name>]` (each tag on its own segment) so the engine switches voices automatically."
+            )
         if rule_directive:
             lines.append(f"\n[RULESET MECHANICS DIRECTIVE]\n{rule_directive}")
 

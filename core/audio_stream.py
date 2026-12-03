@@ -157,7 +157,7 @@ class AudioPipeline:
         self._output_rms_history = collections.deque(maxlen=16)
         self._last_output_active_time: float = 0.0
         self._is_draining: bool = False
-        self._prebuffer_bytes: int = 7200  # ~150ms jitter buffer at 24kHz 16-bit PCM
+        self._prebuffer_bytes: int = 4800  # 100ms initial jitter pre-roll at 24kHz 16-bit mono PCM (48000 B/s)
         self.buffer_lock = threading.Lock()
         
         self.loop = loop
@@ -1488,11 +1488,16 @@ def get_available_audio_devices(force_refresh: bool = False) -> dict:
     try:
         with _pa_lock:
             win_data = _query_windows_system_sound_devices()
+            has_running_pipeline = any(getattr(p, "_running", False) for p in list(_active_pipelines))
             if win_data is not None:
-                if force_refresh or _last_win_audio_fingerprint is None or win_data["fingerprint"] != _last_win_audio_fingerprint:
+                fingerprint_changed = (
+                    _last_win_audio_fingerprint is None
+                    or win_data["fingerprint"] != _last_win_audio_fingerprint
+                )
+                if fingerprint_changed or (force_refresh and not has_running_pipeline):
                     _reinitialize_portaudio()
-                    _last_win_audio_fingerprint = win_data["fingerprint"]
-            elif force_refresh:
+                _last_win_audio_fingerprint = win_data["fingerprint"]
+            elif force_refresh and not has_running_pipeline:
                 _reinitialize_portaudio()
 
             devices = sd.query_devices()
@@ -1724,7 +1729,7 @@ class StreamingWSOLAScaler:
         self._byte_rem = b""
 
     def process(self, pcm_bytes: bytes) -> bytes:
-        if not pcm_bytes or abs(self.speed - 1.0) < 0.02:
+        if not pcm_bytes or abs(self.speed - 1.0) < 0.01:
             return pcm_bytes
         if self._byte_rem:
             pcm_bytes = self._byte_rem + pcm_bytes
@@ -1761,8 +1766,12 @@ class StreamingWSOLAScaler:
             cands = np.lib.stride_tricks.sliding_window_view(
                 self.in_buf[lo:hi + self.hs], self.hs
             )
-            scores = cands @ ref
-            best = lo + int(np.argmax(scores))
+            if len(cands) > 0:
+                norms = np.linalg.norm(cands, axis=1) + 1e-6
+                scores = (cands @ ref) / norms
+                best = lo + int(np.argmax(scores))
+            else:
+                best = self._next_target
             seg = self.in_buf[best:best + self.win] * self.hann
             mixed = self.ola_tail + seg[:self.hs]
             norm = self.norm_tail + self.hann[:self.hs]
@@ -1789,7 +1798,7 @@ class StreamingWSOLAScaler:
         return np.clip(np.round(cat), -32768, 32767).astype(np.int16).tobytes()
 
     def flush(self) -> bytes:
-        if abs(self.speed - 1.0) < 0.02:
+        if abs(self.speed - 1.0) < 0.01:
             return b""
         parts = []
         if self._pending_first is not None:

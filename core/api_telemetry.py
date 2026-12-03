@@ -118,6 +118,8 @@ def get_model_pricing_per_million(
         return (0.25, 0.025, 1.50)
     if "gemini-3.5-flash-lite" in m:
         return (0.30, 0.03, 2.50)
+    if "gemini-4-live" in m:
+        return (3.00, 0.30, 12.00)
     if "gemini-3.8-live" in m:
         if today >= datetime.date(2027, 1, 1):
             return (1.50, 0.15, 7.50)
@@ -785,7 +787,7 @@ def format_cost_report(
 def record_live_session_usage(
     response: Any,
     *,
-    model_name: str = "gemini-3.8-live",
+    model_name: str = "gemini-4-live",
     feature_tag: str = "casual_chat",
     sub_action: str = "live_websocket_turn",
     db_path: Optional[str] = None,

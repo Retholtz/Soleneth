@@ -17,7 +17,7 @@ from core.paths import user_data_path
 MANIFEST_PATH = user_data_path("data", "models_manifest.json")
 
 PRIMARY_CURATED_PROFILES: List[Dict[str, Any]] = [
-    {"id": "gemini-3.8-live", "display_name": "3.8 - Live (Default)"},
+    {"id": "gemini-4-live", "display_name": "4.0 - Live (Default)"},
     {"id": "custom", "display_name": "Custom"},
 ]
 
@@ -135,11 +135,11 @@ def get_configured_game_model(
         )
         if raw_t1:
             t1_base, t1_lvl = resolve_model_profile(str(raw_t1), default_model="gemini-3.8-flash", default_level="none")
-            # Map Live WebSocket Tier 1 models (e.g. 'gemini-3.8-live') to their fast REST sibling ('gemini-3.8-flash')
+            # Map Live WebSocket Tier 1 models (e.g. 'gemini-4-live' / 'gemini-3.8-live') to fast REST 'gemini-3.8-flash'
             # so lightweight Vision/JSON helpers stay on Tier 1 cost instead of escalating to Tier 2 Hydrogen.
             if "live" in t1_base.lower():
-                t1_rest = re.sub(r"-live\b", "-flash", t1_base, flags=re.IGNORECASE)
-                if t1_rest != t1_base and not _is_disallowed_for_game(t1_rest):
+                t1_rest = "gemini-3.8-flash"
+                if not _is_disallowed_for_game(t1_rest):
                     return t1_rest, "none"
             if not _is_disallowed_for_game(t1_base):
                 return t1_base, (t1_lvl or "low")
@@ -221,9 +221,9 @@ def resolve_tier_model(
             api_cfg.get("live_model_id")
             or api_cfg.get("primary_model_id")
             or cfg_dict.get("primary_model")
-            or "gemini-3.8-live"
+            or "gemini-4-live"
         )
-        base_model, lvl = resolve_model_profile(raw, default_model="gemini-3.8-live", default_level="")
+        base_model, lvl = resolve_model_profile(raw, default_model="gemini-4-live", default_level="")
         lvl = lvl or ""
     elif tier == 2:
         raw = (
@@ -307,9 +307,7 @@ DEFAULT_CATEGORIZED_MODELS: Dict[str, List[Dict[str, Any]]] = {
     "moderate_models": list(MODERATE_CURATED_PROFILES),
     "heavy_models": list(TIER2_CURATED_PROFILES),
     "tts_models": [
-        {"id": "gemini-3.8-flash-tts", "display_name": "Gemini 3.8 Flash TTS (Cloud)"},
-        {"id": "gemini-3.8-flash-lite-tts", "display_name": "Gemini 3.8 Flash Lite TTS (Cloud)"},
-        {"id": "gemini-3.1-flash-tts-preview", "display_name": "Gemini 3.1 Flash TTS Preview (Cloud)"}
+        {"id": "gemini_live", "display_name": "Gemini 4 Live Native Voice"}
     ],
     "stt_models": [
         {"id": "gemini_live_audio", "display_name": "Gemini Live Native Audio Stream (Real-Time Bidirectional - Recommended)"},

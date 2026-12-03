@@ -4584,22 +4584,43 @@ async function ensureTtsVoicesLoaded() {
     }
 }
 
+function setRosterSelectedVoiceCard(voiceId) {
+    const voiceInput = document.getElementById('select-roster-char-voice');
+    const nameEl = document.getElementById('roster-voice-display-name');
+    const subEl = document.getElementById('roster-voice-subtitle');
+    const chosen = String(voiceId || 'Achernar').trim() || 'Achernar';
+    if (voiceInput) voiceInput.value = chosen;
+
+    let displayName = chosen;
+    let subtitle = 'Gemini 4 Live voice';
+    const vObj = (typeof window !== 'undefined' && window.VoiceLibraryModal && typeof window.VoiceLibraryModal.findVoice === 'function')
+        ? window.VoiceLibraryModal.findVoice(chosen)
+        : null;
+    if (vObj) {
+        displayName = vObj.display_name || vObj.id || chosen;
+        const parts = [];
+        if (vObj.description) parts.push(vObj.description);
+        else if (vObj.persona) parts.push(vObj.persona);
+        if (vObj.pitch) parts.push(`${vObj.pitch} pitch`);
+        if (vObj.language_code) parts.push(vObj.language_code);
+        if (parts.length) subtitle = parts.join(' · ');
+    } else {
+        const legacyMatch = cachedTtsVoices.find(v => (v.id || v.name) === chosen || v.name === chosen);
+        if (legacyMatch) {
+            displayName = legacyMatch.display_name || legacyMatch.name || chosen;
+            const trait = legacyMatch.trait || legacyMatch.description || '';
+            const gender = legacyMatch.gender || '';
+            subtitle = [trait, gender].filter(Boolean).join(' · ') || subtitle;
+        }
+    }
+    if (nameEl) nameEl.textContent = displayName;
+    if (subEl) subEl.textContent = subtitle;
+}
+
 function populateRosterVoiceAndAccentDropdowns() {
     const voiceSel = document.getElementById('select-roster-char-voice');
     if (voiceSel) {
-        const prevVoice = voiceSel.value;
-        voiceSel.innerHTML = '';
-        cachedTtsVoices.forEach(v => {
-            const opt = document.createElement('option');
-            opt.value = v.name;
-            const trait = v.trait ? ` — ${v.trait}` : '';
-            const gender = v.gender ? ` (${v.gender})` : '';
-            opt.textContent = `${v.name}${trait}${gender}`;
-            voiceSel.appendChild(opt);
-        });
-        if (prevVoice && Array.from(voiceSel.options).some(o => o.value === prevVoice)) {
-            voiceSel.value = prevVoice;
-        }
+        setRosterSelectedVoiceCard(voiceSel.value || 'Achernar');
     }
 
     const accentSel = document.getElementById('select-roster-char-accent');
@@ -4608,7 +4629,7 @@ function populateRosterVoiceAndAccentDropdowns() {
         accentSel.innerHTML = '';
         const defOpt = document.createElement('option');
         defOpt.value = 'default';
-        defOpt.textContent = 'Default (Native / Standard)';
+        defOpt.textContent = 'Voice Default (Native)';
         accentSel.appendChild(defOpt);
 
         cachedTtsAccents.forEach(acc => {
@@ -4694,7 +4715,13 @@ function renderCharacterRoster(roster, enabled, crewBanterEnabled = currentGameC
         } else {
             const prim = list.find(m => m.is_primary) || list[0];
             const primAcc = formatAccentTitle(prim.accent || 'default');
-            const primLabel = `${prim.name || prim.position} (${prim.voice || 'Achernar'} • ${primAcc})`;
+            const primPaceRaw = (typeof window.normalizeVoicePace === 'function')
+                ? window.normalizeVoicePace(prim.voice_pace, 'natural')
+                : String(prim.voice_pace || 'natural').toLowerCase();
+            const primPaceLbl = primPaceRaw !== 'natural'
+                ? ` • ${(window.VOICE_PACE_LABELS && window.VOICE_PACE_LABELS[primPaceRaw]) || primPaceRaw}`
+                : '';
+            const primLabel = `${prim.name || prim.position} (${prim.voice || 'Achernar'} • ${primAcc}${primPaceLbl})`;
             summaryEl.textContent = `${list.length} Character${list.length === 1 ? '' : 's'} • Primary: ${primLabel}`;
         }
     }
@@ -4712,6 +4739,11 @@ function renderCharacterRoster(roster, enabled, crewBanterEnabled = currentGameC
         const pos = escapeGameHtml(m.position || 'Companion');
         const voice = escapeGameHtml(m.voice || 'Achernar');
         const accent = escapeGameHtml(formatAccentTitle(m.accent || 'default'));
+        const paceKey = (typeof window.normalizeVoicePace === 'function')
+            ? window.normalizeVoicePace(m.voice_pace, 'natural')
+            : String(m.voice_pace || 'natural').toLowerCase();
+        const paceLabel = (window.VOICE_PACE_LABELS && window.VOICE_PACE_LABELS[paceKey]) || 'Natural';
+        const paceHtml = paceKey !== 'natural' ? ` <span style="color: var(--text-muted);">• ${escapeGameHtml(paceLabel)}</span>` : '';
         const primBadge = m.is_primary ? '<span class="roster-primary-badge">★ Primary</span>' : '';
         const trigs = Array.isArray(m.triggers) && m.triggers.length
             ? `<code>${escapeGameHtml(m.triggers.join(', '))}</code>`
@@ -4723,7 +4755,7 @@ function renderCharacterRoster(roster, enabled, crewBanterEnabled = currentGameC
             <tr data-roster-id="${id}">
                 <td><strong>${name}</strong>${primBadge}</td>
                 <td>${pos}</td>
-                <td>${voice} <span style="color: var(--text-muted);">• ${accent}</span></td>
+                <td>${voice} <span style="color: var(--text-muted);">• ${accent}</span>${paceHtml}</td>
                 <td>${trigs}${miscHtml}</td>
                 <td style="text-align: right; white-space: nowrap;">
                     <button type="button" class="btn-secondary-sm btn-roster-row-test" data-id="${id}" title="Test Voice Preview">🔊</button>
@@ -4737,7 +4769,7 @@ function renderCharacterRoster(roster, enabled, crewBanterEnabled = currentGameC
     tbody.querySelectorAll('.btn-roster-row-test').forEach(btn => {
         btn.addEventListener('click', () => {
             const member = currentGameRoster.find(x => x.id === btn.dataset.id);
-            if (member) handleTestRosterVoice(member.voice || 'Achernar', member.accent || 'default');
+            if (member) handleTestRosterVoice(member.voice || 'Achernar', member.accent || 'default', member.voice_pace || 'natural');
         });
     });
     tbody.querySelectorAll('.btn-roster-row-edit').forEach(btn => {
@@ -4789,10 +4821,7 @@ async function openRosterCharModal(member = null) {
     if (idEl) idEl.value = isEdit ? member.id : '';
     if (nameEl) nameEl.value = member?.name || '';
     if (posEl) posEl.value = member?.position || '';
-    if (voiceSel) {
-        const targetV = member?.voice || 'Achernar';
-        voiceSel.value = Array.from(voiceSel.options).some(o => o.value === targetV) ? targetV : (voiceSel.options[0]?.value || '');
-    }
+    setRosterSelectedVoiceCard(member?.voice || 'Achernar');
 
     const rawAcc = String(member?.accent || 'default').trim();
     const accLow = rawAcc.toLowerCase();
@@ -4810,12 +4839,35 @@ async function openRosterCharModal(member = null) {
         syncRosterCustomAccentInput();
     }
 
+    setModalRosterVoicePace(member?.voice_pace || 'natural');
+
     if (miscEl) miscEl.value = member?.misc || '';
     if (trigsEl) trigsEl.value = Array.isArray(member?.triggers) ? member.triggers.join(', ') : (member?.triggers || '');
     if (primChk) primChk.checked = Boolean(member?.is_primary);
 
     modal.classList.remove('hidden');
     if (nameEl) nameEl.focus();
+}
+
+function setModalRosterVoicePace(rawPaceOrIdx) {
+    const paceKey = typeof rawPaceOrIdx === 'number'
+        ? (typeof window.indexToVoicePace === 'function' ? window.indexToVoicePace(rawPaceOrIdx) : 'natural')
+        : (typeof window.normalizeVoicePace === 'function' ? window.normalizeVoicePace(rawPaceOrIdx, 'natural') : 'natural');
+    const stopIdx = typeof window.voicePaceToIndex === 'function' ? window.voicePaceToIndex(paceKey) : 1;
+    const label = (window.VOICE_PACE_LABELS && window.VOICE_PACE_LABELS[paceKey]) || 'Natural';
+    const sliderEl = document.getElementById('input-roster-char-pace');
+    const valEl = document.getElementById('rosterCharPaceVal');
+    if (sliderEl) sliderEl.value = String(stopIdx);
+    if (valEl) valEl.textContent = label;
+    return paceKey;
+}
+
+function getModalRosterVoicePace() {
+    const sliderEl = document.getElementById('input-roster-char-pace');
+    if (sliderEl && typeof window.indexToVoicePace === 'function') {
+        return window.indexToVoicePace(sliderEl.value);
+    }
+    return 'natural';
 }
 
 function closeRosterCharModal() {
@@ -4832,12 +4884,29 @@ function getModalEffectiveAccent() {
     return accentSel.value || 'default';
 }
 
-async function handleTestRosterVoice(voiceName, accent) {
-    if (!window.pywebview?.api?.preview_tts_voice) return;
+function getCurrentVoicePace() {
+    if (typeof window.getVoicePaceFromUI === 'function') {
+        return window.getVoicePaceFromUI();
+    }
+    return 'natural';
+}
+
+async function handleTestRosterVoice(voiceName, accent, paceOverride) {
+    const targetVoice = voiceName || 'Achernar';
+    const targetAccent = accent || 'default';
+    const pace = paceOverride
+        ? (typeof window.normalizeVoicePace === 'function' ? window.normalizeVoicePace(paceOverride, 'natural') : paceOverride)
+        : getCurrentVoicePace();
     try {
-        await window.pywebview.api.preview_tts_voice(voiceName || 'Achernar', accent || 'default');
+        if (window.pywebview?.api?.preview_voice) {
+            await window.pywebview.api.preview_voice(targetVoice, targetAccent, pace);
+            return;
+        }
+        if (window.pywebview?.api?.preview_tts_voice) {
+            await window.pywebview.api.preview_tts_voice(targetVoice, targetAccent, null, null, pace);
+        }
     } catch (err) {
-        console.error("preview_tts_voice error:", err);
+        console.error("preview_voice error:", err);
     }
 }
 
@@ -4864,6 +4933,7 @@ async function handleSaveRosterChar() {
         position: position || name,
         voice: voiceSel?.value || 'Achernar',
         accent: getModalEffectiveAccent(),
+        voice_pace: getModalRosterVoicePace(),
         misc: (miscEl?.value || '').trim(),
         triggers: (trigsEl?.value || '').split(',').map(s => s.trim()).filter(Boolean),
         is_primary: Boolean(primChk?.checked),
@@ -4954,10 +5024,38 @@ function initCharacterRosterEvents() {
     document.getElementById('btn-cancel-roster-char')?.addEventListener('click', closeRosterCharModal);
     document.getElementById('btn-save-roster-char')?.addEventListener('click', handleSaveRosterChar);
     document.getElementById('select-roster-char-accent')?.addEventListener('change', syncRosterCustomAccentInput);
+    document.getElementById('input-roster-char-pace')?.addEventListener('input', (e) => {
+        setModalRosterVoicePace(parseInt(e.target.value, 10));
+    });
+    document.getElementById('rosterCharPaceVal')?.addEventListener('click', () => setModalRosterVoicePace('natural'));
+    document.getElementById('btn-reset-roster-char-pace')?.addEventListener('click', () => setModalRosterVoicePace('natural'));
+    document.querySelectorAll('#rosterPaceGroup [data-roster-pace-stop]').forEach((el) => {
+        el.addEventListener('click', () => {
+            const idx = parseInt(el.dataset.rosterPaceStop, 10);
+            if (Number.isFinite(idx)) setModalRosterVoicePace(idx);
+        });
+    });
+    document.getElementById('btn-roster-browse-voice')?.addEventListener('click', async () => {
+        if (!window.VoiceLibraryModal || typeof window.VoiceLibraryModal.open !== 'function') return;
+        const nameVal = (document.getElementById('input-roster-char-name')?.value || '').trim();
+        const posVal = (document.getElementById('input-roster-char-position')?.value || '').trim();
+        const label = nameVal || posVal || 'Character Persona';
+        const curVoice = document.getElementById('select-roster-char-voice')?.value || 'Achernar';
+        await window.VoiceLibraryModal.open({
+            title: `Voice Library — ${label}`,
+            currentVoiceId: curVoice,
+            accent: getModalEffectiveAccent(),
+            voicePace: getModalRosterVoicePace(),
+            onSelect: (voiceObj) => {
+                const pickedId = (voiceObj && (voiceObj.id || voiceObj.display_name)) || curVoice;
+                setRosterSelectedVoiceCard(pickedId);
+            }
+        });
+    });
     document.getElementById('btn-roster-test-voice')?.addEventListener('click', () => {
         const v = document.getElementById('select-roster-char-voice')?.value || 'Achernar';
         const acc = getModalEffectiveAccent();
-        handleTestRosterVoice(v, acc);
+        handleTestRosterVoice(v, acc, getModalRosterVoicePace());
     });
 }
 

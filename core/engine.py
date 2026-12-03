@@ -23,8 +23,9 @@ from core.screen_stream import ScreenCapturePipeline, ensure_thread_desktop
 ensure_thread_desktop()
 
 from core.audio_output import InterruptibleAudioPlayer
-from core.audio_stream import AudioPipeline, VoiceActivityDetector, resolve_valid_audio_devices, StreamingWSOLAScaler
-from core.wake_word import WakeWordDetector, AudioGateState
+from core.audio_stream import AudioPipeline, VoiceActivityDetector, resolve_valid_audio_devices
+from core.config_manager import normalize_voice_pace
+from core.wake_word import WakeWordDetector, AudioGateState, play_chime_async
 from core.connection_manager import LiveConnectionManager, ConnectionState
 from core.logger import get_logger
 from core.voice_verifier import VoiceProfileVerifier
@@ -71,6 +72,12 @@ from ui.notifications import NotificationDispatcher
 
 logger = get_logger("Engine")
 
+def _create_genai_client(api_key: str) -> genai.Client:
+    """Creates a google.genai.Client pinned to v1beta (required for Gemini 4 Live WebSocket & /v1beta/voices)."""
+    try:
+        return genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+    except TypeError:
+        return genai.Client(api_key=api_key)
 # Transient socket/transport errors eligible for automatic retry
 TRANSIENT_NETWORK_ERRORS = (
     httpx.TransportError,
@@ -116,8 +123,8 @@ You are explicitly authorized and expected to assist the user with biographical 
 """
 
 DOSSIER_GENERATION_DIRECTIVE = """
-### THREE-TIER ARCHITECTURE (3.8 LIVE -> 4.0 HYDROGEN -> 4.0 NEON):
-You are Soleneth's Tier 1 Conversational Front-End (Gemini 3.8 Live), engineered for sub-second, real-time voice interaction, casual chat, fast lookups, media/hardware control, and straightforward in-game advice.
+### THREE-TIER ARCHITECTURE (4.0 LIVE -> 4.0 HYDROGEN -> 4.0 NEON):
+You are Soleneth's Tier 1 Conversational Front-End (Gemini 4 Live), engineered for sub-second, real-time voice interaction, casual chat, fast lookups, media/hardware control, and straightforward in-game advice.
 You have two companion reasoning engines:
 - **Tier 2 Moderate Engine & App-Agnostic Orchestrator (Gemini 4.0 Hydrogen)** via `delegate_moderate_task`:
   * Use `task_type="workflow_orchestration"` for ANY multi-step desktop, browser, email, presentation, or document task across ANY application (Google Slides, PowerPoint, LibreOffice Impress, Google Docs, Microsoft Word, Notepad, Gmail, Outlook, local files, etc.) — Hydrogen plans dynamic checklist steps, runs automation scripts, uploads/opens deliverables, sub-contracts Neon if heavy research/writing is needed, and visually verifies completion on screen.
@@ -187,6 +194,15 @@ ACCENT_START_MARKER = "<!-- SPOKEN VOICE ACCENT & DIALECT DIRECTIVE START -->"
 ACCENT_END_MARKER = "<!-- SPOKEN VOICE ACCENT & DIALECT DIRECTIVE END -->"
 ACCENT_REMINDER_START_MARKER = "<!-- SPOKEN VOICE ACCENT REMINDER START -->"
 ACCENT_REMINDER_END_MARKER = "<!-- SPOKEN VOICE ACCENT REMINDER END -->"
+PACE_START_MARKER = "<!-- SPOKEN VOICE PACE DIRECTIVE START -->"
+PACE_END_MARKER = "<!-- SPOKEN VOICE PACE DIRECTIVE END -->"
+
+VOICE_PACE_DIRECTIVES: Dict[str, str] = {
+    "relaxed": "Speak at a relaxed, unhurried pace with clear, natural pauses.",
+    "natural": "",
+    "brisk": "Speak at a brisk, energetic pace with concise phrasing and brief pauses.",
+    "rapid": "Speak rapidly and efficiently like cockpit radio comms, keeping pauses minimal.",
+}
 
 ACCENT_DIRECTIVES: Dict[str, str] = {
     "cockney": (
@@ -283,9 +299,23 @@ ACCENT_DIRECTIVES: Dict[str, str] = {
 }
 
 
+def is_default_voice_accent(accent: Optional[str]) -> bool:
+    """Returns True when `accent` requests the voice's own native delivery without override."""
+    if not accent:
+        return True
+    return str(accent).strip().lower() in (
+        "default",
+        "none",
+        "neutral",
+        "",
+        "default (native / standard)",
+        "voice default (native)",
+    )
+
+
 def build_accent_directive(accent: Optional[str]) -> str:
     """Builds a formatted spoken voice accent and dialect directive."""
-    if not accent or str(accent).strip().lower() in ("default", "none", "neutral", "", "default (native / standard)"):
+    if is_default_voice_accent(accent):
         return ""
     accent_display = str(accent).strip()
     clean_key = accent_display.lower()
@@ -307,7 +337,7 @@ def build_accent_directive(accent: Optional[str]) -> str:
 
 def build_accent_reminder(accent: Optional[str]) -> str:
     """Builds a concise closing reminder anchor to preserve accent adherence after long tool definitions."""
-    if not accent or str(accent).strip().lower() in ("default", "none", "neutral", "", "default (native / standard)"):
+    if is_default_voice_accent(accent):
         return ""
     accent_display = str(accent).strip()
     clean_key = accent_display.lower()
@@ -363,6 +393,35 @@ def parse_character_roster_segments(text: Optional[str]) -> List[Tuple[Optional[
     return segments or [(None, raw)]
 
 
+_TTRPG_VOICE_TAG_RE = re.compile(r"\[(DM|NPC\s*:\s*[^\]\n]+)\]\s*", re.IGNORECASE)
+
+
+def parse_ttrpg_voice_segments(text: Optional[str]) -> List[Tuple[Optional[str], str]]:
+    """
+    Splits a TTRPG GM response into ordered `(speaker_tag, clean_text)` segments.
+    Supports `[DM]` and `[NPC:<name>]` tags for multi-voice narration.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    matches = list(_TTRPG_VOICE_TAG_RE.finditer(raw))
+    if not matches:
+        return [(None, raw)]
+
+    segments: List[Tuple[Optional[str], str]] = []
+    leading = raw[:matches[0].start()].strip()
+    if leading:
+        segments.append((None, leading))
+
+    for idx, m in enumerate(matches):
+        tag = m.group(1).strip()
+        seg_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw)
+        seg_text = raw[m.end():seg_end].strip()
+        if seg_text:
+            segments.append((tag, seg_text))
+    return segments or [(None, raw)]
+
+
 def strip_accent_directive(instruction: str) -> str:
     """Removes any existing voice accent directives (start directive, closing reminder, or legacy marker) from instruction text."""
     if not instruction:
@@ -401,6 +460,37 @@ def apply_accent_directive(base_instruction: str, accent: Optional[str]) -> str:
     return clean_base
 
 
+def build_pace_directive(pace: Optional[str]) -> str:
+    """Builds the formatted spoken voice pace directive, or empty string for native 'natural' cadence."""
+    clean_pace = normalize_voice_pace(pace, default="natural")
+    body = VOICE_PACE_DIRECTIVES.get(clean_pace, "")
+    if not body:
+        return ""
+    return f"{PACE_START_MARKER}\nSPOKEN VOICE PACING DIRECTIVE:\n- {body}\n{PACE_END_MARKER}"
+
+
+def strip_pace_directive(instruction: str) -> str:
+    """Removes any existing spoken voice pace directive from instruction text."""
+    if not instruction:
+        return ""
+    if PACE_START_MARKER in instruction and PACE_END_MARKER in instruction:
+        prefix = instruction.split(PACE_START_MARKER)[0]
+        suffix = instruction.split(PACE_END_MARKER)[1]
+        instruction = f"{prefix.rstrip()}\n\n{suffix.lstrip()}".strip()
+    return instruction.strip()
+
+
+def apply_pace_directive(base_instruction: str, pace: Optional[str]) -> str:
+    """Strips any existing pace directive from base_instruction and appends the configured pace directive if non-natural."""
+    clean_base = strip_pace_directive(base_instruction)
+    directive = build_pace_directive(pace)
+    if directive:
+        if clean_base:
+            return f"{clean_base}\n\n{directive}"
+        return directive
+    return clean_base
+
+
 ACCENT_LANGUAGE_CODES: Dict[str, str] = {
     "british": "en-GB",
     "cockney": "en-GB",
@@ -415,11 +505,9 @@ ACCENT_LANGUAGE_CODES: Dict[str, str] = {
 
 def resolve_accent_language_code(accent: Optional[str]) -> Optional[str]:
     """Maps a configured voice accent name to a verified Gemini SpeechConfig BCP-47 language_code."""
-    if not accent:
+    if is_default_voice_accent(accent):
         return None
     clean_key = str(accent).strip().lower()
-    if clean_key in ("default", "none", "neutral", "", "default (native / standard)"):
-        return None
     return ACCENT_LANGUAGE_CODES.get(clean_key)
 
 
@@ -501,9 +589,9 @@ def apply_language_directive(base_instruction: str, preferred_language: Optional
 def build_live_accent_anchor_turns(accent: Optional[str]) -> List[types.Content]:
     """
     Constructs a pre-seeded 2-turn conversational persona lock (turn_complete=False)
-    for Gemini 3.8 Live so the accent sits in active conversation history right before user speech.
+    for Gemini 4 Live so the accent sits in active conversation history right before user speech.
     """
-    if not accent or str(accent).strip().lower() in ("default", "none", "neutral", "", "default (native / standard)"):
+    if is_default_voice_accent(accent):
         return []
     clean_key = str(accent).strip().lower()
     accent_name = clean_key.title()
@@ -568,53 +656,11 @@ RAW_GEMINI_VOICES = [
 ]
 GEMINI_VOICES = sorted(RAW_GEMINI_VOICES, key=lambda x: x["name"])
 
-try:
-    import edge_tts
-    import miniaudio
-except ImportError:
-    edge_tts = None
-    miniaudio = None
-
-GEMINI_TO_EDGE_VOICE = {
-    # Female-sounding voices
-    "Aoede": "en-US-JennyNeural",
-    "Autonoe": "en-US-AriaNeural",
-    "Callirrhoe": "en-US-JennyNeural",
-    "Despina": "en-US-AriaNeural",
-    "Erinome": "en-US-JennyNeural",
-    "Kore": "en-US-AriaNeural",
-    "Laomedeia": "en-GB-SoniaNeural",
-    "Leda": "en-US-JennyNeural",
-    "Pulcherrima": "en-US-AriaNeural",
-    "Sulafat": "en-US-JennyNeural",
-    "Vindemiatrix": "en-US-AriaNeural",
-    "Zephyr": "en-US-JennyNeural",
-    "Achernar": "en-US-AriaNeural",
-    # Male-sounding voices
-    "Achird": "en-US-GuyNeural",
-    "Algenib": "en-US-ChristopherNeural",
-    "Algieba": "en-US-GuyNeural",
-    "Alnilam": "en-US-ChristopherNeural",
-    "Charon": "en-US-ChristopherNeural",
-    "Enceladus": "en-US-GuyNeural",
-    "Fenrir": "en-US-GuyNeural",
-    "Gacrux": "en-US-ChristopherNeural",
-    "Iapetus": "en-US-GuyNeural",
-    "Orus": "en-US-ChristopherNeural",
-    "Puck": "en-US-GuyNeural",
-    "Rasalgethi": "en-US-ChristopherNeural",
-    "Sadachbia": "en-US-GuyNeural",
-    "Sadaltager": "en-US-ChristopherNeural",
-    "Schedar": "en-US-GuyNeural",
-    "Umbriel": "en-US-GuyNeural",
-    "Zubenelgenubi": "en-US-GuyNeural",
-}
-
 
 def sanitize_speech_text(text: str) -> str:
     """
     Sanitizes markdown and structured text into clean, continuous conversational
-    prose suitable for vocal speech synthesis engines (e.g. Gemini Live, Edge-TTS).
+    prose suitable for Gemini 4 Live vocal speech synthesis.
     Removes markdown bullet markers, bold/italic markers, header hashes, code blocks,
     and converts lists into natural spoken flow to prevent speech engines from cutting out.
     """
@@ -1106,7 +1152,7 @@ class SolenethEngine:
             encrypted_key = api_cfg.get("api_key_encrypted", "")
             api_key = unprotect_secret(encrypted_key) if encrypted_key else os.environ.get("GEMINI_API_KEY", "")
             if api_key:
-                self.genai_client = genai.Client(api_key=api_key)
+                self.genai_client = _create_genai_client(api_key)
                 if hasattr(self, "dispatcher") and self.dispatcher:
                     self.dispatcher.genai_client = self.genai_client
                 return self.genai_client
@@ -1257,6 +1303,78 @@ class SolenethEngine:
                     if not self._stop_watchdog.is_set():
                         self.request_live_session_connect(reason="Auto Recovery")
 
+    def _resolve_live_model_id(
+        self,
+        api_cfg: Optional[dict] = None,
+        cfg: Optional[dict] = None,
+    ) -> str:
+        """Resolves the active Gemini Live model ID, migrating legacy 3.8/3.1 Live IDs to gemini-4-live."""
+        if cfg is None and callable(getattr(self, "config_getter", None)):
+            cfg = self.config_getter() or {}
+        cfg = cfg or {}
+        if api_cfg is None:
+            api_cfg = cfg.get("api", {}) if isinstance(cfg, dict) else {}
+        api_cfg = api_cfg or {}
+
+        raw_live = (
+            api_cfg.get("live_model_id")
+            or cfg.get("primary_model_endpoint")
+            or api_cfg.get("model_id")
+            or "gemini-4-live"
+        )
+        from core.model_discovery import resolve_model_profile
+        model_id = resolve_model_profile(raw_live, default_model="gemini-4-live")[0]
+        if model_id in (
+            "",
+            "gemini-3.8-live",
+            "models/gemini-3.8-live",
+            "gemini-3.1-flash-live-preview",
+            "gemini-2.0-flash-exp",
+            "gemini-2.5-flash-native-audio-latest",
+        ) or "live" not in str(model_id).lower():
+            return "gemini-4-live"
+        return model_id
+
+    def get_voice_pace(self) -> str:
+        """Returns the normalized server-side voice pacing key ('relaxed', 'natural', 'brisk', or 'rapid')."""
+        if hasattr(self, "_resolve_active_game_primary_pace"):
+            try:
+                roster_pace = self._resolve_active_game_primary_pace()
+                if roster_pace:
+                    return normalize_voice_pace(roster_pace, default="natural")
+            except Exception:
+                pass
+        cfg = self.config_getter() if callable(getattr(self, "config_getter", None)) else {}
+        cfg = cfg if isinstance(cfg, dict) else {}
+        api_cfg = cfg.get("api", {}) if isinstance(cfg.get("api"), dict) else {}
+        raw = None
+        if "voice_pace" in cfg:
+            raw = cfg.get("voice_pace")
+        elif "voice_pace" in api_cfg:
+            raw = api_cfg.get("voice_pace")
+        elif getattr(self, "_active_voice_pace", None) is not None:
+            raw = getattr(self, "_active_voice_pace")
+        elif "voice_playback_speed" in cfg:
+            raw = cfg.get("voice_playback_speed")
+        elif "voice_playback_speed" in api_cfg:
+            raw = api_cfg.get("voice_playback_speed")
+        elif "voice_speed" in api_cfg:
+            raw = api_cfg.get("voice_speed")
+        elif "tts_speed" in cfg:
+            raw = cfg.get("tts_speed")
+        return normalize_voice_pace(raw, default="natural")
+
+    @staticmethod
+    def _build_live_thinking_config(level: str = "MINIMAL") -> Optional[types.ThinkingConfig]:
+        """Builds an explicit ThinkingConfig for Gemini 4 Live (defaults to MINIMAL for fast voice/TTS)."""
+        if not hasattr(types, "ThinkingConfig"):
+            return None
+        clean_lvl = str(level or "MINIMAL").strip().upper() or "MINIMAL"
+        try:
+            return types.ThinkingConfig(thinking_level=clean_lvl)
+        except Exception:
+            return None
+
     def _establish_raw_live_stream(self, live_config: Optional[types.LiveConnectConfig] = None):
         """Establishes a raw Gemini Live stream using the active client and configuration."""
         client = getattr(self, "client", None) or getattr(self, "genai_client", None)
@@ -1267,16 +1385,12 @@ class SolenethEngine:
             api_key = unprotect_secret(encrypted_key) if encrypted_key else os.environ.get("GEMINI_API_KEY", "")
             if not api_key:
                 raise RuntimeError("Gemini API Key is not configured.")
-            client = genai.Client(api_key=api_key)
+            client = _create_genai_client(api_key)
             self.genai_client = client
 
         config = self.config_getter()
         api_cfg = config.get("api", {})
-        raw_model = api_cfg.get("live_model_id") or api_cfg.get("model_id", "")
-        if "live" in raw_model.lower() or "native-audio" in raw_model.lower():
-            model_id = raw_model
-        else:
-            model_id = "gemini-3.8-live"
+        model_id = self._resolve_live_model_id(api_cfg, config)
         if live_config is None:
             live_config = self._build_live_config()
 
@@ -1468,15 +1582,13 @@ class SolenethEngine:
                 api_key = unprotect_secret(encrypted_key) if encrypted_key else os.environ.get("GEMINI_API_KEY", "")
                 if not api_key:
                     raise RuntimeError("Gemini API Key is not configured.")
-                client = genai.Client(api_key=api_key)
+                client = _create_genai_client(api_key)
                 self.genai_client = client
                 self.dispatcher.genai_client = client
 
             api_cfg = self.config_getter().get("api", {}) if self.config_getter else {}
             cfg = self.config_getter() if self.config_getter else {}
-            from core.model_discovery import resolve_model_profile
-            raw_live = api_cfg.get("live_model_id") or cfg.get("primary_model_endpoint") or "gemini-3.8-live"
-            model_id = resolve_model_profile(raw_live, default_model="gemini-3.8-live")[0]
+            model_id = self._resolve_live_model_id(api_cfg, cfg)
             voice_name = api_cfg.get("voice_name") or cfg.get("tts_voice") or "Aoede"
             temperature = float(api_cfg.get("temperature", 0.7))
             voice_accent = api_cfg.get("voice_accent") or cfg.get("voice_accent") or "default"
@@ -2788,6 +2900,52 @@ class SolenethEngine:
         self._session_resumption_handle = None
         logger.info(f"[ENGINE] Spoken voice accent updated to: {new_accent}")
 
+    async def _push_live_voice_pace_update(self, explicit_pace: Optional[str] = None):
+        """Pushes an updated system_instruction carrying the new voice_pace to an active Gemini 4 Live session without reconnecting."""
+        session = getattr(self, "session", None)
+        if session is None or self.conn_mgr.state != ConnectionState.CONNECTED:
+            return
+        send_ctx = getattr(session, "send_context_update", None)
+        if not callable(send_ctx):
+            return
+        pace_key = normalize_voice_pace(explicit_pace if explicit_pace is not None else self.get_voice_pace(), default="natural")
+        updated_inst = self._build_system_instruction()
+        # Preserve accent directive placement while enforcing exact pace directive even if mock config_getter omits voice_pace
+        cfg = self.config_getter() if callable(getattr(self, "config_getter", None)) else {}
+        cfg = cfg if isinstance(cfg, dict) else {}
+        api_cfg = cfg.get("api", {}) if isinstance(cfg.get("api"), dict) else {}
+        accent = api_cfg.get("voice_accent") or cfg.get("voice_accent") or "default"
+        _, roster_primary_accent = self._resolve_active_game_primary_voice()
+        if roster_primary_accent:
+            accent = roster_primary_accent
+        updated_inst = apply_accent_directive(apply_pace_directive(updated_inst, pace_key), accent)
+        try:
+            await send_ctx(system_instruction=updated_inst)
+            logger.info(f"[ENGINE] Pushed live voice_pace update via send_context_update ({pace_key}).")
+        except Exception as err:
+            logger.warning(f"[ENGINE] Live send_context_update failed during voice_pace change: {err}")
+
+    def update_voice_pace_directive(self, new_pace: Optional[str] = None):
+        """Updates the server-side voice pace directive cleanly and hot-updates active Live sessions via send_context_update."""
+        resolved_pace = normalize_voice_pace(new_pace, default="natural") if new_pace is not None else self.get_voice_pace()
+        self._active_voice_pace = resolved_pace
+        self._base_system_instruction = strip_pace_directive(self._base_system_instruction)
+        logger.info(f"[ENGINE] Spoken voice pace updated to: {resolved_pace}")
+        session = getattr(self, "session", None)
+        if session is not None and self.conn_mgr.state == ConnectionState.CONNECTED:
+            loop = getattr(self, "_loop", None)
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if loop and loop.is_running():
+                if running_loop is loop:
+                    asyncio.create_task(self._push_live_voice_pace_update(resolved_pace))
+                else:
+                    asyncio.run_coroutine_threadsafe(self._push_live_voice_pace_update(resolved_pace), loop)
+            elif running_loop and running_loop.is_running():
+                asyncio.create_task(self._push_live_voice_pace_update(resolved_pace))
+
     def _get_whitelist(self) -> list:
         try:
             if hasattr(self, "program_mgr") and self.program_mgr and hasattr(self.program_mgr, "get_whitelist_names"):
@@ -3242,6 +3400,20 @@ class SolenethEngine:
             return None, None
         return (primary.get("voice") or None), (primary.get("accent") or None)
 
+    def _resolve_active_game_primary_pace(self) -> Optional[str]:
+        """Returns normalized voice_pace for the active game's primary Character Roster member if enabled, else None."""
+        gid = self._get_active_roster_game_id()
+        if not gid:
+            return None
+        gm = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
+        if not gm or not hasattr(gm, "is_character_roster_enabled") or not gm.is_character_roster_enabled(gid):
+            return None
+        primary = gm.resolve_roster_character(gid)
+        if not primary:
+            return None
+        raw_pace = primary.get("voice_pace")
+        return normalize_voice_pace(raw_pace, default="natural") if raw_pace else "natural"
+
     async def inject_tactical_alert(
         self,
         prompt: str,
@@ -3387,6 +3559,7 @@ class SolenethEngine:
                         continue
                     resolved_voice = voice_name if idx == 0 else None
                     resolved_accent = voice_accent if idx == 0 else None
+                    resolved_pace = None
                     speaker_source = "Co-Pilot"
 
                     if roster_enabled:
@@ -3400,6 +3573,8 @@ class SolenethEngine:
                                 resolved_voice = roster_char.get("voice") or None
                             if not resolved_accent:
                                 resolved_accent = roster_char.get("accent") or None
+                            if roster_char.get("voice_pace"):
+                                resolved_pace = normalize_voice_pace(roster_char.get("voice_pace"), default="natural")
                             s_name = str(roster_char.get("name") or "").strip()
                             s_pos = str(roster_char.get("position") or "").strip()
                             if s_name and s_pos and s_name.lower() != s_pos.lower():
@@ -3408,7 +3583,12 @@ class SolenethEngine:
                                 speaker_source = s_name or s_pos
 
                     self.post_proactive_event(alert_text=seg_text, source=speaker_source)
-                    await self._speak_feedback(seg_text, voice_name=resolved_voice, voice_accent=resolved_accent)
+                    await self._speak_feedback(
+                        seg_text,
+                        voice_name=resolved_voice,
+                        voice_accent=resolved_accent,
+                        voice_pace=resolved_pace,
+                    )
             except Exception as fb_err:
                 logger.warning(f"[TELEMETRY] Tactical speech error: {fb_err}")
 
@@ -3688,7 +3868,12 @@ class SolenethEngine:
             if not getattr(self, "_phone_tts_utterance_active", False):
                 self._phone_tts_utterance_active = True
                 if callable(getattr(srv, "broadcast_tts_control", None)):
-                    srv.broadcast_tts_control("tts_start", sample_rate=sample_rate)
+                    srv.broadcast_tts_control(
+                        "tts_start",
+                        sample_rate=sample_rate,
+                        playback_speed=1.0,
+                        pre_scaled=True,
+                    )
             srv.stream_tts_pcm(chunk)
             return True
 
@@ -4365,7 +4550,7 @@ class SolenethEngine:
                             )
                             record_live_session_usage(
                                 response,
-                                model_name=model_id or "gemini-3.8-live",
+                                model_name=model_id or "gemini-4-live",
                                 feature_tag=live_feat,
                                 sub_action="live_websocket_turn",
                             )
@@ -4577,6 +4762,8 @@ class SolenethEngine:
                                         f"MANDATORY SPOKEN VOICE OVERRIDE: Deliver your entire verbal answer in your authentic "
                                         f"{eff_acc} accent. Do NOT revert to an American or default accent."
                                     )
+                                # NOTE: Never pass scheduling="SILENT" on Live tool responses — in Gemini 4 Live
+                                # SILENT can trigger repeated speech in MINIMAL thinking mode or WS 1007 when thinking is enabled.
                                 function_responses.append(types.FunctionResponse(
                                     id=fc_id,
                                     name=fn_name,
@@ -4863,23 +5050,9 @@ class SolenethEngine:
                                         f"[AUDIO_OUT] Receiving live audio stream "
                                         f"(first chunk: {len(chunk_bytes)} bytes, kill_flag={self._kill_playback_flag})"
                                     )
-                                    try:
-                                        cfg_pace_now = self.config_getter() if callable(self.config_getter) else {}
-                                        api_pace_now = cfg_pace_now.get("api", {}) if isinstance(cfg_pace_now, dict) else {}
-                                        live_pace = str(api_pace_now.get("tts_pace") or cfg_pace_now.get("tts_pace") or "natural").strip().lower()
-                                        live_vspeed = float(api_pace_now.get("voice_speed", cfg_pace_now.get("tts_speed", 1.0)) or 1.0)
-                                        live_eff_speed = max(0.5, min(2.0, live_vspeed * {"measured": 0.88, "natural": 1.0, "brisk": 1.18}.get(live_pace, 1.0)))
-                                        self._live_wsola_scaler = (
-                                            StreamingWSOLAScaler(speed=live_eff_speed, sample_rate=24000)
-                                            if abs(live_eff_speed - 1.0) >= 0.02 else None
-                                        )
-                                    except Exception:
-                                        self._live_wsola_scaler = None
                                 if not self._kill_playback_flag and not getattr(self, "_suppress_live_turn_audio", False):
-                                    scaler = getattr(self, "_live_wsola_scaler", None)
-                                    out_chunk = scaler.process(chunk_bytes) if scaler is not None else chunk_bytes
-                                    if out_chunk:
-                                        self._emit_tts_pcm_chunk(out_chunk)
+                                    if chunk_bytes:
+                                        self._emit_tts_pcm_chunk(chunk_bytes)
                                     self.notify("status", {"state": "speaking", "message": f"{agent_name} is speaking..."})
 
                             text_part = getattr(part, "text", None)
@@ -4911,7 +5084,6 @@ class SolenethEngine:
                     # 5. Native Interruption Handling (Barge-in)
                     if server_content.interrupted:
                         print("\n[USER INTERRUPTED - BARGE-IN]")
-                        self._live_wsola_scaler = None
                         self._macro_suppressed_turn = False
                         self._macro_fired_in_current_turn = False
                         self._turn_intercept_fired = False
@@ -4949,12 +5121,6 @@ class SolenethEngine:
                             self._live_tool_exact_calls.clear()
                         deferred_override_prompt = getattr(self, "_deferred_tier_override_prompt", None)
                         self._deferred_tier_override_prompt = None
-                        scaler = getattr(self, "_live_wsola_scaler", None)
-                        self._live_wsola_scaler = None
-                        if scaler is not None and not self._kill_playback_flag and not was_suppressed:
-                            tail_pcm = scaler.flush()
-                            if tail_pcm:
-                                self._emit_tts_pcm_chunk(tail_pcm)
                         self._kill_playback_flag = False
                         # Finalize user speech if not already finalized
                         clean_user_speech = self.current_user_speech.strip()
@@ -4996,9 +5162,10 @@ class SolenethEngine:
                         audio_bytes = getattr(self, "_turn_audio_bytes", 0)
                         audio_peak = getattr(self, "_turn_audio_peak", 0.0)
                         if audio_chunks > 0 or clean_turn_text:
+                            turn_reason = getattr(server_content, "turn_complete_reason", None)
                             logger.info(
                                 f"[AUDIO_OUT] Turn complete: chunks={audio_chunks}, bytes={audio_bytes} "
-                                f"(~{audio_bytes / 48000:.2f}s), peak={audio_peak:.4f}, text_len={len(clean_turn_text)}"
+                                f"(~{audio_bytes / 48000:.2f}s), peak={audio_peak:.4f}, text_len={len(clean_turn_text)}, reason={turn_reason}"
                             )
                         if clean_turn_text and (audio_chunks == 0 or audio_peak < 0.001):
                             logger.warning(
@@ -5249,10 +5416,8 @@ class SolenethEngine:
             self.is_running = False
             return
 
-        # Use the verified working Multimodal Live model endpoint
-        model_id = api_cfg.get("model_id", "gemini-3.8-live")
-        if model_id in ("gemini-2.0-flash-exp", "gemini-2.5-flash-native-audio-latest", ""):
-            model_id = "gemini-3.8-live"
+        # Use the verified working Gemini 4 Live model endpoint
+        model_id = self._resolve_live_model_id(api_cfg, config)
 
         voice_name = api_cfg.get("voice_name") or config.get("tts_voice") or "Aoede"
         voice_accent = api_cfg.get("voice_accent") or config.get("voice_accent") or "default"
@@ -5417,9 +5582,9 @@ class SolenethEngine:
     ):
         """
         Executes Option #2: High-Reasoning Modular 3-Stage Pipeline.
-        - Stage 1 (STT): gemini-3.5-transcribe
-        - Stage 2 (Cortex): gemini-3.8-flash (Reasoning, Google Search, & Function Calling)
-        - Stage 3 (TTS): gemini-3.1-flash-tts-preview
+        - Stage 1 (STT): gemini-3.5-transcribe / gemini-3.5-transcribe-live / Local Parakeet
+        - Stage 2 (Cortex): gemini-3.8-flash:instant (Economy) / gemini-4-hydrogen:medium (TTRPG)
+        - Stage 3 (TTS): gemini-4-live (Pre-warmed LRU WebSocket Cache)
         Immunizes the assistant against WebSocket 1011 errors during complex tool runs.
         """
         raw_stt = (
@@ -5450,12 +5615,12 @@ class SolenethEngine:
                 or self.is_game_economy_mode_active()
             )
         )
-        tts_model = api_cfg.get("tts_model_id", "gemini-live-native")
-        voice_speed = float(api_cfg.get("voice_speed", 1.0))
+        tts_model = "gemini_live"
+        voice_pace = self.get_voice_pace()
         audio_cfg = self.config_getter().get("audio", {})
         preferred_language = audio_cfg.get("preferred_language", "en-US")
 
-        client = genai.Client(api_key=api_key)
+        client = _create_genai_client(api_key)
         self.genai_client = client
         self.dispatcher.genai_client = client
 
@@ -5486,7 +5651,7 @@ class SolenethEngine:
                 f"Ready in Modular Pipeline mode.\n"
                 f"- Cortex: {cortex_model} ({cortex_profile})\n"
                 f"- STT: {'gemini-3.5-transcribe-live (WebSocket)' if use_live_ws_stt else stt_model} (Language: {preferred_language})\n"
-                f"- TTS: {tts_model} (Voice: {voice_name}{accent_info})\n"
+                f"- TTS: gemini-4-live (Voice: {voice_name}{accent_info})\n"
                 f"- Wake Phrase: \"{wake_phrase_str}\" ({'IDLE_LISTENING Standby' if wake_enabled else 'Always Active'})"
             )
         })
@@ -5564,7 +5729,7 @@ class SolenethEngine:
                     should_skip_audio_fn=lambda: bool(self.is_speaking),
                 )
             )
-        asyncio.create_task(self._prewarm_tts_live_session(client, voice_name, voice_accent))
+        asyncio.create_task(self._prewarm_tts_live_session(client, voice_name, voice_accent, voice_pace=voice_pace))
 
         # Proactive Startup Briefing Evaluation (skip when launching into TTRPG or Game Economy Mode)
         if not self.is_ttrpg_session_active() and not self.is_game_economy_mode_active():
@@ -5606,7 +5771,7 @@ class SolenethEngine:
                             on_pcm_chunk=_on_briefing_chunk,
                             stop_event=stop_briefing_event,
                             voice_accent=voice_accent,
-                            voice_speed=voice_speed
+                            voice_pace=voice_pace,
                         )
                         self._finish_tts_output()
                         while self.audio and not self.audio.is_output_empty() and self.is_running:
@@ -5652,23 +5817,16 @@ class SolenethEngine:
                     chat_game_mode_state = current_gm_active
                     logger.info(f"[SESSION] Conversational context synchronized ({chat_cortex_profile}). Game Mode Active: {current_gm_active}")
 
-                # Dynamically refresh voice accent, speed, voice name, and TTS model from live config
+                # Dynamically refresh voice accent, voice pace, and voice name from live config
                 if callable(self.config_getter):
                     dyn_cfg = self.config_getter() or {}
                     dyn_api = dyn_cfg.get("api", {}) or {}
                     voice_accent = dyn_api.get("voice_accent") or dyn_cfg.get("voice_accent") or voice_accent or "default"
-                    dyn_speed = dyn_api.get("voice_speed") or dyn_cfg.get("tts_speed")
-                    if dyn_speed is not None:
-                        try:
-                            voice_speed = float(dyn_speed)
-                        except Exception:
-                            pass
+                    voice_pace = self.get_voice_pace()
                     dyn_voice = dyn_api.get("voice_name") or dyn_cfg.get("tts_voice")
                     if dyn_voice:
                         voice_name = dyn_voice
-                    dyn_tts = dyn_api.get("tts_model_endpoint") or dyn_api.get("tts_endpoint") or dyn_cfg.get("tts_endpoint")
-                    if dyn_tts:
-                        tts_model = dyn_tts
+                    tts_model = "gemini_live"
 
                 # 1. Wait concurrently for either typed input or speech utterance from VAD
                 text_task = asyncio.create_task(self._text_queue.get())
@@ -6007,7 +6165,7 @@ class SolenethEngine:
                             client=client,
                             on_pcm_chunk=lambda c: self._emit_tts_pcm_chunk(c) if (self.audio or self._has_phone_tts_active()) else None,
                             voice_accent=voice_accent,
-                            voice_speed=voice_speed
+                            voice_pace=voice_pace,
                         )
                         self._finish_tts_output()
                         if self.audio:
@@ -6170,7 +6328,7 @@ class SolenethEngine:
                                 tts_model=tts_model,
                                 client=client,
                                 voice_accent=voice_accent,
-                                voice_speed=voice_speed
+                                voice_pace=voice_pace,
                             )
 
                         if intercept.skip_llm:
@@ -6243,9 +6401,13 @@ class SolenethEngine:
                             if seg_item is None:
                                 break
                             if isinstance(seg_item, tuple):
-                                seg, seg_voice, seg_accent = seg_item
+                                if len(seg_item) >= 4:
+                                    seg, seg_voice, seg_accent, seg_pace = seg_item[0], seg_item[1], seg_item[2], seg_item[3]
+                                else:
+                                    seg, seg_voice, seg_accent = seg_item[0], seg_item[1], seg_item[2]
+                                    seg_pace = voice_pace
                             else:
-                                seg, seg_voice, seg_accent = seg_item, voice_name, voice_accent
+                                seg, seg_voice, seg_accent, seg_pace = seg_item, voice_name, voice_accent, voice_pace
                             if not str(seg).strip():
                                 continue
                             if "[SILENT_OK]" in str(seg).upper() or str(seg).strip().upper() == "SILENT_OK":
@@ -6258,7 +6420,7 @@ class SolenethEngine:
                                 on_pcm_chunk=_on_pcm_chunk,
                                 stop_event=stop_playback_event,
                                 voice_accent=seg_accent or voice_accent,
-                                voice_speed=voice_speed,
+                                voice_pace=seg_pace or voice_pace,
                             )
                         if not self._kill_playback_flag and not stop_playback_event.is_set():
                             self._finish_tts_output()
@@ -6707,61 +6869,105 @@ class SolenethEngine:
                         and hasattr(gm_ref, "is_crew_banter_enabled")
                         and gm_ref.is_crew_banter_enabled(roster_gid)
                     )
+                    ttrpg_active = self.is_ttrpg_session_active() and hasattr(self, "ttrpg_service") and self.ttrpg_service
+                    ttrpg_voices = (
+                        self.ttrpg_service.get_active_campaign_voices()
+                        if ttrpg_active and hasattr(self.ttrpg_service, "get_active_campaign_voices")
+                        else None
+                    )
 
-                    segments = parse_character_roster_segments(assistant_text)
-                    if not banter_on and len(segments) > 1:
-                        first_id = segments[0][0]
-                        combined_seg = " ".join(s_txt for _, s_txt in segments if s_txt).strip()
-                        segments = [(first_id, combined_seg)]
-                    if not segments:
-                        segments = [(None, assistant_text)]
-
-                    combined_spoken_parts: List[str] = []
-                    queued_speech_items: List[Tuple[str, str, str]] = []
-
-                    for seg_idx, (seg_char_id, seg_text) in enumerate(segments):
-                        if not seg_text:
-                            continue
-                        turn_voice_name = voice_name
-                        turn_voice_accent = voice_accent
-                        speaker_name = None
-                        speaker_position = None
-                        event_agent_name = agent_name
-
-                        if roster_on:
-                            try:
-                                roster_char = gm_ref.resolve_roster_character(
-                                    roster_gid,
-                                    char_id=seg_char_id,
-                                    user_text=user_prompt if seg_idx == 0 else None,
-                                    topic_hint=seg_text,
-                                )
-                                if roster_char:
-                                    turn_voice_name = roster_char.get("voice") or voice_name
-                                    turn_voice_accent = roster_char.get("accent") or voice_accent
-                                    speaker_name = roster_char.get("name") or ""
-                                    speaker_position = roster_char.get("position") or ""
-                                    if speaker_name and speaker_position and speaker_name.lower() != speaker_position.lower():
-                                        event_agent_name = f"{speaker_name} — {speaker_position}"
-                                    elif speaker_name or speaker_position:
-                                        event_agent_name = speaker_name or speaker_position
-                            except Exception:
-                                pass
-
-                        chat_evt_payload = {
-                            "type": "assistant",
-                            "agent_name": event_agent_name,
-                            "content": seg_text,
-                            "workspace_type": getattr(self, "active_workspace_type", "general"),
-                            "context_id": getattr(self, "active_workspace_context_id", "default"),
+                    if ttrpg_active and isinstance(ttrpg_voices, dict):
+                        dm_v = str(ttrpg_voices.get("dm_voice") or "").strip() or voice_name
+                        dm_acc = str(ttrpg_voices.get("dm_accent") or "").strip() or voice_accent
+                        npc_list = ttrpg_voices.get("npc_voices") if isinstance(ttrpg_voices.get("npc_voices"), list) else []
+                        npc_map = {
+                            str(n.get("name") or "").strip().lower(): n
+                            for n in npc_list
+                            if isinstance(n, dict) and str(n.get("name") or "").strip()
                         }
-                        if speaker_name:
-                            chat_evt_payload["speaker_name"] = speaker_name
-                        if speaker_position:
-                            chat_evt_payload["speaker_position"] = speaker_position
-                        self.notify("chat_event", chat_evt_payload)
-                        combined_spoken_parts.append(seg_text)
-                        queued_speech_items.append((seg_text, turn_voice_name, turn_voice_accent))
+                        ttrpg_segs = parse_ttrpg_voice_segments(assistant_text)
+                        combined_spoken_parts: List[str] = []
+                        queued_speech_items: List[Tuple[str, str, str]] = []
+                        for tag, seg_text in ttrpg_segs:
+                            if not seg_text:
+                                continue
+                            seg_v = dm_v
+                            seg_acc = dm_acc
+                            evt_agent = agent_name
+                            if tag and tag.upper().startswith("NPC:"):
+                                npc_name = tag.split(":", 1)[1].strip()
+                                npc_rec = npc_map.get(npc_name.lower())
+                                if npc_rec:
+                                    seg_v = str(npc_rec.get("voice") or "").strip() or dm_v
+                                    seg_acc = str(npc_rec.get("accent") or "").strip() or "default"
+                                evt_agent = npc_name or agent_name
+                            self.notify("chat_event", {
+                                "type": "assistant",
+                                "agent_name": evt_agent,
+                                "content": seg_text,
+                                "workspace_type": getattr(self, "active_workspace_type", "campaign"),
+                                "context_id": getattr(self, "active_workspace_context_id", "default"),
+                            })
+                            combined_spoken_parts.append(seg_text)
+                            queued_speech_items.append((seg_text, seg_v, seg_acc))
+                    else:
+                        segments = parse_character_roster_segments(assistant_text)
+                        if not banter_on and len(segments) > 1:
+                            first_id = segments[0][0]
+                            combined_seg = " ".join(s_txt for _, s_txt in segments if s_txt).strip()
+                            segments = [(first_id, combined_seg)]
+                        if not segments:
+                            segments = [(None, assistant_text)]
+
+                        combined_spoken_parts = []
+                        queued_speech_items = []
+
+                        for seg_idx, (seg_char_id, seg_text) in enumerate(segments):
+                            if not seg_text:
+                                continue
+                            turn_voice_name = voice_name
+                            turn_voice_accent = voice_accent
+                            turn_voice_pace = voice_pace
+                            speaker_name = None
+                            speaker_position = None
+                            event_agent_name = agent_name
+
+                            if roster_on:
+                                try:
+                                    roster_char = gm_ref.resolve_roster_character(
+                                        roster_gid,
+                                        char_id=seg_char_id,
+                                        user_text=user_prompt if seg_idx == 0 else None,
+                                        topic_hint=seg_text,
+                                    )
+                                    if roster_char:
+                                        turn_voice_name = roster_char.get("voice") or voice_name
+                                        turn_voice_accent = roster_char.get("accent") or voice_accent
+                                        if roster_char.get("voice_pace"):
+                                            turn_voice_pace = normalize_voice_pace(roster_char.get("voice_pace"), default="natural")
+                                        speaker_name = roster_char.get("name") or ""
+                                        speaker_position = roster_char.get("position") or ""
+                                        if speaker_name and speaker_position and speaker_name.lower() != speaker_position.lower():
+                                            event_agent_name = f"{speaker_name} — {speaker_position}"
+                                        elif speaker_name or speaker_position:
+                                            event_agent_name = speaker_name or speaker_position
+                                except Exception:
+                                    pass
+
+                            chat_evt_payload = {
+                                "type": "assistant",
+                                "agent_name": event_agent_name,
+                                "content": seg_text,
+                                "workspace_type": getattr(self, "active_workspace_type", "general"),
+                                "context_id": getattr(self, "active_workspace_context_id", "default"),
+                            }
+                            if speaker_name:
+                                chat_evt_payload["speaker_name"] = speaker_name
+                            if speaker_position:
+                                chat_evt_payload["speaker_position"] = speaker_position
+                            self.notify("chat_event", chat_evt_payload)
+                            combined_spoken_parts.append(seg_text)
+                            queued_speech_items.append((seg_text, turn_voice_name, turn_voice_accent, turn_voice_pace))
 
                     combined_spoken = "\n".join(combined_spoken_parts).strip() or assistant_text
                     assistant_text = combined_spoken
@@ -6771,8 +6977,8 @@ class SolenethEngine:
                     self._current_assistant_speech_text = combined_spoken
                     self.notify("agent_speech_chunk", {"chunk": combined_spoken})
                     await _ensure_stream_playback_started()
-                    for sp_txt, sp_voice, sp_accent in queued_speech_items:
-                        await tts_sentence_queue.put((sp_txt, sp_voice, sp_accent))
+                    for sp_item in queued_speech_items:
+                        await tts_sentence_queue.put(sp_item)
                     await tts_sentence_queue.put(None)
 
                     # Concurrent Interruption Supervisor
@@ -7420,6 +7626,7 @@ class SolenethEngine:
         preferred_language = resolve_preferred_language_code(cfg)
 
         base_inst = apply_language_directive(base_inst, preferred_language)
+        base_inst = apply_pace_directive(base_inst, self.get_voice_pace())
         return apply_accent_directive(base_inst, accent)
 
     def _filter_tools_for_workspace(self, declarations: List[dict]) -> List[dict]:
@@ -7822,31 +8029,28 @@ class SolenethEngine:
         self,
         voice_name: str,
         voice_accent: str = "default",
-        tts_pace: str = "natural",
+        tts_pace: Optional[str] = None,
     ) -> Tuple[Tuple[str, str, str, str, str], str, types.LiveConnectConfig]:
         api_cfg_live = self.config_getter().get("api", {}) if callable(self.config_getter) else {}
-        live_model = api_cfg_live.get("live_model_id") or "gemini-3.8-live"
+        live_model = self._resolve_live_model_id(api_cfg_live)
         clean_acc = str(voice_accent or "").strip()
         accent_phrase = ""
-        if clean_acc and clean_acc.lower() not in ("default", "none", "neutral", ""):
+        if not is_default_voice_accent(clean_acc):
             if clean_acc.lower() == "cockney":
                 accent_phrase = " with an authentic, distinct Cockney (East London) accent and natural London inflection"
             else:
                 accent_phrase = f" with an authentic, distinct {clean_acc} accent and characteristic pronunciation"
 
-        pace_norm = str(tts_pace or "natural").strip().lower()
-        if pace_norm not in ("measured", "natural", "brisk"):
-            pace_norm = "natural"
-        if pace_norm == "measured":
-            pace_phrase = "at a calm, unhurried, measured pace with clear articulation and deliberate pauses"
-        elif pace_norm == "brisk":
-            pace_phrase = "at a brisk, lively, faster conversational pace without dragging or pausing unnecessarily"
-        else:
-            pace_phrase = "with natural, pleasant expression and conversational pacing"
+        pace_key = normalize_voice_pace(
+            tts_pace if tts_pace is not None else self.get_voice_pace(),
+            default="natural",
+        )
+        pace_directive = VOICE_PACE_DIRECTIVES.get(pace_key, "")
+        pace_clause = f" {pace_directive}" if pace_directive else ""
 
         tts_text = (
             f"You are a vocal speech synthesis engine. Read the user input aloud directly{accent_phrase} "
-            f"{pace_phrase}. Vocalize the entire provided text completely from beginning to end "
+            f"with natural, pleasant expression.{pace_clause} Vocalize the entire provided text completely from beginning to end "
             f"without stopping, skipping, summarizing, or cutting short. Do not add any commentary, greetings, or conversational filler. "
             f"Only vocalize the exact text provided."
         )
@@ -7854,24 +8058,41 @@ class SolenethEngine:
         if tts_lexicon:
             tts_text += f"\n{tts_lexicon}"
 
-        chosen_voice = voice_name or "Aoede"
-        cfg_tts = self.config_getter() if callable(self.config_getter) else {}
-        tts_lang_code = resolve_accent_language_code(clean_acc) or resolve_preferred_language_code(cfg_tts)
-        config = types.LiveConnectConfig(
-            response_modalities=["AUDIO"],
-            speech_config=types.SpeechConfig(
-                language_code=tts_lang_code,
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                        voice_name=chosen_voice
-                    )
+        chosen_voice = voice_name or "Achernar"
+        # Preserve native voice delivery when Voice Default (Native) is selected; only override language_code
+        # when an explicit accent override is requested or the voice has a native catalog language_code.
+        tts_lang_code = resolve_accent_language_code(clean_acc)
+        if not tts_lang_code:
+            try:
+                from core.voice_catalog import resolve_voice_language_code
+                tts_lang_code = resolve_voice_language_code(chosen_voice)
+            except Exception:
+                tts_lang_code = None
+
+        speech_kwargs: Dict[str, Any] = {
+            "voice_config": types.VoiceConfig(
+                prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                    voice_name=chosen_voice
                 )
-            ),
-            system_instruction=types.Content(
+            )
+        }
+        if tts_lang_code:
+            speech_kwargs["language_code"] = tts_lang_code
+
+        live_cfg_kwargs: Dict[str, Any] = {
+            "response_modalities": ["AUDIO"],
+            "speech_config": types.SpeechConfig(**speech_kwargs),
+            "system_instruction": types.Content(
                 parts=[types.Part.from_text(text=tts_text)]
             ),
-        )
-        tts_key = (live_model, chosen_voice, clean_acc, pace_norm, tts_lexicon or "")
+        }
+        thinking_cfg = self._build_live_thinking_config("MINIMAL")
+        if thinking_cfg is not None:
+            live_cfg_kwargs["thinking_config"] = thinking_cfg
+
+        config = types.LiveConnectConfig(**live_cfg_kwargs)
+        acc_key = "default" if is_default_voice_accent(clean_acc) else clean_acc
+        tts_key = (live_model, chosen_voice, acc_key, pace_key, tts_lexicon or "")
         return tts_key, live_model, config
 
     async def _close_tts_live_session_unlocked(self) -> None:
@@ -7908,16 +8129,17 @@ class SolenethEngine:
         client: genai.Client,
         voice_name: str,
         voice_accent: str = "default",
+        voice_pace: Optional[str] = None,
     ) -> None:
-        """Opens and caches the Gemini Live TTS WebSocket in a bounded LRU cache so multi-voice turns connect with zero handshake wait."""
+        """Opens and caches the Gemini 4 Live TTS WebSocket in a bounded LRU cache so multi-voice turns connect with zero handshake wait."""
         try:
-            cfg = self.config_getter() if callable(self.config_getter) else {}
-            api_cfg = cfg.get("api", {}) if isinstance(cfg, dict) else {}
-            tts_ep = str(api_cfg.get("tts_model_id") or cfg.get("tts_endpoint") or "gemini_live").lower()
-            if ("live" not in tts_ep and tts_ep not in ("gemini-live-native", "gemini", "multimodal")) or "tts" in tts_ep:
+            if client is None:
                 return
-            tts_pace = str(api_cfg.get("tts_pace") or cfg.get("tts_pace") or "natural").strip().lower()
-            tts_key, live_model, live_cfg = self._build_gemini_live_tts_config(voice_name, voice_accent, tts_pace)
+            tts_key, live_model, live_cfg = self._build_gemini_live_tts_config(
+                voice_name,
+                voice_accent,
+                tts_pace=voice_pace,
+            )
             if getattr(self, "_tts_live_lock", None) is None:
                 self._tts_live_lock = asyncio.Lock()
             if not isinstance(getattr(self, "_tts_live_cache", None), OrderedDict):
@@ -8072,32 +8294,36 @@ class SolenethEngine:
                 raise exc
 
 
-    def _resolve_edge_voice(self, voice_name: str) -> str:
-        """Maps Gemini or generic voice names to Microsoft Edge Neural voices."""
-        if not voice_name:
-            return "en-US-JennyNeural"
-        if "-" in voice_name and "Neural" in voice_name:
-            return voice_name
-        if voice_name in GEMINI_TO_EDGE_VOICE:
-            return GEMINI_TO_EDGE_VOICE[voice_name]
-        v_low = voice_name.lower().strip()
-        if "natasha" in v_low:
-            return "en-AU-NatashaNeural"
-        if "william" in v_low:
-            return "en-AU-WilliamMultilingualNeural"
-        if "clara" in v_low:
-            return "en-CA-ClaraNeural"
-        if "liam" in v_low:
-            return "en-CA-LiamNeural"
-        if "libby" in v_low:
-            return "en-GB-LibbyNeural"
-        if "ryan" in v_low:
-            return "en-GB-RyanNeural"
-        if "guy" in v_low:
-            return "en-US-GuyNeural"
-        if "jenny" in v_low:
-            return "en-US-JennyNeural"
-        return "en-US-JennyNeural"
+    def _handle_tts_failure(self, text: str, err: Optional[Exception] = None, emit_chat_fallback: bool = False) -> None:
+        """
+        Graceful TTS failure handler (never falls back to Windows SAPI5):
+        logs the error, plays a subtle local audio chime, and ensures the message is surfaced in chat/HUD.
+        """
+        if err is not None:
+            logger.warning(f"[GEMINI 4 LIVE TTS FALLBACK] {err}")
+        else:
+            logger.warning("[GEMINI 4 LIVE TTS FALLBACK] TTS stream produced no audio; using text + chime fallback.")
+        try:
+            play_chime_async("working")
+        except Exception:
+            pass
+        clean_txt = str(text or "").strip()
+        if emit_chat_fallback and clean_txt:
+            try:
+                self.notify("chat_event", {
+                    "type": "assistant",
+                    "content": clean_txt,
+                    "source": "tts_fallback",
+                })
+            except Exception:
+                pass
+        try:
+            self.notify("status", {
+                "state": "tts_fallback",
+                "message": clean_txt[:160] if clean_txt else "Voice synthesis unavailable — see chat/HUD.",
+            })
+        except Exception:
+            pass
 
     def _get_tts_playback_lock(self) -> asyncio.Lock:
         """Returns a per-event-loop asyncio.Lock serializing all TTS output streams."""
@@ -8124,6 +8350,7 @@ class SolenethEngine:
         voice_accent: str = "default",
         voice_speed: Optional[float] = None,
         allow_when_stopped: bool = False,
+        voice_pace: Optional[str] = None,
     ):
         """
         Streams synthesized speech directly to the audio playback buffer in real time.
@@ -8141,6 +8368,7 @@ class SolenethEngine:
                 voice_accent=voice_accent,
                 voice_speed=voice_speed,
                 allow_when_stopped=allow_when_stopped,
+                voice_pace=voice_pace,
             )
 
     async def _stream_synthesize_speech_unlocked(
@@ -8154,15 +8382,13 @@ class SolenethEngine:
         voice_accent: str = "default",
         voice_speed: Optional[float] = None,
         allow_when_stopped: bool = False,
+        emit_chat_fallback: bool = False,
+        voice_pace: Optional[str] = None,
     ):
         """
         Inner implementation of `_stream_synthesize_speech` (caller holds `_tts_playback_lock`).
-        Supported engines:
-        - "gemini-live-native" / "gemini" / "multimodal": Real-Time WebSocket streaming (~500ms TTFB)
-        - "edge-tts" / "edge": Ultra-fast Microsoft Neural TTS (~300ms TTFB)
-        - "windows-local" / "sapi": Offline local Windows SAPI5 voice (<50ms)
-        - "local-tts" / "kokoro": Local OpenAI-compatible TTS server (e.g. Kokoro-FastAPI)
-        - "gemini-3.1-flash-tts-preview" / "gemini-2.5-flash-preview-tts": Cloud TTS REST fallback
+        Routes all TTS exclusively through the pre-warmed `gemini-4-live` WebSocket LRU cache,
+        streaming native 1.0x 24 kHz PCM with server-side pacing directives and a graceful text + chime fallback on error.
         """
         active_ok = bool(allow_when_stopped or self.is_running)
         if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
@@ -8174,492 +8400,155 @@ class SolenethEngine:
             return
 
         text = sanitize_speech_text(text) or str(text).strip()
+        effective_pace = normalize_voice_pace(
+            voice_pace if voice_pace is not None else (voice_speed if voice_speed is not None else self.get_voice_pace()),
+            default="natural",
+        )
 
-        if voice_speed is None:
-            try:
-                voice_speed = float(self.config_getter().get("api", {}).get("voice_speed", 1.0))
-            except Exception:
-                voice_speed = 1.0
-        voice_speed = max(0.5, min(2.0, float(voice_speed)))
+        if client is None:
+            self._handle_tts_failure(text, RuntimeError("Gemini client not initialized"), emit_chat_fallback=emit_chat_fallback)
+            return
 
-        tts_lower = (tts_engine or "").lower()
+        # Gemini 4 Live WebSocket Streaming (One-Shot Clean Pre-Warmed Socket per Turn -> Zero Accent Drift)
         try:
-            cfg_now_tts = self.config_getter() if self.config_getter else {}
-            api_now_tts = cfg_now_tts.get("api", {}) if isinstance(cfg_now_tts, dict) else {}
-            tts_pace = str(api_now_tts.get("tts_pace") or cfg_now_tts.get("tts_pace") or "natural").strip().lower()
-        except Exception:
-            tts_pace = "natural"
-        if tts_pace not in ("measured", "natural", "brisk"):
-            tts_pace = "natural"
+            tts_key, live_model, config = self._build_gemini_live_tts_config(
+                voice_name=voice_name,
+                voice_accent=voice_accent,
+                tts_pace=effective_pace,
+            )
+            if getattr(self, "_tts_live_lock", None) is None:
+                self._tts_live_lock = asyncio.Lock()
 
-        pace_speed_mult = {"measured": 0.88, "natural": 1.0, "brisk": 1.18}.get(tts_pace, 1.0)
-        effective_tts_speed = max(0.5, min(2.0, float(voice_speed) * pace_speed_mult))
-        wsola_scaler = StreamingWSOLAScaler(speed=effective_tts_speed, sample_rate=24000) if abs(effective_tts_speed - 1.0) >= 0.02 else None
+            ctx = None
+            session = None
+            used_prewarmed = False
+            if not isinstance(getattr(self, "_tts_live_cache", None), OrderedDict):
+                self._tts_live_cache = OrderedDict()
+            async with self._tts_live_lock:
+                if tts_key in self._tts_live_cache:
+                    ctx, session = self._tts_live_cache.pop(tts_key)
+                    used_prewarmed = True
 
-        def _emit_scaled_chunk(raw_pcm: bytes):
-            if not raw_pcm:
-                return
-            if wsola_scaler is not None:
-                scaled = wsola_scaler.process(raw_pcm)
-                if scaled:
-                    on_pcm_chunk(scaled)
-            else:
-                on_pcm_chunk(raw_pcm)
-
-        def _flush_scaled_audio():
-            if wsola_scaler is not None:
-                tail = wsola_scaler.flush()
-                if tail and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
-                    on_pcm_chunk(tail)
-
-        # 1. Gemini Multimodal Live WebSocket Streaming (One-Shot Clean Pre-Warmed Socket per Turn -> Zero Accent Drift)
-        if ("live" in tts_lower or tts_lower in ("gemini-live-native", "gemini", "multimodal")) and "tts" not in tts_lower:
-            try:
-                tts_key, live_model, config = self._build_gemini_live_tts_config(
-                    voice_name=voice_name,
-                    voice_accent=voice_accent,
-                    tts_pace=tts_pace,
-                )
-                if getattr(self, "_tts_live_lock", None) is None:
-                    self._tts_live_lock = asyncio.Lock()
-
-                ctx = None
-                session = None
-                used_prewarmed = False
-                if not isinstance(getattr(self, "_tts_live_cache", None), OrderedDict):
-                    self._tts_live_cache = OrderedDict()
-                async with self._tts_live_lock:
-                    if tts_key in self._tts_live_cache:
-                        ctx, session = self._tts_live_cache.pop(tts_key)
-                        used_prewarmed = True
-
-                def _split_tts_chunks(full_txt: str, max_chars: int = 240) -> List[str]:
-                    s = (full_txt or "").strip()
-                    if len(s) <= max_chars:
-                        return [s] if s else []
-                    sents = [p.strip() for p in re.split(r'(?<=[.!?])\s+|\n+', s) if p.strip()]
-                    chunks: List[str] = []
-                    cur = ""
-                    for seg in sents:
-                        if cur and (len(cur) + 1 + len(seg)) > max_chars:
-                            chunks.append(cur)
-                            cur = seg
-                        else:
-                            cur = f"{cur} {seg}".strip() if cur else seg
-                    if cur:
+            def _split_tts_chunks(full_txt: str, max_chars: int = 240) -> List[str]:
+                s = (full_txt or "").strip()
+                if len(s) <= max_chars:
+                    return [s] if s else []
+                sents = [p.strip() for p in re.split(r'(?<=[.!?])\s+|\n+', s) if p.strip()]
+                chunks: List[str] = []
+                cur = ""
+                for seg in sents:
+                    if cur and (len(cur) + 1 + len(seg)) > max_chars:
                         chunks.append(cur)
-                    return chunks or [s]
+                        cur = seg
+                    else:
+                        cur = f"{cur} {seg}".strip() if cur else seg
+                if cur:
+                    chunks.append(cur)
+                return chunks or [s]
 
-                tts_chunks = _split_tts_chunks(text, max_chars=750)
+            tts_chunks = _split_tts_chunks(text, max_chars=750)
 
-                async def _run_live_tts_turn(active_ctx, active_session) -> bool:
-                    audio_received = False
-                    extra_ctxs: List[Any] = []
-                    try:
-                        for chunk_idx, chunk_txt in enumerate(tts_chunks):
-                            if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
-                                break
-                            if not self._text_queue.empty():
-                                self.kill_audio()
-                                break
-                            chunk_session = active_session
-                            if chunk_idx >= 1:
-                                c_ctx = client.aio.live.connect(model=live_model, config=config)
-                                chunk_session = await c_ctx.__aenter__()
-                                extra_ctxs.append(c_ctx)
-                            if hasattr(chunk_session, "send_client_content"):
-                                await chunk_session.send_client_content(
-                                    turns=types.Content(role="user", parts=[types.Part(text=chunk_txt)]),
-                                    turn_complete=True,
-                                )
-                            else:
-                                await chunk_session.send_realtime_input(text=chunk_txt)
-                            recv_iter = chunk_session.receive().__aiter__()
-                            chunk_audio_received = False
-                            while True:
-                                # Allow up to 8s for first audio packet; once audio has flowed, advance cleanly after 2.5s idle
-                                wait_s = 2.5 if chunk_audio_received else 8.0
-                                try:
-                                    response = await asyncio.wait_for(recv_iter.__anext__(), timeout=wait_s)
-                                except StopAsyncIteration:
-                                    break
-                                except asyncio.TimeoutError:
-                                    if chunk_audio_received:
-                                        logger.debug(
-                                            f"[GEMINI LIVE TTS] Chunk {chunk_idx + 1}/{len(tts_chunks)} stream settled after {wait_s}s idle; advancing."
-                                        )
-                                    else:
-                                        logger.warning(
-                                            f"[GEMINI LIVE TTS] Chunk {chunk_idx + 1}/{len(tts_chunks)} produced no audio after {wait_s}s; retrying/advancing."
-                                        )
-                                    break
-                                if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
-                                    break
-                                if not self._text_queue.empty():
-                                    self.kill_audio()
-                                    break
-                                sc = getattr(response, "server_content", None)
-                                if sc and sc.model_turn:
-                                    for part in sc.model_turn.parts:
-                                        inline_data = getattr(part, "inline_data", None)
-                                        if inline_data and inline_data.data:
-                                            audio_received = True
-                                            chunk_audio_received = True
-                                            if not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
-                                                _emit_scaled_chunk(inline_data.data)
-                                if sc and sc.turn_complete:
-                                    break
-                        _flush_scaled_audio()
-                    finally:
-                        for c_ctx in extra_ctxs:
-                            try:
-                                await c_ctx.__aexit__(None, None, None)
-                            except Exception:
-                                pass
-                        if active_ctx is not None:
-                            try:
-                                await active_ctx.__aexit__(None, None, None)
-                            except Exception:
-                                pass
-                    return audio_received
-
+            async def _run_live_tts_turn(active_ctx, active_session) -> bool:
+                audio_received = False
+                extra_ctxs: List[Any] = []
                 try:
-                    if session is None:
-                        ctx = client.aio.live.connect(model=live_model, config=config)
-                        session = await ctx.__aenter__()
-                    try:
-                        got_audio = await _run_live_tts_turn(ctx, session)
-                        if not got_audio and active_ok and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
-                            logger.warning("[GEMINI LIVE TTS] Session returned no audio; retrying once on fresh WebSocket...")
-                            fresh_ctx = client.aio.live.connect(model=live_model, config=config)
-                            fresh_session = await fresh_ctx.__aenter__()
-                            await _run_live_tts_turn(fresh_ctx, fresh_session)
-                    except Exception as prewarm_err:
-                        if used_prewarmed and active_ok and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
-                            logger.debug(f"[GEMINI LIVE TTS] Pre-warmed session expired ({prewarm_err}); reconnecting fresh...")
-                            fresh_ctx = client.aio.live.connect(model=live_model, config=config)
-                            fresh_session = await fresh_ctx.__aenter__()
-                            await _run_live_tts_turn(fresh_ctx, fresh_session)
-                        else:
-                            raise
-                finally:
-                    # Replenish a clean, unused TTS WebSocket in the background ready for the next turn
-                    if self.is_running:
-                        try:
-                            asyncio.create_task(self._prewarm_tts_live_session(client, voice_name, voice_accent))
-                        except Exception:
-                            pass
-                return
-            except Exception as live_tts_err:
-                logger.warning(f"[GEMINI LIVE TTS STREAM ERROR] {live_tts_err}, falling back...")
-
-        # 2. Edge Neural TTS (High-Fidelity Streamed Sentence-by-Sentence)
-        if "edge" in tts_lower:
-            if edge_tts is not None and miniaudio is not None:
-                try:
-                    edge_voice = self._resolve_edge_voice(voice_name)
-
-                    # Split by sentence boundaries for ultra-low TTFB and pristine gapless decoding
-                    sentences = re.split(r'(?<=[.!?\n])\s+', text.strip())
-                    sentences = [s.strip() for s in sentences if s.strip()]
-                    if not sentences:
-                        sentences = [text.strip()]
-
-                    for sent in sentences:
+                    for chunk_idx, chunk_txt in enumerate(tts_chunks):
                         if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
                             break
                         if not self._text_queue.empty():
                             self.kill_audio()
                             break
-
-                        edge_rate = f"{int(round((float(voice_speed or 1.0) - 1.0) * 100)):+d}%"
-                        comm = edge_tts.Communicate(sent, edge_voice, rate=edge_rate)
-                        mp3_buffers = []
-                        async for chunk in comm.stream():
+                        chunk_session = active_session
+                        if chunk_idx >= 1:
+                            c_ctx = client.aio.live.connect(model=live_model, config=config)
+                            chunk_session = await c_ctx.__aenter__()
+                            extra_ctxs.append(c_ctx)
+                        if hasattr(chunk_session, "send_client_content"):
+                            await chunk_session.send_client_content(
+                                turns=types.Content(role="user", parts=[types.Part(text=chunk_txt)]),
+                                turn_complete=True,
+                            )
+                        else:
+                            await chunk_session.send_realtime_input(text=chunk_txt)
+                        recv_iter = chunk_session.receive().__aiter__()
+                        chunk_audio_received = False
+                        while True:
+                            # Allow up to 8s for first audio packet; once audio has flowed, advance cleanly after 2.5s idle
+                            wait_s = 2.5 if chunk_audio_received else 8.0
+                            try:
+                                response = await asyncio.wait_for(recv_iter.__anext__(), timeout=wait_s)
+                            except StopAsyncIteration:
+                                break
+                            except asyncio.TimeoutError:
+                                if chunk_audio_received:
+                                    logger.debug(
+                                        f"[GEMINI LIVE TTS] Chunk {chunk_idx + 1}/{len(tts_chunks)} stream settled after {wait_s}s idle; advancing."
+                                    )
+                                else:
+                                    logger.warning(
+                                        f"[GEMINI LIVE TTS] Chunk {chunk_idx + 1}/{len(tts_chunks)} produced no audio after {wait_s}s; retrying/advancing."
+                                    )
+                                break
                             if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
                                 break
                             if not self._text_queue.empty():
                                 self.kill_audio()
                                 break
-                            if chunk["type"] == "audio" and chunk.get("data"):
-                                mp3_buffers.append(chunk["data"])
-
-                        if mp3_buffers and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
-                            raw_mp3 = b"".join(mp3_buffers)
-                            try:
-                                decoded = miniaudio.decode(raw_mp3, nchannels=1, sample_rate=24000)
-                                if decoded and decoded.samples:
-                                    pcm = decoded.samples.tobytes()
-                                    chunk_size = 4800  # 2400 samples * 2 bytes = 100ms
-                                    for offset in range(0, len(pcm), chunk_size):
-                                        if self._kill_playback_flag or (stop_event and stop_event.is_set()):
-                                            break
-                                        on_pcm_chunk(pcm[offset:offset + chunk_size])
-                            except Exception as dec_err:
-                                logger.warning(f"[EDGE TTS DECODE ERROR] {dec_err}")
-                    return
-                except Exception as edge_err:
-                    logger.warning(f"[EDGE TTS ERROR] {edge_err}, falling back...")
-
-        # 3. Windows Local SAPI5 (Sentence-Streaming < 50ms, Rate-Optimized, Safe COM Release)
-        if "windows" in tts_lower or "sapi" in tts_lower:
-            if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
-                return
-            try:
-                import pythoncom
-                import win32com.client
-                import gc
-
-                sent_parts = [s.strip() for s in re.split(r'(?<=[.?!])\s+', text) if s.strip()]
-                if not sent_parts:
-                    sent_parts = [text]
-
-                for sent in sent_parts:
-                    if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
-                        break
-                    if not self._text_queue.empty():
-                        self.kill_audio()
-                        break
-
-                    def _synthesize_sentence(s_text: str):
-                        sp = None
-                        st = None
-                        voices = None
-                        target_token = None
-                        try:
-                            pythoncom.CoInitialize()
-                            sp = win32com.client.Dispatch("SAPI.SpVoice")
-                            # sp.Rate ranges from -10 to +10.
-                            # 1.0x -> 0, 1.1x -> 1, 1.2x -> 2, 0.9x -> -1, 0.8x -> -2
-                            sapi_rate = int(round((voice_speed - 1.0) * 10))
-                            sapi_rate = max(-10, min(10, sapi_rate))
-                            try:
-                                sp.Rate = sapi_rate
-                            except Exception:
-                                pass
-
-                            if voice_name:
-                                v_target = voice_name.lower()
-                                voices = sp.GetVoices()
-                                for i in range(voices.Count):
-                                    t = voices.Item(i)
-                                    desc = t.GetDescription().lower()
-                                    if v_target in desc or desc in v_target:
-                                        target_token = t
-                                        break
-                                if target_token is not None:
-                                    sp.Voice = target_token
-
-                            st = win32com.client.Dispatch("SAPI.SpMemoryStream")
-                            try:
-                                # Type 26 = SAFT24kHz16BitMono (matches AudioPipeline 24,000Hz mono output exactly)
-                                st.Format.Type = 26
-                            except Exception:
-                                pass
-
-                            sp.AudioOutputStream = st
-                            sp.Speak(s_text)
-                            raw_bytes = bytes(st.GetData())
-                            sp.AudioOutputStream = None
-
-                            if not raw_bytes:
-                                return None
-
-                            # Inspect actual format returned by SAPI stream
-                            try:
-                                wf = st.Format.GetWaveFormatEx()
-                                sample_rate = getattr(wf, "SamplesPerSec", 24000)
-                                channels = getattr(wf, "Channels", 1)
-                                bits = getattr(wf, "BitsPerSample", 16)
-                            except Exception:
-                                sample_rate = 24000
-                                channels = 1
-                                bits = 16
-
-                            # Convert to 16-bit PCM numpy array
-                            if bits == 16:
-                                audio_arr = np.frombuffer(raw_bytes, dtype=np.int16).copy()
-                            elif bits == 8:
-                                audio_arr = ((np.frombuffer(raw_bytes, dtype=np.uint8).astype(np.int16) - 128) * 256)
-                            elif bits == 32:
-                                audio_arr = (np.frombuffer(raw_bytes, dtype=np.int32) >> 16).astype(np.int16)
-                            else:
-                                audio_arr = np.frombuffer(raw_bytes, dtype=np.int16).copy()
-
-                            # Downmix multi-channel to mono if needed
-                            if channels > 1:
-                                audio_arr = audio_arr.reshape(-1, channels).mean(axis=1).astype(np.int16)
-
-                            # Resample to exact 24,000 Hz if native SAPI format differs
-                            if sample_rate != 24000 and len(audio_arr) > 0:
-                                target_len = int(round(len(audio_arr) * 24000 / sample_rate))
-                                if target_len > 0:
-                                    orig_indices = np.linspace(0.0, 1.0, len(audio_arr), endpoint=False)
-                                    target_indices = np.linspace(0.0, 1.0, target_len, endpoint=False)
-                                    audio_arr = np.interp(target_indices, orig_indices, audio_arr.astype(np.float32)).astype(np.int16)
-
-                            return audio_arr.tobytes()
-                        except Exception as sapi_err:
-                            logger.error(f"[SAPI ERROR] {sapi_err}")
-                            return None
-                        finally:
-                            if target_token is not None:
-                                target_token = None
-                            if voices is not None:
-                                voices = None
-                            if st is not None:
-                                st = None
-                            if sp is not None:
-                                try:
-                                    sp.AudioOutputStream = None
-                                except Exception:
-                                    pass
-                                sp = None
-                            gc.collect()
-                            try:
-                                pythoncom.CoUninitialize()
-                            except Exception:
-                                pass
-
-                    pcm = await asyncio.to_thread(_synthesize_sentence, sent)
-                    if pcm and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
-                        chunk_size = 4800  # 24000Hz * 1ch * 2 bytes * 0.1s (100ms chunks)
-                        for offset in range(0, len(pcm), chunk_size):
-                            if self._kill_playback_flag or (stop_event and stop_event.is_set()):
+                            sc = getattr(response, "server_content", None)
+                            if sc and sc.model_turn:
+                                for part in sc.model_turn.parts:
+                                    inline_data = getattr(part, "inline_data", None)
+                                    if inline_data and inline_data.data:
+                                        audio_received = True
+                                        chunk_audio_received = True
+                                        if not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
+                                            on_pcm_chunk(inline_data.data)
+                            if sc and sc.turn_complete:
                                 break
-                            on_pcm_chunk(pcm[offset:offset + chunk_size])
-                return
-            except Exception as sapi_outer_err:
-                logger.error(f"[SAPI ERROR] {sapi_outer_err}")
+                finally:
+                    for c_ctx in extra_ctxs:
+                        try:
+                            await c_ctx.__aexit__(None, None, None)
+                        except Exception:
+                            pass
+                    if active_ctx is not None:
+                        try:
+                            await active_ctx.__aexit__(None, None, None)
+                        except Exception:
+                            pass
+                return audio_received
 
-        # 4. Local TTS Server (Kokoro / OpenAI / FastTTS - http://localhost:8880)
-        if "local" in tts_lower or "kokoro" in tts_lower:
-            if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
-                return
+            got_audio = False
             try:
-                import httpx
-                api_cfg = self.config_getter().get("api", {})
-                local_url = api_cfg.get("local_tts_url", "http://localhost:8880/v1/audio/speech").strip()
-                if not local_url.endswith("/speech"):
-                    if local_url.endswith("/v1"):
-                        local_url += "/audio/speech"
-                    elif not local_url.endswith("/v1/audio/speech"):
-                        local_url = local_url.rstrip("/") + "/v1/audio/speech"
-
-                custom_voice = (voice_name or "").strip()
-                payload = {
-                    "input": text,
-                    "response_format": "wav"
-                }
-                if custom_voice:
-                    if ":" in custom_voice:
-                        m_part, v_part = custom_voice.split(":", 1)
-                        payload["model"] = m_part.strip()
-                        payload["voice"] = v_part.strip()
-                    elif custom_voice.lower().startswith(("af_", "am_", "bf_", "bm_", "zf_", "zm_")):
-                        payload["model"] = "kokoro"
-                        payload["voice"] = custom_voice
-                    else:
-                        payload["model"] = custom_voice
-                        payload["voice"] = custom_voice
-                else:
-                    payload["model"] = "kokoro"
-                    payload["voice"] = "af_heart"
-                async with httpx.AsyncClient(timeout=12.0) as http_client:
-                    resp = await http_client.post(local_url, json=payload, headers={"Content-Type": "application/json"})
-                    if resp.status_code == 200:
-                        raw_audio = resp.content
-                        if miniaudio is not None:
-                            decoded = miniaudio.decode(raw_audio, nchannels=1, sample_rate=24000)
-                            if decoded and decoded.samples:
-                                if not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
-                                    on_pcm_chunk(decoded.samples.tobytes())
-                                    return
-                        else:
-                            if not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
-                                on_pcm_chunk(raw_audio)
-                                return
-                    else:
-                        logger.warning(f"[LOCAL TTS HTTP ERROR] {resp.status_code}: {resp.text}")
-            except Exception as local_err:
-                logger.warning(f"[LOCAL TTS ERROR] {local_err}, falling back...")
-
-        # 5. Dedicated Cloud Gemini TTS (gemini-3.8-flash-tts / gemini-3.8-flash-lite-tts)
-        if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
-            return
-        model = tts_engine if ("gemini" in tts_lower and ("tts" in tts_lower or "preview" in tts_lower)) else "gemini-3.8-flash-tts"
-        try:
-            style_cues = []
-            if voice_accent and str(voice_accent).lower() not in ("default", "none", "neutral", ""):
-                if str(voice_accent).strip().lower() == "cockney":
-                    style_cues.append("an authentic Cockney (East London) accent")
-                else:
-                    style_cues.append(f"a {voice_accent} accent")
-            if tts_pace == "measured":
-                style_cues.append("a calm, slower, measured pace")
-            elif tts_pace == "brisk":
-                style_cues.append("a brisk, faster conversational pace")
-
-            sys_inst = None
-            if style_cues:
-                sys_inst = (
-                    f"You are a speech synthesis engine. Speak ONLY the exact user text aloud with "
-                    f"{' and '.join(style_cues)}. Never speak this instruction aloud."
-                )
-
-            def _run_cloud_tts():
-                cfg_kwargs = {
-                    "response_modalities": ["AUDIO"],
-                    "speech_config": types.SpeechConfig(
-                        voice_config=types.VoiceConfig(
-                            prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                                voice_name=voice_name or "Aoede"
-                            )
-                        )
-                    ),
-                }
-                if sys_inst:
-                    cfg_kwargs["system_instruction"] = sys_inst
+                if session is None:
+                    ctx = client.aio.live.connect(model=live_model, config=config)
+                    session = await ctx.__aenter__()
                 try:
-                    resp = client.models.generate_content(
-                        model=model,
-                        contents=text,
-                        config=types.GenerateContentConfig(**cfg_kwargs),
-                    )
-                except Exception:
-                    if not sys_inst:
+                    got_audio = await _run_live_tts_turn(ctx, session)
+                    if not got_audio and active_ok and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
+                        logger.warning("[GEMINI LIVE TTS] Session returned no audio; retrying once on fresh WebSocket...")
+                        fresh_ctx = client.aio.live.connect(model=live_model, config=config)
+                        fresh_session = await fresh_ctx.__aenter__()
+                        got_audio = await _run_live_tts_turn(fresh_ctx, fresh_session)
+                except Exception as prewarm_err:
+                    if used_prewarmed and active_ok and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
+                        logger.debug(f"[GEMINI LIVE TTS] Pre-warmed session expired ({prewarm_err}); reconnecting fresh...")
+                        fresh_ctx = client.aio.live.connect(model=live_model, config=config)
+                        fresh_session = await fresh_ctx.__aenter__()
+                        got_audio = await _run_live_tts_turn(fresh_ctx, fresh_session)
+                    else:
                         raise
-                    cfg_kwargs.pop("system_instruction", None)
-                    resp = client.models.generate_content(
-                        model=model,
-                        contents=text,
-                        config=types.GenerateContentConfig(**cfg_kwargs),
-                    )
-                audio_chunks = []
-                if getattr(resp, "candidates", None):
-                    for part in resp.candidates[0].content.parts:
-                        inl = getattr(part, "inline_data", None)
-                        if inl and getattr(inl, "data", None):
-                            raw_bytes = inl.data
-                            if isinstance(raw_bytes, str):
-                                raw_bytes = base64.b64decode(raw_bytes)
-                            if raw_bytes[:4] == b"RIFF":
-                                import wave
-                                with wave.open(io.BytesIO(raw_bytes), "rb") as wf:
-                                    audio_chunks.append(wf.readframes(wf.getnframes()))
-                            else:
-                                audio_chunks.append(raw_bytes)
-                return b"".join(audio_chunks)
-
-            pcm = await asyncio.to_thread(_run_cloud_tts)
-            if pcm and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
-                chunk_size = 4800
-                for offset in range(0, len(pcm), chunk_size):
-                    if self._kill_playback_flag or (stop_event and stop_event.is_set()):
-                        break
-                    on_pcm_chunk(pcm[offset:offset + chunk_size])
-        except Exception as gem_err:
-            logger.error(f"[GEMINI REST TTS ERROR] {gem_err}")
+            finally:
+                # Replenish a clean, unused TTS WebSocket in the background ready for the next turn
+                if self.is_running:
+                    try:
+                        asyncio.create_task(self._prewarm_tts_live_session(client, voice_name, voice_accent, voice_pace=effective_pace))
+                    except Exception:
+                        pass
+            if not got_audio and active_ok and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
+                self._handle_tts_failure(text, None, emit_chat_fallback=emit_chat_fallback)
+        except Exception as live_tts_err:
+            self._handle_tts_failure(text, live_tts_err, emit_chat_fallback=emit_chat_fallback)
 
     async def _synthesize_speech(
         self,
@@ -8668,7 +8557,8 @@ class SolenethEngine:
         voice_name: str,
         client: genai.Client,
         voice_accent: str = "default",
-        voice_speed: Optional[float] = None
+        voice_speed: Optional[float] = None,
+        voice_pace: Optional[str] = None,
     ) -> Optional[bytes]:
         """Convenience helper collecting all chunks into a single byte buffer."""
         chunks = []
@@ -8679,7 +8569,8 @@ class SolenethEngine:
             client=client,
             on_pcm_chunk=lambda c: chunks.append(c),
             voice_accent=voice_accent,
-            voice_speed=voice_speed
+            voice_speed=voice_speed,
+            voice_pace=voice_pace,
         )
         return b"".join(chunks) if chunks else None
 
@@ -8692,6 +8583,7 @@ class SolenethEngine:
         voice_accent: Optional[str] = None,
         voice_speed: Optional[float] = None,
         stop_event: Optional[asyncio.Event] = None,
+        voice_pace: Optional[str] = None,
     ):
         """Speaks a short feedback utterance (e.g. for fast-path voice interception, alerts, or voice preview)."""
         if not text:
@@ -8703,17 +8595,13 @@ class SolenethEngine:
             cfg = self.config_getter() if callable(self.config_getter) else {}
             cfg = cfg or {}
             api_cfg = cfg.get("api", {})
-            tts_m = (
-                tts_model
-                or api_cfg.get("tts_model_id")
-                or api_cfg.get("tts_model_endpoint")
-                or api_cfg.get("tts_endpoint")
-                or cfg.get("tts_endpoint")
-                or "windows-sapi5"
-            )
+            tts_m = tts_model or "gemini_live"
             v_name = voice_name or api_cfg.get("voice_name") or cfg.get("tts_voice") or "Achernar"
             v_accent = voice_accent or api_cfg.get("voice_accent") or cfg.get("voice_accent", "default")
-            v_speed = voice_speed if voice_speed is not None else api_cfg.get("voice_speed", cfg.get("tts_speed", 1.0))
+            v_pace = normalize_voice_pace(
+                voice_pace if voice_pace is not None else (voice_speed if voice_speed is not None else self.get_voice_pace()),
+                default="natural",
+            )
             cli = client or getattr(self, "client", None) or getattr(self, "genai_client", None)
 
             def _on_chunk(c: bytes):
@@ -8730,7 +8618,7 @@ class SolenethEngine:
                 on_pcm_chunk=_on_chunk,
                 stop_event=stop_event,
                 voice_accent=v_accent,
-                voice_speed=v_speed
+                voice_pace=v_pace,
             )
             if not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                 self._finish_tts_output()
@@ -8738,6 +8626,7 @@ class SolenethEngine:
                     await asyncio.sleep(0.04)
         except Exception as e:
             logger.debug(f"[SPEAK_FEEDBACK] Feedback TTS error: {e}")
+            self._handle_tts_failure(text, e, emit_chat_fallback=True)
         finally:
             self.is_speaking = False
             if self.is_running:
@@ -8770,14 +8659,28 @@ class SolenethEngine:
                 self.audio.clear_output_buffer()
             except Exception:
                 pass
+        try:
+            import sounddevice as sd
+            sd.stop()
+        except Exception:
+            pass
+        try:
+            self.notify("voice_preview_state", {"playing": False, "voice_id": ""})
+        except Exception:
+            pass
 
     async def preview_tts_voice(
         self,
         voice_name: str,
         accent: str = "default",
         sample_text: Optional[str] = None,
+        speed: Optional[Any] = None,
+        voice_pace: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Speaks a short TTS voice & accent preview, interrupting any prior preview cleanly."""
+        """
+        Plays a short TTS voice, accent, & server-side pace preview, interrupting any prior preview cleanly.
+        Uses %LOCALAPPDATA%\\Soleneth\\voice_previews\\<sanitized_voice_id>.wav when accent is default and voice_pace is natural.
+        """
         self.cancel_tts_preview()
         stop_ev = asyncio.Event()
         self._preview_stop_event = stop_ev
@@ -8786,75 +8689,113 @@ class SolenethEngine:
         except Exception:
             self._preview_tts_task = None
 
-        text = (sample_text or "").strip() or "Voice check complete. Standing by and ready when you are."
+        default_sample = "Hi there! Voice check complete and ready whenever you are."
+        text = (sample_text or "").strip() or default_sample
         chosen_voice = str(voice_name or "Achernar").strip() or "Achernar"
         chosen_accent = str(accent or "default").strip() or "default"
 
         cfg = self.config_getter() if callable(self.config_getter) else {}
         cfg = cfg or {}
         api_cfg = cfg.get("api", {}) if isinstance(cfg, dict) else {}
-        tts_m = (
-            api_cfg.get("tts_model_id")
-            or api_cfg.get("tts_model_endpoint")
-            or api_cfg.get("tts_endpoint")
-            or cfg.get("tts_endpoint")
-            or "gemini-live-native"
-        )
-        v_speed = float(api_cfg.get("voice_speed", cfg.get("tts_speed", 1.0)) or 1.0)
-        cli = getattr(self, "client", None) or getattr(self, "genai_client", None)
-        if cli is None:
-            enc_key = api_cfg.get("api_key", "") or cfg.get("api_key", "")
-            api_key = unprotect_secret(enc_key) if enc_key else os.environ.get("GEMINI_API_KEY", "")
-            if api_key:
-                cli = genai.Client(api_key=api_key)
+        if voice_pace is not None:
+            effective_pace = normalize_voice_pace(voice_pace, default="natural")
+        elif speed is not None:
+            effective_pace = normalize_voice_pace(speed, default="natural")
+        else:
+            effective_pace = self.get_voice_pace()
 
-        if self.is_running and self.audio:
-            await self._speak_feedback(
-                text=text,
-                voice_name=chosen_voice,
-                tts_model=tts_m,
-                client=cli,
-                voice_accent=chosen_accent,
-                voice_speed=v_speed,
-                stop_event=stop_ev,
-            )
-            return {"success": True, "voice": chosen_voice, "accent": chosen_accent}
-
-        # Engine is stopped: synthesize with allow_when_stopped=True and stream directly via sounddevice
-        pcm_chunks: List[bytes] = []
-        self._kill_playback_flag = False
-        await self._stream_synthesize_speech(
-            text=text,
-            tts_engine=tts_m,
-            voice_name=chosen_voice,
-            client=cli,
-            on_pcm_chunk=lambda c: pcm_chunks.append(c) if (c and not stop_ev.is_set()) else None,
-            stop_event=stop_ev,
-            voice_accent=chosen_accent,
-            voice_speed=v_speed,
-            allow_when_stopped=True,
+        # Only reuse the default native-cadence WAV cache when accent is default and pace is natural
+        use_cache = (
+            is_default_voice_accent(chosen_accent)
+            and effective_pace == "natural"
+            and not (sample_text and sample_text.strip())
         )
-        pcm_all = b"".join(pcm_chunks)
-        if pcm_all and not stop_ev.is_set():
-            def _play_pcm():
+
+        from core.voice_catalog import (
+            get_cached_preview_wav_path,
+            read_wav_pcm_24k,
+            write_wav_pcm_24k_atomic,
+        )
+
+        self.notify("voice_preview_state", {"playing": True, "voice_id": chosen_voice})
+        try:
+            raw_pcm: Optional[bytes] = None
+            cache_path = get_cached_preview_wav_path(chosen_voice) if use_cache else ""
+            if use_cache and cache_path:
+                raw_pcm = read_wav_pcm_24k(cache_path)
+
+            if raw_pcm is None:
+                cli = getattr(self, "client", None) or getattr(self, "genai_client", None)
+                if cli is None:
+                    enc_key = api_cfg.get("api_key_encrypted", "") or cfg.get("api_key_encrypted", "")
+                    api_key = unprotect_secret(enc_key) if enc_key else os.environ.get("GEMINI_API_KEY", "")
+                    if api_key:
+                        cli = _create_genai_client(api_key)
+
+                if cli is None:
+                    self._handle_tts_failure(text, RuntimeError("Gemini API Key not configured"))
+                    return {"success": False, "voice": chosen_voice, "accent": chosen_accent, "error": "Gemini API Key not configured"}
+
+                raw_chunks: List[bytes] = []
+                self._kill_playback_flag = False
+                await self._stream_synthesize_speech(
+                    text=text,
+                    tts_engine="gemini_live",
+                    voice_name=chosen_voice,
+                    client=cli,
+                    on_pcm_chunk=lambda c: raw_chunks.append(c) if (c and not stop_ev.is_set()) else None,
+                    stop_event=stop_ev,
+                    voice_accent=chosen_accent,
+                    voice_pace=effective_pace,
+                    allow_when_stopped=True,
+                )
+                raw_pcm = b"".join(raw_chunks)
+                if use_cache and raw_pcm and cache_path and not stop_ev.is_set():
+                    write_wav_pcm_24k_atomic(cache_path, raw_pcm)
+
+            if not raw_pcm or stop_ev.is_set():
+                return {"success": False, "voice": chosen_voice, "accent": chosen_accent}
+
+            play_pcm = raw_pcm
+            if self.is_running and (self.audio or self._has_phone_tts_active()):
+                self._kill_playback_flag = False
+                self.is_speaking = True
                 try:
-                    import sounddevice as sd
-                    audio_arr = np.frombuffer(pcm_all, dtype=np.int16)
-                    if len(audio_arr) == 0:
-                        return
-                    sd.stop()
-                    sd.play(audio_arr, samplerate=24000, blocking=False)
-                    total_sec = len(audio_arr) / 24000.0
-                    elapsed = 0.0
-                    while elapsed < total_sec and not stop_ev.is_set():
-                        time.sleep(0.05)
-                        elapsed += 0.05
-                    if stop_ev.is_set():
+                    for off in range(0, len(play_pcm), 4800):
+                        if stop_ev.is_set() or self._kill_playback_flag:
+                            break
+                        self._emit_tts_pcm_chunk(play_pcm[off:off + 4800])
+                    if not stop_ev.is_set() and not self._kill_playback_flag:
+                        self._finish_tts_output()
+                        while self.audio and not self.audio.is_output_empty() and self.is_running and not stop_ev.is_set() and not self._kill_playback_flag:
+                            await asyncio.sleep(0.04)
+                finally:
+                    self.is_speaking = False
+            else:
+                def _play_pcm():
+                    try:
+                        import sounddevice as sd
+                        even_len = len(play_pcm) - (len(play_pcm) % 2)
+                        audio_arr = np.frombuffer(play_pcm[:even_len], dtype=np.int16)
+                        if len(audio_arr) == 0:
+                            return
                         sd.stop()
-                except Exception as play_err:
-                    logger.debug(f"[PREVIEW TTS] Playback error: {play_err}")
-            await asyncio.to_thread(_play_pcm)
-        return {"success": True, "voice": chosen_voice, "accent": chosen_accent}
+                        sd.play(audio_arr, samplerate=24000, blocking=False)
+                        total_sec = len(audio_arr) / 24000.0
+                        elapsed = 0.0
+                        while elapsed < total_sec and not stop_ev.is_set():
+                            time.sleep(0.05)
+                            elapsed += 0.05
+                        if stop_ev.is_set():
+                            sd.stop()
+                    except Exception as play_err:
+                        logger.debug(f"[PREVIEW TTS] Playback error: {play_err}")
+                await asyncio.to_thread(_play_pcm)
+
+            return {"success": True, "voice": chosen_voice, "accent": chosen_accent, "voice_pace": effective_pace}
+        finally:
+            if getattr(self, "_preview_stop_event", None) is stop_ev:
+                self.notify("voice_preview_state", {"playing": False, "voice_id": chosen_voice})
 
     def _build_live_config(
         self,
@@ -8864,7 +8805,12 @@ class SolenethEngine:
         use_resumption: bool = True,
         use_transcription_language_codes: bool = True,
     ) -> types.LiveConnectConfig:
-        """Constructs types.LiveConnectConfig with Google Search, tool declarations, voice, and session resumption."""
+        """
+        Constructs types.LiveConnectConfig for Gemini 4 Live with Google Search, tool declarations,
+        voice, session resumption, and explicit MINIMAL thinking.
+        NOTE: Never set enable_affective_dialog or ProactivityConfig(proactive_audio=False) on Gemini 4 Live.
+        NOTE: Non-minimal thinking (LOW/MEDIUM/HIGH) requires NON_BLOCKING function declarations.
+        """
         api_cfg = self.config_getter().get("api", {})
         if system_instruction_text is None:
             system_instruction_text = self._build_system_instruction()
@@ -8874,12 +8820,18 @@ class SolenethEngine:
         cfg = self.config_getter() if self.config_getter else {}
         roster_voice, roster_accent = self._resolve_active_game_primary_voice()
         if voice_name is None:
-            voice_name = roster_voice or api_cfg.get("voice_name") or cfg.get("tts_voice") or "Aoede"
+            voice_name = roster_voice or api_cfg.get("voice_name") or cfg.get("tts_voice") or "Achernar"
         if temperature is None:
             temperature = float(api_cfg.get("temperature", 1.0))
         preferred_language = resolve_preferred_language_code(cfg)
         live_accent = roster_accent or api_cfg.get("voice_accent") or (cfg.get("voice_accent") if isinstance(cfg, dict) else None) or "default"
-        live_lang_code = resolve_accent_language_code(live_accent) or preferred_language
+        live_lang_code = resolve_accent_language_code(live_accent)
+        if not live_lang_code and is_default_voice_accent(live_accent):
+            try:
+                from core.voice_catalog import resolve_voice_language_code
+                live_lang_code = resolve_voice_language_code(voice_name)
+            except Exception:
+                live_lang_code = None
 
         resumption_config = None
         if use_resumption:
@@ -8896,28 +8848,37 @@ class SolenethEngine:
             else types.AudioTranscriptionConfig()
         )
 
-        return types.LiveConnectConfig(
-            response_modalities=["AUDIO"],
-            temperature=temperature,
-            session_resumption=resumption_config,
-            tools=[
+        speech_kwargs: Dict[str, Any] = {
+            "voice_config": types.VoiceConfig(
+                prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                    voice_name=voice_name
+                )
+            )
+        }
+        if live_lang_code:
+            speech_kwargs["language_code"] = live_lang_code
+
+        live_thinking_lvl = str(api_cfg.get("live_thinking_level") or "MINIMAL").strip().upper() or "MINIMAL"
+        live_cfg_kwargs: Dict[str, Any] = {
+            "response_modalities": ["AUDIO"],
+            "temperature": temperature,
+            "session_resumption": resumption_config,
+            "tools": [
                 types.Tool(google_search=types.GoogleSearch()),
                 types.Tool(function_declarations=live_tools)
             ],
-            input_audio_transcription=transcription_cfg,
-            output_audio_transcription=transcription_cfg,
-            speech_config=types.SpeechConfig(
-                language_code=live_lang_code,
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                        voice_name=voice_name
-                    )
-                )
-            ),
-            system_instruction=types.Content(
+            "input_audio_transcription": transcription_cfg,
+            "output_audio_transcription": transcription_cfg,
+            "speech_config": types.SpeechConfig(**speech_kwargs),
+            "system_instruction": types.Content(
                 parts=[types.Part.from_text(text=system_instruction_text)]
-            )
-        )
+            ),
+        }
+        thinking_cfg = self._build_live_thinking_config(live_thinking_lvl)
+        if thinking_cfg is not None:
+            live_cfg_kwargs["thinking_config"] = thinking_cfg
+
+        return types.LiveConnectConfig(**live_cfg_kwargs)
 
     async def _open_live_session_with_fallback(
         self,
@@ -9047,9 +9008,7 @@ class SolenethEngine:
 
         api_cfg = self.config_getter().get("api", {}) if self.config_getter else {}
         cfg = self.config_getter() if self.config_getter else {}
-        from core.model_discovery import resolve_model_profile
-        raw_live = api_cfg.get("live_model_id") or cfg.get("primary_model_endpoint") or "gemini-3.8-live"
-        model_id = resolve_model_profile(raw_live, default_model="gemini-3.8-live")[0]
+        model_id = self._resolve_live_model_id(api_cfg, cfg)
         voice_name = api_cfg.get("voice_name") or cfg.get("tts_voice") or "Aoede"
         temperature = float(api_cfg.get("temperature", 0.7))
         voice_accent = api_cfg.get("voice_accent") or cfg.get("voice_accent") or "default"
@@ -9307,7 +9266,7 @@ class SolenethEngine:
                 key = unprotect_secret(enc_key) if enc_key else os.environ.get("GEMINI_API_KEY", "")
             if not key:
                 return ""
-            client = genai.Client(api_key=key)
+            client = _create_genai_client(key)
             self.genai_client = client
             if hasattr(self, "dispatcher") and self.dispatcher:
                 self.dispatcher.genai_client = client
@@ -9633,9 +9592,9 @@ class SolenethEngine:
         temperature: float,
         voice_accent: str = "default"
     ):
-        """Executes Gemini Multimodal Live WebSocket session with On-Demand Ephemeral Linger Lifecycle."""
-        model_id = api_cfg.get("live_model_id", "gemini-3.8-live")
-        self._base_system_instruction = strip_accent_directive(system_instruction_text)
+        """Executes Gemini 4 Live WebSocket session with On-Demand Ephemeral Linger Lifecycle."""
+        model_id = self._resolve_live_model_id(api_cfg)
+        self._base_system_instruction = strip_pace_directive(strip_accent_directive(system_instruction_text))
         self._loop = asyncio.get_running_loop()
         self.start_connection_watchdog()
 

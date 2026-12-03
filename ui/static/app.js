@@ -14,10 +14,6 @@
     "input-sleep-phrase": "sleepPhraseInput",
     "safePhraseInput": "input-kill-phrase",
     "input-kill-phrase": "safePhraseInput",
-    "tts_endpoint": "select-tts-endpoint",
-    "ttsSelect": "select-tts-endpoint",
-    "select-tts-endpoint": "tts_endpoint",
-    "select-tts-model": "select-tts-endpoint",
     "stt_endpoint": "stt_endpoint",
     "sttSelect": "stt_endpoint",
     "select-stt-model": "stt_endpoint",
@@ -181,7 +177,7 @@ window.solenethUI = {
             if (bottomInput) bottomInput.placeholder = "Type a message or speak into your microphone...";
           } else if (tabKey === "settings") {
             targetPane.focus();
-            this.loadAudioDevices(true);
+            this.loadAudioDevices(false);
             if (typeof loadSettingsUI === "function") {
               loadSettingsUI();
             }
@@ -922,34 +918,23 @@ window.solenethUI = {
       retrainProfileBtn.addEventListener("click", () => this.retrainVoiceProfile());
     }
 
-    // TTS Provider & Voice Swapping Listeners
-    const ttsSelect = document.getElementById("ttsSelect");
-    if (ttsSelect) {
-      ttsSelect.addEventListener("change", async (e) => {
-        this.updateTtsUiVisibility(e.target.value);
-        await this.loadVoices(e.target.value);
-      });
-    }
-
-    const edgeRegionSelect = document.getElementById("edgeRegionSelect");
-    if (edgeRegionSelect) {
-      edgeRegionSelect.addEventListener("change", (e) => {
-        this.populateEdgeVoicesForRegion(e.target.value);
-        this.updateVoiceLabels();
-      });
-    }
-
-    const voiceSelect = document.getElementById("voiceSelect");
-    if (voiceSelect) {
-      voiceSelect.addEventListener("change", () => {
-        this.updateVoiceLabels();
-      });
-    }
-
-    const voiceTextInput = document.getElementById("voiceTextInput");
-    if (voiceTextInput) {
-      voiceTextInput.addEventListener("input", () => {
-        this.updateVoiceLabels();
+    // Voice Library, Accent & Server-Side Pace Listeners
+    const browseVoiceBtn = document.getElementById("btn-browse-voice-library");
+    if (browseVoiceBtn) {
+      browseVoiceBtn.addEventListener("click", () => {
+        if (!window.VoiceLibraryModal) return;
+        const hiddenVoice = document.getElementById("select-output-voice") || document.getElementById("voiceSelect");
+        const curVoiceId = hiddenVoice?.value || this.currentConfig?.tts_voice || this.currentConfig?.api?.voice_name || "Achernar";
+        const activePace = typeof window.getVoicePaceFromUI === "function" ? window.getVoicePaceFromUI(this.currentConfig) : "natural";
+        window.VoiceLibraryModal.open({
+          title: "Voice Library",
+          currentVoiceId: curVoiceId,
+          accent: this.getSelectedVoiceAccent(),
+          voicePace: activePace,
+          onSelect: (voiceObj) => {
+            this.setSelectedOutputVoice(voiceObj.id, voiceObj);
+          },
+        });
       });
     }
 
@@ -971,36 +956,57 @@ window.solenethUI = {
     const testGeneralVoiceBtn = document.getElementById("btn-test-general-voice");
     if (testGeneralVoiceBtn) {
       testGeneralVoiceBtn.addEventListener("click", async () => {
-        if (!window.pywebview?.api?.preview_tts_voice) return;
-        const eng = (document.getElementById("select-tts-endpoint")?.value || document.getElementById("ttsSelect")?.value || "").toLowerCase();
-        const isLocal = eng.includes("local") && !eng.includes("windows");
-        const voiceSelect = document.getElementById("select-output-voice") || document.getElementById("voiceSelect");
-        const textInput = document.getElementById("voiceTextInput");
-        const vName = isLocal
-          ? (textInput?.value.trim() || "Achernar")
-          : (voiceSelect?.value || this.currentConfig?.tts_voice || this.currentConfig?.api?.voice_name || "Achernar");
+        if (testGeneralVoiceBtn.dataset.playing === "true") {
+          if (window.pywebview?.api?.stop_voice_preview) {
+            await window.pywebview.api.stop_voice_preview();
+          }
+          return;
+        }
+        const voiceInput = document.getElementById("select-output-voice") || document.getElementById("voiceSelect");
+        const vName = voiceInput?.value || this.currentConfig?.tts_voice || this.currentConfig?.api?.voice_name || "Achernar";
         const vAccent = this.getSelectedVoiceAccent();
+        const vPace = typeof window.getVoicePaceFromUI === "function" ? window.getVoicePaceFromUI(this.currentConfig) : "natural";
         try {
-          await window.pywebview.api.preview_tts_voice(vName, vAccent);
+          if (window.pywebview?.api?.preview_voice) {
+            await window.pywebview.api.preview_voice(vName, vAccent, vPace);
+          } else if (window.pywebview?.api?.preview_tts_voice) {
+            await window.pywebview.api.preview_tts_voice(vName, vAccent, null, null, vPace);
+          }
         } catch (err) {
-          console.error("preview_tts_voice error:", err);
+          console.error("preview_voice error:", err);
         }
       });
     }
 
     const speedSlider = document.getElementById("input-tts-speed");
     const speedVal = document.getElementById("voiceSpeedVal");
-    const ttsSpeedLabel = document.getElementById("tts-speed-label");
+    const resetSpeedBtn = document.getElementById("btn-reset-voice-speed");
+    const applyPaceUi = (rawOrIdx) => {
+      const paceKey = typeof rawOrIdx === "number"
+        ? (typeof window.indexToVoicePace === "function" ? window.indexToVoicePace(rawOrIdx) : "natural")
+        : (typeof window.normalizeVoicePace === "function" ? window.normalizeVoicePace(rawOrIdx, "natural") : "natural");
+      const stopIdx = typeof window.voicePaceToIndex === "function" ? window.voicePaceToIndex(paceKey) : 1;
+      const label = (window.VOICE_PACE_LABELS && window.VOICE_PACE_LABELS[paceKey]) || "Natural";
+      if (speedSlider) speedSlider.value = String(stopIdx);
+      if (speedVal) speedVal.innerText = label;
+    };
     if (speedSlider) {
       speedSlider.addEventListener("input", (e) => {
-        const num = parseFloat(e.target.value);
-        if (speedVal) speedVal.innerText = `${num.toFixed(2)}x`;
-        if (ttsSpeedLabel) {
-          const suffix = Math.abs(num - 1.0) < 0.01 ? " Standard" : "";
-          ttsSpeedLabel.innerText = `Playback rate multiplier (${num.toFixed(2).replace(/\.00$/, ".0")}x${suffix})`;
-        }
+        applyPaceUi(parseInt(e.target.value, 10));
       });
     }
+    if (speedVal) {
+      speedVal.addEventListener("click", () => applyPaceUi("natural"));
+    }
+    if (resetSpeedBtn) {
+      resetSpeedBtn.addEventListener("click", () => applyPaceUi("natural"));
+    }
+    document.querySelectorAll(".slider-ticks-pace [data-pace-stop]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const idx = parseInt(el.dataset.paceStop, 10);
+        if (Number.isFinite(idx)) applyPaceUi(idx);
+      });
+    });
 
     this.setupPreferencesHandlers();
     this.setupStoredChatsHandlers();
@@ -1050,25 +1056,29 @@ window.solenethUI = {
     this.syncGeneralCustomAccentVisibility();
   },
 
-  updateVoiceLabels: function() {
-    const eng = (document.getElementById("select-tts-endpoint")?.value || document.getElementById("ttsSelect")?.value || "").toLowerCase();
-    const isLocal = eng.includes("local") && !eng.includes("windows");
-    const select = document.getElementById("select-output-voice") || document.getElementById("voiceSelect");
-    const textInput = document.getElementById("voiceTextInput");
-    const v = isLocal ? (textInput?.value.trim() || "") : (select?.value || "");
-    const selectedOpt = select?.selectedOptions ? select.selectedOptions[0] : null;
-    const a = this.getSelectedVoiceAccent();
-    const accentSuffix = (a && a !== "default" && !isLocal) ? ` (${a})` : "";
-
-    let displayVoice = v;
-    if (isLocal) {
-      displayVoice = v || "Default / None";
-    } else if (selectedOpt && selectedOpt.dataset.cleanName) {
-      const regSelect = document.getElementById("edgeRegionSelect");
-      const regId = regSelect?.value || "";
-      const regCode = regId.includes("-") ? regId.split("-")[1] : regId;
-      displayVoice = `${selectedOpt.dataset.cleanName} (${regCode})`;
+  setSelectedOutputVoice: function(voiceId, voiceMeta = null) {
+    const cleanId = String(voiceId || "Achernar").trim() || "Achernar";
+    const hiddenEl = document.getElementById("select-output-voice") || document.getElementById("voiceSelect");
+    if (hiddenEl) hiddenEl.value = cleanId;
+    const meta = voiceMeta || (window.VoiceLibraryModal ? window.VoiceLibraryModal.findVoice(cleanId) : null);
+    const nameEl = document.getElementById("settings-voice-display-name");
+    const subEl = document.getElementById("settings-voice-subtitle");
+    if (nameEl) nameEl.innerText = meta ? meta.display_name : cleanId;
+    if (subEl) {
+      subEl.innerText = meta && window.VoiceLibraryModal
+        ? window.VoiceLibraryModal.formatSubtitle(meta)
+        : "Gemini 4 Live voice";
     }
+    this.updateVoiceLabels();
+  },
+
+  updateVoiceLabels: function() {
+    const inputEl = document.getElementById("select-output-voice") || document.getElementById("voiceSelect");
+    const v = inputEl?.value || "Achernar";
+    const meta = window.VoiceLibraryModal ? window.VoiceLibraryModal.findVoice(v) : null;
+    const a = this.getSelectedVoiceAccent();
+    const accentSuffix = (a && a !== "default") ? ` (${a})` : "";
+    const displayVoice = meta ? meta.display_name : v;
 
     if (document.getElementById("threadVoiceLabel")) {
       document.getElementById("threadVoiceLabel").innerText = `VOICE: ${displayVoice}${accentSuffix}`;
@@ -1334,171 +1344,20 @@ window.solenethUI = {
     }
   },
 
-  loadEdgeCatalog: async function() {
-    if (this.edgeCatalog) return this.edgeCatalog;
-    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.get_edge_voice_catalog) return null;
-    try {
-      this.edgeCatalog = await window.pywebview.api.get_edge_voice_catalog();
-      return this.edgeCatalog;
-    } catch (e) {
-      console.error("Failed to load Edge voice catalog:", e);
-      return null;
-    }
+  updateTtsUiVisibility: function() {
+    // Legacy TTS endpoint controls removed; Gemini 4 Live is exclusive
   },
 
-  populateEdgeVoicesForRegion: function(regionId, selectedVoice) {
-    if (!this.edgeCatalog || !this.edgeCatalog.voices) return;
-    const voices = this.edgeCatalog.voices[regionId] || [];
-    const select = document.getElementById("select-output-voice") || document.getElementById("voiceSelect");
-    if (!select) return;
-    const prevVal = selectedVoice || select.value;
-    select.innerHTML = "";
-
-    voices.forEach(v => {
-      const opt = document.createElement("option");
-      opt.value = v.id;
-      opt.innerText = v.label;
-      opt.dataset.cleanName = v.name;
-      opt.dataset.gender = v.gender;
-      select.appendChild(opt);
-    });
-
-    if (prevVal && Array.from(select.options).some(o => o.value === prevVal)) {
-      select.value = prevVal;
-    } else if (select.options.length > 0) {
-      select.selectedIndex = 0;
-    }
-  },
-
-  updateTtsUiVisibility: function(engine) {
-    const eng = (engine || document.getElementById("select-tts-endpoint")?.value || document.getElementById("ttsSelect")?.value || "").toLowerCase();
-    const isEdge = eng.includes("edge");
-    const isGemini = eng.includes("gemini") || !eng;
-    const isWindows = eng.includes("windows") || eng.includes("sapi");
-    const isLocal = eng.includes("local") && !isWindows;
-
-    const edgeRegionGroup = document.getElementById("edgeRegionGroup");
-    const accentGroup = document.getElementById("voiceAccentGroup");
-    const geminiPaceGroup = document.getElementById("geminiPaceGroup");
-    const localGroup = document.getElementById("localTtsGroup");
-    const speedGroup = document.getElementById("voiceSpeedGroup");
-
-    const voiceSelect = document.getElementById("select-output-voice") || document.getElementById("voiceSelect");
-    const voiceTextInput = document.getElementById("voiceTextInput");
-    const voiceSelectLabel = document.getElementById("voiceSelectLabel");
-    const voiceSelectHint = document.getElementById("voiceSelectHint");
-
-    const subLeft = document.getElementById("ttsSubSettingsLeft");
-    const subRight = document.getElementById("ttsSubSettingsRight");
-
-    if (voiceSelect) {
-      voiceSelect.style.display = isLocal ? "none" : "block";
-    }
-    if (voiceTextInput) {
-      voiceTextInput.style.display = isLocal ? "block" : "none";
-    }
-    if (voiceSelectLabel) {
-      voiceSelectLabel.innerText = isLocal ? "AI Output Voice / Model (Local TTS)" : "AI Output Voice";
-    }
-    if (voiceSelectHint) {
-      voiceSelectHint.innerText = isLocal
-        ? "Enter your Local TTS model/speaker name (leave blank to use server default)."
-        : "Synthesizer voice tailored to your selected TTS engine.";
-    }
-
-    // Accent choices shown on the right (under AI Output Voice) when using Gemini TTS; Region shown when using Edge TTS
-    if (accentGroup) {
-      accentGroup.style.display = isGemini ? "flex" : "none";
-    }
-    if (geminiPaceGroup) {
-      geminiPaceGroup.style.display = isGemini ? "flex" : "none";
-    }
-    if (edgeRegionGroup) {
-      edgeRegionGroup.style.display = isEdge ? "flex" : "none";
-    }
-    if (subRight) {
-      subRight.style.display = (isGemini || isEdge) ? "flex" : "none";
-    }
-
-    // Left column always remains visible for Voice Playback Kill Phrase;
-    // Speed control hidden UNLESS Windows Native (SAPI5) is used; Local URL shown only for Local TTS
-    if (speedGroup) {
-      speedGroup.style.display = isWindows ? "flex" : "none";
-    }
-    if (localGroup) {
-      localGroup.style.display = isLocal ? "flex" : "none";
-    }
-    if (subLeft) {
-      subLeft.style.display = "flex";
-    }
-  },
-
-  loadVoices: async function(ttsEngine, selectedVoice) {
-    if (!window.pywebview || !window.pywebview.api) return;
-    try {
-      const engine = ttsEngine || document.getElementById("select-tts-endpoint")?.value || document.getElementById("ttsSelect")?.value || "gemini-live-native";
-      const isEdge = engine.toLowerCase().includes("edge");
-      const isLocal = engine.toLowerCase().includes("local") && !engine.toLowerCase().includes("windows");
-
-      if (isLocal) {
-        const textInput = document.getElementById("voiceTextInput");
-        if (textInput && selectedVoice !== undefined) {
-          textInput.value = selectedVoice;
-        }
-      } else if (isEdge) {
-        await this.loadEdgeCatalog();
-        const regSelect = document.getElementById("edgeRegionSelect");
-        if (regSelect && this.edgeCatalog && this.edgeCatalog.regions) {
-          const prevReg = regSelect.value;
-          regSelect.innerHTML = "";
-          this.edgeCatalog.regions.forEach(r => {
-            const opt = document.createElement("option");
-            opt.value = r.id;
-            opt.innerText = r.label;
-            regSelect.appendChild(opt);
-          });
-
-          // Determine which region to select
-          let targetRegion = "en-US";
-          if (selectedVoice) {
-            for (const [regId, vList] of Object.entries(this.edgeCatalog.voices || {})) {
-              if (vList.some(v => v.id === selectedVoice)) {
-                targetRegion = regId;
-                break;
-              }
-            }
-          } else if (prevReg && Array.from(regSelect.options).some(o => o.value === prevReg)) {
-            targetRegion = prevReg;
-          }
-
-          regSelect.value = targetRegion;
-          this.populateEdgeVoicesForRegion(targetRegion, selectedVoice);
-        }
-      } else {
-        const voices = await window.pywebview.api.get_available_voices(engine);
-        const select = document.getElementById("select-output-voice") || document.getElementById("voiceSelect");
-        if (!select) return;
-        const prevVal = selectedVoice || select.value;
-        select.innerHTML = "";
-
-        voices.forEach(v => {
-          const opt = document.createElement("option");
-          opt.value = v.name;
-          opt.innerText = `${v.name} — ${v.trait} (${v.gender})`;
-          select.appendChild(opt);
-        });
-
-        if (prevVal && Array.from(select.options).some(o => o.value === prevVal)) {
-          select.value = prevVal;
-        } else if (select.options.length > 0) {
-          select.selectedIndex = 0;
-        }
+  loadVoices: async function(_ttsEngine, selectedVoice) {
+    const targetVoice = selectedVoice || document.getElementById("select-output-voice")?.value || "Achernar";
+    this.setSelectedOutputVoice(targetVoice);
+    if (window.VoiceLibraryModal && typeof window.VoiceLibraryModal.getCatalog === "function") {
+      try {
+        await window.VoiceLibraryModal.getCatalog(false);
+        this.setSelectedOutputVoice(targetVoice);
+      } catch (e) {
+        console.debug("Voice catalog preload skipped:", e);
       }
-
-      this.updateTtsUiVisibility(engine);
-      this.updateVoiceLabels();
-    } catch (e) {
-      console.error("Failed to load voices:", e);
     }
   },
 
@@ -1750,7 +1609,7 @@ window.solenethUI = {
         populateModelDropdowns({}, cfg);
       }
 
-      const activePrimary = cfg.primary_model_endpoint || api.model_id || cfg.tier1_fast_model || "gemini-3.8-live";
+      const activePrimary = cfg.primary_model_endpoint || api.model_id || cfg.tier1_fast_model || "gemini-4-live";
       const primSel = document.getElementById("select-primary-model") || document.getElementById("modelSelect") || document.querySelector('select[name="primary_model_endpoint"]');
       const activeModerate = cfg.tier2_moderate_model || api.moderate_model_id || "gemini-4-hydrogen:medium";
       const modSel = document.getElementById("select-moderate-model") || document.querySelector('select[name="tier2_moderate_model"]');
@@ -1769,36 +1628,26 @@ window.solenethUI = {
         sttEl.value = currentStt;
       }
 
-      // TTS Engine, Voice, Accent & Local TTS URL
-      const currentTts = cfg.tts_endpoint || cfg.tts_model_endpoint || api.tts_model_id || api.tts_endpoint || "gemini_live";
-      const ttsEl = document.getElementById("tts_endpoint") || document.getElementById("select-tts-endpoint") || document.getElementById("select-tts-model");
-      if (ttsEl) {
-        ttsEl.value = currentTts;
-      }
-      if (document.getElementById("localTtsUrlInput")) {
-        document.getElementById("localTtsUrlInput").value = api.local_tts_url || "http://localhost:8880/v1/audio/speech";
-      }
+      // Voice, Accent & Server-Side Pace (Gemini 4 Live)
       await this.loadAccents();
       this.setSelectedVoiceAccent(api.voice_accent || cfg.voice_accent || "default");
-      if (document.getElementById("select-gemini-tts-pace")) {
-        document.getElementById("select-gemini-tts-pace").value = api.tts_pace || cfg.tts_pace || "natural";
-      }
-      this.updateTtsUiVisibility(currentTts);
-      await this.loadVoices(currentTts, api.voice_name || cfg.tts_voice);
-      const rawSpeed = api.voice_speed !== undefined ? api.voice_speed : (cfg.tts_speed !== undefined ? cfg.tts_speed : 1.0);
-      if (rawSpeed !== undefined) {
-        const numSpeed = parseFloat(rawSpeed);
-        const speedVal = numSpeed.toFixed(2);
-        const speedSlider = document.getElementById("input-tts-speed");
-        if (speedSlider) speedSlider.value = numSpeed;
-        const speedValDisplay = document.getElementById("voiceSpeedVal");
-        if (speedValDisplay) speedValDisplay.innerText = `${speedVal}x`;
-        const ttsSpeedLabel = document.getElementById("tts-speed-label");
-        if (ttsSpeedLabel) {
-          const suffix = Math.abs(numSpeed - 1.0) < 0.01 ? " Standard" : "";
-          ttsSpeedLabel.innerText = `Playback rate multiplier (${speedVal.replace(/\.00$/, ".0")}x${suffix})`;
-        }
-      }
+      await this.loadVoices("gemini_live", api.voice_name || cfg.tts_voice);
+      const rawPace = cfg.voice_pace !== undefined
+        ? cfg.voice_pace
+        : (api.voice_pace !== undefined
+            ? api.voice_pace
+            : (cfg.voice_playback_speed !== undefined
+                ? cfg.voice_playback_speed
+                : (api.voice_playback_speed !== undefined
+                    ? api.voice_playback_speed
+                    : (api.voice_speed !== undefined ? api.voice_speed : (cfg.tts_speed !== undefined ? cfg.tts_speed : "natural")))));
+      const paceKey = typeof window.normalizeVoicePace === "function" ? window.normalizeVoicePace(rawPace, "natural") : "natural";
+      const paceIdx = typeof window.voicePaceToIndex === "function" ? window.voicePaceToIndex(paceKey) : 1;
+      const paceLabel = (window.VOICE_PACE_LABELS && window.VOICE_PACE_LABELS[paceKey]) || "Natural";
+      const speedSlider = document.getElementById("input-tts-speed");
+      if (speedSlider) speedSlider.value = String(paceIdx);
+      const speedValDisplay = document.getElementById("voiceSpeedVal");
+      if (speedValDisplay) speedValDisplay.innerText = paceLabel;
       this.updateVoiceLabels();
       if (vision.endpoint && document.getElementById("visionEndpointSelect")) {
         document.getElementById("visionEndpointSelect").value = vision.endpoint;
@@ -2487,23 +2336,18 @@ window.solenethUI = {
         whitelist = this.currentConfig.security.app_whitelist;
       }
 
-      const ttsVal = (document.getElementById("tts_endpoint") || document.getElementById("select-tts-endpoint") || document.getElementById("select-tts-model"))?.value || this.currentConfig?.tts_endpoint || "gemini_live";
-      const isLocal = ttsVal.toLowerCase().includes("local") && !ttsVal.toLowerCase().includes("windows");
-      const voiceName = isLocal
-        ? (document.getElementById("voiceTextInput")?.value.trim() || "")
-        : (document.getElementById("select-output-voice")?.value || this.currentConfig?.tts_voice || "");
+      const voiceName = document.getElementById("select-output-voice")?.value || this.currentConfig?.tts_voice || "Achernar";
 
       const vadSilenceMs = parseInt(document.getElementById("vadSilenceSlider")?.value || (this.currentConfig?.vad_trailing_silence_ms || "1400"), 10);
-      const voiceSpeedNum = parseFloat(document.getElementById("input-tts-speed")?.value || (this.currentConfig?.tts_speed || "1.00"));
+      const voicePaceVal = typeof window.getVoicePaceFromUI === "function" ? window.getVoicePaceFromUI(this.currentConfig) : "natural";
       const voiceAccentVal = this.getSelectedVoiceAccent();
-      const geminiPaceVal = document.getElementById("select-gemini-tts-pace")?.value || this.currentConfig?.tts_pace || this.currentConfig?.api?.tts_pace || "natural";
 
       const sttModelVal = (document.getElementById("stt_endpoint") || document.getElementById("sttSelect") || document.getElementById("select-stt-model"))?.value || this.currentConfig?.stt_endpoint || "gemini_live_audio";
-      const ttsModelVal = ttsVal;
+      const ttsModelVal = "gemini_live";
       const tierEndpoints = typeof readTierEndpointsFromUI === "function"
         ? readTierEndpointsFromUI(this.currentConfig)
         : {
-            primaryModelVal: (document.getElementById("select-primary-model") || document.getElementById("modelSelect") || document.querySelector('select[name="primary_model_endpoint"]'))?.value || this.currentConfig?.primary_model_endpoint || "gemini-3.8-live",
+            primaryModelVal: (document.getElementById("select-primary-model") || document.getElementById("modelSelect") || document.querySelector('select[name="primary_model_endpoint"]'))?.value || this.currentConfig?.primary_model_endpoint || "gemini-4-live",
             moderateModelVal: this.currentConfig?.tier2_moderate_model || "gemini-4-hydrogen:medium",
             modLevel: this.currentConfig?.tier2_moderate_level || "medium",
             heavyModelVal: this.currentConfig?.tier3_heavy_model || this.currentConfig?.tier2_heavy_model || "gemini-4-neon:high",
@@ -2552,8 +2396,7 @@ window.solenethUI = {
         ttrpg_model_endpoint: ttrpgModelVal,
         ttrpg_thinking_level: tierEndpoints.ttrpgLevel || "medium",
         tts_voice: voiceName,
-        tts_speed: voiceSpeedNum,
-        tts_pace: geminiPaceVal,
+        voice_pace: voicePaceVal,
         voice_accent: voiceAccentVal,
         wake_word_enabled: wakeWordEnabled,
         idle_timeout_seconds: this.currentConfig?.idle_timeout_seconds !== undefined ? this.currentConfig.idle_timeout_seconds : 8.0,
@@ -2568,15 +2411,13 @@ window.solenethUI = {
           always_on_mode: alwaysOnMode,
           voice_name: voiceName,
           voice_accent: voiceAccentVal,
-          voice_speed: voiceSpeedNum,
-          tts_pace: geminiPaceVal,
-          local_tts_url: document.getElementById("localTtsUrlInput")?.value || this.currentConfig?.api?.local_tts_url || "http://localhost:8880/v1/audio/speech",
+          voice_pace: voicePaceVal,
           model_id: primaryModelVal,
           pipeline_mode: primaryModelVal.includes("live") ? "live" : "modular",
           moderate_model_id: moderateModelVal,
           stt_model_id: sttModelVal,
           tts_model_id: ttsModelVal,
-          live_model_id: primaryModelVal.includes("live") ? primaryModelVal : "gemini-3.8-live",
+          live_model_id: primaryModelVal.includes("live") ? primaryModelVal : "gemini-4-live",
           stt_endpoint: sttModelVal,
           tts_endpoint: ttsModelVal,
           pro_model_id: heavyModelVal,
@@ -2900,6 +2741,25 @@ window.solenethUI = {
       this.updateLiveUserBubble(data.text);
     } else if (type === "chat_event") {
       this.renderChatBubble(data);
+    } else if (type === "voice_preview_state") {
+      if (window.VoiceLibraryModal && typeof window.VoiceLibraryModal.onPreviewState === "function") {
+        window.VoiceLibraryModal.onPreviewState(data);
+      }
+      const playing = Boolean(data && data.playing);
+      const genBtn = document.getElementById("btn-test-general-voice");
+      if (genBtn) {
+        const curV = (document.getElementById("select-output-voice")?.value || "").toLowerCase();
+        const match = playing && curV && String(data.voice_id || "").toLowerCase() === curV;
+        genBtn.dataset.playing = match ? "true" : "false";
+        genBtn.textContent = match ? "⏹" : "▶";
+      }
+      const rosBtn = document.getElementById("btn-roster-test-voice");
+      if (rosBtn) {
+        const curRV = (document.getElementById("select-roster-char-voice")?.value || "").toLowerCase();
+        const match = playing && curRV && String(data.voice_id || "").toLowerCase() === curRV;
+        rosBtn.dataset.playing = match ? "true" : "false";
+        rosBtn.textContent = match ? "⏹" : "▶";
+      }
     } else if (type === "config_updated") {
       if (data && data.security && Array.isArray(data.security.app_whitelist)) {
         const input = document.getElementById("whitelistInput");
@@ -5349,7 +5209,7 @@ if (typeof window.collectSettingsPayload !== "function") {
     const tierVals = typeof readTierEndpointsFromUI === "function"
       ? readTierEndpointsFromUI()
       : {
-          primaryModelVal: "gemini-3.8-live",
+          primaryModelVal: "gemini-4-live",
           moderateModelVal: "gemini-4-hydrogen:medium",
           modLevel: "medium",
           heavyModelVal: "gemini-4-neon:high",
@@ -5358,7 +5218,6 @@ if (typeof window.collectSettingsPayload !== "function") {
           ttrpgLevel: "medium"
         };
     const sttEl = document.getElementById("stt_endpoint") || document.querySelector('select[name="stt_endpoint"]') || document.getElementById("sttSelect") || document.getElementById("select-stt-model");
-    const ttsEl = document.getElementById("tts_endpoint") || document.querySelector('select[name="tts_endpoint"]') || document.getElementById("select-tts-endpoint") || document.getElementById("select-tts-model") || document.getElementById("ttsSelect");
     return {
       boot_on_startup: bootEl ? bootEl.checked : false,
       start_minimized: minEl ? minEl.checked : false,
@@ -5375,8 +5234,8 @@ if (typeof window.collectSettingsPayload !== "function") {
       ttrpg_thinking_level: tierVals.ttrpgLevel,
       stt_model_endpoint: sttEl ? sttEl.value : "gemini_live_audio",
       stt_endpoint: sttEl ? sttEl.value : "gemini_live_audio",
-      tts_model_endpoint: ttsEl ? ttsEl.value : "gemini_live",
-      tts_endpoint: ttsEl ? ttsEl.value : "gemini_live"
+      tts_model_endpoint: "gemini_live",
+      tts_endpoint: "gemini_live"
     };
   };
 }

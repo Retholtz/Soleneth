@@ -21,6 +21,7 @@ from core.telemetry import create_telemetry_adapter, BaseTelemetryAdapter
 from core.binds_scanners import scan_profile_bindings
 from core.game_macro_runner import MacroRunner
 from core.paths import user_data_path
+from core.config_manager import normalize_voice_pace
 
 GAMES_DIR = user_data_path("data", "games")
 GAMES_STATE_FILE = "active_state.json"
@@ -2642,6 +2643,7 @@ class GameManager:
         char_id = self._slugify_roster_id(raw_id or position or name)
         voice = str(raw.get("voice") or "Achernar").strip() or "Achernar"
         accent = str(raw.get("accent") or "default").strip() or "default"
+        voice_pace = normalize_voice_pace(raw.get("voice_pace"), default="natural")
         misc = str(raw.get("misc") or "").strip()
         triggers = self._normalize_roster_triggers(raw.get("triggers"))
         return {
@@ -2650,6 +2652,7 @@ class GameManager:
             "position": position,
             "voice": voice,
             "accent": accent,
+            "voice_pace": voice_pace,
             "misc": misc,
             "triggers": triggers,
             "is_primary": bool(raw.get("is_primary", False)),

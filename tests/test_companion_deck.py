@@ -1121,7 +1121,10 @@ class TestCompanionDeck(unittest.TestCase):
                     eng.audio_player.enqueue_chunk.assert_not_called()
 
                     start_msg = json.loads(await asyncio.wait_for(ws.receive_str(), timeout=1.0))
-                    self.assertEqual(start_msg, {"type": "tts_start", "sample_rate": 24000})
+                    self.assertEqual(start_msg.get("type"), "tts_start")
+                    self.assertEqual(start_msg.get("sample_rate"), 24000)
+                    self.assertAlmostEqual(float(start_msg.get("playback_speed", 1.0)), 1.0, places=2)
+                    self.assertTrue(start_msg.get("pre_scaled"))
 
                     bin_msg = await asyncio.wait_for(ws.receive(), timeout=1.0)
                     self.assertEqual(bin_msg.type, aiohttp.WSMsgType.BINARY)
@@ -1403,6 +1406,58 @@ class TestCompanionDeck(unittest.TestCase):
         self.assertTrue(ref["success"])
         self.assertIn("refresh-2.trycloudflare.com", ref["status"]["url"])
         self.assertEqual(calls["n"], 2)
+
+    def test_sessions_persist_across_restart_and_custom_pin(self):
+        from core.companion_server import CompanionServer
+        from security.token_vault import OAuthTokenVault
+
+        vault_path = os.path.join(os.path.dirname(self.bridge._config_path), "test_sessions_vault.json")
+        vault = OAuthTokenVault(vault_path=vault_path)
+        now = 1_700_000_000.0
+        srv1 = CompanionServer(
+            snapshot_provider=lambda: {},
+            action_handler=lambda *a: {},
+            pin="123456",
+            session_token="tok",
+            session_ttl_hours=168,
+            sessions_store=vault,
+            time_fn=lambda: now,
+        )
+        sid, _ = srv1._create_session()
+        self.assertTrue(srv1._is_valid_session_id(sid))
+
+        # Simulated Soleneth restart backed by the same DPAPI vault preserves session
+        srv2 = CompanionServer(
+            snapshot_provider=lambda: {},
+            action_handler=lambda *a: {},
+            pin="123456",
+            session_token="tok",
+            session_ttl_hours=168,
+            sessions_store=vault,
+            time_fn=lambda: now + 60.0,
+        )
+        self.assertTrue(srv2._is_valid_session_id(sid))
+
+        # Revoke all clears vault storage
+        srv2.revoke_all_sessions()
+        srv3 = CompanionServer(
+            snapshot_provider=lambda: {},
+            action_handler=lambda *a: {},
+            pin="123456",
+            session_token="tok",
+            sessions_store=vault,
+            time_fn=lambda: now + 60.0,
+        )
+        self.assertFalse(srv3._is_valid_session_id(sid))
+
+        # Custom 6-digit PIN validation & update without disconnecting active sessions
+        bad = self.bridge.set_companion_pin("123ab")
+        self.assertFalse(bad["success"])
+        good = self.bridge.set_companion_pin("246810")
+        self.assertTrue(good["success"])
+        self.assertEqual(good["pin"], "246810")
+        self.assertEqual(good["status"]["pin"], "246810")
+        self.assertTrue(self.bridge._companion_server._verify_pin("246810"))
 
 
 if __name__ == "__main__":

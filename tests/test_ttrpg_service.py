@@ -771,6 +771,7 @@ class TestTTRPGService(unittest.IsolatedAsyncioTestCase):
         engine.set_ttrpg_session_active = SolenethEngine.set_ttrpg_session_active.__get__(engine, SolenethEngine)
         engine.is_running = False
         engine._inject_temporal_anchor = lambda x: x
+        engine._resolve_active_game_primary_voice.return_value = (None, None)
         engine._base_system_instruction = "You are Soleneth, a fast, knowledgeable desktop voice assistant."
         engine.config_getter = lambda: {"api": {"system_instruction": "You are Soleneth, a fast, knowledgeable desktop voice assistant.", "voice_accent": "default"}}
 

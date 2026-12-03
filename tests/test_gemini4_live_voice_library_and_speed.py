@@ -1,0 +1,478 @@
+import math
+import os
+import struct
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from google.genai import types
+
+from core.api_telemetry import calculate_api_cost_usd, get_model_pricing_per_million
+from core.audio_stream import AudioPipeline
+from core.config_manager import normalize_voice_pace, sync_config_schema
+from core.engine import (
+    VOICE_PACE_DIRECTIVES,
+    SolenethEngine,
+    apply_pace_directive,
+    is_default_voice_accent,
+    parse_ttrpg_voice_segments,
+)
+from core.ttrpg_service import TTRPGService
+from core.voice_catalog import (
+    STUDIO_CLASSIC_RAW,
+    get_voice_catalog,
+    normalize_voice_record,
+    read_wav_pcm_24k,
+    resolve_voice_language_code,
+    sanitize_preview_filename,
+    write_wav_pcm_24k_atomic,
+)
+
+
+def _make_sine_pcm_24k(freq_hz: float, duration_s: float, amp: int = 12000, sr: int = 24000) -> bytes:
+    n = int(sr * duration_s)
+    samples = [int(amp * math.sin(2.0 * math.pi * freq_hz * (i / sr))) for i in range(n)]
+    return struct.pack(f"<{n}h", *samples)
+
+
+def _estimate_zero_crossing_freq(pcm_bytes: bytes, sr: int = 24000) -> float:
+    count = len(pcm_bytes) // 2
+    if count < 100:
+        return 0.0
+    vals = struct.unpack(f"<{count}h", pcm_bytes[: count * 2])
+    # Trim edges by 10% to avoid fade/window artifacts
+    lo = count // 10
+    hi = count - lo
+    vals = vals[lo:hi]
+    crossings = 0
+    for i in range(1, len(vals)):
+        if vals[i - 1] <= 0 and vals[i] > 0:
+            crossings += 1
+    dur = len(vals) / float(sr)
+    return crossings / dur if dur > 0 else 0.0
+
+
+class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
+    def test_config_migration_to_gemini4_live_and_voice_pace(self):
+        migrated = sync_config_schema({
+            "primary_model_endpoint": "gemini-3.8-live",
+            "tier1_fast_model": "gemini-3.8-live",
+            "tts_endpoint": "edge_neural",
+            "tts_model_endpoint": "gemini-3.8-flash-tts",
+            "tts_voice": "en-US-AriaNeural",
+            "tts_pace": "brisk",
+            "voice_accent": "Voice Default (Native)",
+            "api": {
+                "model_id": "models/gemini-3.8-live",
+                "live_model_id": "gemini-3.8-live",
+                "tts_endpoint": "sapi5",
+                "tts_model_id": "gemini-2.5-flash-preview-tts",
+                "voice_name": "Microsoft Zira Desktop",
+                "voice_accent": "Voice Default (Native)",
+            },
+        })
+        self.assertEqual(migrated["primary_model_endpoint"], "gemini-4-live")
+        self.assertEqual(migrated["tier1_fast_model"], "gemini-4-live")
+        self.assertEqual(migrated["api"]["model_id"], "gemini-4-live")
+        self.assertEqual(migrated["api"]["live_model_id"], "gemini-4-live")
+
+        # Legacy TTS endpoints & non-Gemini voices cleanly normalized
+        self.assertEqual(migrated["tts_endpoint"], "gemini_live")
+        self.assertEqual(migrated["tts_model_endpoint"], "gemini_live")
+        self.assertEqual(migrated["api"]["tts_endpoint"], "gemini_live")
+        self.assertEqual(migrated["api"]["tts_model_id"], "gemini_live")
+        self.assertEqual(migrated["tts_voice"], "Achernar")
+        self.assertEqual(migrated["api"]["voice_name"], "Achernar")
+
+        # Server-side voice_pace persisted across top-level & api
+        self.assertEqual(migrated["voice_pace"], "brisk")
+        self.assertEqual(migrated["api"]["voice_pace"], "brisk")
+        self.assertEqual(migrated["voice_accent"], "default")
+        self.assertEqual(migrated["api"]["voice_accent"], "default")
+        self.assertIsInstance(migrated["voice_favorites"], list)
+
+        # Normalization of numeric legacy values, aliases, & invalid inputs
+        self.assertEqual(normalize_voice_pace(0.80), "relaxed")
+        self.assertEqual(normalize_voice_pace(1.00), "natural")
+        self.assertEqual(normalize_voice_pace(1.20), "brisk")
+        self.assertEqual(normalize_voice_pace(1.45), "rapid")
+        self.assertEqual(normalize_voice_pace("measured"), "relaxed")
+        self.assertEqual(normalize_voice_pace("fast"), "brisk")
+        self.assertEqual(normalize_voice_pace("invalid"), "natural")
+
+    def test_gemini4_live_pricing_and_thinking_billing(self):
+        self.assertEqual(get_model_pricing_per_million("gemini-4-live"), (3.00, 0.30, 12.00))
+        cost = calculate_api_cost_usd(
+            model_name="gemini-4-live",
+            prompt_token_count=1_000_000,
+            cached_content_token_count=0,
+            candidates_token_count=500_000,
+            thoughts_token_count=500_000,
+        )
+        # 1M uncached input ($3.00) + (500k output + 500k thoughts) * $12.00 = $15.00
+        self.assertAlmostEqual(cost, 15.00, places=4)
+
+    def test_live_and_tts_configs_gemini4_rules(self):
+        engine = MagicMock(spec=SolenethEngine)
+        engine.config_getter = lambda: {
+            "primary_model_endpoint": "gemini-3.8-live",
+            "api": {
+                "live_model_id": "gemini-3.8-live",
+                "voice_name": "Sulafat",
+                "voice_accent": "Voice Default (Native)",
+            },
+        }
+        engine.session_manager = None
+        engine.user_memory = None
+        engine.tool_dispatcher = None
+        engine.mcp_manager = None
+        engine._resolve_live_model_id = SolenethEngine._resolve_live_model_id.__get__(engine, SolenethEngine)
+        engine._build_live_thinking_config = SolenethEngine._build_live_thinking_config
+        engine._build_live_config = SolenethEngine._build_live_config.__get__(engine, SolenethEngine)
+        engine._build_gemini_live_tts_config = SolenethEngine._build_gemini_live_tts_config.__get__(engine, SolenethEngine)
+        engine.get_voice_pace = SolenethEngine.get_voice_pace.__get__(engine, SolenethEngine)
+        engine._resolve_active_game_primary_pace = lambda: None
+        engine._filter_tools_for_workspace = lambda decls: decls
+        engine._resolve_active_game_primary_voice = lambda: (None, None)
+        engine._build_system_instruction = lambda: "System"
+
+        # Verify exact server-side VOICE_PACE_DIRECTIVES and TTS cache key differentiation
+        self.assertEqual(VOICE_PACE_DIRECTIVES["relaxed"], "Speak at a relaxed, unhurried pace with clear, natural pauses.")
+        self.assertEqual(VOICE_PACE_DIRECTIVES["natural"], "")
+        self.assertEqual(VOICE_PACE_DIRECTIVES["brisk"], "Speak at a brisk, energetic pace with concise phrasing and brief pauses.")
+        self.assertEqual(VOICE_PACE_DIRECTIVES["rapid"], "Speak rapidly and efficiently like cockpit radio comms, keeping pauses minimal.")
+
+        self.assertTrue(is_default_voice_accent("default"))
+        self.assertTrue(is_default_voice_accent("Voice Default (Native)"))
+        self.assertFalse(is_default_voice_accent("British"))
+
+        with patch("core.voice_catalog.resolve_voice_language_code", return_value="en-GB"):
+            cache_key, live_model, tts_cfg = engine._build_gemini_live_tts_config(
+                voice_name="en-gb-advisor-1",
+                voice_accent="Voice Default (Native)",
+                tts_pace="natural",
+            )
+            self.assertEqual(live_model, "gemini-4-live")
+            self.assertEqual(tts_cfg.thinking_config.thinking_level, types.ThinkingLevel.MINIMAL)
+            self.assertIsNone(tts_cfg.enable_affective_dialog)
+            self.assertEqual(tts_cfg.speech_config.language_code, "en-GB")
+            nat_txt = tts_cfg.system_instruction.parts[0].text
+            self.assertNotIn("relaxed, unhurried", nat_txt)
+
+            # Non-natural pace injects exact directive & produces distinct _tts_live_cache key
+            brisk_key, _, brisk_cfg = engine._build_gemini_live_tts_config(
+                voice_name="en-gb-advisor-1",
+                voice_accent="Voice Default (Native)",
+                tts_pace="brisk",
+            )
+            self.assertNotEqual(cache_key, brisk_key)
+            self.assertIn(VOICE_PACE_DIRECTIVES["brisk"], brisk_cfg.system_instruction.parts[0].text)
+
+            # Now test explicit accent override beats native catalog language code when mapped
+            _, _, accent_cfg = engine._build_gemini_live_tts_config(
+                voice_name="Sulafat",
+                voice_accent="Australian",
+                tts_pace="rapid",
+            )
+            self.assertEqual(accent_cfg.speech_config.language_code, "en-AU")
+            acc_txt = accent_cfg.system_instruction.parts[0].text
+            self.assertIn("Australian", acc_txt)
+            self.assertIn(VOICE_PACE_DIRECTIVES["rapid"], acc_txt)
+
+        live_cfg = engine._build_live_config(use_resumption=False)
+        self.assertEqual(live_cfg.thinking_config.thinking_level, types.ThinkingLevel.MINIMAL)
+        self.assertIsNone(live_cfg.enable_affective_dialog)
+        # Never pass proactivity=ProactivityConfig(proactive_audio=False)
+        self.assertIsNone(live_cfg.proactivity)
+
+        # Ensure zero non-comment occurrences of scheduling="SILENT" in core/engine.py
+        code_lines = [
+            ln for ln in Path("core/engine.py").read_text(encoding="utf-8").splitlines()
+            if not ln.lstrip().startswith("#")
+        ]
+        code_body = "\n".join(code_lines)
+        self.assertNotIn('scheduling="SILENT"', code_body)
+        self.assertNotIn("scheduling='SILENT'", code_body)
+
+    def test_graceful_tts_failure_uses_chime_and_text_no_sapi5(self):
+        events = []
+        engine = MagicMock(spec=SolenethEngine)
+        engine.notify = lambda etype, data: events.append((etype, data))
+        engine._handle_tts_failure = SolenethEngine._handle_tts_failure.__get__(engine, SolenethEngine)
+
+        with patch("core.engine.play_chime_async") as mock_chime:
+            engine._handle_tts_failure("Engines online.", err=RuntimeError("WS timeout"), emit_chat_fallback=True)
+            mock_chime.assert_called_once_with("working")
+
+        self.assertTrue(any(et == "chat_event" and payload.get("source") == "tts_fallback" for et, payload in events))
+        self.assertTrue(any(et == "status" and payload.get("state") == "tts_fallback" for et, payload in events))
+        engine_src = Path("core/engine.py").read_text(encoding="utf-8")
+        self.assertNotIn("SAPI.SpVoice", engine_src)
+
+    def test_voice_catalog_pagination_cache_and_preview_wav(self):
+        page1 = SimpleNamespace(
+            voices=[
+                SimpleNamespace(
+                    id="en-gb-advisor-1",
+                    display_name="Authoritative Advisor 1",
+                    language_code="en-GB",
+                    gender="male",
+                    pitch="low",
+                    persona="Authoritative Advisor",
+                    context="Conversational, Tutor",
+                    description="Measured British advisor.",
+                ),
+                SimpleNamespace(
+                    id="sulafat",
+                    display_name="Sulafat",
+                    language_code="en-US",
+                    gender="female",
+                    pitch="medium",
+                    persona="Warm",
+                    context="Conversational",
+                    description="Warm studio voice.",
+                ),
+            ],
+            next_page_token="tok_2",
+        )
+        page2 = SimpleNamespace(
+            voices=[
+                SimpleNamespace(
+                    id="ja-jp-narrator-1",
+                    display_name="Tokyo Narrator 1",
+                    language_code="ja-JP",
+                    gender="female",
+                    pitch="medium-high",
+                    persona="Calm",
+                    context="Audiobook",
+                    description="Calm Japanese narrator.",
+                )
+            ],
+            next_page_token=None,
+        )
+        mock_client = MagicMock(spec=["voices"])
+        mock_client.voices.list.side_effect = [page1, page2]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_file = os.path.join(tmpdir, "voice_catalog_cache.json")
+            res = get_voice_catalog(client=mock_client, force_refresh=True, cache_path=cache_file)
+            self.assertEqual(mock_client.voices.list.call_count, 2)
+            voices = res["voices"]
+            # 2 extra voices + 30 Studio Classics merged cleanly
+            self.assertEqual(len(voices), 2 + len(STUDIO_CLASSIC_RAW))
+            self.assertTrue(os.path.isfile(cache_file))
+
+            # Second call hits disk cache (no API calls)
+            mock_client.voices.list.reset_mock()
+            cached = get_voice_catalog(client=mock_client, force_refresh=False, cache_path=cache_file)
+            self.assertEqual(mock_client.voices.list.call_count, 0)
+            self.assertEqual(len(cached["voices"]), len(voices))
+
+            # Preview WAV caching sanitize & roundtrip
+            stem = sanitize_preview_filename("en-gb-advisor-1 / Custom?")
+            self.assertNotIn("/", stem)
+            wav_path = os.path.join(tmpdir, f"{stem}.wav")
+            pcm_in = _make_sine_pcm_24k(440.0, 0.25)
+            self.assertTrue(write_wav_pcm_24k_atomic(wav_path, pcm_in))
+            pcm_out = read_wav_pcm_24k(wav_path)
+            self.assertEqual(pcm_out, pcm_in)
+
+        # Normalization checks Studio Classic tagging
+        norm = normalize_voice_record({"id": "achernar", "display_name": "Achernar"})
+        self.assertTrue(norm["is_studio_classic"])
+        self.assertEqual(norm["id"], "Achernar")
+        with patch("core.voice_catalog._MEMORY_CATALOG", {"updated_at": time.time(), "voices": voices}):
+            self.assertEqual(resolve_voice_language_code("en-gb-advisor-1"), "en-GB")
+
+    def test_live_hot_context_update_and_preview_cache_bypass(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from core.connection_manager import ConnectionState
+
+        engine = MagicMock(spec=SolenethEngine)
+        engine.config_getter = lambda: {"voice_pace": "natural", "api": {"voice_accent": "British"}}
+        engine._base_system_instruction = "Base assistant prompt."
+        engine._active_voice_pace = "natural"
+        engine._session_resumption_handle = "keep_handle_intact"
+        engine.conn_mgr = SimpleNamespace(state=ConnectionState.CONNECTED)
+        mock_sess = MagicMock()
+        mock_sess.send_context_update = AsyncMock()
+        engine.session = mock_sess
+        engine._resolve_active_game_primary_voice = lambda: (None, None)
+        engine._resolve_active_game_primary_pace = lambda: None
+        engine.get_voice_pace = SolenethEngine.get_voice_pace.__get__(engine, SolenethEngine)
+        engine._build_system_instruction = lambda: apply_pace_directive("Base assistant prompt.", engine.get_voice_pace())
+        engine._push_live_voice_pace_update = SolenethEngine._push_live_voice_pace_update.__get__(engine, SolenethEngine)
+        engine.update_voice_pace_directive = SolenethEngine.update_voice_pace_directive.__get__(engine, SolenethEngine)
+
+        async def _run_hot_update():
+            engine.update_voice_pace_directive("rapid")
+            await asyncio.sleep(0)
+
+        asyncio.run(_run_hot_update())
+        mock_sess.send_context_update.assert_awaited_once()
+        sent_inst = mock_sess.send_context_update.call_args.kwargs["system_instruction"]
+        self.assertIn(VOICE_PACE_DIRECTIVES["rapid"], sent_inst)
+        self.assertIn("British", sent_inst)
+        # Updating voice_pace MUST NOT disconnect or wipe resumption handle
+        self.assertEqual(engine._session_resumption_handle, "keep_handle_intact")
+
+        # Verify preview_tts_voice skips default WAV disk cache when pace != 'natural'
+        engine.cancel_tts_preview = MagicMock()
+        engine.notify = MagicMock()
+        engine.is_running = False
+        engine.audio = None
+        engine._kill_playback_flag = False
+        engine.client = MagicMock()
+        engine.genai_client = engine.client
+        engine._preview_stop_event = None
+        engine._preview_tts_task = None
+        fake_pcm = _make_sine_pcm_24k(440.0, 0.1)
+
+        async def _fake_stream(**kwargs):
+            kwargs["on_pcm_chunk"](fake_pcm)
+
+        engine._stream_synthesize_speech = AsyncMock(side_effect=_fake_stream)
+        engine.preview_tts_voice = SolenethEngine.preview_tts_voice.__get__(engine, SolenethEngine)
+
+        with patch("core.voice_catalog.get_cached_preview_wav_path", return_value="C:/fake/Achernar.wav") as mock_path, \
+             patch("core.voice_catalog.read_wav_pcm_24k", return_value=fake_pcm) as mock_read, \
+             patch("sounddevice.stop"), patch("sounddevice.play"):
+            # 1) Non-natural pace -> bypass WAV cache and synthesize with voice_pace='brisk'
+            res_brisk = asyncio.run(engine.preview_tts_voice("Achernar", accent="default", voice_pace="brisk"))
+            self.assertTrue(res_brisk["success"])
+            self.assertEqual(res_brisk["voice_pace"], "brisk")
+            mock_path.assert_not_called()
+            mock_read.assert_not_called()
+            self.assertEqual(engine._stream_synthesize_speech.call_args.kwargs["voice_pace"], "brisk")
+
+            # 2) Default accent + natural pace -> uses WAV cache
+            res_nat = asyncio.run(engine.preview_tts_voice("Achernar", accent="default", voice_pace="natural"))
+            self.assertTrue(res_nat["success"])
+            mock_path.assert_called_once_with("Achernar")
+            mock_read.assert_called_once()
+
+    def test_native_1x_playback_no_wsola_and_prebuffer(self):
+        # Desktop ring buffer maintains ~100 ms initial jitter pre-roll (4800 bytes at 24 kHz 16-bit mono)
+        with patch("core.audio_stream.sd.query_devices", return_value={"name": "Fake", "default_samplerate": 24000}):
+            pipe = AudioPipeline()
+        self.assertEqual(pipe._prebuffer_bytes, 4800)
+
+        # Runtime engine & companion JS must NOT perform WSOLA or playbackRate warping
+        engine_src = Path("core/engine.py").read_text(encoding="utf-8")
+        self.assertNotIn("StreamingWSOLAScaler", engine_src)
+
+        companion_js = Path("ui/static/companion.js").read_text(encoding="utf-8")
+        self.assertNotIn("applyBrowserPlaybackRate", companion_js)
+        self.assertNotIn("playbackRate.value", companion_js)
+
+        # UI contains 4-stop stepped Voice Pace slider in both Settings & Character Roster modal
+        html = Path("ui/static/index.html").read_text(encoding="utf-8")
+        self.assertIn('id="input-tts-speed" min="0" max="3" step="1"', html)
+        self.assertIn('id="input-roster-char-pace" min="0" max="3" step="1"', html)
+
+    def test_companion_ui_prefs_and_native_1x_speed(self):
+        import threading
+        from core.gui_bridge import GuiBridge
+
+        bridge = MagicMock(spec=GuiBridge)
+        bridge._config_lock = threading.RLock()
+        bridge._config = {"voice_pace": "brisk", "api": {"voice_pace": "brisk"}}
+        bridge._get_companion_ui_prefs = GuiBridge._get_companion_ui_prefs.__get__(bridge, GuiBridge)
+        prefs = bridge._get_companion_ui_prefs()
+        self.assertAlmostEqual(prefs["playback_speed"], 1.0, places=2)
+        self.assertEqual(prefs["voice_pace"], "brisk")
+
+    def test_ttrpg_dm_and_npc_multi_voice_storage_and_segmentation(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            svc = TTRPGService(data_dir=tmpdir)
+            res = svc.create_campaign(
+                title="Voice Cast Test",
+                dm_voice="en-gb-narrator-1",
+                dm_accent="British",
+                npc_voices=[
+                    {"name": "Barkeep", "voice": "Algenib", "accent": "Cockney"},
+                    {"name": "Mira", "voice": "Aoede", "accent": "default"},
+                ],
+            )
+            cid = res["campaign"]["id"]
+            voices_res = svc.get_campaign_voices(cid)
+            self.assertEqual(voices_res["campaign_id"], cid)
+            self.assertEqual(voices_res["dm_voice"], "en-gb-narrator-1")
+            self.assertEqual(voices_res["dm_accent"], "British")
+            self.assertEqual(len(voices_res["npc_voices"]), 2)
+
+            prompt = svc.build_gm_context_prompt()
+            self.assertIn("MULTI-VOICE NPC NARRATION TAGS", prompt)
+            self.assertIn("Barkeep", prompt)
+            self.assertIn("Mira", prompt)
+
+        segs = parse_ttrpg_voice_segments(
+            "[DM] The tavern door creaks open.\n[NPC:Barkeep] \"What'll it be, traveler?\"\n[NPC:Mira] \"Stay sharp.\""
+        )
+        self.assertEqual(len(segs), 3)
+        self.assertEqual(segs[0][0], "DM")
+        self.assertIn("tavern door", segs[0][1])
+        self.assertEqual(segs[1][0], "NPC:Barkeep")
+        self.assertEqual(segs[2][0], "NPC:Mira")
+
+    def test_audio_device_enumeration_skips_portaudio_reinit_during_active_pipeline(self):
+        import core.audio_stream as audio_mod
+
+        fake_win = {"fingerprint": ("fp_1",), "inputs": [], "outputs": []}
+        fake_win_changed = {"fingerprint": ("fp_2",), "inputs": [], "outputs": []}
+        running_pipe = SimpleNamespace(_running=True)
+
+        with patch.object(audio_mod, "_query_windows_system_sound_devices", side_effect=[fake_win, fake_win_changed]), \
+             patch.object(audio_mod, "_reinitialize_portaudio") as mock_reinit, \
+             patch.object(audio_mod.sd, "query_devices", return_value=[]), \
+             patch.object(audio_mod.sd, "query_hostapis", return_value=[]), \
+             patch.object(audio_mod, "_active_pipelines", [running_pipe]), \
+             patch.object(audio_mod, "_last_win_audio_fingerprint", ("fp_1",)):
+            # 1. Fingerprint unchanged + active running pipeline -> MUST NOT reinitialize PortAudio
+            audio_mod.get_available_audio_devices(force_refresh=True)
+            mock_reinit.assert_not_called()
+
+            # 2. Windows audio fingerprint changed (e.g., headset plugged in) -> MUST reinitialize PortAudio
+            audio_mod.get_available_audio_devices(force_refresh=False)
+            mock_reinit.assert_called_once()
+
+    def test_companion_pwa_manifest_icons_and_sw(self):
+        import asyncio
+        import json
+        from core.companion_server import CompanionServer
+
+        srv = CompanionServer(
+            snapshot_provider=lambda: {},
+            action_handler=lambda *a: {},
+            pin="123456",
+            session_token="tok",
+        )
+        manifest_resp = asyncio.run(srv._handle_manifest(MagicMock()))
+        manifest = json.loads(manifest_resp.text)
+        self.assertEqual(manifest.get("id"), "/companion")
+        self.assertEqual(manifest.get("start_url"), "/companion")
+        icons = manifest.get("icons") or []
+        sizes_purposes = {(i.get("sizes"), i.get("purpose"), i.get("src")) for i in icons}
+        self.assertIn(("192x192", "any", "/companion/icon-192.png"), sizes_purposes)
+        self.assertIn(("192x192", "maskable", "/companion/icon-192.png"), sizes_purposes)
+        self.assertIn(("512x512", "any", "/companion/icon-512.png"), sizes_purposes)
+        self.assertIn(("512x512", "maskable", "/companion/icon-512.png"), sizes_purposes)
+
+        for sz in (192, 512):
+            png = srv._render_square_icon_png(sz)
+            self.assertIsNotNone(png)
+            self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+            w, h = struct.unpack(">II", png[16:24])
+            self.assertEqual((w, h), (sz, sz))
+
+        sw_resp = asyncio.run(srv._handle_service_worker(MagicMock()))
+        self.assertEqual(sw_resp.headers.get("Service-Worker-Allowed"), "/companion")
+        self.assertIn("fetch", sw_resp.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Soleneth</title>
-  <link rel="stylesheet" href="style.css?v=7">
+  <link rel="stylesheet" href="style.css?v=9">
   <link rel="stylesheet" href="roleplay.css?v=1">
 </head>
 <body>
@@ -1490,7 +1490,9 @@
                 <span class="rp-gm-title">
                   <span>⚔️</span> LIVE GAME MASTER
                 </span>
-                <div class="rp-difficulty-wrap" id="rp-difficulty-wrap">
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <button type="button" id="btn-rp-voice-cast" class="cyber-btn-small" title="Configure DM &amp; NPC Voices from Voice Library">🎙️ Voices</button>
+                  <div class="rp-difficulty-wrap" id="rp-difficulty-wrap">
                   <button type="button" id="rp-active-difficulty-badge" class="rp-badge diff-helpful rp-diff-btn" title="Click to change DM difficulty and guidance style">
                     <span id="rp-active-difficulty-text">Helpful DM</span> <span class="diff-arrow">▾</span>
                   </button>
@@ -1512,6 +1514,7 @@
                       <div class="rp-diff-opt-desc">Ruthless tactical enemy AI, high DCs (15-20+), strict resource enforcement.</div>
                     </div>
                   </div>
+                </div>
                 </div>
               </div>
               <button type="button" id="btn-start-resume-campaign" class="rp-adventure-btn start">
@@ -1881,117 +1884,73 @@
                   </div>
                 </div>
 
-                <!-- ROW 2: TTS Endpoint & AI Output Voice -->
+                <!-- ROW 2: AI Output Voice (Left) & Voice Playback Kill Phrase (Right) -->
                 <div class="grid-row row-double">
-                  <div class="form-group">
-                    <label for="select-tts-endpoint">Text to Speech (TTS) Endpoint</label>
-                    <select id="select-tts-endpoint" name="tts_endpoint" class="hud-select" data-alias="tts_endpoint">
-                      <option value="gemini_live" selected>Gemini Live Multimodal Voice Stream (~0.5s Realtime WebSocket - Recommended)</option>
-                      <option value="gemini-3.8-flash-tts">Gemini 3.8 Flash TTS (Cloud)</option>
-                      <option value="gemini-3.8-flash-lite-tts">Gemini 3.8 Flash Lite TTS (Cloud)</option>
-                      <option value="gemini-3.1-flash-tts-preview">Gemini 3.1 Flash TTS Preview (Cloud)</option>
-                      <option value="edge_neural">Edge Neural TTS (300+ Regional & Accent Voices)</option>
-                      <option value="sapi5">Windows Native SAPI5 / Local Voices (Instantaneous Offline)</option>
-                      <option value="local_server">Local TTS Server (Kokoro / OpenAI / FastTTS)</option>
-                    </select>
-                    <span class="field-hint input-hint">Voice synthesis engine for assistant speech playback.</span>
-                  </div>
                   <div class="form-group" id="voiceSelectGroup">
-                    <label for="select-output-voice" id="voiceSelectLabel">AI Output Voice</label>
-                    <select id="select-output-voice" class="hud-select">
-                      <option value="Sulafat" selected>Sulafat — Warm, deep, balanced studio narrator (Female)</option>
-                      <option value="Aoede">Aoede — Breezy, warm and natural (Female)</option>
-                      <option value="Puck">Puck — Upbeat, youthful, animated (Male)</option>
-                      <option value="Charon">Charon — Deep, authoritative, measured (Male)</option>
-                      <option value="Kore">Kore — Relaxed, gentle, calm (Female)</option>
-                      <option value="Fenrir">Fenrir — Intense, commanding (Male)</option>
-                      <option value="Leda">Leda — Youthful, bright (Female)</option>
-                      <option value="Orus">Orus — Confident, energetic (Male)</option>
-                      <option value="Zephyr">Zephyr — Soft, airy, friendly (Female)</option>
-                    </select>
-                    <input type="text" id="voiceTextInput" class="hud-input" style="display: none;" placeholder="e.g. af_heart, kokoro, or custom model">
-                    <span class="field-hint input-hint" id="voiceSelectHint">Synthesizer voice tailored to your selected TTS engine.</span>
+                    <label for="btn-browse-voice-library" id="voiceSelectLabel">AI Output Voice</label>
+                    <input type="hidden" id="select-output-voice" value="Achernar" />
+                    <div class="selected-voice-card" id="settings-voice-card">
+                      <div class="selected-voice-info">
+                        <div class="selected-voice-name" id="settings-voice-display-name">Achernar</div>
+                        <div class="selected-voice-sub" id="settings-voice-subtitle">Soft studio voice. · High pitch</div>
+                      </div>
+                      <div class="selected-voice-actions">
+                        <button type="button" id="btn-test-general-voice" class="vl-play-btn" title="Preview selected voice and accent">▶</button>
+                        <button type="button" id="btn-browse-voice-library" class="btn-secondary-sm" style="white-space: nowrap; padding: 6px 11px;">Browse Library</button>
+                      </div>
+                    </div>
+                    <span class="field-hint input-hint" id="voiceSelectHint">Powered exclusively by Gemini 4 Live voices (2,000+ voices in library).</span>
+                  </div>
+                  <div class="form-group" id="killPhraseGroup">
+                    <label for="input-kill-phrase">Voice Playback Kill Phrase</label>
+                    <input type="text" id="input-kill-phrase" class="hud-input" value="Soleneth stop" placeholder="Soleneth stop" />
+                    <span class="field-hint input-hint">Saying this phrase or clicking Stop Playback immediately silences audio in both Hands-Free and PTT modes.</span>
                   </div>
                 </div>
 
-                <!-- ROW 3: Left = Voice Playback Kill Phrase (+ Windows Native Speed / Local URL), Right = Voice Accent / Dialect (Gemini) under AI Output Voice -->
+                <!-- ROW 3: Voice Accent / Dialect (Left) & Playback Speed Slider (Right) -->
                 <div class="grid-row row-double" id="ttsSubSettingsRow">
-                  <!-- Left Column (under Text to Speech Endpoint): Voice Playback Kill Phrase & Conditional Engine Controls -->
-                  <div class="form-group" id="ttsSubSettingsLeft">
-                    <div class="form-group" id="killPhraseGroup">
-                      <label for="input-kill-phrase">Voice Playback Kill Phrase</label>
-                      <input type="text" id="input-kill-phrase" class="hud-input" value="Soleneth stop" placeholder="Soleneth stop" />
-                      <span class="field-hint input-hint">Saying this phrase or clicking Stop Playback immediately silences audio in both Hands-Free and PTT modes.</span>
+                  <div class="form-group" id="voiceAccentGroup">
+                    <label for="select-voice-accent">Voice Accent / Dialect (Gemini)</label>
+                    <select id="select-voice-accent" class="hud-select">
+                      <option value="default" selected>Voice Default (Native)</option>
+                      <option value="British">British (Received Pronunciation / BBC English)</option>
+                      <option value="Cockney">British (Cockney / East London)</option>
+                      <option value="Scottish">Scottish</option>
+                      <option value="Irish">Irish</option>
+                      <option value="Australian">Australian</option>
+                      <option value="American Southern">American (Southern / Texan)</option>
+                      <option value="American New York">American (New York)</option>
+                      <option value="French">French Accent</option>
+                      <option value="German">German Accent</option>
+                      <option value="Italian">Italian Accent</option>
+                      <option value="Spanish">Spanish Accent</option>
+                      <option value="Indian">Indian Accent</option>
+                      <option value="Japanese">Japanese Accent</option>
+                      <option value="__custom__">Custom...</option>
+                    </select>
+                    <div id="general-custom-accent-row" class="hidden" style="margin-top: 6px;">
+                      <input type="text" id="input-general-custom-accent" class="hud-input" placeholder="Enter custom accent (e.g., Welsh, Cajun, South African, Transatlantic)..." autocomplete="off" />
                     </div>
-
-                    <!-- Voice Speed / Rate (Shown ONLY when Windows Native SAPI5 is selected) -->
-                    <div class="form-group" id="voiceSpeedGroup" style="display: none;">
-                      <div class="slider-header">
-                        <label for="input-tts-speed">Voice Speed / Rate (Windows Native)</label>
-                        <span class="slider-val" id="voiceSpeedVal">1.00x</span>
-                      </div>
-                      <input type="range" id="input-tts-speed" min="0.75" max="1.5" step="0.05" value="1.0" class="hud-slider" />
-                      <span class="field-hint input-hint" id="tts-speed-label">Playback rate multiplier (1.0x Standard)</span>
-                    </div>
-
-                    <!-- Local TTS Server Endpoint URL (when Local TTS engine selected) -->
-                    <div class="form-group" id="localTtsGroup" style="display: none;">
-                      <label for="localTtsUrlInput">Local TTS Server Endpoint URL</label>
-                      <input type="text" id="localTtsUrlInput" class="hud-input" value="http://localhost:8880/v1/audio/speech" placeholder="http://localhost:8880/v1/audio/speech">
-                      <span class="field-hint input-hint">OpenAI-compatible speech endpoint (e.g. Kokoro-FastAPI, LocalAI).</span>
-                    </div>
+                    <span class="field-hint input-hint">Keep Voice Default (Native) to preserve a library voice's natural accent, or layer a preset/custom accent.</span>
                   </div>
 
-                  <!-- Right Column (under AI Output Voice): Voice Accent / Dialect (Gemini) & Voice Region (Edge) -->
-                  <div class="form-group" id="ttsSubSettingsRight">
-                    <!-- Voice Accent / Dialect (Gemini) -->
-                    <div class="form-group" id="voiceAccentGroup">
-                      <label for="select-voice-accent">Voice Accent / Dialect (Gemini)</label>
-                      <div style="display: flex; gap: 8px; align-items: center;">
-                        <select id="select-voice-accent" class="hud-select" style="flex: 1;">
-                          <option value="default" selected>Default (Native / Standard)</option>
-                          <option value="British">British (Received Pronunciation / BBC English)</option>
-                          <option value="Cockney">British (Cockney / East London)</option>
-                          <option value="Scottish">Scottish</option>
-                          <option value="Irish">Irish</option>
-                          <option value="Australian">Australian</option>
-                          <option value="American Southern">American (Southern / Texan)</option>
-                          <option value="American New York">American (New York)</option>
-                          <option value="French">French Accent</option>
-                          <option value="German">German Accent</option>
-                          <option value="Italian">Italian Accent</option>
-                          <option value="Spanish">Spanish Accent</option>
-                          <option value="Indian">Indian Accent</option>
-                          <option value="Japanese">Japanese Accent</option>
-                          <option value="__custom__">Custom...</option>
-                        </select>
-                        <button type="button" id="btn-test-general-voice" class="btn-secondary-sm" style="white-space: nowrap; padding: 7px 11px;" title="Preview selected voice and accent">🔊 Test Voice</button>
+                  <div class="form-group" id="voiceSpeedGroup">
+                    <div class="slider-header">
+                      <label for="input-tts-speed">Voice Pace</label>
+                      <div class="vl-speed-header-right">
+                        <span class="slider-val" id="voiceSpeedVal" title="Click to reset to Natural" style="cursor: pointer;">Natural</span>
+                        <button type="button" id="btn-reset-voice-speed" class="vl-speed-reset-btn" title="Reset voice pace to Natural">Reset</button>
                       </div>
-                      <div id="general-custom-accent-row" class="hidden" style="margin-top: 6px;">
-                        <input type="text" id="input-general-custom-accent" class="hud-input" placeholder="Enter custom accent (e.g., Welsh, Cajun, South African, Transatlantic)..." autocomplete="off" />
-                      </div>
-                      <span class="field-hint input-hint">Natural language vocal accent steering (e.g. Puck + British or a custom accent).</span>
                     </div>
-
-                    <!-- Voice Pacing / Speed (Gemini TTS) -->
-                    <div class="form-group" id="geminiPaceGroup" style="margin-top: 10px;">
-                      <label for="select-gemini-tts-pace">Voice Pacing / Speed (Gemini TTS)</label>
-                      <select id="select-gemini-tts-pace" class="hud-select">
-                        <option value="measured">Measured (Slower, Deliberate)</option>
-                        <option value="natural" selected>Natural (Default)</option>
-                        <option value="brisk">Brisk (Faster, Energetic)</option>
-                      </select>
-                      <span class="field-hint input-hint">Controls spoken delivery speed for Gemini Live and Cloud TTS voices.</span>
+                    <input type="range" id="input-tts-speed" min="0" max="3" step="1" value="1" class="hud-slider" aria-label="Voice Pace" />
+                    <div class="slider-ticks slider-ticks-pace">
+                      <span data-pace-stop="0" style="cursor: pointer;">Relaxed</span>
+                      <span data-pace-stop="1" class="slider-tick-natural" style="cursor: pointer;">Natural</span>
+                      <span data-pace-stop="2" class="slider-tick-brisk" style="cursor: pointer;">Brisk</span>
+                      <span data-pace-stop="3" style="cursor: pointer;">Rapid</span>
                     </div>
-
-                    <!-- Voice Region / Country (Edge TTS) -->
-                    <div class="form-group" id="edgeRegionGroup" style="display: none;">
-                      <label for="edgeRegionSelect">Voice Region / Country</label>
-                      <select id="edgeRegionSelect" class="hud-select">
-                        <!-- Populated dynamically via JS -->
-                      </select>
-                      <span class="field-hint input-hint">Select region or dialect to filter available neural voices.</span>
-                    </div>
+                    <span class="field-hint input-hint" id="tts-speed-label">Server-side speaking cadence via Gemini Live prompt directives (always native 1.0x audio).</span>
                   </div>
                 </div>
 
@@ -2003,6 +1962,11 @@
                     <button type="button" class="hud-btn-secondary" id="toggleKeyVisibilityBtn">SHOW</button>
                   </div>
                   <span class="input-hint" id="apiKeyHint">Stored securely in your Windows user DPAPI vault.</span>
+                  <div style="margin-top: 6px;">
+                    <button type="button" id="btn-open-gemini-key-guide" class="companion-guide-link">
+                      🔑 API Key Setup: Getting your Gemini API Key &amp; setting up billing
+                    </button>
+                  </div>
                 </div>
 
                 <!-- LLM Temperature Slider -->
@@ -2054,11 +2018,11 @@
                 <div class="form-group full">
                   <label for="select-primary-model">Primary Model Endpoint</label>
                   <select id="select-primary-model" class="form-control hud-select">
-                    <option value="gemini-3.8-live" selected>3.8 - Live (Default)</option>
+                    <option value="gemini-4-live" selected>4.0 - Live (Default)</option>
                     <option value="custom">Custom</option>
                   </select>
                   <div id="primary-custom-model-group" class="custom-endpoint-group" style="display: none; margin-top: 8px;">
-                    <input type="text" id="input-primary-custom-model" class="form-control hud-input" placeholder="Enter custom Tier 1 endpoint (e.g. gemini-4.0-live)" autocomplete="off" />
+                    <input type="text" id="input-primary-custom-model" class="form-control hud-input" placeholder="Enter custom Tier 1 endpoint (e.g. gemini-4-live)" autocomplete="off" />
                   </div>
                   <span class="field-hint input-hint">Primary front-end engine for casual conversation, live desktop vision, and sub-second voice.</span>
                 </div>
@@ -3928,6 +3892,11 @@
                     <option value="cloudflare_named">Cloudflare Named Tunnel (Static URL)</option>
                   </select>
                   <span class="input-hint">Use <strong>Cloudflare Quick Tunnel</strong> for instant zero-config HTTPS, or <strong>Cloudflare Named Tunnel</strong> if you own a custom domain for permanent PWA bookmarks.</span>
+                  <div id="companion-named-guide-wrap" style="display: none; margin-top: 6px;">
+                    <button type="button" id="btn-open-cf-named-guide" class="companion-guide-link">
+                      📘 How to setup a static Cloudflare Named Tunnel
+                    </button>
+                  </div>
                 </div>
 
                 <!-- Cloudflare Named Tunnel Config (visible when mode == cloudflare_named) -->
@@ -4011,6 +3980,10 @@
                       <div style="display: flex; align-items: center; gap: 10px;">
                         <code id="companion-pin-display" style="font-family: var(--font-mono); font-size: 1.15rem; font-weight: 700; letter-spacing: 0.22em; padding: 4px 10px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 6px;">------</code>
                         <span id="companion-server-state" class="input-hint" style="margin: 0;">Stopped</span>
+                      </div>
+                      <div style="display: flex; align-items: center; gap: 6px; margin-top: 8px;">
+                        <input type="text" id="input-companion-custom-pin" class="hud-input" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="Custom 6-digit PIN" style="width: 165px; font-family: var(--font-mono); letter-spacing: 0.14em; font-size: 0.82rem;" autocomplete="off" />
+                        <button type="button" id="btn-companion-save-pin" class="hud-btn-ghost sm">Save PIN</button>
                       </div>
                     </div>
                   </div>
@@ -4579,7 +4552,7 @@
 
   <!-- Modal: Add / Edit Roster Character -->
   <div id="modal-roster-character" class="modal-overlay hidden">
-    <div class="modal-card" style="max-width: 560px; width: 92%;">
+    <div class="modal-card" style="max-width: 600px; width: 94%;">
       <div class="modal-header">
         <div style="display: flex; align-items: center; gap: 8px;">
           <span style="font-size: 1.2rem;">🎙️</span>
@@ -4609,23 +4582,46 @@
           </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 4px;">
-          <div class="modal-field">
-            <label for="select-roster-char-voice" class="modal-label">TTS Voice</label>
-            <select id="select-roster-char-voice" class="modal-input"></select>
-          </div>
-          <div class="modal-field">
-            <label for="select-roster-char-accent" class="modal-label">Accent</label>
-            <div style="display: flex; gap: 6px; align-items: center;">
-              <select id="select-roster-char-accent" class="modal-input" style="flex: 1;"></select>
-              <button type="button" id="btn-roster-test-voice" class="btn-secondary-sm" style="white-space: nowrap; padding: 7px 10px;" title="Preview selected voice and accent">🔊 Test Voice</button>
+        <div class="modal-field" style="margin-top: 4px;">
+          <label for="btn-roster-browse-voice" class="modal-label">TTS Voice</label>
+          <input type="hidden" id="select-roster-char-voice" value="Achernar" />
+          <div class="selected-voice-card selected-voice-card-compact" id="roster-voice-card">
+            <div class="selected-voice-info">
+              <div class="selected-voice-name" id="roster-voice-display-name">Achernar</div>
+              <div class="selected-voice-sub" id="roster-voice-subtitle">Soft studio voice.</div>
+            </div>
+            <div class="selected-voice-actions">
+              <button type="button" id="btn-roster-test-voice" class="vl-play-btn" title="Preview selected voice and accent">▶</button>
+              <button type="button" id="btn-roster-browse-voice" class="btn-secondary-sm" style="white-space: nowrap; padding: 5px 10px;">Browse Library</button>
             </div>
           </div>
+        </div>
+
+        <div class="modal-field">
+          <label for="select-roster-char-accent" class="modal-label">Accent</label>
+          <select id="select-roster-char-accent" class="modal-input"></select>
         </div>
 
         <div class="modal-field hidden" id="roster-custom-accent-row">
           <label for="input-roster-char-custom-accent" class="modal-label">Custom Accent</label>
           <input type="text" id="input-roster-char-custom-accent" class="modal-input" placeholder="e.g., Welsh, Cajun, South African, Transatlantic..." autocomplete="off" />
+        </div>
+
+        <div class="modal-field" id="rosterPaceGroup">
+          <div class="slider-header" style="margin-bottom: 4px;">
+            <label for="input-roster-char-pace" class="modal-label" style="margin-bottom: 0;">Voice Pace</label>
+            <div class="vl-speed-header-right">
+              <span class="slider-val" id="rosterCharPaceVal" title="Click to reset to Natural" style="cursor: pointer;">Natural</span>
+              <button type="button" id="btn-reset-roster-char-pace" class="vl-speed-reset-btn" title="Reset voice pace to Natural">Reset</button>
+            </div>
+          </div>
+          <input type="range" id="input-roster-char-pace" min="0" max="3" step="1" value="1" class="hud-slider" aria-label="Character Voice Pace" style="width: 100%;" />
+          <div class="slider-ticks slider-ticks-pace">
+            <span data-roster-pace-stop="0" style="cursor: pointer;">Relaxed</span>
+            <span data-roster-pace-stop="1" class="slider-tick-natural" style="cursor: pointer;">Natural</span>
+            <span data-roster-pace-stop="2" class="slider-tick-brisk" style="cursor: pointer;">Brisk</span>
+            <span data-roster-pace-stop="3" style="cursor: pointer;">Rapid</span>
+          </div>
         </div>
 
         <div class="modal-field">
@@ -5133,6 +5129,42 @@
               <option value="easy">🕊️ Easy / Narrative</option>
               <option value="medium">⚖️ Medium / Standard</option>
               <option value="hard">💀 Hard / Tactical</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px;">
+          <div class="modal-field" style="margin-bottom: 0;">
+            <label class="modal-label">DM Narrator Voice <span style="font-size: 0.7rem; color: var(--text-dim); font-weight: normal;">(Optional override)</span></label>
+            <input type="hidden" id="input-rp-camp-dm-voice" value="" />
+            <div class="selected-voice-card selected-voice-card-compact">
+              <div class="selected-voice-info">
+                <div class="selected-voice-name" id="rp-camp-dm-voice-name">Use Settings Voice</div>
+                <div class="selected-voice-sub" id="rp-camp-dm-voice-sub">Inherits global AI Output Voice</div>
+              </div>
+              <div class="selected-voice-actions">
+                <button type="button" id="btn-rp-camp-dm-play" class="vl-play-btn" title="Preview DM voice">▶</button>
+                <button type="button" id="btn-rp-camp-dm-browse" class="btn-secondary-sm" style="padding: 5px 9px; white-space: nowrap;">Browse</button>
+              </div>
+            </div>
+          </div>
+          <div class="modal-field" style="margin-bottom: 0;">
+            <label for="select-rp-camp-dm-accent" class="modal-label">DM Accent</label>
+            <select id="select-rp-camp-dm-accent" class="modal-input">
+              <option value="default" selected>Voice Default (Native)</option>
+              <option value="British">British (Received Pronunciation / BBC English)</option>
+              <option value="Cockney">British (Cockney / East London)</option>
+              <option value="Scottish">Scottish</option>
+              <option value="Irish">Irish</option>
+              <option value="Australian">Australian</option>
+              <option value="American Southern">American (Southern / Texan)</option>
+              <option value="American New York">American (New York)</option>
+              <option value="French">French Accent</option>
+              <option value="German">German Accent</option>
+              <option value="Italian">Italian Accent</option>
+              <option value="Spanish">Spanish Accent</option>
+              <option value="Indian">Indian Accent</option>
+              <option value="Japanese">Japanese Accent</option>
             </select>
           </div>
         </div>
@@ -7161,55 +7193,10 @@
           </div>
           <div id="hb-entries-list" class="hb-entries-list">
             <!-- Saved homebrew entries -->
-          </div>
-        </div>
-
-        <div class="hb-editor-column">
-          <input type="hidden" id="hb-field-index" value="" />
-          <div class="hb-form-grid">
-            <div>
-              <label class="modal-label">Creation Type</label>
-              <select id="hb-field-category" class="modal-input">
-                <option value="weapons">⚔️ Weapon / Magic Weapon</option>
-                <option value="armor">🛡️ Armor / Shield</option>
-                <option value="items">🎒 Gear / Potion / Magic Item</option>
-                <option value="spells">✨ Custom Spell</option>
-              </select>
-            </div>
-            <div>
-              <label class="modal-label">Name <span style="color:#ef4444;">*</span></label>
-              <input type="text" id="hb-field-name" class="modal-input" placeholder="e.g. Sunfire Claymore or Arcane Pulse" />
-            </div>
-          </div>
-
-          <div style="display: flex; gap: 14px; align-items: center; margin: 8px 0; font-size: 0.78rem; color: var(--text-secondary);">
-            <span style="font-weight: 600; color: var(--text-muted);">Ruleset Editions:</span>
             <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="hb-ed-2014" checked /> 2014 (5e)</label>
             <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="hb-ed-2024" checked /> 2024 (5.24)</label>
           </div>
 
-          <!-- Shared Cost / Weight / Magic Metadata (Weapons, Armor, Items) -->
-          <div id="hb-group-gear-meta" class="hb-section-box">
-            <div class="hb-form-grid-3">
-              <div>
-                <label class="modal-label">Cost</label>
-                <div style="display: flex; gap: 4px;">
-                  <input type="number" id="hb-field-cost-qty" class="modal-input" min="0" value="50" style="width: 65%;" />
-                  <select id="hb-field-cost-unit" class="modal-input" style="width: 35%;">
-                    <option value="gp" selected>gp</option>
-                    <option value="sp">sp</option>
-                    <option value="cp">cp</option>
-                    <option value="ep">ep</option>
-                    <option value="pp">pp</option>
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label class="modal-label">Weight (lb)</label>
-                <input type="number" id="hb-field-weight" class="modal-input" min="0" step="0.5" value="2" />
-              </div>
-              <div>
-                <label class="modal-label">Rarity</label>
                 <select id="hb-field-rarity" class="modal-input">
                   <option value="Common">Common</option>
                   <option value="Uncommon">Uncommon</option>
@@ -7813,15 +7800,281 @@
     </div>
   </div>
 
+  <div id="modal-ttrpg-voices" class="modal-overlay hidden" style="z-index: 100120;">
+    <div class="modal-card" style="max-width: 640px; width: 95%; max-height: 86vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span style="font-size: 1.2rem;">🎙️</span>
+          <h3 style="margin: 0; font-size: 1rem; color: var(--text-main);">Campaign Voice Cast (DM &amp; NPCs)</h3>
+        </div>
+        <button type="button" class="modal-close-btn" id="btn-close-ttrpg-voices" title="Close">✕</button>
+      </div>
+      <div class="modal-body" style="overflow-y: auto; flex: 1; padding: 16px; display: flex; flex-direction: column; gap: 14px;">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+          <div class="modal-field" style="margin-bottom: 0;">
+            <label class="modal-label">DM Narrator Voice</label>
+            <input type="hidden" id="input-ttrpg-dm-voice" value="" />
+            <div class="selected-voice-card selected-voice-card-compact">
+              <div class="selected-voice-info">
+                <div class="selected-voice-name" id="ttrpg-dm-voice-name">Use Settings Voice</div>
+                <div class="selected-voice-sub" id="ttrpg-dm-voice-sub">Inherits global AI Output Voice</div>
+              </div>
+              <div class="selected-voice-actions">
+                <button type="button" id="btn-ttrpg-dm-play" class="vl-play-btn" title="Preview DM voice">▶</button>
+                <button type="button" id="btn-ttrpg-dm-browse" class="btn-secondary-sm" style="padding: 5px 9px;">Browse</button>
+              </div>
+            </div>
+          </div>
+          <div class="modal-field" style="margin-bottom: 0;">
+            <label for="select-ttrpg-dm-accent" class="modal-label">DM Accent</label>
+            <select id="select-ttrpg-dm-accent" class="modal-input">
+              <option value="default" selected>Voice Default (Native)</option>
+              <option value="British">British (Received Pronunciation / BBC English)</option>
+              <option value="Cockney">British (Cockney / East London)</option>
+              <option value="Scottish">Scottish</option>
+              <option value="Irish">Irish</option>
+              <option value="Australian">Australian</option>
+              <option value="American Southern">American (Southern / Texan)</option>
+              <option value="American New York">American (New York)</option>
+              <option value="French">French Accent</option>
+              <option value="German">German Accent</option>
+              <option value="Italian">Italian Accent</option>
+              <option value="Spanish">Spanish Accent</option>
+              <option value="Indian">Indian Accent</option>
+              <option value="Japanese">Japanese Accent</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="border-top: 1px solid var(--border-subtle); padding-top: 12px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
+            <span class="modal-label" style="margin: 0;">NPC Voice Cast (Auto-switches mid-turn)</span>
+            <button type="button" id="btn-add-ttrpg-npc-voice" class="btn-secondary-sm" style="padding: 5px 10px;">+ Add NPC Voice</button>
+          </div>
+          <div id="ttrpg-npc-voices-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
+        </div>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px;">
+        <button type="button" id="btn-cancel-ttrpg-voices" class="btn-secondary-sm" style="padding: 7px 14px;">Cancel</button>
+        <button type="button" id="btn-save-ttrpg-voices" class="btn-primary-sm" style="padding: 7px 16px;">Save Voice Cast</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-cf-named-guide" class="modal-overlay hidden" style="z-index: 100130;">
+    <div class="modal-card" style="max-width: 720px; width: 95%; max-height: 88vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span style="font-size: 1.2rem;">📘</span>
+          <h3 style="margin: 0; font-size: 1rem; color: var(--text-main);">Setting Up a Static URL for the Soleneth Companion Deck (Cloudflare Named Tunnel)</h3>
+        </div>
+        <button type="button" class="modal-close-btn" id="btn-close-cf-named-guide" title="Close">✕</button>
+      </div>
+      <div class="modal-body cf-guide-body">
+        <p>A Cloudflare Named Tunnel gives your Soleneth Phone/Tablet Companion Deck a permanent, encrypted <code>https://</code> web address (such as <code>https://deck.yourdomain.com</code>) without opening router ports or configuring Windows Firewall. Because the URL never changes when Soleneth restarts, you can save it to your phone's Home Screen and stay signed in for up to 30 days.</p>
+
+        <h4 class="cf-guide-h4">Prerequisites</h4>
+        <ul>
+          <li>Soleneth Desktop installed on your Windows PC.</li>
+          <li>A free Cloudflare account (<a href="https://dash.cloudflare.com" class="cf-guide-ext-link" target="_blank" rel="noopener noreferrer">dash.cloudflare.com</a>) with a custom domain managed on Cloudflare DNS.</li>
+        </ul>
+
+        <h4 class="cf-guide-h4">Step 1: Create a Tunnel in Cloudflare</h4>
+        <ol>
+          <li>Sign in to <a href="https://dash.cloudflare.com" class="cf-guide-ext-link" target="_blank" rel="noopener noreferrer">dash.cloudflare.com</a> and open <strong>Networking → Tunnels</strong> (or <strong>Zero Trust → Networks → Tunnels</strong>).</li>
+          <li>Click <strong>Create a tunnel</strong>, choose <strong>Cloudflared</strong>, name your tunnel (for example, <code>soleneth-desktop</code>), and click <strong>Save tunnel</strong>.</li>
+          <li>Under <strong>Choose your operating system</strong>, select <strong>Windows</strong> and <strong>64-bit</strong>.</li>
+          <li>Locate the installation command box that looks like:
+            <pre class="cf-guide-code">cloudflared.exe service install eyJhIjoi...</pre>
+          </li>
+          <li>Copy <strong>only</strong> the long token string starting with <code>eyJh</code> at the end of the command.</li>
+        </ol>
+        <div class="cf-guide-callout">
+          <strong>Important:</strong> Do not run the <code>cloudflared.exe service install</code> command in Command Prompt—Soleneth manages the tunnel lifecycle automatically. Do not copy the <code>cloudflared.exe service install</code> prefix with your token.
+        </div>
+
+        <h4 class="cf-guide-h4">Step 2: Connect the Tunnel in Soleneth Settings</h4>
+        <ol>
+          <li>Open Soleneth and go to <strong>Settings → Phone / Tablet Companion Deck</strong>.</li>
+          <li>Check <strong>Enable Companion Deck Server</strong>.</li>
+          <li>Change <strong>Access Mode</strong> to <strong>Cloudflare Named Tunnel (Static URL)</strong>.</li>
+          <li>In <strong>Static Public URL</strong>, enter the subdomain you plan to use (for example, <code>https://deck.yourdomain.com</code>) and click <strong>Save URL</strong>.
+            <br /><span class="cf-guide-note">Enter only the base domain—do not add <code>/companion</code> to the end, as Soleneth appends <code>/companion</code> automatically.</span>
+          </li>
+          <li>Paste your <code>eyJh...</code> token into <strong>Cloudflare Tunnel Token</strong> and click <strong>Save Token</strong>.</li>
+          <li>Confirm the status badge turns green and reads <strong>Token Saved (Encrypted)</strong>.</li>
+        </ol>
+
+        <h4 class="cf-guide-h4">Step 3: Route Your Subdomain to Soleneth in Cloudflare</h4>
+        <ol>
+          <li>Return to the Cloudflare tunnel page in your browser. Once Soleneth connects using your saved token, the <strong>Continue</strong> button unlocks—click <strong>Continue</strong> (or open the tunnel's <strong>Routes</strong> tab and click <strong>Add route</strong>).</li>
+          <li>Choose <strong>Published application</strong>.</li>
+          <li>Fill in the route details:
+            <ul>
+              <li><strong>Subdomain:</strong> <code>deck</code> (or any subdomain name you chose in Step 2)</li>
+              <li><strong>Domain:</strong> Select your domain (<code>yourdomain.com</code>)</li>
+              <li><strong>Service URL:</strong> <code>http://localhost:8765</code> (if you changed Soleneth's Server Port, match that port number here)</li>
+            </ul>
+            <div class="cf-guide-callout">
+              <strong>Important:</strong> Use <code>http://</code>—never <code>https://</code>. Cloudflare terminates public HTTPS encryption at its edge and forwards local traffic to Soleneth over HTTP. Entering <code>https://localhost:8765</code> causes a <strong>502 Bad Gateway</strong> error.
+            </div>
+          </li>
+          <li>Click <strong>Save</strong>. Cloudflare automatically creates the required CNAME DNS record for your subdomain.</li>
+        </ol>
+
+        <h4 class="cf-guide-h4">Step 4: Pair Your Phone or Tablet</h4>
+        <ol>
+          <li>In <strong>Soleneth → Settings → Phone / Tablet Companion Deck</strong>, click <strong>Show QR Code</strong>.</li>
+          <li>Scan the QR code with your phone's camera to sign in automatically over HTTPS.</li>
+          <li><em>(Recommended)</em> Enable <strong>Google Authenticator (2FA)</strong> and choose your preferred <strong>Session Expiration</strong> (6 Hours up to 30 Days) in Soleneth Settings.</li>
+          <li>Use your mobile browser's <strong>Add to Home Screen</strong> option (or the <strong>Install / Add Shortcut</strong> button in the top bar) to pin the Companion Deck as a full-screen app.</li>
+        </ol>
+
+        <h4 class="cf-guide-h4">Troubleshooting Common Errors</h4>
+        <table class="cf-guide-table">
+          <thead>
+            <tr>
+              <th>Symptom</th>
+              <th>Cause</th>
+              <th>Fix</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>502 Bad Gateway</strong> (Host Error)</td>
+              <td>Cloudflare's Service URL is set to <code>https://</code>, or Soleneth's server is turned off.</td>
+              <td>Edit the route in Cloudflare and change Service URL to <code>http://localhost:8765</code>, and confirm <strong>Enable Companion Deck Server</strong> is checked in Soleneth.</td>
+            </tr>
+            <tr>
+              <td><strong>Site Can't Be Reached</strong> (NXDOMAIN)</td>
+              <td>The Published Application route isn't saved yet, or your device cached an early failed DNS lookup.</td>
+              <td>Verify the route is saved in Cloudflare, then run <code>ipconfig /flushdns</code> in Windows Command Prompt (or toggle Airplane Mode on your phone for 5 seconds).</td>
+            </tr>
+            <tr>
+              <td><strong>404 Not Found</strong> (<code>/companion/companion</code>)</td>
+              <td><code>/companion</code> was included in Soleneth's Static Public URL field.</td>
+              <td>Remove <code>/companion</code> from <strong>Static Public URL</strong> in Soleneth Settings so it reads <code>https://deck.yourdomain.com</code> and click <strong>Save URL</strong>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 16px;">
+        <a href="https://dash.cloudflare.com" class="cf-guide-ext-link companion-guide-link" target="_blank" rel="noopener noreferrer">↗ Open Cloudflare Dashboard</a>
+        <button type="button" id="btn-done-cf-named-guide" class="btn-primary-sm" style="padding: 7px 16px;">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-gemini-key-guide" class="modal-overlay hidden" style="z-index: 100130;">
+    <div class="modal-card" style="max-width: 720px; width: 95%; max-height: 88vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span style="font-size: 1.2rem;">🔑</span>
+          <h3 style="margin: 0; font-size: 1rem; color: var(--text-main);">Getting Your Gemini API Key &amp; Setting Up Billing for Soleneth</h3>
+        </div>
+        <button type="button" class="modal-close-btn" id="btn-close-gemini-key-guide" title="Close">✕</button>
+      </div>
+      <div class="modal-body cf-guide-body">
+        <p>Soleneth uses your own personal Google Gemini API Key to power voice, chat, and live assistant features. You pay Google directly only for what you use—there is no middleman markup or monthly Soleneth subscription required. Setting up a key and adding a small prepaid balance takes about 3 minutes.</p>
+
+        <h4 class="cf-guide-h4">What You Need Before Starting</h4>
+        <ul>
+          <li>A personal Google account (must be 18 or older).</li>
+          <li>A debit or credit card to load a starting <strong>$5.00 prepaid credit balance</strong> (no surprise bills—you control your own limit).</li>
+        </ul>
+
+        <h4 class="cf-guide-h4">Step 1: Create Your Gemini API Key</h4>
+        <ol>
+          <li>Open the Google AI Studio API Keys page: <a href="https://aistudio.google.com/api-keys" class="cf-guide-ext-link" target="_blank" rel="noopener noreferrer">https://aistudio.google.com/api-keys</a></li>
+          <li>Sign in with your Google account and accept the Terms of Service if prompted.</li>
+          <li>If this is your first time using Google AI Studio, Google automatically creates a starter project and your first API key for you.</li>
+          <li>If you do not see a key listed yet, click <strong>Create API key</strong> in the top right, give it a recognizable name (such as <code>Soleneth</code>), and select or create a project.</li>
+          <li>Click the <strong>Copy</strong> icon next to your newly created key. Keep this tab open for Step 2.</li>
+        </ol>
+        <div class="cf-guide-callout">
+          <strong>Security Note:</strong> Treat your API key like a password. Never post screenshots showing your unmasked key or share it online. All new keys created in Google AI Studio are automatically locked down to the Gemini API only for extra safety.
+        </div>
+
+        <h4 class="cf-guide-h4">Step 2: Link a Billing Account (Unlock Paid Tier &amp; Privacy)</h4>
+        <p>While Google offers a limited Free Tier, linking billing unlocks full speed, prevents daily limit errors during long sessions, enables advanced live voice models, and ensures Google does not use your conversations to train or improve its products.</p>
+        <ol>
+          <li>On the <a href="https://aistudio.google.com/api-keys" class="cf-guide-ext-link" target="_blank" rel="noopener noreferrer">API Keys page</a> (or directly at <a href="https://aistudio.google.com/billing" class="cf-guide-ext-link" target="_blank" rel="noopener noreferrer">https://aistudio.google.com/billing</a>), locate your <code>Soleneth</code> project and click <strong>Set up billing</strong> under the <strong>Billing Tier</strong> column.</li>
+          <li>Select your country and agree to the Google Cloud Terms of Service.</li>
+          <li>Enter your contact details and add a credit or debit card (or select an existing Google billing account if you already have one).</li>
+          <li>Load your starting balance under Google's Prepay plan—the minimum top-up is <strong>$5.00</strong> (prepaid credits remain valid for 12 months).</li>
+          <li>Once complete, your project's Billing Tier updates from <strong>Free</strong> to <strong>Paid</strong>.</li>
+        </ol>
+        <div class="cf-guide-callout">
+          <strong>Bonus for Google AI Pro / Ultra Subscribers:</strong> If you already subscribe to <strong>Google AI Pro</strong> ($10/mo in credits) or <strong>Google AI Ultra</strong> ($40–$100/mo in credits) on the same Google account, check the bottom-left sidebar of Google AI Studio to claim your included monthly Google Cloud credits. Your credits are spent before your prepaid balance (a $5 minimum prepaid balance is still required to activate credit drawdown).
+        </div>
+
+        <h4 class="cf-guide-h4">Step 3: Set a Safety Cap (Recommended)</h4>
+        <p>To make sure you never spend more than you intend:</p>
+        <ol>
+          <li>Open the Google AI Studio Billing page: <a href="https://aistudio.google.com/billing" class="cf-guide-ext-link" target="_blank" rel="noopener noreferrer">https://aistudio.google.com/billing</a></li>
+          <li>Decide whether you want <strong>Auto-reload</strong> turned <strong>OFF</strong> (service simply pauses when your $5 balance runs out) or <strong>ON</strong>.</li>
+          <li>If you enable Auto-reload, click <strong>Manage auto-reload</strong>, expand <strong>Monthly Limit</strong>, enter the maximum dollar amount you are comfortable spending per month, and click <strong>Save</strong>.</li>
+          <li>You can check your exact daily token usage and remaining balance anytime at <a href="https://aistudio.google.com/usage" class="cf-guide-ext-link" target="_blank" rel="noopener noreferrer">https://aistudio.google.com/usage</a> and <a href="https://aistudio.google.com/billing" class="cf-guide-ext-link" target="_blank" rel="noopener noreferrer">https://aistudio.google.com/billing</a>.</li>
+        </ol>
+
+        <h4 class="cf-guide-h4">Step 4: Paste Your Key into Soleneth</h4>
+        <ol>
+          <li>Open Soleneth and go to <strong>Settings</strong>.</li>
+          <li>Locate the <strong>Gemini API Key</strong> box and paste the key you copied in Step 1 (click <strong>SHOW</strong> if you want to verify there are no extra spaces).</li>
+          <li>Save your settings.</li>
+          <li>Confirm the status line beneath the field updates to show <code>Active Key: ... (DPAPI Encrypted)</code>—this confirms your key is saved and encrypted locally on your Windows PC.</li>
+        </ol>
+
+        <h4 class="cf-guide-h4">Quick Troubleshooting</h4>
+        <table class="cf-guide-table">
+          <thead>
+            <tr>
+              <th>Issue</th>
+              <th>Likely Cause</th>
+              <th>Fix</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>"Quota exceeded" or 429 error</strong></td>
+              <td>The key is still on the Free Tier, or you linked billing to a different project than the one holding your key.</td>
+              <td>Open <a href="https://aistudio.google.com/api-keys" class="cf-guide-ext-link" target="_blank" rel="noopener noreferrer">aistudio.google.com/api-keys</a> and confirm the exact project tied to your pasted key shows <strong>Paid</strong> under Billing Tier.</td>
+            </tr>
+            <tr>
+              <td><strong>402 or "Prepayment credits depleted"</strong></td>
+              <td>Your prepaid balance reached $0.00.</td>
+              <td>Visit <a href="https://aistudio.google.com/billing" class="cf-guide-ext-link" target="_blank" rel="noopener noreferrer">aistudio.google.com/billing</a> and add credits (minimum $5.00).</td>
+            </tr>
+            <tr>
+              <td><strong>API key shows "Blocked" or stops working</strong></td>
+              <td>The key was accidentally exposed publicly, or an older unrestricted key went dormant.</td>
+              <td>Delete the old key at <a href="https://aistudio.google.com/api-keys" class="cf-guide-ext-link" target="_blank" rel="noopener noreferrer">aistudio.google.com/api-keys</a>, click <strong>Create API key</strong> for a fresh replacement, and paste the new key into Soleneth.</td>
+            </tr>
+            <tr>
+              <td><strong>Can't open Google AI Studio</strong></td>
+              <td>Account age isn't verified as 18+, or you're signed into a restricted school/work Google Workspace account.</td>
+              <td>Switch to a personal <code>@gmail.com</code> account (18+) and reload <a href="https://aistudio.google.com/api-keys" class="cf-guide-ext-link" target="_blank" rel="noopener noreferrer">aistudio.google.com/api-keys</a>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 16px;">
+        <a href="https://aistudio.google.com/api-keys" class="cf-guide-ext-link companion-guide-link" target="_blank" rel="noopener noreferrer">↗ Open Google AI Studio API Keys</a>
+        <button type="button" id="btn-done-gemini-key-guide" class="btn-primary-sm" style="padding: 7px 16px;">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div id="dossierPrintMount" class="dossier-print-mount" aria-hidden="true"></div>
 
-  <script src="settings.js?v=p11"></script>
-  <script src="games_tab.js?v=p12"></script>
+  <script src="voice_library_modal.js?v=p3"></script>
+  <script src="settings.js?v=p16"></script>
+  <script src="games_tab.js?v=p16"></script>
   <script src="programs_tab.js?v=p11"></script>
   <script src="projects.js?v=p11"></script>
   <script src="edit_character_modal.js?v=p11"></script>
-  <script src="roleplay.js?v=p11"></script>
+  <script src="roleplay.js?v=p15"></script>
   <script src="main.js?v=p11"></script>
-  <script src="app.js?v=p11"></script>
+  <script src="app.js?v=p15"></script>
 </body>
 </html>

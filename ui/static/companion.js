@@ -75,6 +75,12 @@
     activeSources: [],
     ttsSampleRate: 24000,
     isAiSpeaking: false,
+    pcmQueue: [],
+    pcmQueuedSamples: 0,
+    ttsBuffering: true,
+    pcmFlushTimer: null,
+    ttsUnderrunCount: 0,
+    deferredInstallPrompt: null,
     lastStatusObj: { state: 'standby', message: '' },
   };
 
@@ -1302,6 +1308,12 @@
   }
 
   function flushPhoneAudio() {
+    clearTimeout(state.pcmFlushTimer);
+    state.pcmFlushTimer = null;
+    state.pcmQueue = [];
+    state.pcmQueuedSamples = 0;
+    state.ttsBuffering = true;
+    state.ttsUnderrunCount = 0;
     const sources = state.activeSources.splice(0, state.activeSources.length);
     for (const src of sources) {
       try {
@@ -1315,28 +1327,49 @@
     updateStopButtonUi();
   }
 
-  function enqueuePcmChunk(arrayBuffer) {
-    if (!state.phoneTtsEnabled || !(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 2) {
+  function getPhonePrebufferSeconds(isRefill = false) {
+    return isRefill ? 0.18 : 0.12;
+  }
+
+  function drainPcmQueue() {
+    clearTimeout(state.pcmFlushTimer);
+    state.pcmFlushTimer = null;
+    if (!state.phoneTtsEnabled || !state.pcmQueue.length || state.pcmQueuedSamples <= 0) {
       return;
     }
     const ctx = ensureAudioContext(state.ttsSampleRate);
     if (!ctx) return;
 
-    const usableBytes = arrayBuffer.byteLength - (arrayBuffer.byteLength % 2);
-    const int16 = new Int16Array(arrayBuffer, 0, usableBytes / 2);
-    if (int16.length === 0) return;
+    const sr = Number(state.ttsSampleRate || 24000) || 24000;
+    const totalSamples = state.pcmQueuedSamples;
+    const queued = state.pcmQueue.splice(0, state.pcmQueue.length);
+    state.pcmQueuedSamples = 0;
+    state.ttsBuffering = false;
 
-    const floatBuf = ctx.createBuffer(1, int16.length, Number(state.ttsSampleRate || 24000));
+    const floatBuf = ctx.createBuffer(1, totalSamples, sr);
     const channel = floatBuf.getChannelData(0);
-    for (let i = 0; i < int16.length; i++) {
-      channel[i] = int16[i] / 32768.0;
+    let offset = 0;
+    for (let c = 0; c < queued.length; c++) {
+      const int16 = queued[c];
+      for (let i = 0; i < int16.length; i++) {
+        channel[offset++] = int16[i] / 32768.0;
+      }
+    }
+
+    const isStartingFromSilence = state.activeSources.length === 0 || !state.nextPlayTime || state.nextPlayTime <= ctx.currentTime + 0.01;
+    if (isStartingFromSilence) {
+      const fadeSamples = Math.min(72, totalSamples);
+      for (let i = 0; i < fadeSamples; i++) {
+        channel[i] *= i / fadeSamples;
+      }
     }
 
     const source = ctx.createBufferSource();
     source.buffer = floatBuf;
     source.connect(ctx.destination);
 
-    const startAt = Math.max(ctx.currentTime + 0.03, state.nextPlayTime || 0);
+    // Play raw 24 kHz 16-bit PCM directly at native 1.0x speed
+    const startAt = Math.max(ctx.currentTime + 0.04, state.nextPlayTime || 0);
     state.nextPlayTime = startAt + floatBuf.duration;
     state.isAiSpeaking = true;
     state.activeSources.push(source);
@@ -1350,6 +1383,43 @@
       }
     };
     source.start(startAt);
+  }
+
+  function enqueuePcmChunk(arrayBuffer) {
+    if (!state.phoneTtsEnabled || !(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 2) {
+      return;
+    }
+    const ctx = ensureAudioContext(state.ttsSampleRate);
+    if (!ctx) return;
+
+    const usableBytes = arrayBuffer.byteLength - (arrayBuffer.byteLength % 2);
+    const int16 = new Int16Array(arrayBuffer, 0, usableBytes / 2);
+    if (int16.length === 0) return;
+
+    // If previous buffered audio ran dry while stream is still active, re-enter prebuffer
+    // instead of scheduling fragmented 30ms underrun hops.
+    if (!state.ttsBuffering && state.activeSources.length === 0 && state.nextPlayTime > 0 && ctx.currentTime > state.nextPlayTime + 0.015) {
+      state.ttsBuffering = true;
+      state.ttsUnderrunCount = (state.ttsUnderrunCount || 0) + 1;
+    }
+
+    state.pcmQueue.push(int16);
+    state.pcmQueuedSamples += int16.length;
+
+    const sr = Number(state.ttsSampleRate || 24000) || 24000;
+    const queuedSec = state.pcmQueuedSamples / sr;
+    const targetSec = state.ttsBuffering
+      ? getPhonePrebufferSeconds(state.ttsUnderrunCount > 0)
+      : 0.12;
+
+    if (queuedSec >= targetSec) {
+      drainPcmQueue();
+    } else if (!state.pcmFlushTimer) {
+      const delayMs = state.ttsBuffering ? 400 : 80;
+      state.pcmFlushTimer = setTimeout(() => {
+        drainPcmQueue();
+      }, delayMs);
+    }
   }
 
   function sendAudioRouteState(enabled) {
@@ -1367,10 +1437,18 @@
       if (!state.phoneTtsEnabled) flushPhoneAudio();
       updateAudioRouteUi();
     } else if (type === 'tts_start') {
+      clearTimeout(state.pcmFlushTimer);
+      state.pcmFlushTimer = null;
+      state.pcmQueue = [];
+      state.pcmQueuedSamples = 0;
+      state.ttsBuffering = true;
+      state.ttsUnderrunCount = 0;
       if (msg.sample_rate) state.ttsSampleRate = Number(msg.sample_rate) || 24000;
       state.isAiSpeaking = true;
       updateStopButtonUi();
     } else if (type === 'tts_end') {
+      drainPcmQueue();
+      state.ttsBuffering = true;
       state.isAiSpeaking = false;
       updateStopButtonUi();
     } else if (type === 'tts_flush') {
@@ -1520,7 +1598,135 @@
     }
   }
 
+  function isStandalonePwa() {
+    try {
+      return (
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.navigator.standalone === true
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function updateInstallButtonUi() {
+    const btn = document.getElementById('installAppBtn');
+    const txt = document.getElementById('installAppText');
+    if (!btn) return;
+    if (isStandalonePwa()) {
+      btn.classList.add('hidden');
+      btn.classList.remove('ready');
+      return;
+    }
+    btn.classList.remove('hidden');
+    btn.classList.toggle('ready', Boolean(state.deferredInstallPrompt));
+    if (txt) {
+      txt.textContent = state.deferredInstallPrompt ? 'Install App' : 'Add Shortcut';
+    }
+  }
+
+  function buildInstallHelpHtml() {
+    const ua = navigator.userAgent || '';
+    const isIos = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isAndroid = /Android/i.test(ua);
+    if (isIos) {
+      return (
+        '<strong>iPhone / iPad (Safari):</strong>' +
+        '<ol>' +
+        '<li>Tap the <strong>Share</strong> icon in Safari\'s toolbar.</li>' +
+        '<li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>' +
+        '<li>Tap <strong>Add</strong> — Soleneth Deck will appear with its icon on your Home Screen.</li>' +
+        '</ol>'
+      );
+    }
+    if (isAndroid) {
+      return (
+        '<strong>Android (Chrome / Edge):</strong>' +
+        '<ol>' +
+        '<li>Tap the browser <strong>⋮ Menu</strong> button in the top-right.</li>' +
+        '<li>Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>.</li>' +
+        '<li>Confirm <strong>Install</strong> to place the Soleneth icon on your Home Screen.</li>' +
+        '</ol>' +
+        '<p style="margin:6px 0 0;font-size:0.78rem;">Note: Automated 1-tap install works once HTTPS (Cloudflare Tunnel) is active.</p>'
+      );
+    }
+    return (
+      '<strong>Desktop Browser (Chrome / Edge):</strong>' +
+      '<ol>' +
+      '<li>Look for the <strong>Install</strong> icon on the right side of the address bar, or open the browser <strong>⋮ Menu</strong>.</li>' +
+      '<li>Choose <strong>Install Soleneth Companion Deck</strong> (or <strong>Cast, save, and share → Create shortcut</strong> with <em>Open as window</em>).</li>' +
+      '<li>Or drag the padlock/URL onto your Desktop — note that PWA Install requires HTTPS (Cloudflare Tunnel).</li>' +
+      '</ol>'
+    );
+  }
+
+  function openInstallHelpModal() {
+    const modal = document.getElementById('installHelpModal');
+    const body = document.getElementById('installHelpBody');
+    if (body) body.innerHTML = buildInstallHelpHtml();
+    if (modal) modal.classList.remove('hidden');
+  }
+
+  function closeInstallHelpModal() {
+    document.getElementById('installHelpModal')?.classList.add('hidden');
+  }
+
+  function initPwaInstallControls() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/companion/sw.js', { scope: '/companion' }).catch(() => {});
+    }
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      state.deferredInstallPrompt = e;
+      updateInstallButtonUi();
+    });
+    window.addEventListener('appinstalled', () => {
+      state.deferredInstallPrompt = null;
+      updateInstallButtonUi();
+      showToast('Soleneth Deck installed!');
+    });
+
+    const installBtn = document.getElementById('installAppBtn');
+    if (installBtn) {
+      installBtn.addEventListener('click', async () => {
+        if (state.deferredInstallPrompt) {
+          const promptEvt = state.deferredInstallPrompt;
+          state.deferredInstallPrompt = null;
+          try {
+            await promptEvt.prompt();
+            const choice = await promptEvt.userChoice;
+            if (choice && choice.outcome === 'accepted') {
+              showToast('Installing Soleneth Deck shortcut...');
+            }
+          } catch (_) {
+            openInstallHelpModal();
+          }
+          updateInstallButtonUi();
+          return;
+        }
+        openInstallHelpModal();
+      });
+    }
+
+    document.getElementById('installHelpCloseBtn')?.addEventListener('click', closeInstallHelpModal);
+    document.getElementById('installHelpModal')?.addEventListener('click', (e) => {
+      if (e.target && e.target.id === 'installHelpModal') closeInstallHelpModal();
+    });
+    document.getElementById('installCopyUrlBtn')?.addEventListener('click', async () => {
+      const targetUrl = `${window.location.origin}/companion`;
+      try {
+        await navigator.clipboard.writeText(targetUrl);
+        showToast('Companion URL copied');
+      } catch (_) {
+        showToast(targetUrl);
+      }
+    });
+
+    updateInstallButtonUi();
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
+    initPwaInstallControls();
     document.querySelectorAll('.route-pill').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.selectedRouteType = btn.getAttribute('data-route') || 'neutron';

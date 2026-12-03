@@ -4,13 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0b0f19" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Soleneth Deck" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Soleneth Companion Deck</title>
   <link rel="manifest" href="/companion/manifest.json" />
-  <link rel="icon" type="image/png" href="/companion/icon.png" />
-  <link rel="apple-touch-icon" href="/companion/icon.png" />
-  <link rel="stylesheet" href="/companion/companion.css" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/companion/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="192x192" href="/companion/icon-192.png" />
+  <link rel="stylesheet" href="/companion/companion.css?v=2" />
 </head>
 <body>
   <!-- PIN & 2FA Authentication Modal -->
@@ -50,6 +52,10 @@
     </div>
     <div class="top-actions">
       <button id="stopSpeechBtn" type="button" class="stop-speech-btn hidden" title="Stop Soleneth Speaking" aria-label="Stop Speaking">⏹️</button>
+      <button id="installAppBtn" type="button" class="install-app-btn hidden" title="Install App / Add Shortcut with Icon">
+        <span>📲</span>
+        <span id="installAppText">Install</span>
+      </button>
       <button id="audioRouteBtn" type="button" class="audio-route-btn" aria-pressed="false" title="Toggle Phone Audio">
         <span id="audioRouteIcon">🔇</span>
         <span id="audioRouteText">PC Audio</span>
@@ -227,7 +233,24 @@
   <!-- Dynamically Rendered Bottom Tab Bar -->
   <nav id="companion-tab-bar" class="bottom-nav" aria-label="Companion Sections"></nav>
 
+  <div id="installHelpModal" class="pin-modal hidden" role="dialog" aria-modal="true" aria-labelledby="installHelpTitle">
+    <div class="pin-card install-help-card">
+      <div class="install-help-header">
+        <img src="/companion/icon-192.png" alt="Soleneth" class="install-help-icon" />
+        <div>
+          <div class="pin-logo" style="text-align:left;">SOLENETH DECK SHORTCUT</div>
+          <h2 id="installHelpTitle" class="install-help-title">Add to Home Screen / Desktop</h2>
+        </div>
+      </div>
+      <div id="installHelpBody" class="install-help-steps"></div>
+      <div class="install-help-actions">
+        <button id="installCopyUrlBtn" type="button" class="btn-ghost-sm">Copy URL</button>
+        <button id="installHelpCloseBtn" type="button" class="btn-primary">Done</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toastBanner" class="toast hidden" role="status"></div>
-  <script src="/companion/companion.js"></script>
+  <script src="/companion/companion.js?v=3"></script>
 </body>
 </html>

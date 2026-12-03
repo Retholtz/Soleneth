@@ -91,6 +91,7 @@ class TestCharacterRosterVoices(unittest.TestCase):
                 "position": "Chief Navigator",
                 "voice": "Aoede",
                 "accent": "Welsh",
+                "voice_pace": "rapid",
                 "misc": "Witty and charming",
                 "triggers": ["route", "exploration"],
                 "is_primary": True,
@@ -101,6 +102,19 @@ class TestCharacterRosterVoices(unittest.TestCase):
         primaries = [m for m in roster if m["is_primary"]]
         self.assertEqual(len(primaries), 1)
         self.assertEqual(primaries[0]["name"], "Seraphina")
+        self.assertEqual(primaries[0]["voice_pace"], "rapid")
+
+        # Verify Engine honors enabled primary Roster member's voice_pace
+        eng = MagicMock(spec=Engine)
+        eng.game_mgr = self.gm
+        eng.config_getter = lambda: {"voice_pace": "relaxed", "api": {"voice_pace": "relaxed"}}
+        eng._get_active_roster_game_id = lambda: "elite_dangerous"
+        eng._resolve_active_game_primary_pace = Engine._resolve_active_game_primary_pace.__get__(eng, Engine)
+        eng.get_voice_pace = Engine.get_voice_pace.__get__(eng, Engine)
+        self.gm.set_character_roster_enabled("elite_dangerous", True)
+        self.assertEqual(eng.get_voice_pace(), "rapid")
+        self.gm.set_character_roster_enabled("elite_dangerous", False)
+        self.assertEqual(eng.get_voice_pace(), "relaxed")
 
         # Delete current primary -> promotes fallback character
         del_res = self.gm.delete_character_roster_member("elite_dangerous", primaries[0]["id"])

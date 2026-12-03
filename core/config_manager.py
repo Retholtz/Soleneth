@@ -43,11 +43,11 @@ def apply_startup_configuration(cfg: dict):
 
 DEFAULT_CURATED_MODELS: Dict[str, List[Dict[str, str]]] = {
     "primary_options": [
-        {"id": "gemini-3.8-live", "display_name": "3.8 - Live (Default)", "label": "3.8 - Live (Default)"},
+        {"id": "gemini-4-live", "display_name": "4.0 - Live (Default)", "label": "4.0 - Live (Default)"},
         {"id": "custom", "display_name": "Custom", "label": "Custom"}
     ],
     "tier1_options": [
-        {"id": "gemini-3.8-live", "display_name": "3.8 - Live (Default)", "label": "3.8 - Live (Default)"},
+        {"id": "gemini-4-live", "display_name": "4.0 - Live (Default)", "label": "4.0 - Live (Default)"},
         {"id": "custom", "display_name": "Custom", "label": "Custom"}
     ],
     "tier2_moderate_options": [
@@ -69,11 +69,7 @@ DEFAULT_CURATED_MODELS: Dict[str, List[Dict[str, str]]] = {
         {"id": "primary_flash_stt", "label": "Gemini Flash Multimodal Audio (REST One-Shot Fallback)"}
     ],
     "tts_options": [
-        {"id": "gemini-live-voice-stream", "label": "Gemini Live Multimodal Voice Stream (~0.5s Realtime WebSocket - Recommended)"},
-        {"id": "gemini-3.8-flash-tts", "label": "Gemini 3.8 Flash TTS (Streaming Cloud Speech)"},
-        {"id": "edge-neural-tts", "label": "Edge Neural TTS (300+ Regional & Accent Voices)"},
-        {"id": "windows-sapi5", "label": "Windows Native SAPI5 / Local Voices (Instantaneous Offline)"},
-        {"id": "local-tts", "label": "Local TTS Server (Kokoro / OpenAI / FastTTS)"}
+        {"id": "gemini_live", "label": "Gemini 4 Live Native Voice"}
     ]
 }
 
@@ -85,12 +81,81 @@ DEFAULT_VOICE_CONFIG: Dict[str, Any] = {
     "always_on_mode": "wake_word",
     "tts_endpoint": "gemini_live",
     "tts_voice": "Achernar",
+    "voice_pace": "natural",
     "tts_speed": 1.0,
-    "tts_pace": "natural",
     "voice_accent": "default",
+    "voice_favorites": [],
     "wake_word_enabled": True,
     "idle_timeout_seconds": 8.0,
 }
+
+
+VALID_VOICE_PACES: Tuple[str, ...] = ("relaxed", "natural", "brisk", "rapid")
+
+
+def normalize_voice_pace(raw_pace: Any, default: str = "natural") -> str:
+    """
+    Normalizes a voice_pace string (or migrates legacy numeric speed multipliers / labels)
+    into one of: 'relaxed', 'natural', 'brisk', 'rapid'.
+    """
+    fallback = default if default in VALID_VOICE_PACES else "natural"
+    if raw_pace is None or isinstance(raw_pace, bool):
+        return fallback
+    if isinstance(raw_pace, (int, float)):
+        val = float(raw_pace)
+        if val != val:
+            return fallback
+        if val < 0.95:
+            return "relaxed"
+        if val < 1.10:
+            return "natural"
+        if val < 1.35:
+            return "brisk"
+        return "rapid"
+
+    s = str(raw_pace).strip().lower()
+    if not s:
+        return fallback
+    if s in VALID_VOICE_PACES:
+        return s
+    if s in ("measured", "measured (slower, deliberate)", "slow", "slower", "calm"):
+        return "relaxed"
+    if s in ("default", "normal", "natural (default)", "standard"):
+        return "natural"
+    if s in ("brisk (faster, energetic)", "fast", "faster", "energetic"):
+        return "brisk"
+    if s in ("very fast", "cockpit", "urgent", "quick"):
+        return "rapid"
+    try:
+        num = float(s.rstrip("x"))
+        return normalize_voice_pace(num, default=fallback)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def clamp_playback_speed(raw_speed: Any, default: float = 1.0) -> float:
+    """Clamps legacy playback speed multiplier to [0.75, 1.50] rounded to 0.01."""
+    try:
+        val = float(raw_speed)
+    except (TypeError, ValueError):
+        val = float(default)
+    if val != val:  # NaN guard
+        val = float(default)
+    return round(max(0.75, min(1.50, val)), 2)
+
+
+def _is_legacy_non_gemini_voice(voice_name: Any) -> bool:
+    v = str(voice_name or "").strip()
+    if not v:
+        return True
+    low = v.lower()
+    if low == "default windows voice" or low.startswith("microsoft ") or "sapi" in low:
+        return True
+    if low.endswith("neural") and "-" in low:
+        return True
+    if low.startswith(("af_", "am_", "bf_", "bm_", "zf_", "zm_")) or low in ("alloy", "echo", "fable", "onyx", "nova", "shimmer"):
+        return True
+    return False
 
 
 def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -360,18 +425,12 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     cfg["idle_timeout_seconds"] = idle_timeout
     audio_cfg["idle_timeout_seconds"] = idle_timeout
 
-    # TTS & Voice settings
-    tts_endpoint = (
-        api_cfg.get("tts_endpoint")
-        or api_cfg.get("tts_model_id")
-        or cfg.get("tts_model_endpoint")
-        or cfg.get("tts_endpoint")
-        or "gemini_live"
-    )
+    # TTS & Voice settings (Gemini 4 Live exclusive)
+    tts_endpoint = "gemini_live"
     cfg["tts_endpoint"] = tts_endpoint
     cfg["tts_model_endpoint"] = tts_endpoint
-    api_cfg.setdefault("tts_endpoint", tts_endpoint)
-    api_cfg.setdefault("tts_model_id", tts_endpoint)
+    api_cfg["tts_endpoint"] = tts_endpoint
+    api_cfg["tts_model_id"] = tts_endpoint
 
     stt_endpoint = (
         api_cfg.get("stt_endpoint")
@@ -392,30 +451,73 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
         or cfg.get("tts_voice")
         or DEFAULT_VOICE_CONFIG["tts_voice"]
     )
+    if _is_legacy_non_gemini_voice(tts_voice):
+        tts_voice = DEFAULT_VOICE_CONFIG["tts_voice"]
     cfg["tts_voice"] = tts_voice
     api_cfg["voice_name"] = tts_voice
 
-    tts_speed = float(
-        api_cfg.get(
-            "voice_speed",
-            cfg.get("tts_speed", DEFAULT_VOICE_CONFIG["tts_speed"])
-        )
+    # Server-Side Voice Pacing ('relaxed', 'natural', 'brisk', 'rapid') with legacy speed migration
+    raw_explicit_pace = (
+        cfg.get("voice_pace")
+        if cfg.get("voice_pace") is not None
+        else api_cfg.get("voice_pace")
     )
-    cfg["tts_speed"] = tts_speed
-    api_cfg["voice_speed"] = tts_speed
+    legacy_pace_str = (
+        api_cfg.get("tts_pace")
+        or cfg.get("tts_pace")
+        or cfg.get("voice_pacing")
+    )
+    raw_legacy_speed = (
+        cfg.get("voice_playback_speed")
+        if "voice_playback_speed" in cfg
+        else api_cfg.get("voice_playback_speed")
+    )
+    if raw_legacy_speed is None:
+        raw_legacy_speed = api_cfg.get("voice_speed", cfg.get("tts_speed"))
 
-    tts_pace = str(api_cfg.get("tts_pace") or cfg.get("tts_pace") or "natural").strip().lower()
-    if tts_pace not in ("measured", "natural", "brisk"):
-        tts_pace = "natural"
-    cfg["tts_pace"] = tts_pace
-    api_cfg["tts_pace"] = tts_pace
+    if raw_explicit_pace is not None and str(raw_explicit_pace).strip():
+        voice_pace = normalize_voice_pace(raw_explicit_pace, "natural")
+    elif legacy_pace_str is not None and str(legacy_pace_str).strip():
+        voice_pace = normalize_voice_pace(legacy_pace_str, "natural")
+    elif raw_legacy_speed is not None:
+        voice_pace = normalize_voice_pace(raw_legacy_speed, "natural")
+    else:
+        voice_pace = "natural"
+
+    cfg["voice_pace"] = voice_pace
+    api_cfg["voice_pace"] = voice_pace
+    cfg.pop("voice_playback_speed", None)
+    cfg.pop("tts_pace", None)
+    cfg.pop("voice_pacing", None)
+    api_cfg.pop("voice_playback_speed", None)
+    api_cfg.pop("tts_pace", None)
+    api_cfg.pop("voice_pacing", None)
+
+    raw_favs = cfg.get("voice_favorites")
+    if not isinstance(raw_favs, list):
+        raw_favs = []
+    seen_favs = set()
+    clean_favs: List[str] = []
+    for fav in raw_favs:
+        s_fav = str(fav or "").strip()
+        if s_fav and s_fav.lower() not in seen_favs:
+            seen_favs.add(s_fav.lower())
+            clean_favs.append(s_fav)
+    cfg["voice_favorites"] = clean_favs
 
     voice_accent = (
         api_cfg.get("voice_accent")
         or cfg.get("voice_accent")
         or "default"
     )
-    if str(voice_accent).strip().lower() in ("default (native / standard)", "default", "none", "neutral"):
+    if str(voice_accent).strip().lower() in (
+        "voice default (native)",
+        "default (native / standard)",
+        "default",
+        "none",
+        "neutral",
+        "",
+    ):
         voice_accent = "default"
     cfg["voice_accent"] = voice_accent
     api_cfg["voice_accent"] = voice_accent
@@ -428,8 +530,18 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     cfg["pipeline_mode"] = pipeline_mode
     api_cfg["pipeline_mode"] = pipeline_mode
 
-    if api_cfg.get("live_model_id") in (None, "", "gemini-3.1-flash-live-preview"):
-        api_cfg["live_model_id"] = "gemini-3.8-live"
+    legacy_live_ids = (
+        None,
+        "",
+        "gemini-3.1-flash-live-preview",
+        "gemini-3.8-live",
+        "models/gemini-3.8-live",
+        "gemini-3.8-flash-tts",
+        "gemini-3.8-flash-lite-tts",
+        "gemini-3.1-flash-tts-preview",
+    )
+    if api_cfg.get("live_model_id") in legacy_live_ids:
+        api_cfg["live_model_id"] = "gemini-4-live"
 
     vad_silence = int(cfg.get("vad_trailing_silence_ms") or audio_cfg.get("vad_trailing_silence_ms") or 800)
     cfg["vad_trailing_silence_ms"] = vad_silence
@@ -442,11 +554,17 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
         for opt_key, opt_val in DEFAULT_CURATED_MODELS.items():
             if opt_key not in cfg["models"] or not cfg["models"][opt_key]:
                 cfg["models"][opt_key] = copy.deepcopy(opt_val)
-        # Upgrade legacy/pre-3-tier curated lists cleanly to Hybrid + Custom format
+        # Upgrade legacy/pre-Gemini-4 curated lists cleanly
+        p_opts = cfg["models"].get("primary_options") or []
         t1_opts = cfg["models"].get("tier1_options") or []
-        if not any(str(o.get("id", "")).lower() == "custom" for o in t1_opts if isinstance(o, dict)):
+        if (
+            not any(str(o.get("id", "")).lower() == "gemini-4-live" for o in p_opts if isinstance(o, dict))
+            or not any(str(o.get("id", "")).lower() == "custom" for o in t1_opts if isinstance(o, dict))
+            or any(str(o.get("id", "")).lower() == "gemini-3.8-live" for o in p_opts if isinstance(o, dict))
+        ):
             cfg["models"]["primary_options"] = copy.deepcopy(DEFAULT_CURATED_MODELS["primary_options"])
             cfg["models"]["tier1_options"] = copy.deepcopy(DEFAULT_CURATED_MODELS["tier1_options"])
+        cfg["models"]["tts_options"] = copy.deepcopy(DEFAULT_CURATED_MODELS["tts_options"])
         t2m_opts = cfg["models"].get("tier2_moderate_options") or []
         if not any(str(o.get("id", "")).lower() == "gemini-4-hydrogen" for o in t2m_opts if isinstance(o, dict)):
             cfg["models"]["tier2_moderate_options"] = copy.deepcopy(DEFAULT_CURATED_MODELS["tier2_moderate_options"])
@@ -455,15 +573,27 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
             cfg["models"]["tier2_options"] = copy.deepcopy(DEFAULT_CURATED_MODELS["tier2_options"])
             cfg["models"]["tier3_options"] = copy.deepcopy(DEFAULT_CURATED_MODELS["tier3_options"])
 
-    # Dynamic Model Discovery Endpoints (Tier 1 Primary 3.8 Live -> Tier 2 Moderate 4.0 Hydrogen -> Tier 3 Heavy 4.0 Neon)
+    # Dynamic Model Discovery Endpoints (Tier 1 Primary 4.0 Live -> Tier 2 Moderate 4.0 Hydrogen -> Tier 3 Heavy 4.0 Neon)
     primary_model = (
         cfg.get("primary_model_endpoint")
         or cfg.get("tier1_fast_model")
         or api_cfg.get("model_id")
-        or "gemini-3.8-live"
+        or "gemini-4-live"
     )
-    if primary_model in ("gemini-4-hydrogen", "gemini-4.0-hydrogen", "custom", ""):
-        primary_model = "gemini-3.8-live" if primary_model in ("custom", "") else "gemini-4-hydrogen:instant"
+    if primary_model in (
+        "gemini-4-hydrogen",
+        "gemini-4.0-hydrogen",
+        "gemini-3.8-live",
+        "models/gemini-3.8-live",
+        "gemini-3.1-flash-live-preview",
+        "custom",
+        "",
+    ):
+        primary_model = (
+            "gemini-4-hydrogen:instant"
+            if primary_model in ("gemini-4-hydrogen", "gemini-4.0-hydrogen")
+            else "gemini-4-live"
+        )
     cfg["primary_model_endpoint"] = primary_model
     cfg["tier1_fast_model"] = primary_model
     api_cfg["model_id"] = primary_model
@@ -740,9 +870,10 @@ class ConfigManager:
                 "stt_endpoint",
                 "stt_model_endpoint",
                 "tts_voice",
+                "voice_pace",
                 "tts_speed",
-                "tts_pace",
                 "voice_accent",
+                "voice_favorites",
                 "wake_word_enabled",
                 "idle_timeout_seconds",
                 "vad_trailing_silence_ms",
@@ -781,10 +912,17 @@ class ConfigManager:
 
             if "tts_voice" in updates:
                 api_sec["voice_name"] = updates["tts_voice"]
-            if "tts_speed" in updates:
-                api_sec["voice_speed"] = float(updates["tts_speed"])
-            if "tts_pace" in updates:
-                api_sec["tts_pace"] = updates["tts_pace"]
+            if "voice_pace" in updates:
+                pace_val = normalize_voice_pace(updates["voice_pace"], "natural")
+                self.config["voice_pace"] = pace_val
+                api_sec["voice_pace"] = pace_val
+            elif "tts_speed" in updates:
+                spd_val = clamp_playback_speed(updates["tts_speed"], 1.0)
+                self.config["tts_speed"] = spd_val
+                api_sec["voice_speed"] = spd_val
+                pace_val = normalize_voice_pace(spd_val, "natural")
+                self.config["voice_pace"] = pace_val
+                api_sec["voice_pace"] = pace_val
             if "voice_accent" in updates:
                 api_sec["voice_accent"] = updates["voice_accent"]
             for audio_key in ("mode", "ptt_type", "ptt_key", "ptt_key_display", "ptt_vk", "ptt_modifiers", "software_gate"):
@@ -879,10 +1017,12 @@ class ConfigManager:
                         self.config["agent_name"] = sec_copy["agent_name"]
                     if "voice_name" in sec_copy:
                         self.config["tts_voice"] = sec_copy["voice_name"]
-                    if "voice_speed" in sec_copy:
-                        self.config["tts_speed"] = float(sec_copy["voice_speed"])
-                    if "tts_pace" in sec_copy:
-                        self.config["tts_pace"] = sec_copy["tts_pace"]
+                    if "voice_pace" in sec_copy:
+                        self.config["voice_pace"] = normalize_voice_pace(sec_copy["voice_pace"], "natural")
+                    elif "voice_speed" in sec_copy:
+                        spd_val = clamp_playback_speed(sec_copy["voice_speed"], 1.0)
+                        self.config["tts_speed"] = spd_val
+                        self.config.setdefault("voice_pace", normalize_voice_pace(spd_val, "natural"))
                     if "voice_accent" in sec_copy:
                         self.config["voice_accent"] = sec_copy["voice_accent"]
                     if "tts_endpoint" in sec_copy:

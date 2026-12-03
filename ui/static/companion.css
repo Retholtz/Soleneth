@@ -118,7 +118,8 @@ html, body {
 }
 
 .wake-btn,
-.audio-route-btn {
+.audio-route-btn,
+.install-app-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -130,6 +131,65 @@ html, body {
   color: var(--text-dim);
   font-size: 0.72rem;
   font-weight: 600;
+  cursor: pointer;
+}
+.install-app-btn.ready {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: rgba(0, 210, 255, 0.12);
+}
+
+.install-help-card {
+  max-width: 380px;
+  text-align: left;
+}
+
+.install-help-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.install-help-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+
+.install-help-title {
+  margin: 2px 0 0;
+  font-size: 1.02rem;
+  color: var(--text);
+}
+
+.install-help-steps {
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--text-dim);
+  background: rgba(11, 15, 25, 0.6);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+
+.install-help-steps ol {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.install-help-steps li {
+  margin-bottom: 5px;
+}
+
+.install-help-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
   cursor: pointer;
 }
 .wake-btn.active {

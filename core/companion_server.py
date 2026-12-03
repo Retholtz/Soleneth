@@ -300,6 +300,7 @@ class CompanionServer:
         stop_playback_handler: Optional[Callable[[], None]] = None,
         documents_list_handler: Optional[Callable[[str, str], Dict[str, Any]]] = None,
         document_content_handler: Optional[Callable[[str, str], Dict[str, Any]]] = None,
+        sessions_store: Any = None,
         time_fn: Callable[[], float] = time.time,
     ):
         self._snapshot_provider = snapshot_provider
@@ -315,6 +316,7 @@ class CompanionServer:
         self._stop_playback_handler = stop_playback_handler
         self._documents_list_handler = documents_list_handler
         self._document_content_handler = document_content_handler
+        self._sessions_store = sessions_store
         self._time_fn = time_fn
 
         self._lifecycle_lock = threading.RLock()
@@ -347,6 +349,7 @@ class CompanionServer:
         self._sessions: Dict[str, Dict[str, Any]] = {}
         self._pending_2fa: Dict[str, Dict[str, Any]] = {}
         self._auth_failures: Dict[str, Dict[str, Any]] = {}
+        self._load_persisted_sessions()
 
     @property
     def is_running(self) -> bool:
@@ -685,12 +688,49 @@ class CompanionServer:
             self._totp_secret = clean_secret if self._totp_enabled else None
             self._last_totp_step = initial_last_step
 
+    def _load_persisted_sessions(self) -> None:
+        store = getattr(self, "_sessions_store", None)
+        if store is None or not callable(getattr(store, "get_secret", None)):
+            return
+        try:
+            raw = store.get_secret("companion_sessions")
+            if not raw:
+                return
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                return
+            now = self._time_fn()
+            restored: Dict[str, Dict[str, Any]] = {}
+            for sid, rec in data.items():
+                if isinstance(sid, str) and isinstance(rec, dict) and float(rec.get("expires_at", 0.0)) > now:
+                    restored[sid] = rec
+            with self._auth_lock:
+                self._sessions = restored
+                if len(restored) != len(data):
+                    self._persist_sessions_locked()
+        except Exception as exc:
+            logger.debug(f"[COMPANION] Could not restore persisted sessions: {exc}")
+
+    def _persist_sessions_locked(self) -> None:
+        store = getattr(self, "_sessions_store", None)
+        if store is None:
+            return
+        try:
+            if self._sessions:
+                if callable(getattr(store, "save_secret", None)):
+                    store.save_secret("companion_sessions", json.dumps(self._sessions))
+            elif callable(getattr(store, "delete_secret", None)):
+                store.delete_secret("companion_sessions")
+        except Exception as exc:
+            logger.debug(f"[COMPANION] Could not persist sessions: {exc}")
+
     def revoke_all_sessions(self) -> int:
         """Clears all active and pending sessions and closes active WebSockets immediately."""
         with self._auth_lock:
             revoked = len(self._sessions)
             self._sessions.clear()
             self._pending_2fa.clear()
+            self._persist_sessions_locked()
         self._drop_all_ws_clients(b"Sessions revoked")
         self._notify_sessions_changed(0)
         return revoked
@@ -703,6 +743,7 @@ class CompanionServer:
             if disconnect_existing:
                 self._sessions.clear()
                 self._pending_2fa.clear()
+                self._persist_sessions_locked()
 
         if disconnect_existing:
             self._drop_all_ws_clients(b"Auth regenerated")
@@ -826,6 +867,7 @@ class CompanionServer:
             if float(self._pending_2fa[pid].get("expires_at", 0.0)) <= now:
                 self._pending_2fa.pop(pid, None)
         if changed:
+            self._persist_sessions_locked()
             self._notify_sessions_changed(len(self._sessions))
 
     def _get_lockout_remaining(self, client_ip: str) -> int:
@@ -872,6 +914,7 @@ class CompanionServer:
                 "ip": self._get_client_ip(request) if request is not None else "unknown",
                 "user_agent": str(request.headers.get("User-Agent", ""))[:180] if request is not None else "",
             }
+            self._persist_sessions_locked()
             count = len(self._sessions)
         self._notify_sessions_changed(count)
         return sid, ttl_sec
@@ -989,7 +1032,10 @@ class CompanionServer:
         app.router.add_get("/companion/companion.css", self._handle_companion_css)
         app.router.add_get("/companion/companion.js", self._handle_companion_js)
         app.router.add_get("/companion/manifest.json", self._handle_manifest)
+        app.router.add_get("/companion/sw.js", self._handle_service_worker)
         app.router.add_get("/companion/icon.png", self._handle_icon)
+        app.router.add_get("/companion/icon-192.png", self._handle_icon_192)
+        app.router.add_get("/companion/icon-512.png", self._handle_icon_512)
         app.router.add_post("/api/companion/auth", self._handle_auth)
         app.router.add_get("/api/companion/snapshot", self._handle_snapshot)
         app.router.add_post("/api/companion/action", self._handle_action)
@@ -1043,16 +1089,27 @@ class CompanionServer:
         raw = self._read_static_file("companion.css")
         if raw is None:
             return web.Response(status=404, text="companion.css not found.")
-        return web.Response(body=raw, content_type="text/css", charset="utf-8")
+        return web.Response(
+            body=raw,
+            content_type="text/css",
+            charset="utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     async def _handle_companion_js(self, request: web.Request) -> web.Response:
         raw = self._read_static_file("companion.js")
         if raw is None:
             return web.Response(status=404, text="companion.js not found.")
-        return web.Response(body=raw, content_type="application/javascript", charset="utf-8")
+        return web.Response(
+            body=raw,
+            content_type="application/javascript",
+            charset="utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     async def _handle_manifest(self, request: web.Request) -> web.Response:
         manifest = {
+            "id": "/companion",
             "name": "Soleneth Companion Deck",
             "short_name": "Soleneth Deck",
             "start_url": "/companion",
@@ -1063,14 +1120,89 @@ class CompanionServer:
             "theme_color": "#0b0f19",
             "icons": [
                 {
-                    "src": "/companion/icon.png",
+                    "src": "/companion/icon-192.png",
+                    "sizes": "192x192",
+                    "type": "image/png",
+                    "purpose": "any",
+                },
+                {
+                    "src": "/companion/icon-192.png",
+                    "sizes": "192x192",
+                    "type": "image/png",
+                    "purpose": "maskable",
+                },
+                {
+                    "src": "/companion/icon-512.png",
                     "sizes": "512x512",
                     "type": "image/png",
-                    "purpose": "any maskable",
-                }
+                    "purpose": "any",
+                },
+                {
+                    "src": "/companion/icon-512.png",
+                    "sizes": "512x512",
+                    "type": "image/png",
+                    "purpose": "maskable",
+                },
             ],
         }
         return web.json_response(manifest)
+
+    async def _handle_service_worker(self, request: web.Request) -> web.Response:
+        sw_js = (
+            "self.addEventListener('install', () => { self.skipWaiting(); });\n"
+            "self.addEventListener('activate', (event) => { event.waitUntil(self.clients.claim()); });\n"
+            "self.addEventListener('fetch', () => {});\n"
+        )
+        return web.Response(
+            text=sw_js,
+            content_type="application/javascript",
+            charset="utf-8",
+            headers={
+                "Cache-Control": "no-cache",
+                "Service-Worker-Allowed": "/companion",
+            },
+        )
+
+    def _render_square_icon_png(self, size: int) -> Optional[bytes]:
+        cache = getattr(self, "_icon_cache", None)
+        if isinstance(cache, dict) and size in cache:
+            return cache[size]
+
+        icon_path = os.path.realpath(os.path.join(self._assets_dir, "icon.png"))
+        base = os.path.realpath(self._assets_dir)
+        if not icon_path.startswith(base + os.sep) or not os.path.isfile(icon_path):
+            return None
+
+        png_bytes: Optional[bytes] = None
+        try:
+            import io
+            from PIL import Image
+
+            with Image.open(icon_path) as raw_img:
+                img = raw_img.convert("RGBA")
+                if img.width != img.height:
+                    side = max(img.width, img.height)
+                    square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+                    square.paste(img, ((side - img.width) // 2, (side - img.height) // 2))
+                    img = square
+                resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+                resized = img.resize((int(size), int(size)), resample)
+                buf = io.BytesIO()
+                resized.save(buf, format="PNG")
+                png_bytes = buf.getvalue()
+        except Exception:
+            try:
+                with open(icon_path, "rb") as f:
+                    png_bytes = f.read()
+            except Exception:
+                png_bytes = None
+
+        if png_bytes:
+            if not isinstance(cache, dict):
+                cache = {}
+                self._icon_cache = cache
+            cache[size] = png_bytes
+        return png_bytes
 
     async def _handle_icon(self, request: web.Request) -> web.Response:
         icon_path = os.path.realpath(os.path.join(self._assets_dir, "icon.png"))
@@ -1078,7 +1210,31 @@ class CompanionServer:
         if not icon_path.startswith(base + os.sep) or not os.path.isfile(icon_path):
             return web.Response(status=404, text="Icon not found.")
         with open(icon_path, "rb") as f:
-            return web.Response(body=f.read(), content_type="image/png")
+            return web.Response(
+                body=f.read(),
+                content_type="image/png",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+
+    async def _handle_icon_192(self, request: web.Request) -> web.Response:
+        data = self._render_square_icon_png(192)
+        if not data:
+            return web.Response(status=404, text="Icon not found.")
+        return web.Response(
+            body=data,
+            content_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    async def _handle_icon_512(self, request: web.Request) -> web.Response:
+        data = self._render_square_icon_png(512)
+        if not data:
+            return web.Response(status=404, text="Icon not found.")
+        return web.Response(
+            body=data,
+            content_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
 
     def _lockout_response(self, remaining_sec: int) -> web.Response:
         return web.json_response(

@@ -58,7 +58,9 @@ from security.crypto import protect_secret, unprotect_secret
 
 from core.config_manager import (
     VALID_COMPANION_TTL_HOURS,
+    clamp_playback_speed,
     normalize_companion_connection_mode,
+    normalize_voice_pace,
     sync_config_schema,
     save_config_atomic,
 )
@@ -66,367 +68,6 @@ import inspect
 import socket
 
 logger = get_logger("Bridge")
-
-
-
-KOKORO_VOICES = [
-
-    {"name": "af_heart", "trait": "Warm & Expressive (Quality Grade A)", "gender": "Female (US)"},
-
-    {"name": "af_bella", "trait": "Bright & Crisp", "gender": "Female (US)"},
-
-    {"name": "af_nicole", "trait": "Smooth & Professional", "gender": "Female (US)"},
-
-    {"name": "af_aoede", "trait": "Breezy & Melodic", "gender": "Female (US)"},
-
-    {"name": "af_kore", "trait": "Firm & Clear", "gender": "Female (US)"},
-
-    {"name": "af_sarah", "trait": "Natural & Friendly", "gender": "Female (US)"},
-
-    {"name": "af_nova", "trait": "Modern & Dynamic", "gender": "Female (US)"},
-
-    {"name": "af_sky", "trait": "Light & Youthful", "gender": "Female (US)"},
-
-    {"name": "am_adam", "trait": "Deep & Grounded", "gender": "Male (US)"},
-
-    {"name": "am_michael", "trait": "Clear & Conversational", "gender": "Male (US)"},
-
-    {"name": "am_puck", "trait": "Upbeat & Energetic", "gender": "Male (US)"},
-
-    {"name": "am_echo", "trait": "Balanced & Informative", "gender": "Male (US)"},
-
-    {"name": "am_eric", "trait": "Warm & Friendly", "gender": "Male (US)"},
-
-    {"name": "am_fenrir", "trait": "Intense & Confident", "gender": "Male (US)"},
-
-    {"name": "am_liam", "trait": "Casual & Easy-going", "gender": "Male (US)"},
-
-    {"name": "am_onyx", "trait": "Authoritative & Deep", "gender": "Male (US)"},
-
-    {"name": "bf_emma", "trait": "Polished & Articulate (UK)", "gender": "Female (GB)"},
-
-    {"name": "bf_isabella", "trait": "Refined & Warm (UK)", "gender": "Female (GB)"},
-
-    {"name": "bf_alice", "trait": "Clear & Expressive (UK)", "gender": "Female (GB)"},
-
-    {"name": "bf_lily", "trait": "Gentle & Soft (UK)", "gender": "Female (GB)"},
-
-    {"name": "bm_george", "trait": "Sophisticated & Measured (UK)", "gender": "Male (GB)"},
-
-    {"name": "bm_fable", "trait": "Engaging & Upbeat (UK)", "gender": "Male (GB)"},
-
-    {"name": "bm_lewis", "trait": "Deep & Resonant (UK)", "gender": "Male (GB)"},
-
-    {"name": "bm_daniel", "trait": "Calm & Authoritative (UK)", "gender": "Male (GB)"},
-
-    {"name": "alloy", "trait": "OpenAI Compatible", "gender": "Neutral"},
-
-    {"name": "echo", "trait": "OpenAI Compatible", "gender": "Male"},
-
-    {"name": "fable", "trait": "OpenAI Compatible", "gender": "British"},
-
-    {"name": "onyx", "trait": "OpenAI Compatible", "gender": "Male"},
-
-    {"name": "nova", "trait": "OpenAI Compatible", "gender": "Female"},
-
-    {"name": "shimmer", "trait": "OpenAI Compatible", "gender": "Female"}
-
-]
-
-
-
-_CACHED_EDGE_VOICES = []
-
-_CACHED_EDGE_CATALOG = None
-
-
-
-def _get_edge_voice_catalog():
-
-    global _CACHED_EDGE_CATALOG
-
-    if _CACHED_EDGE_CATALOG is not None:
-
-        return _CACHED_EDGE_CATALOG
-
-    try:
-
-        import edge_tts
-
-        loop = asyncio.new_event_loop()
-
-        try:
-
-            raw = loop.run_until_complete(edge_tts.list_voices())
-
-        finally:
-
-            loop.close()
-
-
-
-        priority_order = ["en-US", "en-GB", "en-AU", "en-CA", "en-IE", "en-NZ", "en-IN", "en-ZA", "en-SG"]
-
-        locales = {}
-
-
-
-        for v in raw:
-
-            loc = v.get("Locale", "")
-
-            loc_name = v.get("LocaleName", loc)
-
-            short = v.get("ShortName", "")
-
-            gender = v.get("Gender", "Unknown")
-
-
-
-            parts = short.split("-")
-
-            suffix = parts[-1] if len(parts) > 2 else short
-
-            is_multi = "Multilingual" in suffix
-
-            clean_name = suffix.replace("MultilingualNeural", "").replace("Neural", "")
-
-
-
-            display_label = f"{clean_name} ({gender})"
-
-            if is_multi:
-
-                display_label = f"{clean_name} (Multilingual, {gender})"
-
-
-
-            if loc not in locales:
-
-                parts_loc = loc.split("-")
-
-                region_code = parts_loc[1] if len(parts_loc) > 1 else loc
-
-                country = loc_name
-
-                if "(" in loc_name and ")" in loc_name:
-
-                    country = loc_name[loc_name.find("(") + 1:loc_name.find(")")]
-
-                    lang = loc_name[:loc_name.find("(")].strip()
-
-                    region_label = f"{country} ({region_code}) — {lang}"
-
-                else:
-
-                    region_label = f"{loc_name} ({region_code})"
-
-                locales[loc] = {
-
-                    "id": loc,
-
-                    "label": region_label,
-
-                    "country": country,
-
-                    "voices": []
-
-                }
-
-            locales[loc]["voices"].append({
-
-                "id": short,
-
-                "name": clean_name,
-
-                "label": display_label,
-
-                "gender": gender
-
-            })
-
-
-
-        for loc, data in locales.items():
-
-            data["voices"].sort(key=lambda x: x["name"])
-
-
-
-        sorted_keys = sorted(locales.keys(), key=lambda k: (
-
-            0 if k in priority_order else 1,
-
-            priority_order.index(k) if k in priority_order else locales[k]["country"].lower()
-
-        ))
-
-
-
-        regions_list = [{"id": k, "label": locales[k]["label"]} for k in sorted_keys]
-
-        voices_map = {k: locales[k]["voices"] for k in sorted_keys}
-
-
-
-        _CACHED_EDGE_CATALOG = {
-
-            "regions": regions_list,
-
-            "voices": voices_map
-
-        }
-
-        return _CACHED_EDGE_CATALOG
-
-    except Exception as e:
-
-        logger.warning(f"Failed to fetch Edge TTS voice catalog: {e}")
-
-        return {
-
-            "regions": [
-
-                {"id": "en-US", "label": "United States (US) — English"},
-
-                {"id": "en-GB", "label": "United Kingdom (GB) — English"},
-
-                {"id": "en-AU", "label": "Australia (AU) — English"},
-
-                {"id": "en-CA", "label": "Canada (CA) — English"}
-
-            ],
-
-            "voices": {
-
-                "en-US": [
-
-                    {"id": "en-US-GuyNeural", "name": "Guy", "label": "Guy (Male)", "gender": "Male"},
-
-                    {"id": "en-US-JennyNeural", "name": "Jenny", "label": "Jenny (Female)", "gender": "Female"}
-
-                ],
-
-                "en-GB": [
-
-                    {"id": "en-GB-LibbyNeural", "name": "Libby", "label": "Libby (Female)", "gender": "Female"},
-
-                    {"id": "en-GB-RyanNeural", "name": "Ryan", "label": "Ryan (Male)", "gender": "Male"}
-
-                ],
-
-                "en-AU": [
-
-                    {"id": "en-AU-NatashaNeural", "name": "Natasha", "label": "Natasha (Female)", "gender": "Female"},
-
-                    {"id": "en-AU-WilliamMultilingualNeural", "name": "William", "label": "William (Multilingual, Male)", "gender": "Male"}
-
-                ],
-
-                "en-CA": [
-
-                    {"id": "en-CA-ClaraNeural", "name": "Clara", "label": "Clara (Female)", "gender": "Female"},
-
-                    {"id": "en-CA-LiamNeural", "name": "Liam", "label": "Liam (Male)", "gender": "Male"}
-
-                ]
-
-            }
-
-        }
-
-
-
-def _get_edge_voices():
-
-    global _CACHED_EDGE_VOICES
-
-    if _CACHED_EDGE_VOICES:
-
-        return _CACHED_EDGE_VOICES
-
-    catalog = _get_edge_voice_catalog()
-
-    flat = []
-
-    for reg_id, vlist in catalog.get("voices", {}).items():
-
-        for v in vlist:
-
-            flat.append({
-
-                "name": v["id"],
-
-                "trait": reg_id,
-
-                "gender": v["gender"]
-
-            })
-
-    _CACHED_EDGE_VOICES = flat
-
-    return _CACHED_EDGE_VOICES
-
-
-
-def _get_sapi_voices():
-
-    try:
-
-        import pythoncom
-
-        import win32com.client
-
-        pythoncom.CoInitialize()
-
-        try:
-
-            speaker = win32com.client.Dispatch("SAPI.SpVoice")
-
-            sapi_voices = []
-
-            voices = speaker.GetVoices()
-
-            for i in range(voices.Count):
-
-                v = voices.Item(i)
-
-                desc = v.GetDescription()
-
-                sapi_voices.append({
-
-                    "name": desc,
-
-                    "trait": "Local SAPI5",
-
-                    "gender": "System Voice"
-
-                })
-
-            voices = None
-
-            speaker = None
-
-            return sapi_voices if sapi_voices else [{"name": "Default Windows Voice", "trait": "Local SAPI5", "gender": "System Voice"}]
-
-        finally:
-
-            speaker = None
-
-            try:
-
-                pythoncom.CoUninitialize()
-
-            except Exception:
-
-                pass
-
-    except Exception as e:
-
-        logger.warning(f"Failed to fetch SAPI voices: {e}")
-
-        return [{"name": "Default Windows Voice", "trait": "Local SAPI5", "gender": "System Voice"}]
-
 
 
 class GuiBridge:
@@ -1451,6 +1092,16 @@ class GuiBridge:
                 or self._config.get("preferred_language")
                 or "en-US"
             )
+            old_pace = normalize_voice_pace(
+                self._config.get(
+                    "voice_pace",
+                    (self._config.get("api") or {}).get(
+                        "voice_pace",
+                        self._config.get("voice_playback_speed", self._config.get("tts_speed", "natural")),
+                    ),
+                ),
+                "natural",
+            )
 
 
 
@@ -1492,7 +1143,7 @@ class GuiBridge:
 
             # Top-level wake_phrase / kill_phrase / agent_name / startup updates
 
-            for top_key in ("agent_name", "pipeline_mode", "wake_phrase", "kill_phrase", "tts_endpoint", "tts_voice", "tts_speed", "tts_pace", "voice_accent", "wake_word_enabled", "idle_timeout_seconds", "boot_on_startup", "start_minimized", "auto_check_updates", "skipped_update_version", "primary_model_endpoint", "ttrpg_model_endpoint", "ttrpg_thinking_level", "tier1_fast_model", "tier2_moderate_model", "tier2_moderate_level", "tier2_heavy_model", "tier3_heavy_model", "tier2_thinking_level", "tier3_thinking_level", "tier2_thinking_budget", "stt_model_endpoint", "tts_model_endpoint", "stt_endpoint", "always_on_mode", "mode", "ptt_type", "ptt_key", "ptt_key_display", "ptt_vk", "ptt_modifiers", "hud_mode"):
+            for top_key in ("agent_name", "pipeline_mode", "wake_phrase", "kill_phrase", "tts_endpoint", "tts_voice", "voice_pace", "tts_speed", "voice_playback_speed", "voice_favorites", "voice_accent", "wake_word_enabled", "idle_timeout_seconds", "boot_on_startup", "start_minimized", "auto_check_updates", "skipped_update_version", "primary_model_endpoint", "ttrpg_model_endpoint", "ttrpg_thinking_level", "tier1_fast_model", "tier2_moderate_model", "tier2_moderate_level", "tier2_heavy_model", "tier3_heavy_model", "tier2_thinking_level", "tier3_thinking_level", "tier2_thinking_budget", "stt_model_endpoint", "tts_model_endpoint", "stt_endpoint", "always_on_mode", "mode", "ptt_type", "ptt_key", "ptt_key_display", "ptt_vk", "ptt_modifiers", "hud_mode"):
 
                 if top_key in new_config:
 
@@ -1818,21 +1469,22 @@ class GuiBridge:
 
                 self._config["voice_accent"] = api_cfg["voice_accent"]
 
-            if "voice_speed" in api_cfg:
-
-                self._config.setdefault("api", {})["voice_speed"] = float(api_cfg["voice_speed"])
-
-                self._config["tts_speed"] = float(api_cfg["voice_speed"])
-
-            if "tts_pace" in api_cfg:
-
-                pace_val = str(api_cfg["tts_pace"]).strip().lower()
-
-                if pace_val in ("measured", "natural", "brisk"):
-
-                    self._config.setdefault("api", {})["tts_pace"] = pace_val
-
-                    self._config["tts_pace"] = pace_val
+            if "voice_pace" in api_cfg:
+                pace_val = normalize_voice_pace(api_cfg["voice_pace"], "natural")
+                self._config.setdefault("api", {})["voice_pace"] = pace_val
+                self._config["voice_pace"] = pace_val
+            elif "voice_pace" in new_config:
+                pace_val = normalize_voice_pace(new_config["voice_pace"], "natural")
+                self._config.setdefault("api", {})["voice_pace"] = pace_val
+                self._config["voice_pace"] = pace_val
+            elif "voice_playback_speed" in api_cfg:
+                pace_val = normalize_voice_pace(api_cfg["voice_playback_speed"], "natural")
+                self._config.setdefault("api", {})["voice_pace"] = pace_val
+                self._config["voice_pace"] = pace_val
+            elif "voice_speed" in api_cfg:
+                pace_val = normalize_voice_pace(api_cfg["voice_speed"], "natural")
+                self._config.setdefault("api", {})["voice_pace"] = pace_val
+                self._config["voice_pace"] = pace_val
 
             if "local_tts_url" in api_cfg:
 
@@ -2243,6 +1895,19 @@ class GuiBridge:
 
             save_config_atomic(self._config, self._config_path)
 
+            new_pace = normalize_voice_pace(
+                self._config.get("voice_pace", (self._config.get("api") or {}).get("voice_pace", "natural")),
+                "natural",
+            )
+            pace_changed = (new_pace != old_pace)
+            if pace_changed:
+                srv = getattr(self, "_companion_server", None)
+                if srv is not None and callable(getattr(srv, "broadcast", None)):
+                    try:
+                        srv.broadcast("ui_prefs_updated", {"playback_speed": 1.0, "voice_pace": new_pace})
+                    except Exception:
+                        pass
+
 
 
             engine_ref = getattr(self, "_engine", None) or getattr(self, "engine", None)
@@ -2252,6 +1917,10 @@ class GuiBridge:
                 if hasattr(engine_ref, "update_voice_accent_directive"):
 
                     engine_ref.update_voice_accent_directive(new_accent)
+
+                if pace_changed and hasattr(engine_ref, "update_voice_pace_directive"):
+
+                    engine_ref.update_voice_pace_directive(new_pace)
 
                 if prompt_changed or language_changed:
 
@@ -2319,45 +1988,130 @@ class GuiBridge:
 
 
 
-    def get_edge_voice_catalog(self) -> dict:
+    def get_available_voices(self, engine: str = "gemini_live", region: Optional[str] = None) -> list:
+        """Returns Gemini 4 Live voices (preserving compatibility with existing callers)."""
+        try:
+            res = self.get_voice_catalog(force_refresh=False)
+            voices = res.get("voices") or []
+            if voices:
+                return [
+                    {
+                        "name": v.get("id") or v.get("display_name"),
+                        "display_name": v.get("display_name") or v.get("id"),
+                        "trait": v.get("trait") or v.get("pitch") or "",
+                        "gender": v.get("gender") or "",
+                        "language_code": v.get("language_code") or "",
+                        "is_studio_classic": bool(v.get("is_studio_classic")),
+                    }
+                    for v in voices
+                ]
+        except Exception:
+            pass
+        return GEMINI_VOICES
 
-        """Returns structured Edge TTS catalog with priority sorted regions and clean voice names."""
+    def get_voice_catalog(self, force_refresh: bool = False) -> dict:
+        """Returns cached 2,000+ Gemini voices from /v1beta/voices plus user favorites."""
+        try:
+            from core.voice_catalog import get_voice_catalog as load_catalog
+            eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+            cli = getattr(eng, "client", None) or getattr(eng, "genai_client", None) if eng else None
+            api_key = ""
+            with self._config_lock:
+                api_cfg = dict(self._config.get("api") or {})
+                enc = api_cfg.get("api_key_encrypted") or self._config.get("api_key_encrypted") or ""
+                if enc:
+                    try:
+                        api_key = unprotect_secret(enc)
+                    except Exception:
+                        api_key = ""
+                favs = list(self._config.get("voice_favorites") or [])
+            data = load_catalog(client=cli, force_refresh=bool(force_refresh), api_key=api_key or None)
+            return {
+                "success": True,
+                "voices": list(data.get("voices") or []),
+                "favorites": favs,
+                "updated_at": data.get("updated_at") or 0,
+            }
+        except Exception as exc:
+            logger.warning(f"[BRIDGE] get_voice_catalog error: {exc}")
+            return {"success": False, "voices": list(GEMINI_VOICES), "favorites": [], "updated_at": 0, "error": str(exc)}
 
-        return _get_edge_voice_catalog()
+    def toggle_favorite_voice(self, voice_id: str) -> dict:
+        """Toggles favorite status for `voice_id` and persists voice_favorites in config.json."""
+        vid = str(voice_id or "").strip()
+        if not vid:
+            return {"success": False, "error": "Voice ID required."}
+        with self._config_lock:
+            favs = list(self._config.get("voice_favorites") or [])
+            vid_low = vid.lower()
+            existing_idx = next((i for i, f in enumerate(favs) if str(f).strip().lower() == vid_low), None)
+            if existing_idx is not None:
+                favs.pop(existing_idx)
+                is_fav = False
+            else:
+                favs.append(vid)
+                is_fav = True
+            self._config["voice_favorites"] = favs
+            sync_config_schema(self._config)
+            save_config_atomic(self._config, self._config_path)
+            return {"success": True, "voice_id": vid, "is_favorite": is_fav, "favorites": list(self._config.get("voice_favorites") or [])}
 
+    def preview_voice(
+        self,
+        voice_id: str,
+        accent: str = "",
+        speed: Optional[Any] = None,
+        sample_text: Optional[str] = None,
+        voice_pace: Optional[str] = None,
+    ) -> dict:
+        """Plays a cached or synthesized Gemini 4 Live audition clip, interrupting any prior preview."""
+        return self.preview_tts_voice(
+            voice_name=voice_id,
+            accent=accent or "default",
+            sample_text=sample_text,
+            speed=speed,
+            voice_pace=voice_pace,
+        )
 
+    def stop_voice_preview(self) -> dict:
+        """Immediately interrupts any playing voice preview."""
+        try:
+            eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+            if eng and hasattr(eng, "cancel_tts_preview"):
+                eng.cancel_tts_preview()
+            return {"success": True}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
 
-    def get_available_voices(self, engine: str = "gemini-live-native", region: Optional[str] = None) -> list:
+    def get_campaign_voices(self, campaign_id: Optional[str] = None) -> dict:
+        """Returns configured DM and NPC voice assignments for a TTRPG campaign."""
+        try:
+            if getattr(self, "ttrpg_service", None) is None:
+                return {"success": False, "error": "TTRPG service unavailable."}
+            return {"success": True, **self.ttrpg_service.get_campaign_voices(campaign_id)}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
 
-        """Returns list of voices tailored to the selected TTS engine (Gemini, Edge, SAPI5, or Local TTS)."""
-
-        eng = (engine or "").lower()
-
-        if "edge" in eng:
-
-            if region:
-
-                catalog = _get_edge_voice_catalog()
-
-                reg_voices = catalog.get("voices", {}).get(region, [])
-
-                if reg_voices:
-
-                    return [{"name": v["id"], "trait": region, "gender": v["gender"], "clean_name": v["name"], "label": v["label"]} for v in reg_voices]
-
-            return _get_edge_voices()
-
-        elif "windows" in eng or "sapi" in eng:
-
-            return _get_sapi_voices()
-
-        elif "local" in eng or "kokoro" in eng:
-
-            return KOKORO_VOICES
-
-        else:
-
-            return GEMINI_VOICES
+    def save_campaign_voices(
+        self,
+        campaign_id: Optional[str] = None,
+        dm_voice: Optional[str] = None,
+        dm_accent: Optional[str] = None,
+        npc_voices: Optional[list] = None,
+    ) -> dict:
+        """Persists DM and NPC voice assignments for a TTRPG campaign."""
+        try:
+            if getattr(self, "ttrpg_service", None) is None:
+                return {"success": False, "error": "TTRPG service unavailable."}
+            res = self.ttrpg_service.save_campaign_voices(
+                campaign_id=campaign_id,
+                dm_voice=dm_voice,
+                dm_accent=dm_accent,
+                npc_voices=npc_voices,
+            )
+            return {"success": res.get("status") == "success", **res}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
 
 
 
@@ -2367,7 +2121,7 @@ class GuiBridge:
 
         return [
 
-            {"id": "default", "label": "Default (Native / Standard)"},
+            {"id": "default", "label": "Voice Default (Native)"},
 
             {"id": "British", "label": "British (Received Pronunciation / BBC English)"},
 
@@ -5007,9 +4761,15 @@ class GuiBridge:
         """Creates or updates a Character Roster entry for `game_id`."""
         try:
             res = self.game_mgr.save_character_roster_member(game_id, member)
-            if res.get("success") and getattr(self, "engine", None) and hasattr(self.engine, "request_pipeline_sync"):
-                if getattr(self.engine, "is_running", False) and self.game_mgr.is_character_roster_enabled(game_id):
-                    self.engine.request_pipeline_sync(reason="Character Roster updated")
+            if res.get("success") and getattr(self, "engine", None) and getattr(self.engine, "is_running", False):
+                if self.game_mgr.is_character_roster_enabled(game_id):
+                    switched = (
+                        self.engine.request_pipeline_sync(reason="Character Roster updated")
+                        if hasattr(self.engine, "request_pipeline_sync")
+                        else False
+                    )
+                    if not switched and hasattr(self.engine, "update_voice_pace_directive"):
+                        self.engine.update_voice_pace_directive()
             return res
         except Exception as e:
             return {"success": False, "error": str(e)}
@@ -5029,11 +4789,16 @@ class GuiBridge:
         """Enables or disables the multi-voice Character Roster for `game_id`."""
         try:
             res = self.game_mgr.set_character_roster_enabled(game_id, bool(enabled))
-            if res.get("success") and getattr(self, "engine", None) and hasattr(self.engine, "request_pipeline_sync"):
-                if getattr(self.engine, "is_running", False):
+            if res.get("success") and getattr(self, "engine", None) and getattr(self.engine, "is_running", False):
+                switched = (
                     self.engine.request_pipeline_sync(
                         reason=f"Character Roster {'ON' if enabled else 'OFF'}"
                     )
+                    if hasattr(self.engine, "request_pipeline_sync")
+                    else False
+                )
+                if not switched and hasattr(self.engine, "update_voice_pace_directive"):
+                    self.engine.update_voice_pace_directive()
             return res
         except Exception as e:
             return {"success": False, "error": str(e)}
@@ -5067,15 +4832,19 @@ class GuiBridge:
         voice_name: str,
         accent: str = "default",
         sample_text: Optional[str] = None,
+        speed: Optional[Any] = None,
+        voice_pace: Optional[str] = None,
     ) -> dict:
-        """Plays a short inline TTS voice & accent preview without blocking the UI thread."""
+        """Plays a short inline TTS voice, accent, & server-side pace preview without blocking the UI thread."""
         try:
-            eng = getattr(self, "engine", None)
+            eng = getattr(self, "engine", None) or getattr(self, "_engine", None)
             if eng is None:
                 return {"success": False, "error": "Audio engine unavailable."}
             v_name = str(voice_name or "Achernar").strip() or "Achernar"
             v_accent = str(accent or "default").strip() or "default"
             text = str(sample_text or "").strip() or None
+            raw_pace = voice_pace if voice_pace is not None else speed
+            v_pace = normalize_voice_pace(raw_pace, "natural") if raw_pace is not None else None
 
             if hasattr(eng, "cancel_tts_preview"):
                 eng.cancel_tts_preview()
@@ -5084,7 +4853,7 @@ class GuiBridge:
             if loop is not None and getattr(loop, "is_running", lambda: False)():
                 import asyncio
                 asyncio.run_coroutine_threadsafe(
-                    eng.preview_tts_voice(v_name, accent=v_accent, sample_text=text),
+                    eng.preview_tts_voice(v_name, accent=v_accent, sample_text=text, voice_pace=v_pace),
                     loop,
                 )
             else:
@@ -5093,13 +4862,13 @@ class GuiBridge:
 
                 def _bg_preview():
                     try:
-                        asyncio.run(eng.preview_tts_voice(v_name, accent=v_accent, sample_text=text))
+                        asyncio.run(eng.preview_tts_voice(v_name, accent=v_accent, sample_text=text, voice_pace=v_pace))
                     except Exception as bg_err:
                         logger.debug(f"[BRIDGE] Voice preview error: {bg_err}")
 
                 threading.Thread(target=_bg_preview, daemon=True, name="VoicePreviewThread").start()
 
-            return {"success": True, "voice": v_name, "accent": v_accent}
+            return {"success": True, "voice": v_name, "accent": v_accent, "voice_pace": v_pace}
         except Exception as e:
             return {"success": False, "error": str(e)}
 
@@ -10105,7 +9874,10 @@ class GuiBridge:
         linked_project_id: str = "",
         initial_files: Optional[List[Dict[str, Any]]] = None,
         byoc_data: Optional[Dict[str, Any]] = None,
-        module_adherence: str = "strict"
+        module_adherence: str = "strict",
+        dm_voice: str = "",
+        dm_accent: str = "default",
+        npc_voices: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         res = self.ttrpg_service.create_campaign(
             title=title,
@@ -10116,7 +9888,10 @@ class GuiBridge:
             difficulty=difficulty,
             linked_project_id=linked_project_id,
             initial_files=initial_files,
-            module_adherence=module_adherence
+            module_adherence=module_adherence,
+            dm_voice=dm_voice,
+            dm_accent=dm_accent,
+            npc_voices=npc_voices,
         )
         if res.get("status") == "success":
             cid = (res.get("campaign") or {}).get("id")
@@ -10270,7 +10045,10 @@ class GuiBridge:
         difficulty: Optional[str] = None,
         linked_project_id: Optional[str] = None,
         dice_mode: Optional[str] = None,
-        module_adherence: Optional[str] = None
+        module_adherence: Optional[str] = None,
+        dm_voice: Optional[str] = None,
+        dm_accent: Optional[str] = None,
+        npc_voices: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         res = self.ttrpg_service.update_campaign(
             campaign_id=campaign_id,
@@ -10282,7 +10060,10 @@ class GuiBridge:
             difficulty=difficulty,
             linked_project_id=linked_project_id,
             dice_mode=dice_mode,
-            module_adherence=module_adherence
+            module_adherence=module_adherence,
+            dm_voice=dm_voice,
+            dm_accent=dm_accent,
+            npc_voices=npc_voices,
         )
         if res.get("status") == "success":
             self._on_engine_event("ttrpg_state_updated", res)
@@ -12314,6 +12095,7 @@ class GuiBridge:
             stop_playback_handler=self._handle_companion_stop_playback,
             documents_list_handler=self._handle_companion_documents_list,
             document_content_handler=self._handle_companion_document_content,
+            sessions_store=self._companion_vault,
         )
         self._companion_tunnel = CompanionTunnelManager()
         eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
@@ -12835,6 +12617,10 @@ class GuiBridge:
         with self._config_lock:
             cd_cfg = dict(self._config.get("companion_deck") or {})
             hud_cfg = dict(self._config.get("hud") or {})
+            voice_pace = normalize_voice_pace(
+                self._config.get("voice_pace", (self._config.get("api") or {}).get("voice_pace", "natural")),
+                "natural",
+            )
         raw_hand = str(cd_cfg.get("mic_handedness") or "right").strip().lower()
         handedness = raw_hand if raw_hand in ("right", "left") else "right"
         custom_colors = hud_cfg.get("colors") if isinstance(hud_cfg.get("colors"), dict) else {}
@@ -12845,6 +12631,8 @@ class GuiBridge:
         return {
             "mic_handedness": handedness,
             "hud_colors": merged_colors,
+            "playback_speed": 1.0,
+            "voice_pace": voice_pace,
         }
 
     def _build_companion_snapshot(self) -> dict:
@@ -13316,6 +13104,28 @@ class GuiBridge:
             srv.update_auth(pin=new_pin, session_token=new_token, disconnect_existing=True)
 
         return self._build_companion_status_dict()
+
+    def set_companion_pin(self, pin: str) -> dict:
+        """Sets a user-chosen 6-digit Companion PIN without disconnecting active sessions."""
+        clean_pin = str(pin or "").strip()
+        if not re.fullmatch(r"\d{6}", clean_pin):
+            return {
+                "success": False,
+                "error": "PIN must be exactly 6 digits (0-9).",
+                "status": self._build_companion_status_dict(),
+            }
+
+        with self._config_lock:
+            cd_cfg = self._config.setdefault("companion_deck", {})
+            cd_cfg["pin"] = clean_pin
+            token = str(cd_cfg.get("session_token") or "")
+            save_config_atomic(self._config, self._config_path)
+
+        srv = getattr(self, "_companion_server", None)
+        if srv is not None:
+            srv.update_auth(pin=clean_pin, session_token=token, disconnect_existing=False)
+
+        return {"success": True, "pin": clean_pin, "status": self._build_companion_status_dict()}
 
     def set_companion_session_ttl(self, hours: int) -> dict:
         """Sets configurable phone session expiration (6, 12, 24, 168, or 720 hours)."""

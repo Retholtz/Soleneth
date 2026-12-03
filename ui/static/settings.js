@@ -115,7 +115,7 @@ function sortModelsChronologically(models) {
 
 // Base default options for Primary (Tier 1), Tier 2 Moderate (Hydrogen), and Tier 3 Heavy (Neon / Carbon) models
 const DEFAULT_CHAT_MODELS = [
-  { id: "gemini-3.8-live", display_name: "3.8 - Live (Default)" },
+  { id: "gemini-4-live", display_name: "4.0 - Live (Default)" },
   { id: "custom", display_name: "Custom" }
 ];
 
@@ -271,7 +271,7 @@ function syncTierEndpointsToUI(currentConfig) {
   const primaryCustomGroup = document.getElementById('primary-custom-model-group');
   const primaryCustomInput = document.getElementById('input-primary-custom-model');
   const rawPrimary = String(
-    currentConfig.primary_model_endpoint || api.model_id || currentConfig.tier1_fast_model || 'gemini-3.8-live'
+    currentConfig.primary_model_endpoint || api.model_id || currentConfig.tier1_fast_model || 'gemini-4-live'
   ).trim();
   if (primaryEl) {
     const presetOpts = [...primaryEl.options].map(o => o.value).filter(v => v !== 'custom');
@@ -401,11 +401,11 @@ function readTierEndpointsFromUI(fallbackConfig) {
                     document.getElementById('modelSelect') ||
                     document.querySelector('select[name="primary_model_endpoint"]');
   const primaryCustomInput = document.getElementById('input-primary-custom-model');
-  let primaryModelVal = fallbackConfig.primary_model_endpoint || api.model_id || 'gemini-3.8-live';
+  let primaryModelVal = fallbackConfig.primary_model_endpoint || api.model_id || 'gemini-4-live';
   if (primaryEl) {
     if (primaryEl.value === 'custom') {
       const typed = (primaryCustomInput ? primaryCustomInput.value : '').trim();
-      primaryModelVal = typed || 'gemini-3.8-live';
+      primaryModelVal = typed || 'gemini-4-live';
     } else if (primaryEl.value) {
       primaryModelVal = primaryEl.value;
     }
@@ -502,12 +502,9 @@ function readTierEndpointsFromUI(fallbackConfig) {
   };
 }
 
-// Base fixed options for TTS (offline/native engines that are not Google API endpoints)
+// Gemini 4 Live is now the exclusive speech output engine
 const STATIC_TTS_ENGINES = [
-  { id: "gemini_live", display_name: "Gemini Live Multimodal Voice Stream (~0.5s Realtime WebSocket - Recommended)" },
-  { id: "edge_neural", display_name: "Edge Neural TTS (300+ Regional & Accent Voices)" },
-  { id: "sapi5", display_name: "Windows Native SAPI5 / Local Voices (Instantaneous Offline)" },
-  { id: "local_server", display_name: "Local TTS Server (Kokoro / OpenAI / FastTTS)" }
+  { id: "gemini_live", display_name: "Gemini 4 Live Native Voice Stream" }
 ];
 
 // Base fixed options for STT
@@ -631,27 +628,6 @@ function updateSettingsModelDropdowns(categorizedData, currentConfig) {
   }
   syncTierEndpointsToUI(currentConfig);
 
-  // 2. Text to Speech (TTS) Dropdown (under ASSISTANT IDENTITY)
-  const ttsEl = document.getElementById('tts_endpoint') || 
-                document.querySelector('select[name="tts_endpoint"]') ||
-                document.getElementById('select-tts-endpoint') ||
-                document.getElementById('select-tts-model') ||
-                document.getElementById('ttsSelect');
-
-  if (ttsEl) {
-    // Merge native engines + discovered cloud TTS models
-    const cloudTts = categorizedData.tts_models || categorizedData.tts_options || [];
-    const combinedTTS = [
-      ...STATIC_TTS_ENGINES,
-      ...cloudTts
-    ];
-    populateDropdown(
-      ttsEl, 
-      combinedTTS, 
-      currentConfig.tts_endpoint || currentConfig.tts_model_endpoint || (currentConfig.api && (currentConfig.api.tts_model_id || currentConfig.api.tts_endpoint)) || 'gemini_live'
-    );
-  }
-
   // 3. Speech to Text (STT) Dropdown (under Gemini API Key)
   const sttEl = document.getElementById('stt_endpoint') || 
                 document.querySelector('select[name="stt_endpoint"]') ||
@@ -679,38 +655,14 @@ const populateSelectOptions = populateDropdown;
 // Voices Loading routine for Settings:
 async function loadVoicesUI(config) {
   config = config || {};
-  const ttsEl = document.getElementById('select-tts-endpoint') || 
-                document.getElementById('tts_endpoint') || 
-                document.getElementById('select-tts-model') || 
-                document.getElementById('ttsSelect');
-  const engine = (ttsEl && ttsEl.value) || config.tts_endpoint || config.tts_model_endpoint || (config.api && config.api.tts_model_id) || 'gemini_live';
   const voice = config.tts_voice || (config.api && config.api.voice_name) || 'Sulafat';
 
   if (window.solenethUI && typeof window.solenethUI.loadVoices === 'function') {
-    await window.solenethUI.loadVoices(engine, voice);
+    await window.solenethUI.loadVoices('gemini_live', voice);
     return;
   }
-
-  if (typeof window !== "undefined" && window.pywebview && window.pywebview.api && window.pywebview.api.get_available_voices) {
-    try {
-      const voices = await window.pywebview.api.get_available_voices(engine);
-      const voiceEl = document.getElementById('select-output-voice') || document.getElementById('voiceSelect');
-      if (voiceEl && Array.isArray(voices) && voices.length > 0) {
-        voiceEl.innerHTML = '';
-        voices.forEach(v => {
-          const opt = document.createElement('option');
-          opt.value = v.name;
-          opt.innerText = `${v.name} — ${v.trait} (${v.gender})`;
-          if (v.name === voice) opt.selected = true;
-          voiceEl.appendChild(opt);
-        });
-        if (!voiceEl.value && voiceEl.options.length > 0) {
-          voiceEl.selectedIndex = 0;
-        }
-      }
-    } catch (e) {
-      console.warn("Could not load voices in settings.js:", e);
-    }
+  if (window.solenethUI && typeof window.solenethUI.setSelectedOutputVoice === 'function') {
+    window.solenethUI.setSelectedOutputVoice(voice);
   }
 }
 
@@ -1905,16 +1857,7 @@ function wireOAuthAccountButtons() {
 }
 
 function wireTtsChangeListener() {
-  const ttsEl = document.getElementById('select-tts-endpoint') || 
-                document.getElementById('tts_endpoint') || 
-                document.getElementById('select-tts-model') || 
-                document.getElementById('ttsSelect');
-  if (ttsEl && ttsEl.dataset.wiredVoices !== "true") {
-    ttsEl.dataset.wiredVoices = "true";
-    ttsEl.addEventListener("change", async (e) => {
-      await loadVoicesUI({ tts_endpoint: e.target.value });
-    });
-  }
+  // Legacy TTS endpoint dropdown removed; Gemini 4 Live voice picker handles voice selection.
 }
 
 // Attach listener when document is ready
@@ -1924,6 +1867,7 @@ if (typeof document !== "undefined") {
     wireTierEndpointControls();
     wireTtsChangeListener();
     wireOAuthAccountButtons();
+    wireGeminiKeyGuideModal();
     wireCompanionDeckControls();
     wireDriveSyncControls();
     wireVrHudControls();
@@ -1939,6 +1883,7 @@ if (typeof document !== "undefined") {
   window.addEventListener("pywebviewready", () => {
     wireSettingsAccordions();
     wireOAuthAccountButtons();
+    wireGeminiKeyGuideModal();
     wireCompanionDeckControls();
     wireDriveSyncControls();
     wireVrHudControls();
@@ -2048,6 +1993,10 @@ function renderCompanionDeckStatus(status) {
   if (namedPanel) {
     namedPanel.style.display = mode === 'cloudflare_named' ? 'block' : 'none';
   }
+  const namedGuideWrap = document.getElementById('companion-named-guide-wrap');
+  if (namedGuideWrap) {
+    namedGuideWrap.style.display = mode === 'cloudflare_named' ? 'block' : 'none';
+  }
   if (namedOriginHint) {
     namedOriginHint.textContent = `http://localhost:${status.port || 8765}`;
   }
@@ -2155,6 +2104,77 @@ async function loadCompanionDeckSettings() {
   }
 }
 
+function wireGeminiKeyGuideModal() {
+  const modal = document.getElementById('modal-gemini-key-guide');
+  const openBtn = document.getElementById('btn-open-gemini-key-guide');
+  const closeBtn = document.getElementById('btn-close-gemini-key-guide');
+  const doneBtn = document.getElementById('btn-done-gemini-key-guide');
+  if (openBtn && modal && openBtn.dataset.wired !== "true") {
+    openBtn.dataset.wired = "true";
+    openBtn.addEventListener("click", () => modal.classList.remove("hidden"));
+  }
+  if (closeBtn && modal && closeBtn.dataset.wired !== "true") {
+    closeBtn.dataset.wired = "true";
+    closeBtn.addEventListener("click", () => modal.classList.add("hidden"));
+  }
+  if (doneBtn && modal && doneBtn.dataset.wired !== "true") {
+    doneBtn.dataset.wired = "true";
+    doneBtn.addEventListener("click", () => modal.classList.add("hidden"));
+  }
+  if (modal && modal.dataset.wiredBackdrop !== "true") {
+    modal.dataset.wiredBackdrop = "true";
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal.classList.add("hidden");
+    });
+    modal.querySelectorAll("a.cf-guide-ext-link").forEach((linkEl) => {
+      linkEl.addEventListener("click", (e) => {
+        e.preventDefault();
+        const href = linkEl.getAttribute("href");
+        if (!href) return;
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.open_external_url) {
+          window.pywebview.api.open_external_url(href);
+        } else {
+          window.open(href, "_blank", "noopener,noreferrer");
+        }
+      });
+    });
+  }
+  if (typeof document !== "undefined" && !document.body?.dataset?.wiredGuideModals) {
+    if (document.body) document.body.dataset.wiredGuideModals = "true";
+    document.addEventListener("click", (e) => {
+      const target = e.target;
+      if (!target || typeof target.closest !== "function") return;
+      if (target.closest("#btn-open-gemini-key-guide")) {
+        document.getElementById("modal-gemini-key-guide")?.classList.remove("hidden");
+        return;
+      }
+      if (target.closest("#btn-close-gemini-key-guide") || target.closest("#btn-done-gemini-key-guide")) {
+        document.getElementById("modal-gemini-key-guide")?.classList.add("hidden");
+        return;
+      }
+      if (target.closest("#btn-open-cf-named-guide")) {
+        document.getElementById("modal-cf-named-guide")?.classList.remove("hidden");
+        return;
+      }
+      if (target.closest("#btn-close-cf-named-guide") || target.closest("#btn-done-cf-named-guide")) {
+        document.getElementById("modal-cf-named-guide")?.classList.add("hidden");
+        return;
+      }
+      const guideLink = target.closest("#modal-gemini-key-guide a.cf-guide-ext-link, #modal-cf-named-guide a.cf-guide-ext-link");
+      if (guideLink) {
+        e.preventDefault();
+        const href = guideLink.getAttribute("href");
+        if (!href) return;
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.open_external_url) {
+          window.pywebview.api.open_external_url(href);
+        } else {
+          window.open(href, "_blank", "noopener,noreferrer");
+        }
+      }
+    });
+  }
+}
+
 function wireCompanionDeckControls() {
   const chk = document.getElementById('chk-companion-enabled');
   const modeSel = document.getElementById('select-companion-mode');
@@ -2199,12 +2219,51 @@ function wireCompanionDeckControls() {
   if (modeSel && modeSel.dataset.wired !== "true") {
     modeSel.dataset.wired = "true";
     modeSel.addEventListener("change", async () => {
+      const guideWrap = document.getElementById('companion-named-guide-wrap');
+      if (guideWrap) {
+        guideWrap.style.display = modeSel.value === 'cloudflare_named' ? 'block' : 'none';
+      }
       if (window.pywebview && window.pywebview.api && window.pywebview.api.set_companion_connection_mode) {
         const res = await window.pywebview.api.set_companion_connection_mode(modeSel.value);
         if (res && res.status) renderCompanionDeckStatus(res.status);
         return;
       }
       await applyCompanionConfig();
+    });
+  }
+
+  const cfGuideModal = document.getElementById('modal-cf-named-guide');
+  const openCfGuideBtn = document.getElementById('btn-open-cf-named-guide');
+  const closeCfGuideBtn = document.getElementById('btn-close-cf-named-guide');
+  const doneCfGuideBtn = document.getElementById('btn-done-cf-named-guide');
+  if (openCfGuideBtn && cfGuideModal && openCfGuideBtn.dataset.wired !== "true") {
+    openCfGuideBtn.dataset.wired = "true";
+    openCfGuideBtn.addEventListener("click", () => cfGuideModal.classList.remove("hidden"));
+  }
+  if (closeCfGuideBtn && cfGuideModal && closeCfGuideBtn.dataset.wired !== "true") {
+    closeCfGuideBtn.dataset.wired = "true";
+    closeCfGuideBtn.addEventListener("click", () => cfGuideModal.classList.add("hidden"));
+  }
+  if (doneCfGuideBtn && cfGuideModal && doneCfGuideBtn.dataset.wired !== "true") {
+    doneCfGuideBtn.dataset.wired = "true";
+    doneCfGuideBtn.addEventListener("click", () => cfGuideModal.classList.add("hidden"));
+  }
+  if (cfGuideModal && cfGuideModal.dataset.wiredBackdrop !== "true") {
+    cfGuideModal.dataset.wiredBackdrop = "true";
+    cfGuideModal.addEventListener("click", (e) => {
+      if (e.target === cfGuideModal) cfGuideModal.classList.add("hidden");
+    });
+    cfGuideModal.querySelectorAll("a.cf-guide-ext-link").forEach((linkEl) => {
+      linkEl.addEventListener("click", (e) => {
+        e.preventDefault();
+        const href = linkEl.getAttribute("href");
+        if (!href) return;
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.open_external_url) {
+          window.pywebview.api.open_external_url(href);
+        } else {
+          window.open(href, "_blank", "noopener,noreferrer");
+        }
+      });
     });
   }
 
@@ -2253,6 +2312,44 @@ function wireCompanionDeckControls() {
       const res = await window.pywebview.api.clear_companion_tunnel_token();
       if (res && res.status) renderCompanionDeckStatus(res.status);
     });
+  }
+
+  const customPinInp = document.getElementById('input-companion-custom-pin');
+  const savePinBtn = document.getElementById('btn-companion-save-pin');
+  const handleSaveCustomPin = async () => {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.set_companion_pin) return;
+    const rawVal = customPinInp ? customPinInp.value.replace(/\D/g, '').slice(0, 6) : '';
+    const errEl = document.getElementById('companion-error-banner');
+    const res = await window.pywebview.api.set_companion_pin(rawVal);
+    if (res && res.status) renderCompanionDeckStatus(res.status);
+    if (res && res.success) {
+      if (customPinInp) customPinInp.value = '';
+      if (errEl) errEl.style.display = 'none';
+      if (savePinBtn) {
+        const orig = savePinBtn.textContent;
+        savePinBtn.textContent = 'Saved ✓';
+        setTimeout(() => { savePinBtn.textContent = orig; }, 1400);
+      }
+    } else if (errEl) {
+      errEl.textContent = (res && res.error) || 'PIN must be exactly 6 digits (0-9).';
+      errEl.style.display = 'block';
+    }
+  };
+  if (customPinInp && customPinInp.dataset.wired !== "true") {
+    customPinInp.dataset.wired = "true";
+    customPinInp.addEventListener("input", () => {
+      customPinInp.value = customPinInp.value.replace(/\D/g, '').slice(0, 6);
+    });
+    customPinInp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        handleSaveCustomPin();
+      }
+    });
+  }
+  if (savePinBtn && savePinBtn.dataset.wired !== "true") {
+    savePinBtn.dataset.wired = "true";
+    savePinBtn.addEventListener("click", handleSaveCustomPin);
   }
 
   if (portInp && portInp.dataset.wired !== "true") {
@@ -2422,6 +2519,67 @@ function wireCompanionDeckControls() {
   }
 }
 
+const VOICE_PACE_STOPS = ["relaxed", "natural", "brisk", "rapid"];
+const VOICE_PACE_LABELS = {
+  relaxed: "Relaxed",
+  natural: "Natural",
+  brisk: "Brisk",
+  rapid: "Rapid",
+};
+
+function normalizeVoicePace(raw, defaultPace = "natural") {
+  const fb = VOICE_PACE_STOPS.includes(defaultPace) ? defaultPace : "natural";
+  if (raw === undefined || raw === null) return fb;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    if (Number.isInteger(raw) && raw >= 0 && raw < VOICE_PACE_STOPS.length) {
+      // Ambiguous integer 1 could be index 1 ("natural") or float speed 1.0 ("natural")
+      return VOICE_PACE_STOPS[raw];
+    }
+    if (raw < 0.95) return "relaxed";
+    if (raw < 1.10) return "natural";
+    if (raw < 1.35) return "brisk";
+    return "rapid";
+  }
+  const clean = String(raw).trim().toLowerCase();
+  if (!clean) return fb;
+  if (VOICE_PACE_STOPS.includes(clean)) return clean;
+  if (["slow", "measured", "unhurried"].includes(clean)) return "relaxed";
+  if (["fast", "energetic"].includes(clean)) return "brisk";
+  if (clean === "default") return "natural";
+  const parsed = Number(clean.replace(/x$/, ""));
+  if (Number.isFinite(parsed)) {
+    return normalizeVoicePace(parsed, fb);
+  }
+  return fb;
+}
+
+function voicePaceToIndex(pace) {
+  const key = normalizeVoicePace(pace, "natural");
+  const idx = VOICE_PACE_STOPS.indexOf(key);
+  return idx >= 0 ? idx : 1;
+}
+
+function indexToVoicePace(idx) {
+  const n = Math.round(Number(idx));
+  if (!Number.isFinite(n)) return "natural";
+  return VOICE_PACE_STOPS[Math.min(VOICE_PACE_STOPS.length - 1, Math.max(0, n))] || "natural";
+}
+
+function getVoicePaceFromUI(fallbackConfig) {
+  const el = document.getElementById("input-tts-speed");
+  if (el) {
+    return indexToVoicePace(el.value);
+  }
+  const cfg = fallbackConfig || (typeof window !== "undefined" && window.App ? window.App.currentConfig : null) || {};
+  const api = cfg.api || {};
+  const raw = cfg.voice_pace !== undefined
+    ? cfg.voice_pace
+    : (api.voice_pace !== undefined
+        ? api.voice_pace
+        : (cfg.voice_playback_speed !== undefined ? cfg.voice_playback_speed : (api.voice_playback_speed ?? api.voice_speed ?? cfg.tts_speed ?? "natural")));
+  return normalizeVoicePace(raw, "natural");
+}
+
 // Packing settings for Save:
 function collectSettingsPayload() {
   const bootEl = document.getElementById('toggle-boot-startup');
@@ -2432,11 +2590,7 @@ function collectSettingsPayload() {
                 document.querySelector('select[name="stt_endpoint"]') || 
                 document.getElementById('sttSelect') || 
                 document.getElementById('select-stt-model');
-  const ttsEl = document.getElementById('tts_endpoint') || 
-                document.querySelector('select[name="tts_endpoint"]') || 
-                document.getElementById('select-tts-endpoint') || 
-                document.getElementById('select-tts-model') || 
-                document.getElementById('ttsSelect');
+  const voicePace = getVoicePaceFromUI();
 
   return {
     boot_on_startup: bootEl ? bootEl.checked : false,
@@ -2454,8 +2608,9 @@ function collectSettingsPayload() {
     ttrpg_thinking_level: tierVals.ttrpgLevel,
     stt_model_endpoint: sttEl ? sttEl.value : 'gemini_live_audio',
     stt_endpoint: sttEl ? sttEl.value : 'gemini_live_audio',
-    tts_model_endpoint: ttsEl ? ttsEl.value : 'gemini_live',
-    tts_endpoint: ttsEl ? ttsEl.value : 'gemini_live'
+    tts_model_endpoint: 'gemini_live',
+    tts_endpoint: 'gemini_live',
+    voice_pace: voicePace
   };
 }
 
@@ -2465,7 +2620,13 @@ if (typeof window !== "undefined") {
   window.DEFAULT_HEAVY_MODELS = DEFAULT_HEAVY_MODELS;
   window.DEFAULT_TTRPG_MODELS = DEFAULT_TTRPG_MODELS;
   window.STATIC_TTS_ENGINES = STATIC_TTS_ENGINES;
-  window.STATIC_STT_ENGINES = STATIC_STT_ENGINES;
+  window.STATIC_STT_ENGINES = STATIC_TTS_ENGINES ? STATIC_STT_ENGINES : STATIC_STT_ENGINES;
+  window.VOICE_PACE_STOPS = VOICE_PACE_STOPS;
+  window.VOICE_PACE_LABELS = VOICE_PACE_LABELS;
+  window.normalizeVoicePace = normalizeVoicePace;
+  window.voicePaceToIndex = voicePaceToIndex;
+  window.indexToVoicePace = indexToVoicePace;
+  window.getVoicePaceFromUI = getVoicePaceFromUI;
   window.populateDropdown = populateDropdown;
   window.syncTierEndpointsToUI = syncTierEndpointsToUI;
   window.readTierEndpointsFromUI = readTierEndpointsFromUI;

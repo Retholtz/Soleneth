@@ -5148,6 +5148,84 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
+    function getTtrpgVoicePace() {
+        return typeof window.getVoicePaceFromUI === "function" ? window.getVoicePaceFromUI() : "natural";
+    }
+
+    function describeTtrpgVoice(voiceId, fallbackSub) {
+        const chosen = String(voiceId || "").trim();
+        if (!chosen) {
+            return { name: "Use Settings Voice", sub: fallbackSub || "Inherits global AI Output Voice" };
+        }
+        const vObj = (window.VoiceLibraryModal && typeof window.VoiceLibraryModal.findVoice === "function")
+            ? window.VoiceLibraryModal.findVoice(chosen)
+            : null;
+        if (vObj) {
+            const parts = [];
+            if (vObj.description) parts.push(vObj.description);
+            else if (vObj.persona) parts.push(vObj.persona);
+            if (vObj.pitch) parts.push(`${vObj.pitch} pitch`);
+            if (vObj.language_code) parts.push(vObj.language_code);
+            return { name: vObj.display_name || vObj.id || chosen, sub: parts.join(" · ") || "Gemini 4 Live voice" };
+        }
+        return { name: chosen, sub: "Gemini 4 Live voice" };
+    }
+
+    function setVoiceCardDisplay(hiddenInputId, nameElId, subElId, voiceId, fallbackSub) {
+        const hiddenEl = document.getElementById(hiddenInputId);
+        const nameEl = document.getElementById(nameElId);
+        const subEl = document.getElementById(subElId);
+        const chosen = String(voiceId || "").trim();
+        if (hiddenEl) hiddenEl.value = chosen;
+        const desc = describeTtrpgVoice(chosen, fallbackSub);
+        if (nameEl) nameEl.textContent = desc.name;
+        if (subEl) subEl.textContent = desc.sub;
+    }
+
+    async function previewRoleplayVoice(voiceId, accent) {
+        const resolvedVoice = String(voiceId || "").trim() || (document.getElementById("select-output-voice")?.value || "Sulafat");
+        const resolvedAccent = String(accent || "default").trim() || "default";
+        const pace = getTtrpgVoicePace();
+        try {
+            if (window.pywebview && window.pywebview.api && window.pywebview.api.preview_voice) {
+                await window.pywebview.api.preview_voice(resolvedVoice, resolvedAccent, pace);
+                return;
+            }
+            if (window.pywebview && window.pywebview.api && window.pywebview.api.preview_tts_voice) {
+                await window.pywebview.api.preview_tts_voice(resolvedVoice, resolvedAccent, null, null, pace);
+            }
+        } catch (err) {
+            console.error("[RolePlay] Voice preview error:", err);
+        }
+    }
+
+    const campDmBrowseBtn = document.getElementById("btn-rp-camp-dm-browse");
+    const campDmPlayBtn = document.getElementById("btn-rp-camp-dm-play");
+    if (campDmBrowseBtn) {
+        campDmBrowseBtn.addEventListener("click", async () => {
+            if (!window.VoiceLibraryModal || typeof window.VoiceLibraryModal.open !== "function") return;
+            const curVoice = document.getElementById("input-rp-camp-dm-voice")?.value || document.getElementById("select-output-voice")?.value || "Sulafat";
+            const curAccent = document.getElementById("select-rp-camp-dm-accent")?.value || "default";
+            await window.VoiceLibraryModal.open({
+                title: "Voice Library — DM Narrator",
+                currentVoiceId: curVoice,
+                accent: curAccent,
+                voicePace: getTtrpgVoicePace(),
+                onSelect: (voiceObj) => {
+                    const pickedId = (voiceObj && (voiceObj.id || voiceObj.display_name)) || curVoice;
+                    setVoiceCardDisplay("input-rp-camp-dm-voice", "rp-camp-dm-voice-name", "rp-camp-dm-voice-sub", pickedId);
+                }
+            });
+        });
+    }
+    if (campDmPlayBtn) {
+        campDmPlayBtn.addEventListener("click", () => {
+            const v = document.getElementById("input-rp-camp-dm-voice")?.value || "";
+            const acc = document.getElementById("select-rp-camp-dm-accent")?.value || "default";
+            previewRoleplayVoice(v, acc);
+        });
+    }
+
     // New / Edit Campaign Modal Controls
     const newCampBtn = document.getElementById("new-campaign-btn");
     const editCampBtn = document.getElementById("edit-campaign-btn");
@@ -5315,6 +5393,9 @@ document.addEventListener("DOMContentLoaded", () => {
             if (overviewInput) overviewInput.value = "";
             if (toneInput) toneInput.value = "Gritty, tense, grounded, cinematic";
             if (diffSelect) diffSelect.value = "helpful";
+            setVoiceCardDisplay("input-rp-camp-dm-voice", "rp-camp-dm-voice-name", "rp-camp-dm-voice-sub", "");
+            const campDmAccentSel = document.getElementById("select-rp-camp-dm-accent");
+            if (campDmAccentSel) campDmAccentSel.value = "default";
 
             // Reset Universal Tone Sliders
             const sliderGrittiness = document.getElementById("campaign-tone-grittiness");
@@ -5386,6 +5467,12 @@ document.addEventListener("DOMContentLoaded", () => {
             if (overviewInput) overviewInput.value = meta.setting_overview || "";
             if (toneInput) toneInput.value = meta.tone || "Gritty, tense, grounded, cinematic";
             if (diffSelect) diffSelect.value = meta.difficulty || "helpful";
+            setVoiceCardDisplay("input-rp-camp-dm-voice", "rp-camp-dm-voice-name", "rp-camp-dm-voice-sub", meta.dm_voice || "");
+            const campDmAccentSel = document.getElementById("select-rp-camp-dm-accent");
+            if (campDmAccentSel) {
+                const targetAcc = meta.dm_accent || "default";
+                campDmAccentSel.value = Array.from(campDmAccentSel.options).some(o => o.value === targetAcc) ? targetAcc : "default";
+            }
 
             const sliderAdherence = document.getElementById("campaign-module-adherence");
             if (sliderAdherence) {
@@ -5432,6 +5519,8 @@ document.addEventListener("DOMContentLoaded", () => {
             const overview = (document.getElementById("input-rp-camp-overview")?.value || "").trim();
             const tone = (document.getElementById("input-rp-camp-tone")?.value || "Gritty, tense, grounded, cinematic").trim();
             const difficulty = document.getElementById("select-rp-camp-difficulty")?.value || "helpful";
+            const campDmVoice = (document.getElementById("input-rp-camp-dm-voice")?.value || "").trim();
+            const campDmAccent = document.getElementById("select-rp-camp-dm-accent")?.value || "default";
             const sliderAdherence = document.getElementById("campaign-module-adherence");
             const adherenceKey = sliderAdherence ? (
                 sliderAdherence.value === "1" ? "creative" : (sliderAdherence.value === "2" ? "balanced" : "strict")
@@ -5459,7 +5548,9 @@ document.addEventListener("DOMContentLoaded", () => {
                         difficulty,
                         null,
                         null,
-                        adherenceKey
+                        adherenceKey,
+                        campDmVoice,
+                        campDmAccent
                     );
                     if (res && res.status === "error") {
                         await showSolenethAlert(res.message || "Failed to update campaign.", "Campaign Error");
@@ -5490,7 +5581,9 @@ document.addEventListener("DOMContentLoaded", () => {
                             "",
                             initialFilesPayload,
                             byocPayload,
-                            adherenceKey
+                            adherenceKey,
+                            campDmVoice,
+                            campDmAccent
                         );
                         if (res && res.status === "error") {
                             await showSolenethAlert(res.message || "Failed to create campaign.", "Campaign Error");
@@ -6485,6 +6578,222 @@ document.addEventListener("DOMContentLoaded", () => {
     if (refreshJournalBtn) {
         refreshJournalBtn.addEventListener("click", async () => {
             await loadRolePlayUI();
+        });
+    }
+
+    // Campaign Voice Cast Modal (DM & NPCs)
+    const voiceCastBtn = document.getElementById("btn-rp-voice-cast");
+    const ttrpgVoicesModal = document.getElementById("modal-ttrpg-voices");
+    const closeTtrpgVoicesBtn = document.getElementById("btn-close-ttrpg-voices");
+    const cancelTtrpgVoicesBtn = document.getElementById("btn-cancel-ttrpg-voices");
+    const saveTtrpgVoicesBtn = document.getElementById("btn-save-ttrpg-voices");
+    const ttrpgDmBrowseBtn = document.getElementById("btn-ttrpg-dm-browse");
+    const ttrpgDmPlayBtn = document.getElementById("btn-ttrpg-dm-play");
+    const addTtrpgNpcBtn = document.getElementById("btn-add-ttrpg-npc-voice");
+    const ttrpgNpcListEl = document.getElementById("ttrpg-npc-voices-list");
+    let draftNpcVoices = [];
+
+    const TTRPG_ACCENT_OPTIONS = [
+        { value: "default", label: "Voice Default (Native)" },
+        { value: "British", label: "British" },
+        { value: "Cockney", label: "Cockney" },
+        { value: "Scottish", label: "Scottish" },
+        { value: "Irish", label: "Irish" },
+        { value: "Australian", label: "Australian" },
+        { value: "American Southern", label: "American (Southern)" },
+        { value: "American New York", label: "American (New York)" },
+        { value: "French", label: "French Accent" },
+        { value: "German", label: "German Accent" },
+        { value: "Italian", label: "Italian Accent" },
+        { value: "Spanish", label: "Spanish Accent" },
+        { value: "Indian", label: "Indian Accent" },
+        { value: "Japanese", label: "Japanese Accent" }
+    ];
+
+    function renderTtrpgNpcVoicesList() {
+        if (!ttrpgNpcListEl) return;
+        ttrpgNpcListEl.innerHTML = "";
+        if (!draftNpcVoices.length) {
+            ttrpgNpcListEl.innerHTML = '<div style="font-size: 0.78rem; color: var(--text-dim); padding: 8px; border: 1px dashed var(--border-subtle); border-radius: 6px; text-align: center;">No NPC voice overrides configured yet. Click "+ Add NPC Voice" to assign distinct Gemini 4 Live voices to key NPCs.</div>';
+            return;
+        }
+
+        draftNpcVoices.forEach((npc, idx) => {
+            const desc = describeTtrpgVoice(npc.voice || "Algenib", "Gemini 4 Live voice");
+            const row = document.createElement("div");
+            row.style.cssText = "display: grid; grid-template-columns: 1.2fr 1.6fr 1fr auto; gap: 8px; align-items: center; padding: 8px; background: rgba(13, 21, 30, 0.55); border: 1px solid var(--border-subtle); border-radius: 8px;";
+
+            const nameInput = document.createElement("input");
+            nameInput.type = "text";
+            nameInput.className = "modal-input";
+            nameInput.placeholder = "NPC Name (e.g. Barkeep)";
+            nameInput.value = npc.name || "";
+            nameInput.addEventListener("input", (e) => { draftNpcVoices[idx].name = e.target.value; });
+
+            const voiceWrap = document.createElement("div");
+            voiceWrap.className = "selected-voice-card selected-voice-card-compact";
+            voiceWrap.innerHTML = `
+                <div class="selected-voice-info">
+                    <div class="selected-voice-name">${escapeRpHtml(desc.name)}</div>
+                    <div class="selected-voice-sub">${escapeRpHtml(desc.sub)}</div>
+                </div>
+                <div class="selected-voice-actions">
+                    <button type="button" class="vl-play-btn btn-npc-play" title="Preview NPC voice">▶</button>
+                    <button type="button" class="btn-secondary-sm btn-npc-browse" style="padding: 4px 8px;">Browse</button>
+                </div>
+            `;
+            voiceWrap.querySelector(".btn-npc-play")?.addEventListener("click", () => {
+                previewRoleplayVoice(draftNpcVoices[idx].voice || "Algenib", draftNpcVoices[idx].accent || "default");
+            });
+            voiceWrap.querySelector(".btn-npc-browse")?.addEventListener("click", async () => {
+                if (!window.VoiceLibraryModal || typeof window.VoiceLibraryModal.open !== "function") return;
+                const npcLabel = (draftNpcVoices[idx].name || "").trim() || `NPC #${idx + 1}`;
+                await window.VoiceLibraryModal.open({
+                    title: `Voice Library — ${npcLabel}`,
+                    currentVoiceId: draftNpcVoices[idx].voice || "Algenib",
+                    accent: draftNpcVoices[idx].accent || "default",
+                    voicePace: getTtrpgVoicePace(),
+                    onSelect: (voiceObj) => {
+                        draftNpcVoices[idx].voice = (voiceObj && (voiceObj.id || voiceObj.display_name)) || draftNpcVoices[idx].voice;
+                        renderTtrpgNpcVoicesList();
+                    }
+                });
+            });
+
+            const accSel = document.createElement("select");
+            accSel.className = "modal-input";
+            TTRPG_ACCENT_OPTIONS.forEach(opt => {
+                const o = document.createElement("option");
+                o.value = opt.value;
+                o.textContent = opt.label;
+                accSel.appendChild(o);
+            });
+            const curAcc = String(npc.accent || "default").trim() || "default";
+            if (!TTRPG_ACCENT_OPTIONS.some(o => o.value === curAcc)) {
+                const customOpt = document.createElement("option");
+                customOpt.value = curAcc;
+                customOpt.textContent = curAcc;
+                accSel.appendChild(customOpt);
+            }
+            accSel.value = curAcc;
+            accSel.addEventListener("change", (e) => { draftNpcVoices[idx].accent = e.target.value; });
+
+            const rmBtn = document.createElement("button");
+            rmBtn.type = "button";
+            rmBtn.className = "btn-secondary-sm";
+            rmBtn.style.cssText = "padding: 6px 9px; color: #f87171;";
+            rmBtn.title = "Remove NPC voice";
+            rmBtn.textContent = "✕";
+            rmBtn.addEventListener("click", () => {
+                draftNpcVoices.splice(idx, 1);
+                renderTtrpgNpcVoicesList();
+            });
+
+            row.appendChild(nameInput);
+            row.appendChild(voiceWrap);
+            row.appendChild(accSel);
+            row.appendChild(rmBtn);
+            ttrpgNpcListEl.appendChild(row);
+        });
+    }
+
+    if (voiceCastBtn && ttrpgVoicesModal) {
+        voiceCastBtn.addEventListener("click", async () => {
+            const selEl = document.getElementById("rp-campaign-select");
+            const activeId = (selEl && selEl.value) ? selEl.value : ttrpgData.active_campaign;
+            let dmVoice = "";
+            let dmAccent = "default";
+            let npcs = [];
+            if (activeId && window.pywebview && window.pywebview.api && window.pywebview.api.get_campaign_voices) {
+                try {
+                    const res = await window.pywebview.api.get_campaign_voices(activeId);
+                    if (res && res.success !== false) {
+                        dmVoice = res.dm_voice || "";
+                        dmAccent = res.dm_accent || "default";
+                        npcs = Array.isArray(res.npc_voices) ? res.npc_voices : [];
+                    }
+                } catch (err) {
+                    console.error("[RolePlay] get_campaign_voices failed:", err);
+                }
+            }
+            setVoiceCardDisplay("input-ttrpg-dm-voice", "ttrpg-dm-voice-name", "ttrpg-dm-voice-sub", dmVoice);
+            const dmAccEl = document.getElementById("select-ttrpg-dm-accent");
+            if (dmAccEl) {
+                dmAccEl.value = Array.from(dmAccEl.options).some(o => o.value === dmAccent) ? dmAccent : "default";
+            }
+            draftNpcVoices = npcs.map(n => ({
+                name: n.name || "",
+                voice: n.voice || "Algenib",
+                accent: n.accent || "default",
+                notes: n.notes || ""
+            }));
+            renderTtrpgNpcVoicesList();
+            ttrpgVoicesModal.classList.remove("hidden");
+        });
+    }
+
+    if (ttrpgDmBrowseBtn) {
+        ttrpgDmBrowseBtn.addEventListener("click", async () => {
+            if (!window.VoiceLibraryModal || typeof window.VoiceLibraryModal.open !== "function") return;
+            const curVoice = document.getElementById("input-ttrpg-dm-voice")?.value || document.getElementById("select-output-voice")?.value || "Sulafat";
+            const curAccent = document.getElementById("select-ttrpg-dm-accent")?.value || "default";
+            await window.VoiceLibraryModal.open({
+                title: "Voice Library — DM Narrator",
+                currentVoiceId: curVoice,
+                accent: curAccent,
+                voicePace: getTtrpgVoicePace(),
+                onSelect: (voiceObj) => {
+                    const pickedId = (voiceObj && (voiceObj.id || voiceObj.display_name)) || curVoice;
+                    setVoiceCardDisplay("input-ttrpg-dm-voice", "ttrpg-dm-voice-name", "ttrpg-dm-voice-sub", pickedId);
+                }
+            });
+        });
+    }
+    if (ttrpgDmPlayBtn) {
+        ttrpgDmPlayBtn.addEventListener("click", () => {
+            const v = document.getElementById("input-ttrpg-dm-voice")?.value || "";
+            const acc = document.getElementById("select-ttrpg-dm-accent")?.value || "default";
+            previewRoleplayVoice(v, acc);
+        });
+    }
+    if (addTtrpgNpcBtn) {
+        addTtrpgNpcBtn.addEventListener("click", () => {
+            draftNpcVoices.push({ name: "", voice: "Algenib", accent: "default", notes: "" });
+            renderTtrpgNpcVoicesList();
+        });
+    }
+    if (closeTtrpgVoicesBtn && ttrpgVoicesModal) {
+        closeTtrpgVoicesBtn.addEventListener("click", () => ttrpgVoicesModal.classList.add("hidden"));
+    }
+    if (cancelTtrpgVoicesBtn && ttrpgVoicesModal) {
+        cancelTtrpgVoicesBtn.addEventListener("click", () => ttrpgVoicesModal.classList.add("hidden"));
+    }
+    if (saveTtrpgVoicesBtn && ttrpgVoicesModal) {
+        saveTtrpgVoicesBtn.addEventListener("click", async () => {
+            const selEl = document.getElementById("rp-campaign-select");
+            const activeId = (selEl && selEl.value) ? selEl.value : ttrpgData.active_campaign;
+            const dmVoice = (document.getElementById("input-ttrpg-dm-voice")?.value || "").trim();
+            const dmAccent = document.getElementById("select-ttrpg-dm-accent")?.value || "default";
+            const cleanedNpcs = draftNpcVoices
+                .filter(n => String(n.name || "").trim())
+                .map(n => ({
+                    name: String(n.name || "").trim(),
+                    voice: String(n.voice || "Algenib").trim() || "Algenib",
+                    accent: String(n.accent || "default").trim() || "default",
+                    notes: String(n.notes || "").trim()
+                }));
+            if (activeId && window.pywebview && window.pywebview.api && window.pywebview.api.save_campaign_voices) {
+                try {
+                    const res = await window.pywebview.api.save_campaign_voices(activeId, dmVoice, dmAccent, cleanedNpcs);
+                    if (res && res.success === false) {
+                        await showSolenethAlert(res.error || "Failed to save voice cast.", "Voice Cast Error");
+                        return;
+                    }
+                } catch (err) {
+                    console.error("[RolePlay] save_campaign_voices error:", err);
+                }
+            }
+            ttrpgVoicesModal.classList.add("hidden");
         });
     }
 
