@@ -1,0 +1,102 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Soleneth"
+           Manufacturer="Retholtz"
+           Version="0.86.7.0"
+           UpgradeCode="7C9E4F2A-8B31-4E5D-9A14-3F6C2B8E1D90">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Properties passed from Bundle.wxs -->
+    <Property Id="INSTALLDESKTOPSHORTCUT" Value="1" Secure="yes" />
+    <Property Id="REMOVEUSERDATA" Value="0" Secure="yes" />
+
+    <!-- Paths used for optional data cleanup on uninstall -->
+    <Property Id="SOLENETH_LOCALAPPDATA" Value="%LOCALAPPDATA%\Soleneth" />
+    <Property Id="SOLENETH_DATAFOLDER">
+      <RegistrySearch Id="FindSolenethDataFolder"
+                      Root="HKLM"
+                      Key="Software\Soleneth\Installer"
+                      Name="DataFolder"
+                      Type="raw" />
+    </Property>
+
+    <!-- Standard MSI UI with folder selection -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Soleneth" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Soleneth" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <!-- Harvest all files in AppFiles\ and attach shortcuts & cleanup -->
+    <Feature Id="MainFeature" Title="Soleneth Application" Level="1">
+      <Files Include="AppFiles\**" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="CleanupUserData" />
+    </Feature>
+
+    <!-- Start Menu Shortcut -->
+    <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="A14C6E82-3D59-4B71-8F20-5E9A1C3D7B44">
+      <Shortcut Id="AppStartMenuShortcut"
+                Name="Soleneth"
+                Target="[INSTALLFOLDER]Soleneth.exe"
+                WorkingDirectory="INSTALLFOLDER" />
+      <RemoveFolder Id="CleanUpShortCut" On="uninstall" />
+      <RegistryValue Root="HKCU" Key="Software\Soleneth\Installer" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- Desktop Shortcut -->
+    <Component Id="DesktopShortcut" Directory="DesktopFolder" Condition="INSTALLDESKTOPSHORTCUT = 1" Guid="C82F19D4-6E3A-4A58-B917-2D4E8F6A0C33">
+      <Shortcut Id="AppDesktopShortcut"
+                Name="Soleneth"
+                Target="[INSTALLFOLDER]Soleneth.exe"
+                WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKCU" Key="Software\Soleneth\Installer" Name="Desktop" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- Optional User Data Cleanup (Uninstall only, never runs during upgrades) -->
+    <Component Id="CleanupUserData" Directory="INSTALLFOLDER" Guid="E49B37A1-9C25-4D62-A708-6F1C4E9B2D55">
+      <RegistryValue Root="HKLM"
+                     Key="Software\Soleneth\Installer"
+                     Name="DataFolder"
+                     Type="string"
+                     Value="[INSTALLFOLDER]data"
+                     KeyPath="yes" />
+      <util:RemoveFolderEx Id="RemoveLocalAppData"
+                           On="uninstall"
+                           Property="SOLENETH_LOCALAPPDATA"
+                           Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND REMOVEUSERDATA = 1" />
+      <util:RemoveFolderEx Id="RemoveInstallDataFolder"
+                           On="uninstall"
+                           Property="SOLENETH_DATAFOLDER"
+                           Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND REMOVEUSERDATA = 1" />
+    </Component>
+
+    <!-- Windows Defender Firewall exception for LAN Companion Deck (elevated during MSI install/uninstall) -->
+    <CustomAction Id="AddLanFirewallRule"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="netsh.exe advfirewall firewall add rule name=&quot;Soleneth (LAN)&quot; dir=in action=allow program=&quot;[INSTALLFOLDER]Soleneth.exe&quot; profile=private enable=yes"
+                  Execute="deferred"
+                  Return="ignore"
+                  Impersonate="no" />
+    <CustomAction Id="RemoveLanFirewallRule"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="netsh.exe advfirewall firewall delete rule name=&quot;Soleneth (LAN)&quot;"
+                  Execute="deferred"
+                  Return="ignore"
+                  Impersonate="no" />
+    <InstallExecuteSequence>
+      <Custom Action="AddLanFirewallRule" After="InstallFiles" Condition="NOT Installed OR UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveLanFirewallRule" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

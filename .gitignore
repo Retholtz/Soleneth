@@ -1,0 +1,105 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
+.venv/
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Editor local settings
+.vscode/
+.idea/
+
+# Scratch & temporary testing artifacts
+scratch/
+scripts/cache/
+*.tmp
+*.old
+*.log
+logs_last_chat.txt
+_update_staging/
+reflexion_state.json
+
+# Personal, generated, & runtime data
+profile/
+data/
+logs/
+outputs/
+Dossier/
+Dossiers/
+PPTX/
+XLSX/
+Projects/
+data/dossiers/
+data/docs/
+data/docx/
+data/pptx/
+data/xlsx/
+data/projects/
+data/projects.json
+data/chats/*.json
+*.db
+*.sqlite
+*.sqlite3
+*.docx
+*.pptx
+*.xlsx
+
+# Configuration, environment secrets and local credentials
+.env
+.env.*
+!.env.example
+config.json
+oauth_tokens.json
+data/oauth_tokens.json
+credentials.json
+client_secret*.json
+token.json
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+
+# Sample test character sheets & build artifacts
+*.pdf
+char_*_root.json
+
+# WiX Installer build outputs & prerequisites
+Installer/AppFiles/
+Installer/Prereqs/*.exe
+Installer/Prereqs/*.msi
+Installer/*.msi
+Installer/*.exe
+Installer/*.wixpdb
+Installer/*.wixobj
+
+# Speech & voice models (downloaded on-demand)
+models/stt/
+models/*.onnx

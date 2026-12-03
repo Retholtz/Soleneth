@@ -1,0 +1,56 @@
+{
+  "agent_name": "Soleneth",
+  "wake_phrase": "Hey Soleneth",
+  "kill_phrase": "Soleneth stop",
+  "tts_endpoint": "gemini-live-voice-stream",
+  "tts_voice": "Achernar",
+  "tts_speed": 1.0,
+  "voice_accent": "Default (Native / Standard)",
+  "api_key_encrypted": "",
+  "primary_model_endpoint": "gemini-3.8-live",
+  "tier2_moderate_model": "gemini-4-hydrogen:medium",
+  "tier2_moderate_level": "medium",
+  "ttrpg_model_endpoint": "gemini-4-hydrogen:medium",
+  "tier3_heavy_model": "gemini-4-neon:high",
+  "tier2_heavy_model": "gemini-4-neon:high",
+  "tier3_thinking_level": "high",
+  "tier2_thinking_level": "high",
+  "stt_model_endpoint": "gemini_live_audio",
+  "tts_model_endpoint": "gemini-live-voice-stream",
+  "creativity_temperature": 0.7,
+  "wake_word_enabled": true,
+  "idle_timeout_seconds": 8.0,
+  "boot_on_startup": false,
+  "start_minimized": false,
+  "models": {
+    "primary_options": [
+      { "id": "gemini-3.8-live", "label": "3.8 - Live (Default)" },
+      { "id": "custom", "label": "Custom" }
+    ],
+    "tier2_moderate_options": [
+      { "id": "gemini-4-hydrogen", "label": "4.0 - Hydrogen (Default)" },
+      { "id": "custom", "label": "Custom" }
+    ],
+    "tier2_options": [
+      { "id": "gemini-4-neon", "label": "4.0 - Neon (Default)" },
+      { "id": "gemini-4-carbon", "label": "4.0 - Carbon" },
+      { "id": "custom", "label": "Custom" }
+    ],
+    "tier3_options": [
+      { "id": "gemini-4-neon", "label": "4.0 - Neon (Default)" },
+      { "id": "gemini-4-carbon", "label": "4.0 - Carbon" },
+      { "id": "custom", "label": "Custom" }
+    ],
+    "stt_options": [
+      { "id": "gemini_live_audio", "label": "Gemini Live Native Audio Stream (Real-Time Bidirectional - Recommended)" },
+      { "id": "primary_flash_stt", "label": "Gemini Flash Multimodal Audio (REST One-Shot Fallback)" }
+    ],
+    "tts_options": [
+      { "id": "gemini-live-voice-stream", "label": "Gemini Live Multimodal Voice Stream (~0.5s Realtime WebSocket - Recommended)" },
+      { "id": "gemini-3.8-flash-tts", "label": "Gemini 3.8 Flash TTS (Streaming Cloud Speech)" },
+      { "id": "edge-neural-tts", "label": "Edge Neural TTS (300+ Regional & Accent Voices)" },
+      { "id": "windows-sapi5", "label": "Windows Native SAPI5 / Local Voices (Instantaneous Offline)" },
+      { "id": "local-tts", "label": "Local TTS Server (Kokoro / OpenAI / FastTTS)" }
+    ]
+  }
+}

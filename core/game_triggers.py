@@ -1,0 +1,1849 @@
+"""
+core/game_triggers.py - 100% Game-Agnostic Event Triggers (When/If -> Then) & Companion Chit-Chat Engine.
+
+- GameTriggerEngine: Listens to live telemetry events, evaluates optional condition guards,
+  respects Spotter-Only safety mode and per-rule cooldowns, and executes matching actions
+  strictly sequentially in a background queue (keybind, macro, key_sequence, ui_task, speak).
+- CompanionChitChatManager: Delivers organic, non-intrusive companion banter triggered by
+  notable telemetry events or idle cruising, with optional Screen Peek and optional Casual Profanity.
+"""
+
+import asyncio
+import queue
+import random
+import re
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from core.logger import get_logger
+
+logger = get_logger("GameTriggers")
+
+
+def evaluate_trigger_condition(condition: str, state: Optional[Dict[str, Any]], flags: Optional[Dict[str, bool]] = None) -> bool:
+    """
+    Safely evaluates a simple boolean guard expression against telemetry state/flags.
+    Supports:
+      - `state.docked`, `!state.hardpoints_deployed`, `not state.in_combat`
+      - `state.fuel_pct < 25`, `state.hull >= 80`, `state.star_system == Sol`
+      - Compound `and` / `&&` clauses
+    Returns True if condition is empty or satisfied.
+    """
+    cond = str(condition or "").strip()
+    if not cond:
+        return True
+
+    st = dict(state or {})
+    if isinstance(flags, dict):
+        for fk, fv in flags.items():
+            st.setdefault(fk, fv)
+
+    clauses = [c.strip() for c in re.split(r"\s+(?:and|&&)\s+", cond, flags=re.IGNORECASE) if c.strip()]
+    for clause in clauses:
+        neg = False
+        if clause.startswith("!"):
+            neg = True
+            clause = clause[1:].strip()
+        elif clause.lower().startswith("not "):
+            neg = True
+            clause = clause[4:].strip()
+
+        # Comparison operator?
+        cmp_match = re.match(r"^(?:state\.)?([A-Za-z0-9_]+)\s*(==|!=|<=|>=|<|>)\s*(.+)$", clause)
+        if cmp_match:
+            key, op, raw_rhs = cmp_match.group(1), cmp_match.group(2), cmp_match.group(3).strip().strip("'\"")
+            lhs = st.get(key)
+            ok = False
+            try:
+                lhs_f = float(lhs)
+                rhs_f = float(raw_rhs)
+                if op == "==":
+                    ok = lhs_f == rhs_f
+                elif op == "!=":
+                    ok = lhs_f != rhs_f
+                elif op == "<":
+                    ok = lhs_f < rhs_f
+                elif op == "<=":
+                    ok = lhs_f <= rhs_f
+                elif op == ">":
+                    ok = lhs_f > rhs_f
+                elif op == ">=":
+                    ok = lhs_f >= rhs_f
+            except (TypeError, ValueError):
+                lhs_s = str(lhs if lhs is not None else "").strip().lower()
+                rhs_s = raw_rhs.lower()
+                if op == "==":
+                    ok = lhs_s == rhs_s
+                elif op == "!=":
+                    ok = lhs_s != rhs_s
+            if neg:
+                ok = not ok
+            if not ok:
+                return False
+            continue
+
+        # Simple truthy flag check
+        key = clause[6:] if clause.lower().startswith("state.") else clause
+        val = bool(st.get(key, False))
+        if neg:
+            val = not val
+        if not val:
+            return False
+
+    return True
+
+
+def _dispatch_engine_proactive_prompt(
+    engine: Any,
+    prompt: str,
+    voice_name: Optional[str] = None,
+    voice_accent: Optional[str] = None,
+    topic_hint: Optional[str] = None,
+    character_id: Optional[str] = None,
+) -> bool:
+    """Safely schedules `engine.inject_tactical_alert(prompt, ...)` on the engine's asyncio loop."""
+    if engine is None or not prompt:
+        return False
+    if not getattr(engine, "is_running", False):
+        return False
+    if getattr(engine, "is_speaking", False) or getattr(engine, "_is_speaking", False):
+        return False
+    coro_fn = getattr(engine, "inject_tactical_alert", None)
+    if not callable(coro_fn):
+        return False
+    loop = getattr(engine, "loop", None) or getattr(engine, "_loop", None)
+    try:
+        if loop is not None and getattr(loop, "is_running", lambda: False)():
+            try:
+                coro = coro_fn(
+                    prompt,
+                    voice_name=voice_name,
+                    voice_accent=voice_accent,
+                    topic_hint=topic_hint,
+                    character_id=character_id,
+                )
+            except TypeError:
+                coro = coro_fn(prompt)
+            asyncio.run_coroutine_threadsafe(coro, loop)
+            return True
+    except Exception as e:
+        logger.debug("[TRIGGERS] Failed scheduling proactive prompt: %s", e)
+    return False
+
+
+def _is_game_process_actively_running(game_manager: Any, game_id: str) -> bool:
+    """
+    Returns True only when the target game is actually running.
+    Prevents Chit-Chat, Vision Screen Peek, In-Game Chat Relay, and automatic background
+    triggers from firing while the user is just chatting or browsing tabs with no game open.
+    """
+    if not game_manager or not game_id:
+        return False
+    prof = game_manager.get_profile(game_id) if hasattr(game_manager, "get_profile") else None
+    has_proc_spec = bool(
+        isinstance(prof, dict)
+        and (str(prof.get("process_name") or "").strip() or str(prof.get("executable") or "").strip())
+    )
+    if hasattr(game_manager, "is_game_running") and callable(game_manager.is_game_running):
+        if has_proc_spec:
+            try:
+                return bool(game_manager.is_game_running(game_id))
+            except Exception:
+                return False
+    return bool(getattr(game_manager, "game_mode_enabled", False))
+
+
+class GameTriggerEngine:
+    """
+    Executes declarative `When / If -> Then` automation rules sequentially in a worker thread.
+    """
+
+    def __init__(
+        self,
+        game_manager: Any,
+        engine: Any = None,
+        vr_preset_callback: Optional[Callable[[str, str], Dict[str, Any]]] = None,
+        vr_preset_debounce_sec: float = 3.0,
+        clock: Optional[Callable[[], float]] = None,
+    ):
+        self.game_manager = game_manager
+        self.engine = engine
+        self.vr_preset_callback = vr_preset_callback
+        self._vr_preset_debounce_sec = max(0.0, float(vr_preset_debounce_sec))
+        self._clock = clock or time.monotonic
+        self._vr_preset_last: Dict[str, Tuple[str, float]] = {}
+        self._queue: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
+        self._cooldowns: Dict[str, float] = {}
+        self._lock = threading.Lock()
+        self._running = True
+        self._worker = threading.Thread(target=self._worker_loop, daemon=True, name="GameTriggerWorker")
+        self._worker.start()
+
+    def stop(self) -> None:
+        self._running = False
+        try:
+            self._queue.put_nowait(None)
+        except Exception:
+            pass
+
+    def handle_event(
+        self,
+        game_id: str,
+        event_type: str,
+        raw_event: Optional[Dict[str, Any]] = None,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        """
+        Evaluates all enabled triggers for `game_id` against `event_type` and enqueues matches.
+        Returns the number of rules enqueued.
+        """
+        if not self._running or not game_id or not event_type:
+            return 0
+        if not self.game_manager or not hasattr(self.game_manager, "get_triggers"):
+            return 0
+        if not _is_game_process_actively_running(self.game_manager, game_id):
+            return 0
+
+        triggers = self.game_manager.get_triggers(game_id)
+        if not triggers:
+            return 0
+
+        ev_lower = str(event_type).strip().lower()
+        adapter = getattr(self.game_manager, "active_telemetry_adapter", None)
+        flags = adapter.get_state_flags() if (adapter and hasattr(adapter, "get_state_flags")) else {}
+        now = time.time()
+        enqueued = 0
+
+        for rule in triggers:
+            if not isinstance(rule, dict) or not rule.get("enabled", False):
+                continue
+            rule_ev = str(rule.get("event") or "").strip().lower()
+            if not rule_ev or rule_ev != ev_lower:
+                continue
+
+            # Condition guard
+            cond = str(rule.get("condition") or "").strip()
+            if cond and not evaluate_trigger_condition(cond, state_snapshot, flags):
+                continue
+
+            # Per-rule cooldown
+            tid = str(rule.get("id") or rule.get("name") or "")
+            cd_key = f"{game_id}:{tid}"
+            cd_sec = max(0.0, float(rule.get("cooldown_sec") or 5.0))
+            with self._lock:
+                last_ts = self._cooldowns.get(cd_key, 0.0)
+                if (now - last_ts) < cd_sec:
+                    continue
+                self._cooldowns[cd_key] = now
+
+            self._queue.put({
+                "game_id": game_id,
+                "rule": dict(rule),
+                "raw_event": dict(raw_event or {}),
+                "state_snapshot": dict(state_snapshot or {}),
+                "enqueued_at": now,
+            })
+            enqueued += 1
+
+        return enqueued
+
+    def _drain_pending_ui_tasks(self, game_id: str) -> int:
+        """Drops any remaining queued background `ui_task` jobs for `game_id` so Soleneth yields immediately to the player."""
+        kept: List[Any] = []
+        dropped = 0
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            if item is None:
+                kept.append(None)
+                break
+            r = item.get("rule") if isinstance(item, dict) else None
+            if (
+                isinstance(item, dict)
+                and item.get("game_id") == game_id
+                and isinstance(r, dict)
+                and str(r.get("action_type") or "").strip().lower() == "ui_task"
+            ):
+                dropped += 1
+            else:
+                kept.append(item)
+        for item in kept:
+            self._queue.put(item)
+        return dropped
+
+    def _worker_loop(self) -> None:
+        while self._running:
+            try:
+                job = self._queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if job is None:
+                break
+            try:
+                rule = job.get("rule") or {}
+                atype = str(rule.get("action_type") or "").strip().lower()
+                enq_ts = float(job.get("enqueued_at") or time.time())
+                if atype == "ui_task" and (time.time() - enq_ts) > 20.0:
+                    logger.info(
+                        "[TRIGGERS] Dropping stale queued ui_task '%s' (age=%.1fs) so player controls are not interrupted.",
+                        rule.get("name") or rule.get("id"),
+                        time.time() - enq_ts,
+                    )
+                    continue
+                res = self.execute_trigger_rule(
+                    game_id=job["game_id"],
+                    rule=rule,
+                    raw_event=job.get("raw_event"),
+                    state_snapshot=job.get("state_snapshot"),
+                    is_test=False,
+                )
+                if atype == "ui_task" and isinstance(res, dict) and res.get("status") in ("aborted_user_active", "cannot_complete"):
+                    dropped = self._drain_pending_ui_tasks(job["game_id"])
+                    if dropped:
+                        logger.info(
+                            "[TRIGGERS] Yielded to player (%s); cleared %d remaining queued ui_task(s).",
+                            res.get("status"),
+                            dropped,
+                        )
+            except Exception as e:
+                logger.warning("[TRIGGERS] Rule execution error: %s", e)
+
+    def execute_trigger_rule(
+        self,
+        game_id: str,
+        rule: Dict[str, Any],
+        raw_event: Optional[Dict[str, Any]] = None,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        is_test: bool = False,
+    ) -> Dict[str, Any]:
+        """Executes a single trigger rule's THEN action (respects Spotter-Only safety mode)."""
+        if not isinstance(rule, dict):
+            return {"status": "error", "message": "Invalid trigger rule."}
+
+        action_type = str(rule.get("action_type") or "keybind").strip().lower()
+        rule_name = str(rule.get("name") or rule.get("id") or "Trigger")
+
+        # Anti-cheat Spotter-Only safety enforcement
+        input_mode = (
+            self.game_manager.get_input_mode(game_id)
+            if (self.game_manager and hasattr(self.game_manager, "get_input_mode"))
+            else "autonomous"
+        )
+        if input_mode == "spotter_only" and action_type not in ("speak", "vr_hud_preset"):
+            return {
+                "status": "blocked_by_spotter_only",
+                "rule": rule_name,
+                "message": f"Trigger '{rule_name}' blocked in Spotter-Only (Anti-Cheat Safe) mode.",
+            }
+
+        delay_ms = max(0, int(rule.get("delay_ms") or 0))
+        if delay_ms > 0 and not is_test:
+            time.sleep(min(delay_ms, 15000) / 1000.0)
+
+        logger.info("[TRIGGERS] Executing '%s' (type=%s, test=%s)", rule_name, action_type, is_test)
+
+        # 1. Speak / Voice Callout (supports {field} template placeholders from telemetry state & raw event)
+        if action_type == "speak":
+            raw_text = str(rule.get("speak_text") or rule.get("action_value") or "").strip()
+            if not raw_text:
+                return {"status": "error", "message": "No callout text configured."}
+
+            class _SafeFmt(dict):
+                def __missing__(self, key):
+                    return ""
+
+            fmt_ctx = _SafeFmt()
+            if isinstance(state_snapshot, dict):
+                fmt_ctx.update(state_snapshot)
+            if isinstance(raw_event, dict):
+                fmt_ctx.update(raw_event)
+            try:
+                text = raw_text.format_map(fmt_ctx).strip()
+            except Exception:
+                text = raw_text
+            prompt_txt = f"[AUTO-TRIGGER CALLOUT] Deliver this concise in-character update to the player right now: {text}"
+            resolved_voice = None
+            resolved_accent = None
+            char_id = str(rule.get("character_id") or rule.get("character_role") or "").strip() or None
+            topic_hint = f"{rule_name} {rule.get('event_name') or ''} {text}".strip()
+            try:
+                if self.game_manager and hasattr(self.game_manager, "resolve_roster_character"):
+                    rc = self.game_manager.resolve_roster_character(
+                        game_id,
+                        char_id=char_id,
+                        topic_hint=topic_hint,
+                    )
+                    if rc:
+                        resolved_voice = rc.get("voice") or None
+                        resolved_accent = rc.get("accent") or None
+                        char_id = rc.get("id") or char_id
+            except Exception:
+                pass
+            sent = _dispatch_engine_proactive_prompt(
+                self.engine,
+                prompt_txt,
+                voice_name=resolved_voice,
+                voice_accent=resolved_accent,
+                topic_hint=topic_hint,
+                character_id=char_id,
+            )
+            if not sent and self.engine is not None and getattr(self.engine, "is_running", False):
+                # TTS is currently speaking (e.g. Chit-Chat): defer this When/Then callout (25s TTL)
+                # so important triggers like KGBFOAM fire cleanly right after current speech finishes!
+                def _deliver_after_tts(
+                    eng_ref=self.engine,
+                    p_txt=prompt_txt,
+                    r_name=rule_name,
+                    v_name=resolved_voice,
+                    v_acc=resolved_accent,
+                    t_hint=topic_hint,
+                    c_id=char_id,
+                ):
+                    deadline = time.time() + 25.0
+                    while time.time() < deadline:
+                        if not getattr(eng_ref, "is_running", False):
+                            return
+                        busy = (
+                            getattr(eng_ref, "is_speaking", False)
+                            or getattr(eng_ref, "_is_speaking", False)
+                            or getattr(eng_ref, "is_tool_executing", False)
+                        )
+                        if not busy:
+                            time.sleep(0.8)
+                            if (
+                                getattr(eng_ref, "is_running", False)
+                                and not getattr(eng_ref, "is_speaking", False)
+                                and not getattr(eng_ref, "_is_speaking", False)
+                            ):
+                                _dispatch_engine_proactive_prompt(
+                                    eng_ref,
+                                    p_txt,
+                                    voice_name=v_name,
+                                    voice_accent=v_acc,
+                                    topic_hint=t_hint,
+                                    character_id=c_id,
+                                )
+                                logger.info("[TRIGGERS] Delivered deferred When/Then callout '%s' after TTS finished.", r_name)
+                                return
+                        time.sleep(0.4)
+                threading.Thread(target=_deliver_after_tts, daemon=True, name="DeferredTriggerCallout").start()
+            return {"status": "executed" if sent else "queued_after_tts", "rule": rule_name, "message": f"Callout: {text}"}
+
+        # 2. Keybind (with optional hold_ms)
+        if action_type == "keybind":
+            phrase = str(rule.get("phrase") or rule.get("action_value") or "").strip()
+            hold_ms = int(rule.get("hold_ms") or 0)
+            if not phrase:
+                return {"status": "error", "message": "No keybind phrase configured."}
+            from core.game_macro_runner import MacroRunner
+            prof = self.game_manager.get_profile(game_id) or {}
+            runner = MacroRunner()
+            step_cfg: Dict[str, Any] = {"action": "trigger_bind", "phrase": phrase}
+            if hold_ms > 0:
+                step_cfg["hold_ms"] = hold_ms
+            err = runner._execute_single_step(step_cfg, prof)
+            return err or {"status": "executed", "rule": rule_name, "message": f"Triggered '{phrase}'."}
+
+        # 3. Saved Macro
+        if action_type == "macro":
+            macro_name = str(rule.get("macro_name") or rule.get("action_value") or "").strip()
+            if not macro_name:
+                return {"status": "error", "message": "No macro name configured."}
+            from core.game_macro_runner import MacroRunner
+            prof = self.game_manager.get_profile(game_id) or {}
+            runner = MacroRunner()
+            if hasattr(runner, "execute_macro"):
+                res = runner.execute_macro(macro_name, prof)
+                if res:
+                    return res
+            err = runner._execute_single_step({"action": "trigger_bind", "phrase": macro_name}, prof)
+            return err or {"status": "executed", "rule": rule_name, "message": f"Triggered macro '{macro_name}'."}
+
+        # 4b. Fast 1-Shot Vision Align + Deterministic Row Sweep (e.g. station top service icons)
+        if action_type == "ui_align_sweep":
+            slots = rule.get("slots") or []
+            sweep_keys = rule.get("sweep_keys") or []
+            if not slots or not sweep_keys:
+                return {"status": "error", "message": "ui_align_sweep requires 'slots' and 'sweep_keys'."}
+            client = None
+            if self.engine is not None:
+                client = getattr(self.engine, "genai_client", None) or getattr(self.engine, "client", None)
+            if client is None:
+                client = getattr(self.game_manager, "vision_client", None)
+            if client is None:
+                return {"status": "error", "message": "Vision client unavailable for ui_align_sweep."}
+            from core.game_nav import UniversalGameNavigator
+            prof = self.game_manager.get_profile(game_id) or {}
+            nav = UniversalGameNavigator(
+                client=client,
+                model_endpoint="gemini-3.8-flash",
+                target_process=prof.get("process_name") or "",
+                map_controls=self.game_manager.get_map_controls(game_id) if hasattr(self.game_manager, "get_map_controls") else {},
+                game_name=prof.get("display_name") or game_id,
+                keybinds=prof.get("keybinds") or {},
+                telemetry_adapter=getattr(self.game_manager, "active_telemetry_adapter", None),
+            )
+            res = nav.align_and_sweep_row(
+                slots=list(slots),
+                target_slot=int(rule.get("target_slot") or 0),
+                pre_keys=list(rule.get("pre_keys") or []),
+                sweep_keys=list(sweep_keys),
+                align_left_key=str(rule.get("align_left_key") or "left"),
+                align_right_key=str(rule.get("align_right_key") or "right"),
+                row_description=str(rule.get("row_description") or "top service icon row"),
+                abort_on_user_input=not is_test,
+                pre_wait_ms=int(rule.get("pre_wait_ms") or 220),
+                arrow_interval_ms=int(rule.get("arrow_interval_ms") or 200),
+                space_dwell_ms=int(rule.get("space_dwell_ms") or 380),
+                space_hold_ms=int(rule.get("space_hold_ms") or 250),
+                skip_vision=bool(rule.get("skip_vision", False)),
+                roi_bbox=tuple(rule["roi_bbox"]) if isinstance(rule.get("roi_bbox"), (list, tuple)) and len(rule["roi_bbox"]) == 4 else None,
+            )
+            logger.info(
+                "[TRIGGERS] ui_align_sweep '%s' finished: status=%s msg=%s",
+                rule_name,
+                res.get("status") if isinstance(res, dict) else None,
+                str(res.get("message") or "")[:140] if isinstance(res, dict) else "",
+            )
+            return res
+
+        # 4. Raw Key / Click Sequence
+        if action_type == "key_sequence":
+            steps = rule.get("steps")
+            if not isinstance(steps, list) or not steps:
+                return {"status": "error", "message": "No key sequence steps configured."}
+            from core.game_macro_runner import MacroRunner
+            prof = self.game_manager.get_profile(game_id) or {}
+            client = None
+            if self.engine is not None:
+                client = getattr(self.engine, "genai_client", None) or getattr(self.engine, "client", None)
+            runner = MacroRunner()
+            for st in steps:
+                if isinstance(st, dict):
+                    err = runner._execute_single_step(st, prof, vision_client=client)
+                    if err:
+                        return err
+            return {"status": "executed", "rule": rule_name, "message": f"Executed {len(steps)} step(s) for '{rule_name}'."}
+
+        # 5. Closed-loop Vision UI Task (e.g., Refuel ship, Repair ship, Restock ship)
+        if action_type == "ui_task":
+            goal = str(rule.get("goal") or rule.get("action_value") or "").strip()
+            if not goal:
+                return {"status": "error", "message": "No UI task goal configured."}
+            client = None
+            if self.engine is not None:
+                client = getattr(self.engine, "genai_client", None) or getattr(self.engine, "client", None)
+            if client is None:
+                client = getattr(self.game_manager, "vision_client", None)
+            if client is None:
+                return {"status": "error", "message": "Vision client unavailable for UI task trigger."}
+            from core.game_nav import UniversalGameNavigator
+            prof = self.game_manager.get_profile(game_id) or {}
+            target_proc = prof.get("process_name") or ""
+            nav = UniversalGameNavigator(
+                client=client,
+                model_endpoint="gemini-3.8-flash",
+                target_process=target_proc,
+                map_controls=self.game_manager.get_map_controls(game_id) if hasattr(self.game_manager, "get_map_controls") else {},
+                game_name=prof.get("display_name") or game_id,
+                keybinds=prof.get("keybinds") or {},
+                telemetry_adapter=getattr(self.game_manager, "active_telemetry_adapter", None),
+            )
+            goal_key = goal.lower().strip()
+            # Never blind-replay or cache a recipe for station main menu dock services (cursor position
+            # varies between starports, carriers, and construction sites — always verify visually!).
+            skip_replay = (
+                bool(rule.get("skip_recipe_cache"))
+                or ("refuel" in goal_key and "station" in goal_key)
+                or str(rule.get("id") or "") == "auto_dock_services"
+            )
+            learned = None if skip_replay else ((prof.get("learned_ui_recipes") or {}).get(goal_key) if isinstance(prof.get("learned_ui_recipes"), dict) else None)
+            # Background triggers use strict yield-to-player safety: max 3 steps, abort immediately
+            # if the player moves the mouse, and NEVER fire Escape/Back cleanup_keys that close open menus.
+            res = nav.complete_ui_task(
+                goal=goal,
+                max_steps=4 if is_test else 3,
+                preferred_input="auto",
+                learned_recipe=learned,
+                abort_on_user_input=not is_test,
+                allow_cleanup_keys=is_test,
+            )
+            logger.info(
+                "[TRIGGERS] ui_task '%s' finished: status=%s steps=%s msg=%s",
+                rule_name,
+                res.get("status") if isinstance(res, dict) else None,
+                res.get("steps_executed") if isinstance(res, dict) else None,
+                str(res.get("message") or "")[:140] if isinstance(res, dict) else "",
+            )
+            if (
+                not skip_replay
+                and isinstance(res, dict)
+                and res.get("status") == "verified_done"
+                and isinstance(res.get("learned_recipe"), dict)
+                and res["learned_recipe"].get("actions")
+            ):
+                try:
+                    prof.setdefault("learned_ui_recipes", {})[goal_key] = res["learned_recipe"]
+                    self.game_manager._save_profiles(self.game_manager.data, target_game_id=game_id)
+                except Exception:
+                    pass
+            return res
+
+        # 6. Pre-Departure Best Trade Check (runs declarative intel_endpoints['trade'] & announces top profit haul)
+        if action_type == "trade_check":
+            prof = self.game_manager.get_profile(game_id) or {}
+            st = dict(state_snapshot or {})
+            raw_ev = dict(raw_event or {})
+            dest_sys = str(raw_ev.get("destination_system") or st.get("route_destination") or "").strip()
+            dest_stn = str(raw_ev.get("destination_station") or rule.get("destination_station") or "").strip()
+            origin_stn = str(st.get("station") or "").strip()
+            if not origin_stn or (not dest_sys and not dest_stn):
+                return {"status": "skipped", "rule": rule_name, "message": "Need docked origin station and plotted destination."}
+            try:
+                from core.game_modules import get_module_for_game
+                from core.game_intel import query_declarative_intel
+                mod = get_module_for_game(game_id, profile=prof) or {}
+                trade_ep = (prof.get("intel_endpoints") or {}).get("trade") or (mod.get("intel_endpoints") or {}).get("trade")
+                if not isinstance(trade_ep, dict) or not trade_ep.get("url"):
+                    return {"status": "error", "message": "No declarative trade endpoint configured for this game."}
+                res = query_declarative_intel(
+                    endpoint_spec=trade_ep,
+                    query=dest_stn,
+                    location=dest_sys,
+                    telemetry_state=st,
+                )
+                rows = res.get("results") or []
+                if res.get("status") != "success" or not rows:
+                    logger.info("[TRIGGERS] trade_check '%s': no profitable trade (%s -> %s)", rule_name, origin_stn, dest_stn or dest_sys)
+                    return {"status": "no_trade", "rule": rule_name, "message": "No profitable trade found for this route."}
+                # Prefer highest-profit item with solid demand (>=100), else top overall
+                best = next((r for r in rows if r.get("high_demand")), rows[0])
+                min_profit = int(rule.get("min_profit_per_unit") or 500)
+                if int(best.get("profit_per_unit") or 0) < min_profit:
+                    logger.info("[TRIGGERS] trade_check '%s': best profit %s < min %s", rule_name, best.get("profit_per_unit"), min_profit)
+                    return {"status": "skipped", "rule": rule_name, "message": "Best profit below threshold."}
+                logger.info("[TRIGGERS] trade_check '%s': suggesting %s (+%s CR/t)", rule_name, best.get("commodity"), best.get("profit_per_unit"))
+                dest_lbl = str(res.get("canonical_query") or dest_stn or dest_sys).split("->")[-1].strip()
+                trip_part = (
+                    f" — about {best['est_trip_profit']:,} credits for your {best['haul_qty']:,} free tons"
+                    if best.get("est_trip_profit")
+                    else ""
+                )
+                callout = (
+                    f"Before we undock — if you have cargo space, load up on {best['commodity']} here at {origin_stn} "
+                    f"(buy {best['buy_price']:,} CR) to sell at {dest_lbl} for +{best['profit_per_unit']:,} CR per ton{trip_part}!"
+                )
+                sent = _dispatch_engine_proactive_prompt(
+                    self.engine,
+                    f"[AUTO-TRIGGER CALLOUT] Deliver this concise, enthusiastic in-character trade tip to the player right now: {callout}",
+                )
+                return {"status": "executed" if sent else "queued", "rule": rule_name, "message": callout, "best_trade": best}
+            except Exception as e:
+                return {"status": "error", "rule": rule_name, "message": f"Trade check failed: {e}"}
+
+        # 7. Telemetry-driven VR HUD Preset Switch (with 3s debounce + per-game opt-in)
+        if action_type == "vr_hud_preset":
+            preset_name = str(rule.get("preset_name") or rule.get("action_value") or "").strip()
+            if not preset_name:
+                return {"status": "error", "rule": rule_name, "message": "No VR HUD preset_name configured."}
+            auto_enabled = True
+            if not is_test and self.game_manager and hasattr(self.game_manager, "get_vr_preset_auto_switch"):
+                auto_enabled = bool(self.game_manager.get_vr_preset_auto_switch(game_id))
+            if not auto_enabled:
+                return {
+                    "status": "skipped_auto_switch_disabled",
+                    "rule": rule_name,
+                    "message": f"VR HUD preset auto-switch disabled for '{game_id}'.",
+                }
+            now_t = float(self._clock())
+            target_low = preset_name.lower()
+            with self._lock:
+                prev = self._vr_preset_last.get(game_id)
+                if prev is not None:
+                    prev_name, prev_ts = prev
+                    if prev_name == target_low:
+                        return {
+                            "status": "unchanged",
+                            "rule": rule_name,
+                            "preset_name": preset_name,
+                        }
+                    if not is_test and (now_t - prev_ts) < self._vr_preset_debounce_sec:
+                        return {
+                            "status": "debounced",
+                            "rule": rule_name,
+                            "preset_name": preset_name,
+                            "message": f"VR HUD preset switch to '{preset_name}' debounced.",
+                        }
+                self._vr_preset_last[game_id] = (target_low, now_t)
+
+            cb = self.vr_preset_callback
+            if callable(cb):
+                res = cb(game_id, preset_name) or {}
+                return {
+                    "status": "executed" if res.get("success", True) else "error",
+                    "rule": rule_name,
+                    "preset_name": preset_name,
+                    "result": res,
+                }
+            handler = getattr(self.engine, "vr_hud_handler", None) if self.engine is not None else None
+            if callable(handler):
+                res = handler({"action": "preset", "preset_name": preset_name, "game_id": game_id}) or {}
+                return {
+                    "status": "executed" if res.get("success", True) else "error",
+                    "rule": rule_name,
+                    "preset_name": preset_name,
+                    "result": res,
+                }
+            return {"status": "error", "rule": rule_name, "message": "VR HUD preset callback unavailable."}
+
+        return {"status": "error", "message": f"Unsupported trigger action_type: '{action_type}'."}
+
+
+class CompanionChitChatManager:
+    """
+    100% game-agnostic proactive companion banter engine.
+    Reacts organically to telemetry events & quiet cruising, with optional Screen Peek
+    and optional Casual Profanity.
+    """
+
+    FREQUENCY_PROFILES: Dict[str, Dict[str, Any]] = {
+        "off": {
+            "cooldown_range": (999999.0, 999999.0),
+            "event_prob": 0.0,
+            "idle_range": (999999.0, 999999.0),
+        },
+        "rare": {
+            "cooldown_range": (240.0, 420.0),
+            "event_prob": 0.22,
+            "idle_range": (360.0, 720.0),
+        },
+        "occasional": {
+            "cooldown_range": (120.0, 220.0),
+            "event_prob": 0.42,
+            "idle_range": (180.0, 420.0),
+        },
+        "chatty": {
+            "cooldown_range": (55.0, 110.0),
+            "event_prob": 0.65,
+            "idle_range": (60.0, 240.0),
+        },
+    }
+
+    _JOKE_THEMES: List[str] = [
+        "equipment, engineering, or gear quirks",
+        "navigation, travel mishaps, or getting lost",
+        "cargo hauling, loot hoarding, or merchant haggling",
+        "station/town life, locals, or dock/tavern banter",
+        "companion/co-pilot dry wit and wordplay",
+        "hazards, close calls, or rookie mistakes",
+    ]
+    _FACT_THEMES: List[str] = [
+        "real-world science, physics, or natural phenomena related to what's around us",
+        "in-universe lore, history, or faction trivia",
+        "technology, vessel/weapon design, or survival craft trivia",
+        "strange anomalies, landmarks, or historical exploration parallels",
+    ]
+
+    def __init__(self, game_manager: Any, engine: Any = None):
+        self.game_manager = game_manager
+        self.engine = engine
+        self._last_chitchat_ts: float = 0.0
+        self._last_chat_relay_ts: float = 0.0
+        self._last_peek_ts: float = 0.0
+        self._last_peek_thumb: Optional[Any] = None
+        self._last_event_ts: float = time.time()
+        self._last_profanity_ts: float = 0.0
+        self._session_chitchat_count: int = 0
+        self._pending_history_tag: Optional[Tuple[str, str, float]] = None
+        self._next_cooldown_sec: float = 0.0
+        self._next_idle_sec: float = 0.0
+        self._active_freq_rolled: str = ""
+        self._recent_topics: List[str] = []
+        self._recent_angles: List[str] = []
+        self._recent_spoken_lines: List[str] = []
+        self._last_scenic_ts: float = 0.0
+        self._news_cache: Dict[str, Tuple[float, List[Dict[str, str]]]] = {}
+        self._visited_locations: set = set()
+        self._joke_theme_idx: int = random.randint(0, len(self._JOKE_THEMES) - 1)
+        self._fact_theme_idx: int = random.randint(0, len(self._FACT_THEMES) - 1)
+        self._banter_idx: int = random.randint(0, 7)
+        self._lock = threading.Lock()
+        self._running = True
+        self._idle_thread = threading.Thread(target=self._idle_loop, daemon=True, name="CompanionChitChatLoop")
+        self._idle_thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+
+    def _roll_timers_locked(self, freq: str) -> None:
+        cfg = self.FREQUENCY_PROFILES.get(freq, self.FREQUENCY_PROFILES["off"])
+        c_lo, c_hi = cfg["cooldown_range"]
+        i_lo, i_hi = cfg["idle_range"]
+        self._next_cooldown_sec = random.uniform(c_lo, c_hi)
+        self._next_idle_sec = random.uniform(i_lo, i_hi)
+        self._active_freq_rolled = freq
+
+    def _get_settings(self, game_id: str) -> Dict[str, Any]:
+        prof = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else None
+        if not isinstance(prof, dict):
+            return {
+                "frequency": "off",
+                "screen_peek": False,
+                "allow_profanity": False,
+                "emotive_voice": False,
+                "topic_jokes": False,
+                "topic_facts": True,
+                "topic_relevant": True,
+                "chat_local": False,
+                "chat_system": False,
+                "chat_npc": False,
+                "ship_scan": False,
+                "chat_squadron": True,
+                "chat_player": True,
+                "chat_translate": True,
+            }
+        freq = str(prof.get("chitchat_frequency") or "off").strip().lower()
+        if freq not in self.FREQUENCY_PROFILES:
+            freq = "off"
+        return {
+            "frequency": freq,
+            "screen_peek": bool(prof.get("chitchat_screen_peek", False)),
+            "allow_profanity": bool(prof.get("chitchat_allow_profanity", False)),
+            "emotive_voice": bool(prof.get("chitchat_emotive_voice", False)),
+            "topic_jokes": bool(prof.get("chitchat_topic_jokes", False)),
+            "topic_facts": bool(prof.get("chitchat_topic_facts", True)),
+            "topic_relevant": bool(prof.get("chitchat_topic_relevant", True)),
+            "chat_local": bool(prof.get("chitchat_chat_local", False)),
+            "chat_system": bool(prof.get("chitchat_chat_system", False)),
+            "chat_npc": bool(prof.get("chitchat_chat_npc", False)),
+            "ship_scan": bool(prof.get("chitchat_ship_scan", False)),
+            "chat_squadron": bool(prof.get("chitchat_chat_squadron", True)),
+            "chat_player": bool(prof.get("chitchat_chat_player", True)),
+            "chat_translate": bool(prof.get("chitchat_chat_translate", True)),
+        }
+
+    def record_spoken_chitchat(self, game_id: str, spoken_text: str) -> None:
+        """
+        Captures a concise summary of EVERY spoken Chit-Chat turn into a 60-item session buffer
+        and the 250-item cross-session `chitchat_history` so Soleneth stays fresh over 2-3+ hour sessions.
+        """
+        clean = re.sub(r"\s+", " ", str(spoken_text or "").strip())
+        if not clean or len(clean) < 12:
+            return
+        angle_label = "banter"
+        with self._lock:
+            pending = self._pending_history_tag
+            if pending:
+                p_gid, p_angle, p_ts = pending
+                if p_gid == game_id and (time.time() - p_ts) <= 60.0:
+                    angle_label = p_angle
+                self._pending_history_tag = None
+            summary = f"{angle_label}: {clean[:150]}"
+            self._recent_spoken_lines.append(summary)
+            if len(self._recent_spoken_lines) > 60:
+                self._recent_spoken_lines = self._recent_spoken_lines[-60:]
+        if hasattr(self.game_manager, "record_chitchat_history"):
+            self.game_manager.record_chitchat_history(game_id, f"{angle_label}: {clean[:150]}")
+
+    @staticmethod
+    def _classify_chat_channel(raw_channel: str) -> str:
+        """Maps any game's chat channel name into one of 5 universal buckets."""
+        ch = str(raw_channel or "").strip().lower()
+        if ch in ("npc", "station", "ai", "world", "bot"):
+            return "npc"
+        if ch in ("squadron", "guild", "clan", "fleet", "corp", "alliance"):
+            return "squadron"
+        if ch in ("starsystem", "system", "zone", "region", "global", "general", "trade"):
+            return "system"
+        if ch in ("local", "area", "say", "proximity", "instance"):
+            return "local"
+        if ch in ("player", "wing", "party", "friend", "direct", "whisper", "tell", "dm", "voicechat"):
+            return "player"
+        return "local"
+
+    def _is_suppressed_by_companion(self, game_id: str) -> bool:
+        if not self.game_manager or not hasattr(self.game_manager, "should_suppress_alerts"):
+            return False
+        try:
+            return bool(self.game_manager.should_suppress_alerts(game_id))
+        except Exception:
+            return False
+
+    def _can_chitchat_now(self, game_id: str, settings: Dict[str, Any]) -> bool:
+        if settings["frequency"] == "off":
+            return False
+        if not self.engine or not getattr(self.engine, "is_running", False):
+            return False
+        if not getattr(self.game_manager, "game_mode_enabled", False):
+            return False
+        if not _is_game_process_actively_running(self.game_manager, game_id):
+            return False
+        if getattr(self.engine, "is_speaking", False) or getattr(self.engine, "_is_speaking", False):
+            return False
+        if getattr(self.engine, "is_user_speaking", False) or getattr(self.engine, "_user_speaking", False):
+            return False
+        if self._is_suppressed_by_companion(game_id):
+            return False
+        freq = settings["frequency"]
+        with self._lock:
+            if self._active_freq_rolled != freq or self._next_cooldown_sec <= 0:
+                self._roll_timers_locked(freq)
+            if self._last_chitchat_ts > 0 and (time.time() - self._last_chitchat_ts) < self._next_cooldown_sec:
+                return False
+        return True
+
+    def _describe_screen_peek(self, game_id: str) -> Dict[str, Any]:
+        """
+        100% genre-universal viewport glance for Companion Chit-Chat.
+        Returns `{"notable": bool, "urgent": bool, "scene": str}`.
+        Works for space sims, survival/horror (e.g. enemy hordes, stealth, weather),
+        RPGs, shooters, and open-world games alike; ignores pause/inventory menus.
+        """
+        empty = {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
+        client = None
+        if self.engine is not None:
+            client = getattr(self.engine, "genai_client", None) or getattr(self.engine, "client", None)
+        if client is None:
+            return empty
+        try:
+            import io as _io
+            import json as _json
+            import numpy as _np
+            from PIL import Image as _PILImage
+            from core.game_nav import UniversalGameNavigator
+            from core.api_telemetry import api_feature_context, make_image_part
+            from google.genai import types as genai_types
+
+            # Task 3 Safety Brake: honor `telemetry.vision_polling_enabled` (defaults False when no game active)
+            cfg = self.engine.config if (self.engine is not None and isinstance(getattr(self.engine, "config", None), dict)) else None
+            tel_cfg = (cfg or {}).get("telemetry") if isinstance(cfg, dict) else None
+            if isinstance(tel_cfg, dict) and tel_cfg.get("vision_polling_enabled") is False:
+                return empty
+            if not getattr(self.game_manager, "game_mode_enabled", False) or not _is_game_process_actively_running(self.game_manager, game_id):
+                if not (isinstance(tel_cfg, dict) and tel_cfg.get("vision_polling_enabled") is True and _is_game_process_actively_running(self.game_manager, game_id)):
+                    return empty
+
+            # Enforce minimum cooldown between Vision glances
+            min_peek_cd = float((tel_cfg or {}).get("vision_polling_cooldown_sec") or 15.0) if isinstance(tel_cfg, dict) else 15.0
+            now_ts = time.time()
+            with self._lock:
+                if self._last_peek_ts > 0 and (now_ts - self._last_peek_ts) < min_peek_cd:
+                    return empty
+
+            prof = self.game_manager.get_profile(game_id) or {}
+            game_name = prof.get("display_name") or game_id
+            nav = UniversalGameNavigator(client=client, target_process=prof.get("process_name") or "")
+            img_bytes, _, _ = nav.capture_viewport()
+            if not img_bytes:
+                return empty
+
+            # Pixel-diff gate: skip calling Gemini if the frame hasn't changed meaningfully (0 tokens on static HUD)
+            diff_thresh = float((tel_cfg or {}).get("vision_pixel_diff_threshold") or 3.5) if isinstance(tel_cfg, dict) else 3.5
+            try:
+                thumb = _PILImage.open(_io.BytesIO(img_bytes)).convert("L").resize((64, 36))
+                arr = _np.asarray(thumb, dtype=_np.float32)
+                with self._lock:
+                    prev_arr = self._last_peek_thumb
+                    if prev_arr is not None and prev_arr.shape == arr.shape:
+                        mad = float(_np.mean(_np.abs(arr - prev_arr)))
+                        if mad < diff_thresh:
+                            return empty
+                    self._last_peek_thumb = arr
+                    self._last_peek_ts = now_ts
+            except Exception:
+                with self._lock:
+                    self._last_peek_ts = now_ts
+
+            from core.model_discovery import get_configured_game_model, build_thinking_config
+            model, _ = get_configured_game_model(cfg, prefer_fast=True)
+            peek_prompt = (
+                f"You are glancing at a live gameplay frame of '{game_name}'. "
+                "Is this active gameplay (not a pause menu, settings screen, or loading screen) with something visually "
+                "notable, atmospheric, tense, or dangerous (e.g., enemy horde, ambush, stealth tension, boss, combat, "
+                "dramatic weather/scenery, multiple bright stars, neutron star jet cones, docking bay, cool landmark, low health)?\n"
+                "Return ONLY JSON: "
+                '{"notable": true/false, "urgent": true/false, "mood": "stealth"|"combat"|"awe"|"calm"|"celebration", "scene": "1 vivid short sentence describing what is visible, or empty string if menu/boring"}'
+            )
+            gen_kwargs: Dict[str, Any] = {
+                "response_mime_type": "application/json",
+                "temperature": 0.2,
+                "max_output_tokens": 256,
+            }
+            think_cfg = build_thinking_config(model, thinking_level="none")
+            if think_cfg is not None:
+                gen_kwargs["thinking_config"] = think_cfg
+            img_part = make_image_part(img_bytes, resolution="low", mime_type="image/jpeg")
+            with api_feature_context("agnostic_telemetry", "screen_peek", keep_latest_images=1):
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=[img_part, peek_prompt],
+                    config=genai_types.GenerateContentConfig(**gen_kwargs),
+                )
+            raw = (getattr(resp, "text", None) or "").strip()
+            if raw.startswith("```"):
+                raw = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", raw, flags=re.DOTALL).strip()
+            try:
+                parsed = _json.loads(raw)
+                if isinstance(parsed, dict):
+                    scene = str(parsed.get("scene") or "").strip()[:240]
+                    mood = str(parsed.get("mood") or "calm").strip().lower()
+                    if mood not in ("stealth", "combat", "awe", "calm", "celebration"):
+                        mood = "calm"
+                    return {
+                        "notable": bool(parsed.get("notable", bool(scene))),
+                        "urgent": bool(parsed.get("urgent", False)),
+                        "mood": mood,
+                        "scene": scene,
+                    }
+            except Exception:
+                if raw and not raw.lstrip().startswith("{"):
+                    return {"notable": True, "urgent": False, "mood": "calm", "scene": raw[:240]}
+            return empty
+        except Exception as e:
+            logger.debug("[CHITCHAT] Screen peek skipped: %s", e)
+            return empty
+
+    @staticmethod
+    def _resolve_emotive_cue(
+        event_type: str = "",
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        peek_mood: str = "calm",
+        urgent: bool = False,
+    ) -> str:
+        """Maps live gameplay context/mood to a native-audio vocal delivery stage direction."""
+        ev = str(event_type or "").lower()
+        st = state_snapshot or {}
+        mood = str(peek_mood or "calm").lower()
+
+        if mood == "stealth":
+            return " [VOCAL DELIVERY: Drop your voice into a hushed, low, tense whisper — quiet and cautious, like whispering 'Psst, be careful...' right next to them.]"
+        if (
+            mood == "combat"
+            or urgent
+            or ev in ("underattack", "interdicted", "shieldstate", "hulldamage", "heatwarning", "heatdamage", "fighterdestroyed", "died")
+            or st.get("in_combat")
+            or st.get("overheating")
+        ):
+            return " [VOCAL DELIVERY: Speak at a brisk, slightly frantic, adrenaline-charged combat pace — sharp and urgent.]"
+        if mood == "awe" or ev in ("jetconeboost", "codexentry", "fssallbodiesfound", "saascancomplete", "scanorganic"):
+            return " [VOCAL DELIVERY: Sound genuinely awestruck, warm, and slightly breathless at the sight/discovery.]"
+        if mood == "celebration" or ev in ("bounty", "missioncompleted", "escapeinterdiction", "marketsell"):
+            return " [VOCAL DELIVERY: Upbeat, confident, and celebratory energy.]"
+        return " [VOCAL DELIVERY: Relaxed, warm, conversational co-pilot pace.]"
+
+    def _should_allow_profanity_now(
+        self,
+        settings: Dict[str, Any],
+        urgent: bool = False,
+        peek_mood: str = "calm",
+        event_type: str = "",
+        banter_angle: str = "",
+    ) -> bool:
+        """
+        Sparsely gates casual profanity so it sounds genuinely organic — never on startup/first line,
+        never back-to-back (10-minute cooldown), never on routine jokes/facts/calm docking, and only
+        occasionally on truly intense, startling, or awe-inspiring moments.
+        """
+        if not settings.get("allow_profanity"):
+            return False
+        if banter_angle in ("joke", "fact"):
+            return False
+        now = time.time()
+        with self._lock:
+            # Never open the session with profanity, and enforce a 10-minute cooldown between expletives
+            if self._session_chitchat_count <= 0:
+                return False
+            if self._last_profanity_ts > 0 and (now - self._last_profanity_ts) < 600.0:
+                return False
+        ev = str(event_type or "").lower()
+        mood = str(peek_mood or "calm").lower()
+        is_intense = urgent or mood == "combat" or ev in (
+            "underattack", "interdicted", "shieldstate", "hulldamage", "heatwarning", "heatdamage", "fighterdestroyed", "died"
+        )
+        is_dramatic = mood in ("awe", "stealth") or ev in ("jetconeboost", "escapeinterdiction")
+        prob = 0.30 if is_intense else (0.12 if is_dramatic else 0.0)
+        if prob <= 0.0:
+            return False
+        if random.random() < prob:
+            with self._lock:
+                self._last_profanity_ts = now
+            return True
+        return False
+
+    def _fetch_game_news_item(self, game_id: str) -> Optional[Dict[str, str]]:
+        """
+        100% game-agnostic live news fetcher driven by module `news_feed` config (`url`, `label`, `format`).
+        Caches articles for 3 hours in memory and picks one unshared recent headline (deduped against
+        both in-session history and persistent `chitchat_history`).
+        """
+        try:
+            from core.game_modules import get_module_for_game
+            prof = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else None
+            mod = get_module_for_game(game_id, profile=prof) or {}
+            nf = mod.get("news_feed") if isinstance(mod.get("news_feed"), dict) else None
+            if not nf or not nf.get("url"):
+                return None
+            url = str(nf["url"]).strip()
+            label = str(nf.get("label") or "Game News").strip()
+            fmt = str(nf.get("format") or "auto").strip().lower()
+            now = time.time()
+
+            with self._lock:
+                cached = self._news_cache.get(game_id)
+            articles: List[Dict[str, str]] = []
+            if cached and (now - cached[0]) < 10800.0:
+                articles = list(cached[1])
+            else:
+                import urllib.request
+                import json as _json
+                req = urllib.request.Request(url, headers={"User-Agent": "Soleneth/1.0"})
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    raw_body = resp.read().decode("utf-8", errors="ignore")
+                if fmt in ("drupal_jsonapi", "json", "auto") and raw_body.lstrip().startswith(("{", "[")):
+                    parsed = _json.loads(raw_body)
+                    items = parsed.get("data") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+                    for item in (items or [])[:12]:
+                        if not isinstance(item, dict):
+                            continue
+                        attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else item
+                        title = str(attrs.get("title") or attrs.get("headline") or "").strip()
+                        body_raw = attrs.get("body")
+                        if isinstance(body_raw, dict):
+                            body_txt = str(body_raw.get("value") or body_raw.get("processed") or "")
+                        else:
+                            body_txt = str(body_raw or attrs.get("summary") or attrs.get("description") or "")
+                        body_clean = re.sub(r"<[^>]+>", " ", body_txt)
+                        body_clean = re.sub(r"\s+", " ", body_clean).strip()[:260]
+                        dt = str(attrs.get("field_galnet_date") or attrs.get("date") or attrs.get("published_at") or "").strip()
+                        if title:
+                            articles.append({"title": title, "summary": body_clean, "date": dt, "label": label})
+                elif fmt in ("rss", "xml", "auto") and "<item" in raw_body.lower():
+                    import xml.etree.ElementTree as ET
+                    root = ET.fromstring(raw_body)
+                    for item in root.findall(".//item")[:12]:
+                        title = (item.findtext("title") or "").strip()
+                        desc = re.sub(r"<[^>]+>", " ", (item.findtext("description") or "")).strip()[:260]
+                        dt = (item.findtext("pubDate") or "").strip()
+                        if title:
+                            articles.append({"title": title, "summary": desc, "date": dt, "label": label})
+                with self._lock:
+                    self._news_cache[game_id] = (now, list(articles))
+
+            if not articles:
+                return None
+
+            hist_blob = " ".join(str(x).lower() for x in ((prof or {}).get("chitchat_history") or [])[-120:])
+            with self._lock:
+                sess_blob = " ".join(self._recent_spoken_lines[-60:]).lower()
+            combined_seen = hist_blob + " " + sess_blob
+            unseen = [a for a in articles if a["title"].lower()[:36] not in combined_seen]
+            if not unseen:
+                return None
+            return unseen[0]
+        except Exception as e:
+            logger.debug("[CHITCHAT] Game news fetch skipped for '%s': %s", game_id, e)
+            return None
+
+    def _pick_idle_banter_angle(
+        self,
+        settings: Dict[str, Any],
+        game_id: str = "",
+        allow_scenic: bool = True,
+    ) -> Tuple[str, str]:
+        """
+        Selects a fresh, non-repetitive banter angle across ALL enabled topic checkboxes
+        (Jokes / Facts & Trivia / Relevant Info / Live Game News / Scenic Observation),
+        enforcing strict category rotation and a 12-minute cooldown on scenic/star remarks.
+        """
+        now = time.time()
+        pool: List[str] = []
+        if settings.get("topic_jokes", False):
+            pool.append("joke")
+        if settings.get("topic_facts", True):
+            pool.append("fact")
+        if settings.get("topic_relevant", True):
+            pool.extend(["goal_checkin", "recent_discovery_callback"])
+            # Include live in-universe game news (e.g. GalNet) whenever configured in the module
+            if game_id:
+                try:
+                    from core.game_modules import get_module_for_game
+                    mod = get_module_for_game(game_id, profile=self.game_manager.get_profile(game_id) if self.game_manager else None) or {}
+                    if isinstance(mod.get("news_feed"), dict) and mod["news_feed"].get("url"):
+                        pool.append("game_news")
+                except Exception:
+                    pass
+            with self._lock:
+                scenic_ok = allow_scenic and (now - self._last_scenic_ts) >= 720.0
+            if scenic_ok:
+                pool.append("scenic_observation")
+        if not pool:
+            pool = ["goal_checkin"]
+
+        with self._lock:
+            recent_cats = list(self._recent_angles[-3:])
+            fresh_pool = [a for a in pool if a not in recent_cats]
+            if not fresh_pool:
+                fresh_pool = [a for a in pool if not recent_cats or a != recent_cats[-1]] or pool
+            angle = fresh_pool[self._banter_idx % len(fresh_pool)]
+            self._banter_idx += 1
+            self._recent_angles.append(angle)
+            if len(self._recent_angles) > 25:
+                self._recent_angles = self._recent_angles[-25:]
+            if angle == "scenic_observation":
+                self._last_scenic_ts = now
+            theme_seed = ""
+            if angle == "joke":
+                theme_seed = self._JOKE_THEMES[self._joke_theme_idx % len(self._JOKE_THEMES)]
+                self._joke_theme_idx += 1
+            elif angle == "fact":
+                theme_seed = self._FACT_THEMES[self._fact_theme_idx % len(self._FACT_THEMES)]
+                self._fact_theme_idx += 1
+        return angle, theme_seed
+
+    def _build_chitchat_prompt(
+        self,
+        game_id: str,
+        context_note: str,
+        settings: Dict[str, Any],
+        screen_note: str = "",
+        urgent: bool = False,
+        banter_angle: str = "",
+        theme_seed: str = "",
+        event_type: str = "",
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        peek_mood: str = "calm",
+        news_item: Optional[Dict[str, str]] = None,
+    ) -> str:
+        callsign = self.game_manager.get_callsign(game_id) if hasattr(self.game_manager, "get_callsign") else ""
+        allow_swear_now = self._should_allow_profanity_now(
+            settings=settings,
+            urgent=urgent,
+            peek_mood=peek_mood,
+            event_type=event_type,
+            banter_angle=banter_angle,
+        )
+        profanity_rule = (
+            " A single brief, understated casual expletive is okay here ONLY if it genuinely fits the moment — keep it natural and never over-the-top."
+            if allow_swear_now
+            else " Keep language clean (no profanity on this line)."
+        )
+        prof = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else {}
+        hist_entries = [str(x) for x in ((prof or {}).get("chitchat_history") or [])[-60:] if str(x).strip()]
+        with self._lock:
+            session_spoken = list(self._recent_spoken_lines[-30:])
+            session_recent = list(self._recent_topics[-12:])
+        avoid_bits = list(dict.fromkeys(session_spoken + hist_entries + session_recent))
+        recent_avoid = (
+            f" STRICT ANTI-REPETITION (last {min(len(avoid_bits), 45)} remarks) — do NOT repeat, paraphrase, or recycle ANY of these past jokes, facts, headlines, or star/corona observations: {'; '.join(avoid_bits[-45:])}."
+            if avoid_bits
+            else ""
+        )
+        screen_part = f" Live visual sight: {screen_note}." if screen_note else ""
+        emotive_part = (
+            self._resolve_emotive_cue(event_type=event_type, state_snapshot=state_snapshot, peek_mood=peek_mood, urgent=urgent)
+            if settings.get("emotive_voice")
+            else (
+                " Tone: hushed/urgent wingman warning (e.g. 'Pssst, watch out...' or 'Heads up!')."
+                if urgent
+                else ""
+            )
+        )
+        news_hint = ""
+        if banter_angle == "game_news" and isinstance(news_item, dict) and news_item.get("title"):
+            news_hint = (
+                f" Bring up this fresh {news_item.get('label', 'in-universe news')} story casually like a real co-pilot catching up on the wire — "
+                f"Headline: \"{news_item['title']}\" ({news_item.get('date', 'recent')}). "
+                f"Summary: {news_item.get('summary', '')}. React in 1-2 natural, conversational sentences (do NOT read it like a news anchor!)."
+            )
+        angle_hints = {
+            "scenic_observation": " Focus on a fresh atmospheric detail of the surroundings or journey (avoid generic 'corona/furnace' clichés if you've mentioned stars recently).",
+            "goal_checkin": " Casually riff on the player's active goal, cargo, or checklist if present, otherwise make an organic travel/crew remark (do NOT comment on stars/coronas).",
+            "recent_discovery_callback": " Call back to a recent discovery, port, ship loadout quirk, or session milestone (do NOT comment on stars/coronas).",
+            "game_news": news_hint or " Share a casual in-universe rumor or current-events remark.",
+            "joke": (
+                f" Tell ONE fresh, clever, quick in-world joke or dry co-pilot quip fitting this game's genre/setting "
+                f"(theme angle: {theme_seed or 'co-pilot dry wit'}). Keep it punchy (1-2 sentences), completely original, and do NOT talk about stars/coronas."
+            ),
+            "fact": (
+                f" Share ONE genuinely interesting, concise in-universe lore tidbit or real-world science/history fact tied to this game's setting "
+                f"(theme angle: {theme_seed or 'setting trivia'}). Keep it conversational (1-2 sentences) and do NOT talk about stars/coronas."
+            ),
+        }
+        angle_part = angle_hints.get(banter_angle, "")
+        addr = f" (you may address them as {callsign.split(';')[0].strip()})" if callsign else ""
+        game_title = str((prof or {}).get("display_name") or game_id or "this game").strip()
+        universe_name = str((prof or {}).get("universe_name") or (prof or {}).get("world_name") or "").strip()
+        game_scope_lbl = f"{game_title} ({universe_name})" if universe_name else game_title
+        roster_banter_part = ""
+        try:
+            gm = self.game_manager
+            if gm and hasattr(gm, "is_character_roster_enabled") and gm.is_character_roster_enabled(game_id):
+                enabled_crew = [m for m in gm.get_character_roster(game_id) if m.get("enabled", True)]
+                if enabled_crew:
+                    crew_summary = "; ".join(
+                        f"[{m.get('id')}] {m.get('name')} ({m.get('position')})"
+                        for m in enabled_crew
+                    )
+                    if hasattr(gm, "is_crew_banter_enabled") and gm.is_crew_banter_enabled(game_id):
+                        roster_banter_part = (
+                            f"\nCREW BANTER ACTIVE ({crew_summary}): "
+                            "Prefix each speaker's line with `[CHAR:<id>]`. When the topic naturally invites a quick cross-station reaction "
+                            "(e.g. Navigation callout -> First Officer quips; lore/ship tech -> Science/Engineering adds a follow-up; "
+                            "politics/security/threats -> Tactical weighs in), have a second crew member chime in with 1 short follow-up sentence on a new `[CHAR:<id2>]` line (max 2 speakers). "
+                            "When responding to each other, occasionally address or reference the other crew member by their configured Name."
+                        )
+                    else:
+                        roster_banter_part = f"\nCHARACTER ROSTER ({crew_summary}): Prefix your line with `[CHAR:<id>]` for the speaking crew member."
+        except Exception:
+            pass
+        return (
+            f"[COMPANION CHIT-CHAT] Game: {game_scope_lbl} (stay strictly in-universe). "
+            f"Make a spontaneous, natural 1-2 sentence in-character co-pilot remark{addr} "
+            f"fitting the moment. Context: {context_note}.{screen_part}{emotive_part}{angle_part}"
+            f"{profanity_rule}{recent_avoid} Sound like a real human wingman/co-pilot, NOT an AI assistant.{roster_banter_part}"
+        )
+
+    def _enrich_event_context(
+        self,
+        event_type: str,
+        raw_event: Optional[Dict[str, Any]],
+        state_snapshot: Optional[Dict[str, Any]],
+    ) -> str:
+        ev = raw_event or {}
+        st = state_snapshot or {}
+        loc = st.get("star_system") or st.get("zone") or st.get("region") or ev.get("StarSystem") or ""
+        stn = st.get("station") or ev.get("StationName") or ""
+        bits = [f"Event={event_type}"]
+        if loc:
+            bits.append(f"Location={loc}")
+        if stn:
+            bits.append(f"Port/Site={stn}")
+            with self._lock:
+                stn_key = f"{loc}:{stn}".lower()
+                if stn_key not in self._visited_locations:
+                    self._visited_locations.add(stn_key)
+                    if str(event_type).lower() in ("docked", "approachsettlement", "touchdown"):
+                        bits.append(f"First time arriving at '{stn}' this session")
+        sec = str(ev.get("SystemSecurity_Localised") or ev.get("SystemSecurity") or "").strip()
+        if sec and ("anarchy" in sec.lower() or "lawless" in sec.lower()):
+            bits.append("Dangerous Anarchy/Lawless territory")
+        if ev.get("TotalSale"):
+            bits.append(f"Trade sale payout={ev.get('TotalSale')}")
+        if str(event_type).lower() == "repairall" and ev.get("Cost"):
+            bits.append(f"Ship repaired after minor hull/module damage (repair bill={ev.get('Cost')} credits — great moment to quip about auto-dock scraping the slot or a rough landing)")
+        if str(event_type).lower() == "hulldamage" and ev.get("Health") is not None:
+            try:
+                hp = round(float(ev.get("Health")) * 100)
+                bits.append(f"Hull integrity dropped to {hp}%")
+            except Exception:
+                pass
+        if ev.get("Message_Localised") and ev.get("From"):
+            bits.append(f"Incoming hail from {ev.get('From')}: {str(ev.get('Message_Localised'))[:90]}")
+        return ", ".join(bits)
+
+    def _is_engine_busy_for_proactive(self) -> bool:
+        if not self.engine:
+            return True
+        if (
+            getattr(self.engine, "is_speaking", False)
+            or getattr(self.engine, "_is_speaking", False)
+            or getattr(self.engine, "is_user_speaking", False)
+            or getattr(self.engine, "_user_speaking", False)
+            or getattr(self.engine, "is_tool_executing", False)
+        ):
+            return True
+        lock_fn = getattr(self.engine, "_get_tts_playback_lock", None)
+        if callable(lock_fn):
+            try:
+                if lock_fn().locked():
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _dispatch_or_defer_chat_prompt(self, game_id: str, prompt: str, ttl_sec: float = 15.0) -> bool:
+        """
+        Dispatches a post-spam-filter chat/scan prompt immediately when idle, or holds it in a
+        single-slot deferred buffer (15s TTL) while Soleneth is speaking or running a tool so real
+        NPC hails aren't silently dropped without ever piling up a stale queue.
+        """
+        if not self._is_engine_busy_for_proactive():
+            return _dispatch_engine_proactive_prompt(self.engine, prompt)
+
+        now = time.time()
+        start_worker = False
+        with self._lock:
+            self._deferred_proactive = (now, float(ttl_sec), game_id, prompt)
+            if not getattr(self, "_deferred_flush_active", False):
+                self._deferred_flush_active = True
+                start_worker = True
+
+        if start_worker:
+            def _flush_deferred():
+                try:
+                    while True:
+                        time.sleep(1.0)
+                        with self._lock:
+                            pending = getattr(self, "_deferred_proactive", None)
+                            if not pending:
+                                self._deferred_flush_active = False
+                                return
+                            enq_ts, ttl, p_gid, p_prompt = pending
+                            if (time.time() - enq_ts) > ttl:
+                                self._deferred_proactive = None
+                                self._deferred_flush_active = False
+                                return
+                        if not self.engine or not getattr(self.engine, "is_running", False):
+                            with self._lock:
+                                self._deferred_proactive = None
+                                self._deferred_flush_active = False
+                            return
+                        if self._is_engine_busy_for_proactive():
+                            continue
+                        # Short settle pause after tool/speech completes
+                        time.sleep(1.5)
+                        with self._lock:
+                            pending = getattr(self, "_deferred_proactive", None)
+                            self._deferred_proactive = None
+                            self._deferred_flush_active = False
+                        if not pending:
+                            return
+                        enq_ts, ttl, p_gid, p_prompt = pending
+                        if (time.time() - enq_ts) > ttl or self._is_engine_busy_for_proactive():
+                            return
+                        if self._is_suppressed_by_companion(p_gid):
+                            return
+                        _dispatch_engine_proactive_prompt(self.engine, p_prompt)
+                        return
+                except Exception:
+                    with self._lock:
+                        self._deferred_flush_active = False
+
+            threading.Thread(target=_flush_deferred, daemon=True, name="DeferredChitChatFlush").start()
+        return True
+
+    def on_telemetry_event(
+        self,
+        game_id: str,
+        event_type: str,
+        raw_event: Optional[Dict[str, Any]] = None,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Potentially emits an organic event-triggered chit-chat remark or filtered in-game chat relay."""
+        settings = self._get_settings(game_id)
+        if settings["frequency"] == "off":
+            return False
+
+        # Dedicated In-Game Chat Window Channel Filtering (Local / System / NPC / Squadron / Player + Translate)
+        ev_dict = raw_event if isinstance(raw_event, dict) else {}
+        is_chat_ev = bool(
+            ev_dict.get("Channel") is not None
+            and (ev_dict.get("Message_Localised") or ev_dict.get("Message"))
+        )
+        if is_chat_ev:
+            bucket = self._classify_chat_channel(str(ev_dict.get("Channel") or ""))
+            if not settings.get(f"chat_{bucket}", False):
+                return False
+            if not self.engine or not getattr(self.engine, "is_running", False):
+                return False
+            if not getattr(self.game_manager, "game_mode_enabled", False):
+                return False
+            if not _is_game_process_actively_running(self.game_manager, game_id):
+                return False
+            if self._is_suppressed_by_companion(game_id):
+                return False
+            raw_msg_code = str(ev_dict.get("Message") or "").strip()
+            msg_txt = str(ev_dict.get("Message_Localised") or raw_msg_code or "").strip()[:240]
+            raw_sender = str(ev_dict.get("From_Localised") or ev_dict.get("From") or "").strip()
+            if not msg_txt:
+                return False
+
+            # Filter out system/channel-join & station-protocol boilerplate that games log on the NPC channel
+            # (prevents false callouts like "Someone entered the sector" or "Carrier left the no-fire zone").
+            msg_low = msg_txt.lower()
+            code_low = raw_msg_code.lower()
+            if (
+                code_low.startswith("$comms_entered:")
+                or msg_low.startswith("entered channel:")
+                or code_low.startswith("$station_docking_granted")
+                or code_low.startswith("$station_nofirezone_")
+                or "no fire zone entered" in msg_low
+                or "no fire zone exited" in msg_low
+                or (not raw_sender and ("entered channel" in msg_low or "channel:" in msg_low))
+            ):
+                return False
+
+            now = time.time()
+            # Anti-spam dedup for NPC chatter templates (20 min cooldown per repeated template/line)
+            if bucket == "npc":
+                tpl_key = (code_low if code_low.startswith("$") else msg_low)[:100]
+                with self._lock:
+                    seen_map = getattr(self, "_recent_npc_templates", None)
+                    if seen_map is None:
+                        seen_map = {}
+                        self._recent_npc_templates = seen_map
+                    last_tpl_ts = seen_map.get(tpl_key, 0.0)
+                    if (now - last_tpl_ts) < 1200.0:
+                        return False
+                    seen_map[tpl_key] = now
+                    if len(seen_map) > 120:
+                        # Prune oldest entries
+                        for k_old in sorted(seen_map, key=seen_map.get)[:40]:
+                            seen_map.pop(k_old, None)
+
+            # Short 4s anti-burst gate for live Player/Squadron chat; 60s for NPC commentary, 25s for System/Local
+            min_gap = 4.0 if bucket in ("player", "squadron") else (60.0 if bucket == "npc" else 25.0)
+            with self._lock:
+                if (now - self._last_chat_relay_ts) < min_gap:
+                    return False
+                self._last_chat_relay_ts = now
+            sender = raw_sender or "Comms"
+            translate_rule = (
+                " If the message is in a foreign (non-English) language, translate it naturally into English "
+                "(e.g., \"[Sender] just said, '<English translation>'\")."
+                if settings.get("chat_translate", True)
+                else ""
+            )
+            if bucket == "npc":
+                # Attach live cargo/inventory facts so Soleneth NEVER hallucinates an "empty cargo hold" when hauling!
+                cargo_note = ""
+                st = dict(state_snapshot or {})
+                if not st and self.game_manager and getattr(self.game_manager, "active_telemetry_adapter", None):
+                    try:
+                        st = self.game_manager.active_telemetry_adapter.get_live_state() or {}
+                    except Exception:
+                        st = {}
+                c_items = st.get("cargo_items") or st.get("cargo_manifest")
+                c_count = st.get("cargo_count") if st.get("cargo_count") is not None else st.get("cargo_used")
+                if isinstance(c_items, list) and c_items:
+                    top_items = ", ".join(
+                        f"{it.get('name', '?')} x{it.get('count', 0)}"
+                        for it in c_items[:6]
+                        if isinstance(it, dict) and int(it.get("count") or 0) > 0
+                    )
+                    if top_items:
+                        cargo_note = f" Live cargo manifest ({c_count or 'loaded'}t): {top_items}."
+                elif isinstance(c_items, dict) and c_items:
+                    top_items = ", ".join(f"{k} x{v}" for k, v in list(c_items.items())[:6])
+                    cargo_note = f" Live cargo manifest ({c_count or 'loaded'}t): {top_items}."
+                elif c_count is not None:
+                    cargo_note = (
+                        f" Live cargo hold: {int(c_count)}t onboard."
+                        if int(c_count) > 0
+                        else " Live cargo hold: completely empty (0t)."
+                    )
+                chat_prompt = (
+                    f"[IN-GAME CHAT RELAY — NPC CHATTER] "
+                    f"Background NPC ({sender}) just broadcast: \"{msg_txt}\".{cargo_note} "
+                    f"Do NOT read their message verbatim! Instead, react with a quick, witty 1-sentence in-character "
+                    f"co-pilot comment or eye-roll riffing on what they said (e.g. mocking a cruise liner bragging about "
+                    f"being in the top 1%, or reacting casually to station traffic). "
+                    f"STRICT ACCURACY: If you mention cargo or ship state, it MUST match the Live cargo manifest above (NEVER say the hold is empty if cargo is onboard)."
+                )
+            else:
+                chat_prompt = (
+                    f"[IN-GAME CHAT RELAY — {bucket.upper()} CHANNEL] "
+                    f"Sender: {sender} | Raw message: \"{msg_txt}\". "
+                    f"Briefly and naturally relay/summarize what {sender} said in the {bucket} chat to the player in 1 short sentence."
+                    f"{translate_rule}"
+                )
+            return self._dispatch_or_defer_chat_prompt(game_id, chat_prompt, ttl_sec=15.0)
+
+        # Dedicated Target / Ship Scan Commentary (e.g. ShipTargeted ScanStage >= 3 or generic target_scan events)
+        ev_low = str(event_type or "").strip().lower()
+        is_target_scan = bool(
+            ev_low in ("shiptargeted", "target_scan", "ship_scan")
+            or (ev_dict.get("TargetLocked") is True and ev_dict.get("ScanStage") is not None)
+        )
+        if is_target_scan:
+            if not settings.get("ship_scan", False):
+                return False
+            if ev_dict.get("TargetLocked") is False:
+                return False
+            # Wait for full scan completion (ScanStage >= 3) when scan stages are reported
+            scan_stage = ev_dict.get("ScanStage")
+            if scan_stage is not None:
+                try:
+                    if int(scan_stage) < 3:
+                        return False
+                except Exception:
+                    return False
+            if not self.engine or not getattr(self.engine, "is_running", False):
+                return False
+            if not getattr(self.game_manager, "game_mode_enabled", False):
+                return False
+            if not _is_game_process_actively_running(self.game_manager, game_id):
+                return False
+            if self._is_suppressed_by_companion(game_id):
+                return False
+
+            pilot = str(ev_dict.get("PilotName_Localised") or ev_dict.get("PilotName") or "").strip()
+            ship = str(ev_dict.get("Ship_Localised") or ev_dict.get("Ship") or "").strip()
+            if not pilot and not ship:
+                return False
+            if pilot.startswith("$") and ev_dict.get("PilotName_Localised"):
+                pilot = str(ev_dict.get("PilotName_Localised")).strip()
+
+            now = time.time()
+            target_key = f"{pilot.lower()}|{ship.lower()}"
+            with self._lock:
+                last_scan_ts = getattr(self, "_last_ship_scan_ts", 0.0)
+                if (now - last_scan_ts) < 25.0:
+                    return False
+                seen_targets = getattr(self, "_recent_scanned_targets", None)
+                if seen_targets is None:
+                    seen_targets = {}
+                    self._recent_scanned_targets = seen_targets
+                if (now - seen_targets.get(target_key, 0.0)) < 600.0:
+                    return False
+                seen_targets[target_key] = now
+                if len(seen_targets) > 100:
+                    for k_old in sorted(seen_targets, key=seen_targets.get)[:35]:
+                        seen_targets.pop(k_old, None)
+                self._last_ship_scan_ts = now
+
+            is_player = pilot.upper().startswith("CMDR ")
+            rank = str(ev_dict.get("PilotRank") or "").strip()
+            legal = str(ev_dict.get("LegalStatus") or "").strip()
+            bounty = ev_dict.get("Bounty")
+            faction = str(ev_dict.get("Faction") or "").strip()
+            power = str(ev_dict.get("Power") or "").strip()
+            shield = ev_dict.get("ShieldHealth")
+            hull = ev_dict.get("HullHealth")
+
+            is_own_crew = False
+            if pilot and not is_player:
+                try:
+                    from core.game_macro_runner import _extract_profile_npc_names
+                    prof_obj = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else {}
+                    known_npcs = _extract_profile_npc_names(prof_obj or {}, state_snapshot or {})
+                    pilot_low = pilot.lower()
+                    pilot_tokens = {t.strip(".,!?;:\"'()") for t in pilot_low.split() if len(t.strip(".,!?;:\"'()")) >= 3}
+                    for npc_tok in known_npcs:
+                        nl = str(npc_tok or "").strip().lower()
+                        if not nl:
+                            continue
+                        if nl == pilot_low or (len(nl) >= 4 and (nl in pilot_low or nl in pilot_tokens)):
+                            is_own_crew = True
+                            break
+                except Exception:
+                    pass
+
+            facts = []
+            if pilot:
+                facts.append(f"Pilot={'Human player ' + pilot if is_player else pilot}")
+            if is_own_crew:
+                facts.append("Relation=OUR HIRED NPC CREW / DEPLOYED FIGHTER PILOT (friendly wingman — NOT an enemy or stranger)")
+            if ship:
+                facts.append(f"Ship={ship}")
+            if rank:
+                facts.append(f"Rank={rank}")
+            if legal:
+                facts.append(f"Status={legal}")
+            if bounty:
+                try:
+                    facts.append(f"Bounty={int(bounty):,} cr")
+                except Exception:
+                    facts.append(f"Bounty={bounty}")
+            if shield is not None:
+                try:
+                    s_pct = round(float(shield))
+                    facts.append("Shields=NONE (0%, shieldless!)" if s_pct <= 0 else f"Shields={s_pct}%")
+                except Exception:
+                    pass
+            if hull is not None:
+                try:
+                    facts.append(f"Hull={round(float(hull))}%")
+                except Exception:
+                    pass
+            if faction:
+                facts.append(f"Faction={faction}")
+            if power:
+                facts.append(f"Power={power}")
+
+            if is_own_crew:
+                scan_prompt = (
+                    f"[IN-GAME TARGET SCAN] "
+                    f"Sensors just scanned our OWN deployed hired NPC fighter pilot: {', '.join(facts)}. "
+                    f"Acknowledge briefly in 1 natural sentence as our friendly crewmate/SLF wingman (e.g., checking her shields/hull or giving her a quick nod—NEVER treat her as an unknown contact or enemy)."
+                )
+            else:
+                scan_prompt = (
+                    f"[IN-GAME TARGET SCAN] "
+                    f"Sensors just completed a full scan on target: {', '.join(facts)}. "
+                    f"Make a quick, natural 1-sentence in-character co-pilot observation about this contact "
+                    f"(e.g., remarking on a funny/notable pilot name, Wanted status/bounty, flying shieldless or damaged, "
+                    f"ship class, or spotting another human Commander). Keep it punchy and conversational — do not list every field robotically."
+                )
+            return self._dispatch_or_defer_chat_prompt(game_id, scan_prompt, ttl_sec=15.0)
+
+        if not self._can_chitchat_now(game_id, settings):
+            return False
+
+        # Check module's declarative chitchat_events list (if defined)
+        allowed_events = None
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=self.game_manager.get_profile(game_id))
+            if isinstance(mod, dict) and isinstance(mod.get("chitchat_events"), list) and mod["chitchat_events"]:
+                allowed_events = {str(e).lower() for e in mod["chitchat_events"]}
+        except Exception:
+            pass
+        if allowed_events is not None and str(event_type).lower() not in allowed_events:
+            return False
+
+        cfg = self.FREQUENCY_PROFILES[settings["frequency"]]
+        if random.random() > cfg["event_prob"]:
+            return False
+
+        ev_low_banter = str(event_type or "").lower()
+        is_combat_or_urgent_ev = ev_low_banter in (
+            "underattack", "interdicted", "shieldstate", "hulldamage", "heatwarning", "heatdamage",
+            "fighterdestroyed", "died", "escapeinterdiction", "bounty", "repairall",
+        )
+        # On routine travel events (e.g. FSDJump, SupercruiseExit, Undocked, Docked), rotate cleanly
+        # across Jokes, Facts & Trivia, Relevant Info, Live Game News (GalNet), and occasional Scenic remarks
+        # so Soleneth NEVER falls into a repetitive "look at that star corona" loop!
+        angle, theme_seed = (
+            ("scenic_observation", "")
+            if is_combat_or_urgent_ev
+            else self._pick_idle_banter_angle(settings, game_id=game_id, allow_scenic=True)
+        )
+
+        with self._lock:
+            self._last_chitchat_ts = time.time()
+            self._session_chitchat_count += 1
+            self._roll_timers_locked(settings["frequency"])
+            self._recent_topics.append(f"{event_type}:{angle}")
+            if len(self._recent_topics) > 60:
+                self._recent_topics = self._recent_topics[-60:]
+
+        def _run_bg():
+            nonlocal angle, theme_seed
+            news_item = None
+            if angle == "game_news":
+                news_item = self._fetch_game_news_item(game_id)
+                if not news_item:
+                    angle, theme_seed = self._pick_idle_banter_angle(settings, game_id="", allow_scenic=False)
+            ctx_note = self._enrich_event_context(event_type, raw_event, state_snapshot)
+            # Only run Screen Peek on scenic / urgent moments (skip on Jokes, Facts & News so stars don't hijack the topic!)
+            want_peek = bool(settings["screen_peek"]) and (is_combat_or_urgent_ev or angle == "scenic_observation")
+            peek = self._describe_screen_peek(game_id) if want_peek else {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
+            with self._lock:
+                self._pending_history_tag = (game_id, angle, time.time())
+            if angle == "game_news" and news_item and hasattr(self.game_manager, "record_chitchat_history"):
+                self.game_manager.record_chitchat_history(game_id, f"game_news: {news_item['title'][:120]}")
+            prompt = self._build_chitchat_prompt(
+                game_id,
+                ctx_note,
+                settings,
+                screen_note=peek.get("scene", ""),
+                urgent=bool(peek.get("urgent", False)),
+                banter_angle=angle,
+                theme_seed=theme_seed,
+                event_type=event_type,
+                state_snapshot=state_snapshot,
+                peek_mood=peek.get("mood", "calm"),
+                news_item=news_item,
+            )
+            _dispatch_engine_proactive_prompt(self.engine, prompt)
+
+        threading.Thread(target=_run_bg, daemon=True, name="ChitChatEventWorker").start()
+        return True
+
+    def _idle_loop(self) -> None:
+        while self._running:
+            time.sleep(15.0)
+            if not self._running or not self.game_manager:
+                continue
+            active_id = self.game_manager.data.get("active_profile", "")
+            if not active_id:
+                continue
+            settings = self._get_settings(active_id)
+            if not self._can_chitchat_now(active_id, settings):
+                continue
+
+            adapter = getattr(self.game_manager, "active_telemetry_adapter", None)
+            has_live_tel = bool(adapter and hasattr(adapter, "is_active") and adapter.is_active())
+
+            # Vision-only games (e.g. survival/open-world games with no telemetry file) use the faster
+            # randomized cooldown cadence when Screen Peek is enabled so Soleneth can spot threats in time.
+            if not has_live_tel and settings["screen_peek"]:
+                peek = self._describe_screen_peek(active_id)
+                if not peek.get("notable"):
+                    continue
+                with self._lock:
+                    self._last_chitchat_ts = time.time()
+                    self._session_chitchat_count += 1
+                    self._roll_timers_locked(settings["frequency"])
+                prof = self.game_manager.get_profile(active_id) or {}
+                gname = prof.get("display_name") or active_id
+                prompt = self._build_chitchat_prompt(
+                    active_id,
+                    f"Live visual observation while playing {gname}",
+                    settings,
+                    screen_note=peek.get("scene", ""),
+                    urgent=bool(peek.get("urgent", False)),
+                    peek_mood=peek.get("mood", "calm"),
+                )
+                _dispatch_engine_proactive_prompt(self.engine, prompt)
+                continue
+
+            # Quiet cruising / ambient banter using randomized per-level idle timer (gated by last spoken chitchat,
+            # NOT reset by noisy background telemetry events so Jokes, Facts & News actually fire!)
+            with self._lock:
+                if self._active_freq_rolled != settings["frequency"] or self._next_idle_sec <= 0:
+                    self._roll_timers_locked(settings["frequency"])
+                idle_target = self._next_idle_sec
+
+            if (time.time() - max(self._last_chitchat_ts, self._last_event_ts)) < idle_target:
+                continue
+
+            angle, theme_seed = self._pick_idle_banter_angle(settings, game_id=active_id, allow_scenic=True)
+            news_item = None
+            if angle == "game_news":
+                news_item = self._fetch_game_news_item(active_id)
+                if not news_item:
+                    angle, theme_seed = self._pick_idle_banter_angle(settings, game_id="", allow_scenic=False)
+            with self._lock:
+                self._last_chitchat_ts = time.time()
+                self._session_chitchat_count += 1
+                self._roll_timers_locked(settings["frequency"])
+                self._pending_history_tag = (active_id, angle, time.time())
+
+            prof = self.game_manager.get_profile(active_id) or {}
+            st = adapter.get_state() if (adapter and hasattr(adapter, "get_state")) else {}
+            loc = st.get("star_system") or st.get("zone") or st.get("region") or prof.get("display_name") or "current area"
+            goals = str(prof.get("scratchpad_raw") or "").strip()[:160]
+            log_entries = prof.get("copilot_log") or []
+            recent_log = str(log_entries[-1].get("summary") or "")[:140] if (log_entries and isinstance(log_entries[-1], dict)) else ""
+            ctx_parts = [f"Quiet stretch in {loc}"]
+            if goals and settings.get("topic_relevant", True):
+                ctx_parts.append(f"Player goals: {goals}")
+            if recent_log and settings.get("topic_relevant", True):
+                ctx_parts.append(f"Recent discovery: {recent_log}")
+            want_peek = bool(settings["screen_peek"]) and angle == "scenic_observation"
+            peek = self._describe_screen_peek(active_id) if want_peek else {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
+            prompt = self._build_chitchat_prompt(
+                active_id,
+                " | ".join(ctx_parts),
+                settings,
+                screen_note=peek.get("scene", ""),
+                urgent=bool(peek.get("urgent", False)),
+                banter_angle=angle,
+                theme_seed=theme_seed,
+                state_snapshot=st,
+                peek_mood=peek.get("mood", "calm"),
+                news_item=news_item,
+            )
+            if angle == "game_news" and news_item and hasattr(self.game_manager, "record_chitchat_history"):
+                self.game_manager.record_chitchat_history(active_id, f"game_news: {news_item['title'][:120]}")
+            elif angle in ("joke", "fact") and hasattr(self.game_manager, "record_chitchat_history"):
+                self.game_manager.record_chitchat_history(
+                    active_id,
+                    f"{angle}: {theme_seed} ({loc})",
+                )
+            _dispatch_engine_proactive_prompt(self.engine, prompt)

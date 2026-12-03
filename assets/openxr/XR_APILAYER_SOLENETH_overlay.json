@@ -1,0 +1,11 @@
+{
+  "file_format_version": "1.0.0",
+  "api_layer": {
+    "name": "XR_APILAYER_SOLENETH_overlay",
+    "library_path": ".\\soleneth_openxr_layer.dll",
+    "api_version": "1.0",
+    "implementation_version": "1",
+    "description": "Soleneth lightweight OpenXR HUD and Status Dot overlay layer",
+    "disable_environment": "DISABLE_SOLENETH_OPENXR_LAYER"
+  }
+}

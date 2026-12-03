@@ -1,0 +1,75 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Bundle Name="Soleneth Installer"
+          Version="0.86.7.0"
+          Manufacturer="Retholtz"
+          UpgradeCode="D3A58F1C-2E74-4B90-9C63-8A1F5E7D2B04">
+
+    <!-- Default install folder: C:\Program Files\Soleneth -->
+    <Variable Name="InstallFolder" Type="formatted" Value="[ProgramFiles64Folder]Soleneth" bal:Overridable="yes" Persisted="yes" />
+
+    <!-- Checkboxes (1 = Checked by default, 0 = Unchecked by default) -->
+    <Variable Name="InstallViGEmBus" Type="numeric" Value="1" bal:Overridable="yes" />
+    <Variable Name="InstallDesktopShortcut" Type="numeric" Value="1" bal:Overridable="yes" />
+    <Variable Name="RemoveUserData" Type="numeric" Value="0" bal:Overridable="yes" />
+
+    <!-- Check if WebView2 Runtime is already installed per-machine (x64 Windows) -->
+    <util:RegistrySearch Id="WebView2MachineSearch"
+                         Root="HKLM"
+                         Key="SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+                         Value="pv"
+                         Result="value"
+                         Variable="WebView2Version" />
+
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication LicenseUrl=""
+                                              Theme="hyperlinkLicense"
+                                              ThemeFile="CustomHyperlinkTheme.xml"
+                                              LogoFile="logo.png"
+                                              SuppressOptionsUI="yes" />
+    </BootstrapperApplication>
+
+    <Chain>
+      <!-- 1. Microsoft Edge WebView2 Evergreen Bootstrapper (1.7 MB, Elevated Per-Machine) -->
+      <ExePackage Id="WebView2Runtime"
+                  SourceFile="Prereqs\MicrosoftEdgeWebview2Setup.exe"
+                  InstallArguments="/silent /install"
+                  DetectCondition="WebView2Version AND WebView2Version &lt;&gt; &quot;0.0.0.0&quot;"
+                  PerMachine="yes"
+                  Permanent="yes">
+        <!-- 0x8004090d (-2147219187) = WebView2 is already installed -->
+        <ExitCode Value="-2147219187" Behavior="success" />
+      </ExePackage>
+
+      <!-- 2. Microsoft Visual C++ Redistributable (x64, Elevated Per-Machine) -->
+      <ExePackage Id="VCRedistX64"
+                  SourceFile="Prereqs\VC_redist.x64.exe"
+                  InstallArguments="/install /quiet /norestart"
+                  DetectCondition="none"
+                  PerMachine="yes"
+                  Permanent="yes">
+        <!-- 1638 = Newer version already installed; 3010 = Success, reboot required -->
+        <ExitCode Value="1638" Behavior="success" />
+        <ExitCode Value="3010" Behavior="scheduleReboot" />
+      </ExePackage>
+
+      <!-- 3. ViGEmBus Virtual Gamepad Driver (Optional, Checked by Default, Elevated Per-Machine) -->
+      <ExePackage Id="ViGEmBusDriver"
+                  SourceFile="Prereqs\ViGEmBus_1.22.0_x64_x86_arm64.exe"
+                  InstallArguments="/qn /norestart"
+                  InstallCondition="InstallViGEmBus = 1"
+                  DetectCondition="none"
+                  PerMachine="yes"
+                  Vital="no"
+                  Permanent="yes" />
+
+      <!-- 4. Soleneth Application MSI -->
+      <MsiPackage Id="MainAppMsi" SourceFile="Soleneth.msi">
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]" />
+        <MsiProperty Name="INSTALLDESKTOPSHORTCUT" Value="[InstallDesktopShortcut]" />
+        <MsiProperty Name="REMOVEUSERDATA" Value="[RemoveUserData]" />
+      </MsiPackage>
+    </Chain>
+  </Bundle>
+</Wix>

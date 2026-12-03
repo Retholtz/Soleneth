@@ -1,0 +1,4968 @@
+/**
+ * Soleneth - Games Subsystem Frontend Controller
+ * Manages game profile selection, dynamic add/delete of games, voice macros,
+ * DirectInput scancode injection testing, binds synchronization, and scratchpad autosave.
+ */
+
+let currentGamesData = null;
+let activeGameId = null;
+let activeGameSubtab = 'settings';
+let currentGamePoisList = [];
+let currentGameTriggersList = [];
+let currentGameTriggerEvents = [];
+let currentGameRoster = [];
+let currentGameRosterEnabled = false;
+let currentGameCrewBanterEnabled = false;
+let cachedTtsVoices = [];
+let cachedTtsAccents = [];
+let scratchpadDebounceTimer = null;
+let callsignDebounceTimer = null;
+let suppressAlertsDebounceTimer = null;
+
+function isEliteDangerousProfile(gameId, profile = null, uiCaps = null) {
+    const gid = String(gameId || '').trim().toLowerCase();
+    if (gid === 'elite_dangerous' || gid === 'elite_dangerous_64') return true;
+    const caps = uiCaps || (currentGamesData?.ui_capabilities || {})[gameId] || {};
+    if (caps.plotter_tab === true || caps.eddn_sync === true) return true;
+    const prof = profile || (currentGamesData?.profiles || {})[gameId] || {};
+    if (String(prof.module_id || '').trim().toLowerCase() === 'elite_dangerous') return true;
+    const exe = String(prof.process_name || prof.executable || '').trim().toLowerCase();
+    return exe.endsWith('elitedangerous64.exe');
+}
+window.isEliteDangerousProfile = isEliteDangerousProfile;
+
+function switchGameSubtab(tabKey) {
+    const valid = ['settings', 'intel', 'plotter', 'controls', 'memory', 'lexicon', 'vr'];
+    const isED = activeGameId ? isEliteDangerousProfile(activeGameId) : false;
+    let target = valid.includes(tabKey) ? tabKey : 'settings';
+    if (target === 'plotter' && !isED) {
+        target = 'settings';
+    }
+    activeGameSubtab = target;
+    document.querySelectorAll('.game-subtab-btn').forEach(btn => {
+        const isAct = btn.dataset.gameSubtab === target;
+        btn.classList.toggle('active', isAct);
+        btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
+    valid.forEach(k => {
+        const pane = document.getElementById(`game-subtab-${k}`);
+        if (pane) pane.classList.toggle('hidden', k !== target);
+    });
+    if (target === 'plotter' && activeGameId && isED) {
+        refreshEdPlotterState();
+    }
+    if (target === 'memory' && activeGameId) {
+        refreshGameMemories(activeGameId);
+    }
+    if (target === 'lexicon' && activeGameId) {
+        refreshGameSttLexicon(activeGameId);
+    }
+    if (target === 'vr' && activeGameId) {
+        refreshGameVrTab(activeGameId);
+    }
+}
+window.switchGameSubtab = switchGameSubtab;
+
+let _sttLexiconControlsWired = false;
+
+async function refreshGameSttLexicon(gameId) {
+    if (!gameId || !window.pywebview?.api?.get_game_stt_lexicon) return;
+    const tbody = document.getElementById('tbody-stt-lexicon');
+    const countEl = document.getElementById('stt-lexicon-count');
+    const errEl = document.getElementById('stt-lexicon-error');
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    try {
+        const res = await window.pywebview.api.get_game_stt_lexicon(gameId);
+        if (res && res.success) {
+            renderGameSttLexiconTable(res.entries || []);
+            if (countEl) countEl.textContent = `${(res.entries || []).length} entries`;
+        }
+    } catch (e) {
+        console.error("get_game_stt_lexicon error:", e);
+    }
+    if (!_sttLexiconControlsWired) {
+        _sttLexiconControlsWired = true;
+        const heardEl = document.getElementById('input-stt-lexicon-heard');
+        const corrEl = document.getElementById('input-stt-lexicon-corrected');
+        const addBtn = document.getElementById('btn-add-stt-lexicon');
+        const doAdd = async () => {
+            if (!activeGameId) return;
+            const h = (heardEl?.value || '').trim();
+            const c = (corrEl?.value || '').trim();
+            if (!h || !c) {
+                if (errEl) { errEl.textContent = 'Enter both a misheard phrase and its correction.'; errEl.style.display = 'block'; }
+                return;
+            }
+            try {
+                const r = await window.pywebview.api.add_game_stt_lexicon_entry(activeGameId, h, c);
+                if (r && r.success) {
+                    if (heardEl) heardEl.value = '';
+                    if (corrEl) corrEl.value = '';
+                    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+                    renderGameSttLexiconTable(r.entries || []);
+                    if (countEl) countEl.textContent = `${(r.entries || []).length} entries`;
+                } else if (errEl) {
+                    errEl.textContent = (r && r.error) || 'Failed to add entry.';
+                    errEl.style.display = 'block';
+                }
+            } catch (err) {
+                console.error("add_game_stt_lexicon_entry error:", err);
+            }
+        };
+        if (addBtn) addBtn.addEventListener('click', doAdd);
+        if (corrEl) corrEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') doAdd(); });
+    }
+}
+
+function renderGameSttLexiconTable(entries) {
+    const tbody = document.getElementById('tbody-stt-lexicon');
+    if (!tbody) return;
+    const list = Array.isArray(entries) ? entries : [];
+    tbody.innerHTML = '';
+    if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--text-muted); padding: 20px;">No STT Lexicon corrections yet. Add one above, or let Soleneth auto-learn as you play.</td></tr>`;
+        return;
+    }
+    list.forEach((entry) => {
+        const tr = document.createElement('tr');
+        const src = (entry.source || 'manual').toLowerCase();
+        const badge = src === 'auto'
+            ? `<span class="badge-status badge-online" style="font-size: 0.64rem;">AUTO</span>`
+            : (src === 'module'
+                ? `<span class="badge-status badge-offline" style="font-size: 0.64rem;">MODULE</span>`
+                : `<span class="badge-status badge-info" style="font-size: 0.64rem;">MANUAL</span>`);
+        tr.innerHTML = `
+            <td><code>${escapeGameHtml(entry.heard || '')}</code></td>
+            <td><strong>${escapeGameHtml(entry.corrected || '')}</strong></td>
+            <td>${badge}</td>
+            <td class="lex-actions-cell"></td>
+        `;
+        const actionsCell = tr.querySelector('.lex-actions-cell');
+        if (actionsCell) {
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn-danger-sm';
+            delBtn.textContent = 'Delete';
+            delBtn.onclick = async () => {
+                if (!activeGameId) return;
+                const r = await window.pywebview.api.delete_game_stt_lexicon_entry(activeGameId, entry.heard);
+                if (r && r.success) {
+                    renderGameSttLexiconTable(r.entries || []);
+                    const countEl = document.getElementById('stt-lexicon-count');
+                    if (countEl) countEl.textContent = `${(r.entries || []).length} entries`;
+                }
+            };
+            actionsCell.appendChild(delBtn);
+        }
+        tbody.appendChild(tr);
+    });
+}
+
+let _gameMemoryControlsWired = false;
+
+async function refreshModuleProfileToggles(gameId) {
+    const card = document.getElementById('card-game-module-toggles');
+    const container = document.getElementById('game-module-profile-toggles');
+    if (!container) return;
+    if (!gameId || !window.pywebview?.api?.get_game_profile_toggles) {
+        if (card) card.classList.add('hidden');
+        container.innerHTML = '';
+        return;
+    }
+    try {
+        const res = await window.pywebview.api.get_game_profile_toggles(gameId);
+        const toggles = (res && res.success && Array.isArray(res.toggles)) ? res.toggles : [];
+        if (!toggles.length || activeGameId !== gameId) {
+            if (card) card.classList.add('hidden');
+            container.innerHTML = '';
+            return;
+        }
+        container.innerHTML = '';
+        toggles.forEach(t => {
+            const lbl = document.createElement('label');
+            lbl.className = 'game-multi-char-label';
+            lbl.title = t.tooltip || '';
+            const chk = document.createElement('input');
+            chk.type = 'checkbox';
+            chk.checked = Boolean(t.enabled);
+            chk.addEventListener('change', async () => {
+                if (!window.pywebview?.api?.set_game_profile_flag) return;
+                const r = await window.pywebview.api.set_game_profile_flag(gameId, t.key, Boolean(chk.checked));
+                if (r && r.success && currentGamesData?.profiles?.[gameId]) {
+                    currentGamesData.profiles[gameId][t.key] = Boolean(chk.checked);
+                }
+            });
+            const span = document.createElement('span');
+            span.textContent = t.label || t.key;
+            lbl.appendChild(chk);
+            lbl.appendChild(span);
+            container.appendChild(lbl);
+        });
+        if (card) card.classList.remove('hidden');
+    } catch (e) {
+        console.error('Failed loading module profile toggles:', e);
+    }
+}
+
+async function refreshGameMemories(gameId) {
+    if (!gameId || !window.pywebview?.api?.get_game_memories) return;
+    try {
+        const res = await window.pywebview.api.get_game_memories(gameId);
+        if (res && res.success) {
+            const mems = Array.isArray(res.memories) ? res.memories : [];
+            const enabled = res.game_memory_enabled !== false;
+            if (currentGamesData?.profiles?.[gameId]) {
+                currentGamesData.profiles[gameId].game_memories = mems;
+                currentGamesData.profiles[gameId].game_memory_enabled = enabled;
+            }
+            if (activeGameId === gameId) {
+                const chk = document.getElementById('chk-game-memory-enabled');
+                if (chk) chk.checked = enabled;
+                renderGameMemoriesList(mems);
+            }
+        }
+    } catch (e) {
+        console.error('Failed loading game memories:', e);
+    }
+}
+
+function renderGameMemoriesList(memories) {
+    const listEl = document.getElementById('game-memories-list');
+    if (!listEl) return;
+    const items = Array.isArray(memories) ? memories : [];
+    if (!items.length) {
+        listEl.innerHTML = `<div style="color: var(--text-muted); font-size: 0.84rem; padding: 12px; border: 1px dashed rgba(255,255,255,0.12); border-radius: 6px; text-align: center;">No game-specific memories saved yet. Add allegiances or preferences above, or let Soleneth archive them automatically at the end of game sessions.</div>`;
+        return;
+    }
+    listEl.innerHTML = '';
+    items.slice().reverse().forEach(m => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:6px;';
+        const cat = String(m.category || 'preference').toUpperCase();
+        const srcBadge = m.source === 'reflexion' ? 'AUTO' : 'MANUAL';
+        const left = document.createElement('div');
+        left.style.cssText = 'display:flex; align-items:center; gap:8px; flex:1; min-width:0; flex-wrap:wrap;';
+        left.innerHTML = `
+            <span class="badge-status badge-info" style="font-size:0.68rem; padding:2px 6px;">${escapeGameHtml(cat)}</span>
+            <span style="font-size:0.66rem; opacity:0.6; letter-spacing:0.04em;">${srcBadge}</span>
+            <span style="font-size:0.85rem; color:var(--text-primary); word-break:break-word;">${escapeGameHtml(m.fact || '')}</span>
+        `;
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn-danger-sm';
+        delBtn.style.cssText = 'padding:2px 8px; font-size:0.74rem; flex-shrink:0;';
+        delBtn.textContent = '✕';
+        delBtn.title = 'Delete memory';
+        delBtn.onclick = async () => {
+            if (!activeGameId || !window.pywebview?.api?.delete_game_memory) return;
+            await window.pywebview.api.delete_game_memory(activeGameId, m.id);
+            await refreshGameMemories(activeGameId);
+        };
+        row.appendChild(left);
+        row.appendChild(delBtn);
+        listEl.appendChild(row);
+    });
+}
+
+function wireGameMemoriesControls() {
+    if (_gameMemoryControlsWired) return;
+    _gameMemoryControlsWired = true;
+    const addBtn = document.getElementById('btn-add-game-memory');
+    const factInput = document.getElementById('input-game-memory-fact');
+    const catSelect = document.getElementById('select-game-memory-category');
+    const clearBtn = document.getElementById('btn-clear-game-memories');
+    const enabledChk = document.getElementById('chk-game-memory-enabled');
+
+    // Wire explicit Edit & Save buttons on Player Goals & Checklists
+    const spEditBtn = document.getElementById('btn-edit-game-scratchpad');
+    const spSaveBtn = document.getElementById('btn-save-game-scratchpad');
+    const spInput = document.getElementById('game-scratchpad-input');
+    const spStatus = document.getElementById('scratchpad-save-status');
+    if (spEditBtn && spInput) {
+        spEditBtn.addEventListener('click', () => {
+            spInput.readOnly = false;
+            spInput.focus();
+            spInput.setSelectionRange(spInput.value.length, spInput.value.length);
+            if (spStatus) spStatus.textContent = 'Editing...';
+        });
+    }
+    if (spSaveBtn && spInput) {
+        spSaveBtn.addEventListener('click', async () => {
+            if (!activeGameId || !window.pywebview?.api?.save_game_scratchpad) return;
+            try {
+                if (spStatus) spStatus.textContent = 'Saving...';
+                const res = await window.pywebview.api.save_game_scratchpad(activeGameId, spInput.value);
+                if (res && res.success) {
+                    if (currentGamesData?.profiles?.[activeGameId]) {
+                        currentGamesData.profiles[activeGameId].scratchpad_raw = spInput.value;
+                    }
+                    if (spStatus) spStatus.textContent = 'Saved ✓';
+                }
+            } catch (err) {
+                console.error('Failed saving scratchpad:', err);
+                if (spStatus) spStatus.textContent = 'Save failed';
+            }
+        });
+    }
+
+    if (enabledChk) {
+        enabledChk.addEventListener('change', async () => {
+            if (!activeGameId || !window.pywebview?.api?.set_game_memory_enabled) return;
+            const enabled = Boolean(enabledChk.checked);
+            const res = await window.pywebview.api.set_game_memory_enabled(activeGameId, enabled);
+            if (res && res.success && currentGamesData?.profiles?.[activeGameId]) {
+                currentGamesData.profiles[activeGameId].game_memory_enabled = enabled;
+            }
+        });
+    }
+
+    const doAdd = async () => {
+        if (!activeGameId || !factInput || !window.pywebview?.api?.add_game_memory) return;
+        const fact = (factInput.value || '').trim();
+        if (!fact) return;
+        const cat = catSelect ? catSelect.value : 'preference';
+        const res = await window.pywebview.api.add_game_memory(activeGameId, fact, cat);
+        if (res && res.success) {
+            factInput.value = '';
+            await refreshGameMemories(activeGameId);
+        }
+    };
+    if (addBtn) addBtn.addEventListener('click', doAdd);
+    if (factInput) {
+        factInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                doAdd();
+            }
+        });
+    }
+    if (clearBtn) {
+        clearBtn.addEventListener('click', async () => {
+            if (!activeGameId || !window.pywebview?.api?.clear_game_memories) return;
+            await window.pywebview.api.clear_game_memories(activeGameId);
+            await refreshGameMemories(activeGameId);
+        });
+    }
+}
+
+function openRenameGameInline() {
+    if (!activeGameId || !currentGamesData?.profiles?.[activeGameId]) return;
+    const titleEl = document.getElementById('game-active-title');
+    const editBtn = document.getElementById('btn-rename-game');
+    const inlineWrap = document.getElementById('game-rename-inline');
+    const inputEl = document.getElementById('input-rename-game');
+    if (!inlineWrap || !inputEl) return;
+    const currentName = currentGamesData.profiles[activeGameId].display_name || activeGameId;
+    inputEl.value = currentName;
+    if (titleEl) titleEl.classList.add('hidden');
+    if (editBtn) editBtn.classList.add('hidden');
+    inlineWrap.classList.remove('hidden');
+    inputEl.focus();
+    inputEl.select();
+}
+
+function closeRenameGameInline() {
+    const titleEl = document.getElementById('game-active-title');
+    const editBtn = document.getElementById('btn-rename-game');
+    const inlineWrap = document.getElementById('game-rename-inline');
+    if (inlineWrap) inlineWrap.classList.add('hidden');
+    if (titleEl) titleEl.classList.remove('hidden');
+    if (editBtn) editBtn.classList.remove('hidden');
+}
+
+async function confirmRenameGame() {
+    if (!activeGameId) return;
+    const inputEl = document.getElementById('input-rename-game');
+    const newName = (inputEl?.value || '').trim();
+    if (!newName) {
+        if (inputEl) { inputEl.style.borderColor = '#ef4444'; inputEl.focus(); }
+        return;
+    }
+    try {
+        if (window.pywebview?.api?.rename_game_profile) {
+            const res = await window.pywebview.api.rename_game_profile(activeGameId, newName);
+            if (res && res.success) {
+                if (currentGamesData?.profiles?.[activeGameId]) {
+                    currentGamesData.profiles[activeGameId].display_name = res.display_name || newName;
+                }
+                const titleEl = document.getElementById('game-active-title');
+                if (titleEl) titleEl.textContent = res.display_name || newName;
+                closeRenameGameInline();
+                renderGamesSidebar();
+                if (window.solenethUI?.showToast) {
+                    window.solenethUI.showToast(`Renamed game to "${res.display_name || newName}".`);
+                }
+            } else {
+                alert((res && res.error) || 'Failed to rename game.');
+            }
+        }
+    } catch (err) {
+        console.error("rename_game_profile error:", err);
+    }
+}
+
+function updateFpsPillUI(isEnabled) {
+    const btn = document.getElementById('fps-toggle-btn');
+    if (!btn) return;
+    if (isEnabled) {
+        btn.classList.add('active');
+        btn.classList.remove('inactive');
+        btn.innerHTML = '<span class="pill-icon">⚡</span><span class="pill-text">FPS: ON</span>';
+        btn.setAttribute('aria-pressed', 'true');
+    } else {
+        btn.classList.add('inactive');
+        btn.classList.remove('active');
+        btn.innerHTML = '<span class="pill-icon">⚡</span><span class="pill-text">FPS: OFF</span>';
+        btn.setAttribute('aria-pressed', 'false');
+    }
+}
+window.updateFpsPillUI = updateFpsPillUI;
+
+function getCurrentlySelectedGameId() {
+    if (activeGameId) return activeGameId;
+    if (window.activeGameId) return window.activeGameId;
+    if (currentGamesData && currentGamesData.active_profile) return currentGamesData.active_profile;
+    const activeItem = document.querySelector('.game-item.active') || document.querySelector('.game-list-item.active');
+    if (activeItem && activeItem.dataset.gameId) return activeItem.dataset.gameId;
+    if (currentGamesData && currentGamesData.profiles) {
+        const keys = Object.keys(currentGamesData.profiles);
+        if (keys.length > 0) return keys[0];
+    }
+    return null;
+}
+window.getCurrentlySelectedGameId = getCurrentlySelectedGameId;
+
+async function handleToggleFpsMonitoring(e) {
+    if (e) {
+        try { if (typeof e.preventDefault === 'function') e.preventDefault(); } catch (_) {}
+        try { if (typeof e.stopPropagation === 'function') e.stopPropagation(); } catch (_) {}
+    }
+
+    const fpsBtn = document.getElementById('fps-toggle-btn');
+    if (!fpsBtn) return;
+    const targetGameId = getCurrentlySelectedGameId();
+    if (!targetGameId) return;
+
+    // Detect current visual active state
+    const isCurrentlyActive = fpsBtn.classList.contains('active');
+    const newState = !isCurrentlyActive;
+
+    // Instant optimistic visual feedback
+    updateFpsPillUI(newState);
+    if (currentGamesData && currentGamesData.profiles && currentGamesData.profiles[targetGameId]) {
+        currentGamesData.profiles[targetGameId].fps_monitoring = newState;
+    }
+
+    // Persist via PyWebView bridge
+    try {
+        if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.toggle_game_fps_monitoring === 'function') {
+            const res = await window.pywebview.api.toggle_game_fps_monitoring(targetGameId, newState);
+            if (res && res.fps_monitoring !== undefined) {
+                const confirmedState = Boolean(res.fps_monitoring);
+                if (currentGamesData && currentGamesData.profiles && currentGamesData.profiles[targetGameId]) {
+                    currentGamesData.profiles[targetGameId].fps_monitoring = confirmedState;
+                }
+                updateFpsPillUI(confirmedState);
+            }
+        }
+    } catch (err) {
+        console.error("[FPS TOGGLE] Error toggling FPS tracking:", err);
+    }
+}
+window.handleToggleFpsMonitoring = handleToggleFpsMonitoring;
+
+function updateTelemetryPillUI(isEnabled) {
+    const btn = document.getElementById('btn-toggle-telemetry');
+    if (!btn) return;
+    if (isEnabled) {
+        btn.classList.add('active');
+        btn.classList.remove('inactive');
+        btn.innerHTML = '<span class="pill-icon">📡</span><span class="pill-text">TELEMETRY: ON</span>';
+        btn.setAttribute('aria-pressed', 'true');
+    } else {
+        btn.classList.add('inactive');
+        btn.classList.remove('active');
+        btn.innerHTML = '<span class="pill-icon">📡</span><span class="pill-text">TELEMETRY: OFF</span>';
+        btn.setAttribute('aria-pressed', 'false');
+    }
+}
+window.updateTelemetryPillUI = updateTelemetryPillUI;
+
+async function handleToggleTelemetry(e) {
+    if (e) {
+        try { if (typeof e.preventDefault === 'function') e.preventDefault(); } catch (_) {}
+        try { if (typeof e.stopPropagation === 'function') e.stopPropagation(); } catch (_) {}
+    }
+
+    const telBtn = document.getElementById('btn-toggle-telemetry');
+    if (!telBtn) return;
+    const targetGameId = getCurrentlySelectedGameId();
+    if (!targetGameId) return;
+
+    const isCurrentlyActive = telBtn.classList.contains('active');
+    const newState = !isCurrentlyActive;
+
+    updateTelemetryPillUI(newState);
+    if (currentGamesData && currentGamesData.profiles && currentGamesData.profiles[targetGameId]) {
+        currentGamesData.profiles[targetGameId].telemetry_enabled = newState;
+    }
+
+    try {
+        if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.toggle_game_telemetry === 'function') {
+            const res = await window.pywebview.api.toggle_game_telemetry(targetGameId, newState);
+            if (res && res.telemetry_enabled !== undefined) {
+                const confirmedState = Boolean(res.telemetry_enabled);
+                if (currentGamesData && currentGamesData.profiles && currentGamesData.profiles[targetGameId]) {
+                    currentGamesData.profiles[targetGameId].telemetry_enabled = confirmedState;
+                }
+                updateTelemetryPillUI(confirmedState);
+            }
+        }
+    } catch (err) {
+        console.error("[TELEMETRY TOGGLE] Error toggling game telemetry:", err);
+    }
+}
+window.handleToggleTelemetry = handleToggleTelemetry;
+
+function escapeGameHtml(str) {
+    return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+async function loadGamesUI() {
+    try {
+        if (!window.pywebview || !window.pywebview.api) {
+            console.warn("pywebview API not available yet");
+            return;
+        }
+        currentGamesData = await window.pywebview.api.get_game_profiles();
+        activeGameId = currentGamesData.active_profile; window.activeGameId = activeGameId;
+        renderGamesSidebar();
+        renderActiveGameDetail();
+        startTelemetryPolling();
+    } catch (err) {
+        console.error("Failed loading games subsystem:", err);
+    }
+}
+
+function renderGamesSidebar() {
+    const listEl = document.getElementById('games-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+
+    const profiles = currentGamesData ? (currentGamesData.profiles || {}) : {};
+    const running = currentGamesData ? (currentGamesData.running_status || {}) : {};
+    const gameIds = Object.keys(profiles).sort((a, b) => {
+        const nameA = (profiles[a]?.display_name || a).toLowerCase();
+        const nameB = (profiles[b]?.display_name || b).toLowerCase();
+        return nameA.localeCompare(nameB, undefined, { numeric: true });
+    });
+
+    if (gameIds.length === 0) {
+        listEl.innerHTML = `
+            <div style="padding: 16px; color: var(--text-muted); font-size: 0.82rem; text-align: center;">
+                No games linked.<br>Click <strong>+ Add</strong> above.
+            </div>
+        `;
+        return;
+    }
+
+    // Ensure activeGameId is valid if games exist
+    if (!activeGameId || !profiles[activeGameId]) {
+        activeGameId = gameIds[0];
+    }
+
+    gameIds.forEach(gid => {
+        const p = profiles[gid];
+        const isOnline = running[gid] || false;
+
+        const item = document.createElement('div');
+        item.className = `game-item ${gid === activeGameId ? 'active' : ''}`;
+        item.dataset.gameId = gid;
+        item.onclick = () => switchActiveGame(gid);
+
+        item.innerHTML = `
+            <span class="game-item-name">${escapeGameHtml(p.display_name || gid)}</span>
+            <span class="badge-status ${isOnline ? 'badge-online' : 'badge-offline'}">
+                ${isOnline ? 'RUNNING' : 'IDLE'}
+            </span>
+        `;
+        listEl.appendChild(item);
+    });
+}
+
+async function switchActiveGame(gid) {
+    if (activeGameId === gid) return;
+    activeGameId = gid; window.activeGameId = gid;
+    try {
+        await window.pywebview.api.set_active_game_profile(gid);
+    } catch (e) {
+        console.error("Failed switching active game:", e);
+    }
+    renderGamesSidebar();
+    renderActiveGameDetail();
+}
+
+function renderActiveGameDetail() {
+    const emptyView = document.getElementById('games-empty-view');
+    const detailsContent = document.getElementById('game-details-content');
+    const banner = document.getElementById('game-active-banner');
+
+    const profiles = currentGamesData ? (currentGamesData.profiles || {}) : {};
+    const hasGames = Object.keys(profiles).length > 0 && activeGameId && profiles[activeGameId];
+
+    if (!hasGames) {
+        if (emptyView) emptyView.classList.remove('hidden');
+        if (detailsContent) detailsContent.classList.add('hidden');
+        if (banner) banner.classList.add('hidden');
+        return;
+    }
+
+    if (emptyView) emptyView.classList.add('hidden');
+    if (detailsContent) detailsContent.classList.remove('hidden');
+    if (banner) banner.classList.remove('hidden');
+
+    const profile = profiles[activeGameId];
+    const isOnline = (currentGamesData.running_status || {})[activeGameId];
+
+    // Banner
+    closeRenameGameInline();
+    const titleEl = document.getElementById('game-active-title');
+    if (titleEl) titleEl.textContent = profile.display_name || activeGameId;
+
+    const uiCapsEarly = (currentGamesData?.ui_capabilities || {})[activeGameId] || {};
+    const isEDEarly = isEliteDangerousProfile(activeGameId, profile, uiCapsEarly);
+    const plotterTabBtn = document.getElementById('btn-game-subtab-plotter');
+    if (plotterTabBtn) {
+        plotterTabBtn.classList.toggle('hidden', !isEDEarly);
+    }
+    const eddnSection = document.getElementById('game-eddn-sync-section');
+    if (eddnSection) {
+        eddnSection.classList.toggle('hidden', !isEDEarly);
+    }
+    if (!isEDEarly && activeGameSubtab === 'plotter') {
+        activeGameSubtab = 'settings';
+    }
+    switchGameSubtab(activeGameSubtab);
+
+    // Per-Game HUD Preference Selector
+    const hudPrefSelect = document.getElementById('select-game-hud-pref');
+    if (hudPrefSelect) {
+        hudPrefSelect.value = profile.hud_preference || 'default';
+        hudPrefSelect.onchange = async (e) => {
+            const newPref = e.target.value;
+            try {
+                if (window.pywebview?.api?.set_game_hud_preference) {
+                    const res = await window.pywebview.api.set_game_hud_preference(activeGameId, newPref);
+                    if (res && res.success) {
+                        profile.hud_preference = res.hud_preference || newPref;
+                    }
+                }
+            } catch (err) {
+                console.error("Failed setting game HUD preference:", err);
+            }
+        };
+    }
+
+    const multiCharChk = document.getElementById('chk-game-multiple-characters');
+    if (multiCharChk) {
+        multiCharChk.checked = Boolean(profile.multiple_main_characters);
+    }
+
+    const econChk = document.getElementById('chk-game-economy-mode');
+    if (econChk) {
+        econChk.checked = Boolean(profile.economy_mode);
+        econChk.onchange = async () => {
+            if (!activeGameId || !window.pywebview?.api?.set_game_economy_mode) return;
+            const enabled = Boolean(econChk.checked);
+            try {
+                const res = await window.pywebview.api.set_game_economy_mode(activeGameId, enabled);
+                if (res && res.success) {
+                    profile.economy_mode = enabled;
+                }
+            } catch (err) {
+                console.error("Failed setting game Economy Mode:", err);
+            }
+        };
+    }
+
+    const updateLocalSttNotice = (enabled, nonEnglishBypass) => {
+        const noticeEl = document.getElementById('game-local-stt-notice');
+        if (!noticeEl) return;
+        if (nonEnglishBypass) {
+            noticeEl.textContent = '⚠️ Auto-bypassed for non-English language.';
+            noticeEl.style.display = 'block';
+        } else if (!enabled) {
+            noticeEl.textContent = '☁️ Cloud audio active — keybinds route through cloud STT/LLM (higher latency & token cost).';
+            noticeEl.style.display = 'block';
+        } else {
+            noticeEl.textContent = '';
+            noticeEl.style.display = 'none';
+        }
+    };
+
+    const localSttChk = document.getElementById('chk-game-local-stt');
+    if (localSttChk) {
+        const initialEnabled = (profile.local_stt_enabled !== false);
+        localSttChk.checked = initialEnabled;
+        updateLocalSttNotice(initialEnabled, Boolean(currentGamesData?.non_english_bypass));
+        localSttChk.onchange = async () => {
+            if (!activeGameId || !window.pywebview?.api?.set_game_local_stt) return;
+            const enabled = Boolean(localSttChk.checked);
+            try {
+                const res = await window.pywebview.api.set_game_local_stt(activeGameId, enabled);
+                if (res && res.success) {
+                    profile.local_stt_enabled = enabled;
+                    if (currentGamesData) currentGamesData.non_english_bypass = Boolean(res.non_english_bypass);
+                    updateLocalSttNotice(enabled, Boolean(res.non_english_bypass));
+                }
+            } catch (err) {
+                console.error("Failed setting game Local Fast-Path STT:", err);
+            }
+        };
+    }
+
+    const callsignInput = document.getElementById('input-game-callsign');
+    if (callsignInput) {
+        const defaultCallsign = (profile.callsign !== undefined && profile.callsign !== null)
+            ? String(profile.callsign)
+            : '';
+        callsignInput.value = defaultCallsign;
+    }
+
+    const indicator = document.getElementById('game-process-indicator');
+    if (indicator) {
+        indicator.textContent = isOnline ? 'Process Detected' : 'Process Inactive';
+        indicator.className = `badge-status ${isOnline ? 'badge-online' : 'badge-offline'}`;
+    }
+
+    const gmIndicator = document.getElementById('game-mode-indicator');
+    if (gmIndicator) {
+        const gmEnabled = Boolean(currentGamesData && currentGamesData.game_mode_enabled);
+        gmIndicator.textContent = gmEnabled ? '🎮 Game Mode: ON (Universe Focused)' : '🌐 Open Chat (Macros Standby)';
+        gmIndicator.className = `badge-status ${gmEnabled ? 'badge-info' : 'badge-warning'}`;
+        gmIndicator.onclick = async () => {
+            try {
+                const res = await window.pywebview.api.toggle_game_mode();
+                if (currentGamesData) {
+                    currentGamesData.game_mode_enabled = res.game_mode_enabled;
+                }
+                renderActiveGameDetail();
+            } catch (e) {
+                console.error("Failed toggling game mode:", e);
+            }
+        };
+    }
+
+    // Guidance Level Selector
+    const guidanceSelect = document.getElementById('select-guidance-level');
+    if (guidanceSelect) {
+        guidanceSelect.value = profile.guidance_level || 'tactical';
+        guidanceSelect.onchange = async (e) => {
+            const newLevel = e.target.value;
+            try {
+                const res = await window.pywebview.api.set_guidance_level(activeGameId, newLevel);
+                if (res && res.success) {
+                    profile.guidance_level = newLevel;
+                }
+            } catch (err) {
+                console.error("Failed setting guidance level:", err);
+            }
+        };
+    }
+
+    // Navigation Mode Selector
+    const navSelect = document.getElementById('select-navigation-mode');
+
+    // FPS Monitoring Pill UI Sync & Click Handler
+    const fpsBtn = document.getElementById('fps-toggle-btn');
+    if (fpsBtn) {
+        const isFpsEnabled = profile.fps_monitoring !== false;
+        updateFpsPillUI(isFpsEnabled);
+        fpsBtn.onclick = handleToggleFpsMonitoring;
+    }
+
+    // Telemetry Co-Pilot Pill UI Sync & Click Handler
+    const telBtn = document.getElementById('btn-toggle-telemetry');
+    if (telBtn) {
+        const isTelemetryEnabled = Boolean(profile.telemetry_enabled);
+        updateTelemetryPillUI(isTelemetryEnabled);
+        telBtn.onclick = handleToggleTelemetry;
+    }
+    if (navSelect) {
+        navSelect.value = profile.navigation_mode || 'controller';
+        navSelect.onchange = async (e) => {
+            const newMode = e.target.value;
+            try {
+                const res = await window.pywebview.api.set_navigation_mode(activeGameId, newMode);
+                if (res && res.success) {
+                    profile.navigation_mode = newMode;
+                }
+            } catch (err) {
+                console.error("Failed setting navigation mode:", err);
+            }
+        };
+    }
+
+    // Input Safety Mode (Autonomous vs Spotter-Only Anti-Cheat Safe)
+    const inputModeSelect = document.getElementById('select-game-input-mode');
+    if (inputModeSelect) {
+        inputModeSelect.value = profile.input_mode || 'autonomous';
+        inputModeSelect.onchange = async (e) => {
+            const newMode = e.target.value;
+            try {
+                if (window.pywebview?.api?.set_game_input_mode) {
+                    const res = await window.pywebview.api.set_game_input_mode(activeGameId, newMode);
+                    if (res && res.success) {
+                        profile.input_mode = newMode;
+                        if (newMode === 'spotter_only' && navSelect) {
+                            profile.navigation_mode = 'co_pilot_spotter';
+                            navSelect.value = 'co_pilot_spotter';
+                        }
+                    }
+                }
+            } catch (err) {
+                console.error("Failed setting input safety mode:", err);
+            }
+        };
+    }
+
+    // 3rd-Party Co-Pilot Quiet / Alert Suppression List
+    const suppressInput = document.getElementById('input-game-suppress-alerts');
+    if (suppressInput) {
+        const list = Array.isArray(profile.suppress_alerts_when_running)
+            ? profile.suppress_alerts_when_running
+            : [];
+        suppressInput.value = list.join(', ');
+    }
+
+    // Check Admin / UIPI elevation status for the selected game
+    refreshGameElevationWarning(activeGameId);
+
+    // 3rd-Party Companion Apps List (render cached first, then refresh live running status)
+    renderCompanionAppsList(Array.isArray(profile.companion_apps) ? profile.companion_apps : []);
+    refreshCompanionAppsStatus(activeGameId);
+
+    // Tier 2 Community Python Extensions (SHA-256 Opt-In)
+    refreshGameExtensions();
+
+    // Per-Game Cross-Session Memory (Sub-Tab 4)
+    const memEnabledChk = document.getElementById('chk-game-memory-enabled');
+    if (memEnabledChk) {
+        memEnabledChk.checked = profile.game_memory_enabled !== false;
+    }
+    renderGameMemoriesList(Array.isArray(profile.game_memories) ? profile.game_memories : []);
+    wireGameMemoriesControls();
+    refreshModuleProfileToggles(activeGameId);
+
+    // Keybinds Table (with live filter + count badge)
+    renderKeybindsTable(profile);
+
+    // Co-Pilot Vibe & Custom Free-Text Personality
+    const vibeSelect = document.getElementById('select-game-copilot-vibe');
+    const personaArea = document.getElementById('textarea-game-copilot-personality');
+    const vibeStatus = document.getElementById('copilot-vibe-save-status');
+    if (vibeSelect) vibeSelect.value = profile.copilot_vibe || 'witty';
+    if (personaArea) personaArea.value = profile.copilot_personality || '';
+    if (vibeStatus) vibeStatus.textContent = '';
+
+    // Character Roster (mutually exclusive override of single Co-Pilot Vibe)
+    loadCharacterRoster(activeGameId);
+
+    // Per-Game Action Confirmations
+    const confLvl = (profile.confirmation_level || 'verbose').toLowerCase();
+    const confRadio = document.querySelector(`input[name="gameConfirmationLevel"][value="${confLvl}"]`) || document.getElementById('radio-game-conf-verbose');
+    if (confRadio) confRadio.checked = true;
+    const confStatus = document.getElementById('confirmation-level-save-status');
+    if (confStatus) confStatus.textContent = '';
+
+    // Per-Game Response Length (Concise / Balanced / Detailed)
+    const respLen = (profile.response_length || 'balanced').toLowerCase();
+    const respRadio = document.querySelector(`input[name="gameResponseLength"][value="${respLen}"]`) || document.getElementById('radio-game-resplen-balanced');
+    if (respRadio) respRadio.checked = true;
+    const respStatus = document.getElementById('response-length-save-status');
+    if (respStatus) respStatus.textContent = '';
+
+    // Refresh STT Lexicon & Per-Game VR HUD if currently viewing those sub-tabs
+    refreshGameSttLexicon(activeGameId);
+    refreshGameVrTab(activeGameId);
+
+    // Companion Chit-Chat Controls
+    const ccFreq = document.getElementById('select-game-chitchat-freq');
+    const ccScreen = document.getElementById('chk-game-chitchat-screen');
+    const ccProfanity = document.getElementById('chk-game-chitchat-profanity');
+    const ccEmotive = document.getElementById('chk-game-chitchat-emotive');
+    const ccJokes = document.getElementById('chk-game-chitchat-jokes');
+    const ccFacts = document.getElementById('chk-game-chitchat-facts');
+    const ccRelevant = document.getElementById('chk-game-chitchat-relevant');
+    const ccChatLocal = document.getElementById('chk-game-chat-local');
+    const ccChatSystem = document.getElementById('chk-game-chat-system');
+    const ccChatNpc = document.getElementById('chk-game-chat-npc');
+    const ccShipScan = document.getElementById('chk-game-ship-scan');
+    const ccChatSquad = document.getElementById('chk-game-chat-squadron');
+    const ccChatPlayer = document.getElementById('chk-game-chat-player');
+    const ccChatTranslate = document.getElementById('chk-game-chat-translate');
+    const ccStatus = document.getElementById('chitchat-save-status');
+    if (ccFreq) ccFreq.value = profile.chitchat_frequency || 'off';
+    if (ccScreen) ccScreen.checked = Boolean(profile.chitchat_screen_peek);
+    if (ccProfanity) ccProfanity.checked = Boolean(profile.chitchat_allow_profanity);
+    if (ccEmotive) ccEmotive.checked = Boolean(profile.chitchat_emotive_voice);
+    if (ccJokes) ccJokes.checked = Boolean(profile.chitchat_topic_jokes);
+    if (ccFacts) ccFacts.checked = profile.chitchat_topic_facts !== false;
+    if (ccRelevant) ccRelevant.checked = profile.chitchat_topic_relevant !== false;
+    if (ccChatLocal) ccChatLocal.checked = Boolean(profile.chitchat_chat_local);
+    if (ccChatSystem) ccChatSystem.checked = Boolean(profile.chitchat_chat_system);
+    if (ccChatNpc) ccChatNpc.checked = Boolean(profile.chitchat_chat_npc);
+    if (ccShipScan) ccShipScan.checked = Boolean(profile.chitchat_ship_scan);
+    if (ccChatSquad) ccChatSquad.checked = profile.chitchat_chat_squadron !== false;
+    if (ccChatPlayer) ccChatPlayer.checked = profile.chitchat_chat_player !== false;
+    if (ccChatTranslate) ccChatTranslate.checked = profile.chitchat_chat_translate !== false;
+    if (ccStatus) ccStatus.textContent = '';
+
+    // Apply per-game module UI capabilities so game-specific controls (e.g. Chat Window / Ship Scan)
+    // never bleed into unrelated games like Crimson Desert, and mount any custom game panel.html.
+    const uiCaps = (currentGamesData?.ui_capabilities || {})[activeGameId] || {};
+    const chatChannels = Array.isArray(uiCaps.chat_window) ? uiCaps.chat_window : [];
+    const targetScanCap = uiCaps.target_scan && typeof uiCaps.target_scan === 'object' ? uiCaps.target_scan : { enabled: false };
+    const chatRow = document.getElementById('game-chat-window-row');
+    if (chatRow) {
+        const showAnyChat = chatChannels.length > 0 || Boolean(targetScanCap.enabled);
+        chatRow.style.display = showAnyChat ? 'flex' : 'none';
+        chatRow.querySelectorAll('[data-chat-channel]').forEach((lbl) => {
+            const ch = lbl.getAttribute('data-chat-channel') || '';
+            lbl.style.display = chatChannels.includes(ch) ? '' : 'none';
+        });
+        const scanLbl = document.getElementById('lbl-game-ship-scan');
+        const scanText = document.getElementById('lbl-game-ship-scan-text');
+        if (scanLbl) {
+            scanLbl.style.display = targetScanCap.enabled ? '' : 'none';
+            if (targetScanCap.tooltip) scanLbl.title = targetScanCap.tooltip;
+        }
+        if (scanText && targetScanCap.enabled) {
+            scanText.textContent = `${targetScanCap.icon || '🎯'} ${targetScanCap.label || 'Target Scan'}`;
+        }
+    }
+    const customPanelSlot = document.getElementById('game-custom-panel-slot');
+    if (customPanelSlot) {
+        const rawHtml = (uiCaps.custom_panel_html || '').trim();
+        if (rawHtml) {
+            customPanelSlot.innerHTML = rawHtml;
+            customPanelSlot.style.display = 'block';
+        } else {
+            customPanelSlot.innerHTML = '';
+            customPanelSlot.style.display = 'none';
+        }
+    }
+
+    // Event Triggers (When / If -> Then) Table
+    refreshGameTriggersTable(activeGameId);
+
+    // Special Instructions (game-specific setup notes from profile or module default)
+    refreshGameSpecialInstructions(activeGameId);
+
+    // Custom Visual & Multi-Step Macros Table
+    refreshGameMacrosTable(activeGameId, profile);
+
+    // Points of Interest & Saved Locations Table
+    refreshGamePoisTable(activeGameId);
+
+    // Scratchpad
+    const pad = document.getElementById('game-scratchpad-input');
+    if (pad) {
+        pad.value = profile.scratchpad_raw || '';
+    }
+
+    // Co-Pilot Intel & Log
+    renderCopilotLog(profile.copilot_log || []);
+
+    // Elite Dangerous EDDN Sync & Plotter (strictly isolated to Elite Dangerous)
+    if (isEliteDangerousProfile(activeGameId, profile, uiCaps)) {
+        refreshEdEddnStatus(activeGameId);
+        if (activeGameSubtab === 'plotter') {
+            refreshEdPlotterState();
+        }
+    }
+}
+
+let currentGameMacrosMap = {};
+
+function renderKeybindsTable(profile) {
+    const tbody = document.getElementById('tbody-game-binds');
+    const countBadge = document.getElementById('badge-keybinds-count');
+    const filterInput = document.getElementById('input-filter-keybinds');
+    if (!tbody) return;
+
+    tbody.innerHTML = '';
+    const keybinds = (profile && profile.keybinds) ? profile.keybinds : {};
+    const allPhrases = Object.keys(keybinds);
+    if (countBadge) countBadge.textContent = String(allPhrases.length);
+
+    const q = (filterInput && filterInput.value ? filterInput.value : '').trim().toLowerCase();
+    const phrases = q
+        ? allPhrases.filter(ph => {
+            const b = keybinds[ph] || {};
+            return ph.toLowerCase().includes(q)
+                || String(b.key || '').toLowerCase().includes(q)
+                || String(b.description || '').toLowerCase().includes(q);
+        })
+        : allPhrases;
+
+    if (phrases.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 20px;">${allPhrases.length === 0 ? 'No keybinds configured yet. Click <strong>+ Add Keybind</strong> or <strong>Scan / Sync</strong>.' : 'No keybinds match your filter.'}</td></tr>`;
+        return;
+    }
+
+    phrases.forEach(phrase => {
+        const bind = keybinds[phrase];
+        const tr = document.createElement('tr');
+
+        const modsText = (bind.modifiers && bind.modifiers.length > 0) ? bind.modifiers.join(' + ').toUpperCase() : 'None';
+        const keyText = (bind.key || '').toUpperCase();
+
+        tr.innerHTML = `
+            <td><strong>"${escapeGameHtml(phrase)}"</strong></td>
+            <td><code>${escapeGameHtml(modsText)}</code></td>
+            <td><code>${escapeGameHtml(keyText)}</code></td>
+            <td>${escapeGameHtml(bind.description || '')}</td>
+            <td class="macro-actions-cell"></td>
+        `;
+        const actionsCell = tr.querySelector('.macro-actions-cell');
+        if (actionsCell) {
+            const testBtn = document.createElement('button');
+            testBtn.type = 'button';
+            testBtn.className = 'btn-secondary-sm';
+            testBtn.textContent = 'Test';
+            testBtn.onclick = () => testMacro(phrase);
+
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn-danger-sm';
+            delBtn.style.marginLeft = '4px';
+            delBtn.textContent = 'Delete';
+            delBtn.onclick = () => deleteMacro(phrase);
+
+            actionsCell.appendChild(testBtn);
+            actionsCell.appendChild(delBtn);
+        }
+        tbody.appendChild(tr);
+    });
+}
+
+function summarizeMacroSteps(steps) {
+    if (!Array.isArray(steps) || steps.length === 0) return '0 steps';
+    const labels = steps.slice(0, 3).map(s => {
+        if (!s || typeof s !== 'object') return 'step';
+        const act = String(s.action || 'press').toLowerCase();
+        if (act === 'vision_click') return `👁 Click "${s.target || 'UI'}"`;
+        if (act === 'press') return `⌨ ${String(s.key || '').toUpperCase()}${(s.repeat && s.repeat > 1) ? ` ×${s.repeat}` : ''}`;
+        if (act === 'trigger_bind') return `🔗 ${s.phrase || s.bind || 'bind'}${(s.repeat && s.repeat > 1) ? ` ×${s.repeat}` : ''}`;
+        if (act === 'wait') return `⏱ ${s.delay_ms || 0}ms`;
+        if (act === 'paste' || act === 'type') return `📝 ${act}`;
+        return act;
+    });
+    const extra = steps.length > 3 ? ` +${steps.length - 3} more` : '';
+    return `${steps.length} step${steps.length === 1 ? '' : 's'}: ${labels.join(' → ')}${extra}`;
+}
+
+async function refreshGameMacrosTable(gameId, profile) {
+    let macros = (profile && profile.sequences) ? { ...profile.sequences } : {};
+    try {
+        if (window.pywebview?.api?.get_game_macros && gameId) {
+            const res = await window.pywebview.api.get_game_macros(gameId);
+            if (res && res.success && res.macros) {
+                macros = res.macros;
+            }
+        }
+    } catch (e) {
+        console.error("get_game_macros error:", e);
+    }
+    currentGameMacrosMap = macros;
+    renderGameMacrosTable(macros);
+}
+
+function renderGameMacrosTable(macros) {
+    const tbody = document.getElementById('tbody-game-macros');
+    const badge = document.getElementById('badge-macros-count');
+    if (!tbody) return;
+
+    tbody.innerHTML = '';
+    const names = Object.keys(macros || {});
+    if (badge) badge.textContent = String(names.length);
+
+    if (names.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--text-muted); padding: 20px;">No custom macros yet. Click <strong>+ Add Macro</strong> or ask Soleneth by voice to create one.</td></tr>`;
+        return;
+    }
+
+    names.forEach(name => {
+        const m = macros[name] || {};
+        const tr = document.createElement('tr');
+        const aliases = Array.isArray(m.aliases) && m.aliases.length > 0
+            ? `<div style="font-size: 0.72rem; color: var(--text-dim); margin-top: 2px;">Aliases: ${m.aliases.map(a => `"${escapeGameHtml(a)}"`).join(', ')}</div>`
+            : '';
+        const cond = m.condition
+            ? `<span class="badge-status badge-info" style="font-size: 0.65rem; margin-left: 6px;">${escapeGameHtml(m.condition)}</span>`
+            : '';
+        const srcTag = m.source === 'module_default'
+            ? `<span style="font-size: 0.65rem; color: var(--text-dim); margin-left: 6px;">(Module)</span>`
+            : '';
+
+        tr.innerHTML = `
+            <td><strong>"${escapeGameHtml(name)}"</strong>${srcTag}${cond}</td>
+            <td>
+                <div>${escapeGameHtml(m.description || '')}</div>
+                ${aliases}
+            </td>
+            <td style="font-size: 0.78rem; color: var(--text-muted);">${escapeGameHtml(summarizeMacroSteps(m.steps))}</td>
+            <td class="custom-macro-actions-cell"></td>
+        `;
+        const actionsCell = tr.querySelector('.custom-macro-actions-cell');
+        if (actionsCell) {
+            const testBtn = document.createElement('button');
+            testBtn.type = 'button';
+            testBtn.className = 'btn-secondary-sm';
+            testBtn.textContent = 'Test';
+            testBtn.onclick = () => testMacro(name);
+
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'btn-secondary-sm';
+            editBtn.style.marginLeft = '4px';
+            editBtn.textContent = 'Edit';
+            editBtn.onclick = () => openMacroModal(name, m);
+
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn-danger-sm';
+            delBtn.style.marginLeft = '4px';
+            delBtn.textContent = 'Delete';
+            delBtn.onclick = () => deleteGameMacro(name);
+
+            actionsCell.appendChild(testBtn);
+            actionsCell.appendChild(editBtn);
+            actionsCell.appendChild(delBtn);
+        }
+        tbody.appendChild(tr);
+    });
+}
+
+function openMacroModal(existingName = '', existingDef = null) {
+    if (!activeGameId) {
+        alert("Please select a game profile first.");
+        return;
+    }
+    const modal = document.getElementById('modal-edit-macro');
+    if (!modal) return;
+
+    const titleEl = document.getElementById('modal-edit-macro-title');
+    const oldEl = document.getElementById('input-macro-old-name');
+    const nameEl = document.getElementById('input-macro-name');
+    const aliasEl = document.getElementById('input-macro-aliases');
+    const descEl = document.getElementById('input-macro-desc');
+    const condEl = document.getElementById('input-macro-condition');
+    const ackEl = document.getElementById('input-macro-ack');
+    const stepsEl = document.getElementById('textarea-macro-steps');
+    const aiEl = document.getElementById('input-macro-ai-prompt');
+    const shotChk = document.getElementById('chk-macro-ai-screenshot');
+    const errEl = document.getElementById('macro-steps-error');
+
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    if (aiEl) aiEl.value = '';
+    if (shotChk) {
+        const isRunning = Boolean(currentGamesData?.running_status?.[activeGameId]);
+        shotChk.checked = isRunning;
+    }
+
+    const isEdit = Boolean(existingName && existingDef);
+    if (titleEl) titleEl.textContent = isEdit ? `Edit Macro: ${existingName}` : 'Add Custom Macro';
+    if (oldEl) oldEl.value = isEdit ? existingName : '';
+    if (nameEl) { nameEl.value = isEdit ? existingName : ''; nameEl.style.borderColor = ''; }
+    if (aliasEl) aliasEl.value = isEdit && Array.isArray(existingDef.aliases) ? existingDef.aliases.join(', ') : '';
+    if (descEl) descEl.value = isEdit ? (existingDef.description || '') : '';
+    if (condEl) condEl.value = isEdit ? (existingDef.condition || '') : '';
+    if (ackEl) ackEl.value = isEdit ? (existingDef.ack || '') : '';
+    if (stepsEl) {
+        const defaultSteps = isEdit && Array.isArray(existingDef.steps)
+            ? existingDef.steps
+            : [{ action: "vision_click", target: "Target button label", button: "left", hold_ms: 100, abort_if_not_found: true, delay_ms: 200 }];
+        stepsEl.value = JSON.stringify(defaultSteps, null, 2);
+    }
+
+    modal.classList.remove('hidden');
+    if (nameEl) nameEl.focus();
+}
+
+function closeMacroModal() {
+    const modal = document.getElementById('modal-edit-macro');
+    if (modal) modal.classList.add('hidden');
+}
+
+function insertMacroStepSnippet(kind) {
+    const stepsEl = document.getElementById('textarea-macro-steps');
+    if (!stepsEl) return;
+    const snippets = {
+        vision_click: { action: "vision_click", target: "Button label on screen", button: "left", hold_ms: 100, abort_if_not_found: true, delay_ms: 200 },
+        press: { action: "press", key: "x", modifiers: [], hold_ms: 80, repeat: 5, interval_ms: 20, delay_ms: 100 },
+        trigger_bind: { action: "trigger_bind", phrase: "divert power to engines", repeat: 1, interval_ms: 50, delay_ms: 100 },
+        wait: { action: "wait", delay_ms: 500 },
+        paste: { action: "paste", text: "Text to paste", delay_ms: 150 },
+    };
+    const snippet = snippets[kind];
+    if (!snippet) return;
+    let arr = [];
+    try {
+        const parsed = JSON.parse(stepsEl.value || '[]');
+        if (Array.isArray(parsed)) arr = parsed;
+    } catch (_) {
+        arr = [];
+    }
+    arr.push(snippet);
+    stepsEl.value = JSON.stringify(arr, null, 2);
+}
+
+async function handleGenerateMacroSteps() {
+    const aiInput = document.getElementById('input-macro-ai-prompt');
+    const shotChk = document.getElementById('chk-macro-ai-screenshot');
+    const btn = document.getElementById('btn-generate-macro-steps');
+    const statusEl = document.getElementById('macro-ai-status');
+    const instruction = (aiInput?.value || '').trim();
+    const includeScreenshot = Boolean(shotChk && shotChk.checked);
+    if (!instruction) {
+        if (aiInput) aiInput.focus();
+        return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Generating...'; }
+    if (statusEl) {
+        statusEl.textContent = includeScreenshot
+            ? 'Capturing live game screen & drafting macro steps...'
+            : 'Soleneth is drafting your macro steps...';
+    }
+
+    try {
+        const res = await window.pywebview.api.generate_game_macro_from_text(activeGameId, instruction, includeScreenshot);
+        if (res && res.success && res.macro) {
+            const m = res.macro;
+            const nameEl = document.getElementById('input-macro-name');
+            const aliasEl = document.getElementById('input-macro-aliases');
+            const descEl = document.getElementById('input-macro-desc');
+            const condEl = document.getElementById('input-macro-condition');
+            const ackEl = document.getElementById('input-macro-ack');
+            const stepsEl = document.getElementById('textarea-macro-steps');
+
+            if (nameEl && m.name && !nameEl.value.trim()) nameEl.value = m.name;
+            if (aliasEl && Array.isArray(m.aliases)) aliasEl.value = m.aliases.join(', ');
+            if (descEl && m.description) descEl.value = m.description;
+            if (condEl && m.condition !== undefined) condEl.value = m.condition || '';
+            if (ackEl && m.ack) ackEl.value = m.ack;
+            if (stepsEl && Array.isArray(m.steps)) stepsEl.value = JSON.stringify(m.steps, null, 2);
+            if (statusEl) {
+                statusEl.textContent = res.used_screenshot
+                    ? 'Draft ready (analyzed live game screenshot)! Review or tweak below, then click Save Macro.'
+                    : 'Draft ready! Review or edit the steps below, then click Save Macro.';
+            }
+        } else {
+            if (statusEl) statusEl.textContent = (res && res.error) || 'Could not generate macro steps.';
+        }
+    } catch (e) {
+        console.error("generate_game_macro_from_text error:", e);
+        if (statusEl) statusEl.textContent = 'Error generating macro steps.';
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '✨ Generate'; }
+    }
+}
+
+async function handleConfirmSaveMacro() {
+    const oldName = (document.getElementById('input-macro-old-name')?.value || '').trim();
+    const nameEl = document.getElementById('input-macro-name');
+    const aliasEl = document.getElementById('input-macro-aliases');
+    const descEl = document.getElementById('input-macro-desc');
+    const condEl = document.getElementById('input-macro-condition');
+    const ackEl = document.getElementById('input-macro-ack');
+    const stepsEl = document.getElementById('textarea-macro-steps');
+    const errEl = document.getElementById('macro-steps-error');
+
+    const name = (nameEl?.value || '').trim();
+    if (!name) {
+        if (nameEl) { nameEl.style.borderColor = '#ef4444'; nameEl.focus(); }
+        return;
+    }
+
+    let parsedSteps = null;
+    try {
+        parsedSteps = JSON.parse(stepsEl?.value || '[]');
+        if (!Array.isArray(parsedSteps) || parsedSteps.length === 0) {
+            throw new Error('Steps must be a non-empty JSON array.');
+        }
+        if (errEl) errEl.style.display = 'none';
+    } catch (parseErr) {
+        if (errEl) {
+            errEl.textContent = `Invalid steps JSON: ${parseErr.message}`;
+            errEl.style.display = 'block';
+        }
+        return;
+    }
+
+    const aliases = (aliasEl?.value || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+    const desc = (descEl?.value || '').trim() || name;
+    const condition = (condEl?.value || '').trim();
+    const ack = (ackEl?.value || '').trim();
+
+    try {
+        const res = await window.pywebview.api.save_game_macro(
+            activeGameId, name, parsedSteps, desc, condition, ack, aliases, oldName
+        );
+        if (res && res.success) {
+            currentGameMacrosMap = res.macros || {};
+            if (currentGamesData?.profiles?.[activeGameId]) {
+                currentGamesData.profiles[activeGameId].sequences = res.macros || {};
+            }
+            closeMacroModal();
+            renderGameMacrosTable(currentGameMacrosMap);
+        } else if (errEl) {
+            errEl.textContent = (res && res.error) || 'Failed to save macro.';
+            errEl.style.display = 'block';
+        }
+    } catch (e) {
+        console.error("save_game_macro error:", e);
+    }
+}
+
+async function deleteGameMacro(name) {
+    if (!activeGameId || !name) return;
+    if (!confirm(`Delete custom macro "${name}"?`)) return;
+    try {
+        const res = await window.pywebview.api.delete_game_macro(activeGameId, name);
+        if (res && res.success) {
+            currentGameMacrosMap = res.macros || {};
+            renderGameMacrosTable(currentGameMacrosMap);
+        }
+    } catch (e) {
+        console.error("delete_game_macro error:", e);
+    }
+}
+
+async function refreshGamePoisTable(gameId) {
+    if (!gameId || !window.pywebview?.api?.get_game_pois) return;
+    try {
+        const res = await window.pywebview.api.get_game_pois(gameId);
+        if (res && res.success && Array.isArray(res.pois)) {
+            currentGamePoisList = res.pois;
+            renderGamePoisTable(res.pois);
+        }
+    } catch (e) {
+        console.error("get_game_pois error:", e);
+    }
+}
+
+function renderGamePoisTable(pois) {
+    const tbody = document.getElementById('tbody-game-pois');
+    if (!tbody) return;
+
+    const list = Array.isArray(pois) ? pois : [];
+    currentGamePoisList = list;
+
+    tbody.innerHTML = '';
+    if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--text-muted); padding: 20px;">No POIs or mobile assets tracked yet. Click <strong>+ Add POI</strong> or say <em>"Soleneth, remember that [Name] is in [System]"</em>.</td></tr>`;
+        return;
+    }
+
+    list.forEach(poi => {
+        const tr = document.createElement('tr');
+        const callsignTag = poi.callsign
+            ? ` <span style="font-size: 0.72rem; color: var(--text-dim);">(${escapeGameHtml(poi.callsign)})</span>`
+            : '';
+        const srcBadge = poi.is_live && poi.source === 'telemetry'
+            ? `<span class="badge-status badge-online" style="font-size: 0.62rem; margin-left: 6px;">LIVE</span>`
+            : (poi.source === 'voice'
+                ? `<span class="badge-status badge-info" style="font-size: 0.62rem; margin-left: 6px;">VOICE</span>`
+                : `<span class="badge-status badge-offline" style="font-size: 0.62rem; margin-left: 6px;">SAVED</span>`);
+        const aliasesText = Array.isArray(poi.aliases) && poi.aliases.length > 0
+            ? poi.aliases.map(a => `<code>${escapeGameHtml(a)}</code>`).join(' ')
+            : '<span style="color: var(--text-dim); font-size: 0.76rem;">—</span>';
+        const notesLine = poi.notes
+            ? `<div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">${escapeGameHtml(poi.notes)}</div>`
+            : '';
+
+        tr.innerHTML = `
+            <td><strong>${escapeGameHtml(poi.name || poi.id || '')}</strong>${callsignTag}${srcBadge}${notesLine}</td>
+            <td><code>${escapeGameHtml(poi.system || '')}</code></td>
+            <td>${aliasesText}</td>
+            <td class="poi-actions-cell"></td>
+        `;
+        const actionsCell = tr.querySelector('.poi-actions-cell');
+        if (actionsCell) {
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'btn-secondary-sm';
+            editBtn.textContent = 'Edit';
+            editBtn.onclick = () => openPoiModal(poi);
+            actionsCell.appendChild(editBtn);
+
+            if (poi.saved_id || !poi.is_live) {
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'btn-danger-sm';
+                delBtn.style.marginLeft = '4px';
+                delBtn.textContent = 'Delete';
+                delBtn.onclick = () => deleteGamePoi(poi.saved_id || poi.id, poi.name || poi.id);
+                actionsCell.appendChild(delBtn);
+            }
+        }
+        tbody.appendChild(tr);
+    });
+}
+
+function openPoiModal(existingPoi = null) {
+    if (!activeGameId) {
+        alert("Please select a game profile first.");
+        return;
+    }
+    const modal = document.getElementById('modal-edit-poi');
+    if (!modal) return;
+    const titleEl = document.getElementById('modal-edit-poi-title');
+    const idEl = document.getElementById('input-poi-id');
+    const nameEl = document.getElementById('input-poi-name');
+    const callsignEl = document.getElementById('input-poi-callsign');
+    const locEl = document.getElementById('input-poi-location');
+    const aliasesEl = document.getElementById('input-poi-aliases');
+    const notesEl = document.getElementById('input-poi-notes');
+    const errEl = document.getElementById('poi-modal-error');
+
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    const isEdit = Boolean(existingPoi);
+    if (titleEl) titleEl.textContent = isEdit ? `Edit POI: ${existingPoi.name || existingPoi.id}` : 'Add Point of Interest';
+    if (idEl) idEl.value = isEdit ? (existingPoi.saved_id || existingPoi.id || '') : '';
+    if (nameEl) { nameEl.value = isEdit ? (existingPoi.name || '') : ''; nameEl.style.borderColor = ''; }
+    if (callsignEl) callsignEl.value = isEdit ? (existingPoi.callsign || '') : '';
+    if (locEl) { locEl.value = isEdit ? (existingPoi.system || '') : ''; locEl.style.borderColor = ''; }
+    if (aliasesEl) aliasesEl.value = isEdit && Array.isArray(existingPoi.aliases) ? existingPoi.aliases.join(', ') : '';
+    if (notesEl) notesEl.value = isEdit ? (existingPoi.notes || '') : '';
+
+    modal.classList.remove('hidden');
+    if (nameEl) nameEl.focus();
+}
+
+function closePoiModal() {
+    const modal = document.getElementById('modal-edit-poi');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function handleConfirmSavePoi() {
+    if (!activeGameId) return;
+    const idEl = document.getElementById('input-poi-id');
+    const nameEl = document.getElementById('input-poi-name');
+    const callsignEl = document.getElementById('input-poi-callsign');
+    const locEl = document.getElementById('input-poi-location');
+    const aliasesEl = document.getElementById('input-poi-aliases');
+    const notesEl = document.getElementById('input-poi-notes');
+    const errEl = document.getElementById('poi-modal-error');
+
+    const poiId = (idEl?.value || '').trim();
+    const name = (nameEl?.value || '').trim();
+    const callsign = (callsignEl?.value || '').trim();
+    const location = (locEl?.value || '').trim();
+    const aliases = (aliasesEl?.value || '').split(',').map(s => s.trim()).filter(Boolean);
+    const notes = (notesEl?.value || '').trim();
+
+    if (!name) {
+        if (nameEl) { nameEl.style.borderColor = '#ef4444'; nameEl.focus(); }
+        return;
+    }
+    if (!location) {
+        if (locEl) { locEl.style.borderColor = '#ef4444'; locEl.focus(); }
+        return;
+    }
+
+    try {
+        const res = await window.pywebview.api.save_game_poi(activeGameId, name, location, aliases, poiId, callsign, notes);
+        if (res && res.success) {
+            closePoiModal();
+            renderGamePoisTable(res.pois || []);
+        } else if (errEl) {
+            errEl.textContent = (res && res.error) || 'Failed to save POI.';
+            errEl.style.display = 'block';
+        }
+    } catch (e) {
+        console.error("save_game_poi error:", e);
+    }
+}
+
+async function deleteGamePoi(poiId, poiName) {
+    if (!activeGameId || !poiId) return;
+    if (!confirm(`Delete saved POI "${poiName || poiId}"?`)) return;
+    try {
+        const res = await window.pywebview.api.delete_game_poi(activeGameId, poiId);
+        if (res && res.success) {
+            renderGamePoisTable(res.pois || []);
+        }
+    } catch (e) {
+        console.error("delete_game_poi error:", e);
+    }
+}
+
+let specialInstructionsDebounceTimer = null;
+
+async function refreshGameSpecialInstructions(gameId) {
+    const area = document.getElementById('textarea-game-special-instructions');
+    const resetBtn = document.getElementById('btn-reset-special-instructions');
+    const statusEl = document.getElementById('special-instructions-save-status');
+    if (!area || !gameId || !window.pywebview?.api?.get_game_special_instructions) return;
+    if (statusEl) statusEl.textContent = '';
+    try {
+        const res = await window.pywebview.api.get_game_special_instructions(gameId);
+        if (res && res.success) {
+            area.value = res.text || '';
+            if (resetBtn) {
+                resetBtn.classList.toggle('hidden', !(res.module_default && res.is_custom));
+            }
+        }
+    } catch (e) {
+        console.error("get_game_special_instructions error:", e);
+    }
+}
+
+async function refreshGameTriggersTable(gameId) {
+    if (!gameId || !window.pywebview?.api?.get_game_triggers) return;
+    try {
+        const res = await window.pywebview.api.get_game_triggers(gameId);
+        if (res && res.success) {
+            currentGameTriggersList = Array.isArray(res.triggers) ? res.triggers : [];
+            currentGameTriggerEvents = Array.isArray(res.trigger_events) ? res.trigger_events : [];
+            renderGameTriggersTable(currentGameTriggersList);
+        }
+    } catch (e) {
+        console.error("get_game_triggers error:", e);
+    }
+}
+
+function summarizeTriggerAction(tr) {
+    if (tr.action_label) return tr.action_label;
+    const t = String(tr.action_type || 'keybind').toLowerCase();
+    if (t === 'keybind') return `Keybind: "${tr.phrase || ''}"${tr.hold_ms ? ` (hold ${tr.hold_ms}ms)` : ''}`;
+    if (t === 'macro') return `Macro: "${tr.macro_name || ''}"`;
+    if (t === 'ui_task') return `UI Task: ${tr.goal || ''}`;
+    if (t === 'speak') return `Speak: "${tr.speak_text || ''}"`;
+    if (t === 'key_sequence') return summarizeMacroSteps(tr.steps || []);
+    return t;
+}
+
+function renderGameTriggersTable(triggers) {
+    const tbody = document.getElementById('tbody-game-triggers');
+    if (!tbody) return;
+    const list = Array.isArray(triggers) ? triggers : [];
+    tbody.innerHTML = '';
+
+    if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 20px;">No event triggers configured yet. Click <strong>+ Add Trigger</strong> to automate actions on live game events.</td></tr>`;
+        return;
+    }
+
+    list.forEach(tr => {
+        const row = document.createElement('tr');
+        const whenText = tr.event_label || tr.event || '';
+        const condBadge = tr.condition
+            ? `<div style="font-size: 0.72rem; color: #93c5fd; margin-top: 2px;">IF <code>${escapeGameHtml(tr.condition)}</code></div>`
+            : '';
+        const delayNote = tr.delay_ms
+            ? `<span style="font-size: 0.7rem; color: var(--text-dim); margin-left: 6px;">(${(tr.delay_ms / 1000).toFixed(1)}s delay)</span>`
+            : '';
+
+        row.innerHTML = `
+            <td class="trigger-toggle-cell" style="text-align: center;"></td>
+            <td>
+                <strong>${escapeGameHtml(tr.name || tr.id || '')}</strong>
+                ${tr.description ? `<div style="font-size: 0.72rem; color: var(--text-dim); margin-top: 2px;">${escapeGameHtml(tr.description)}</div>` : ''}
+            </td>
+            <td>
+                <span>WHEN <strong>${escapeGameHtml(whenText)}</strong></span>
+                ${condBadge}
+            </td>
+            <td>${escapeGameHtml(summarizeTriggerAction(tr))}${delayNote}</td>
+            <td class="trigger-actions-cell"></td>
+        `;
+
+        const toggleCell = row.querySelector('.trigger-toggle-cell');
+        if (toggleCell) {
+            const chk = document.createElement('input');
+            chk.type = 'checkbox';
+            chk.checked = Boolean(tr.enabled);
+            chk.title = tr.enabled ? 'Trigger is ON (click to disable)' : 'Trigger is OFF (click to enable)';
+            chk.onchange = () => toggleGameTrigger(tr.id, chk.checked);
+            toggleCell.appendChild(chk);
+        }
+
+        const actionsCell = row.querySelector('.trigger-actions-cell');
+        if (actionsCell) {
+            const testBtn = document.createElement('button');
+            testBtn.type = 'button';
+            testBtn.className = 'btn-secondary-sm';
+            testBtn.textContent = 'Test';
+            testBtn.onclick = () => testGameTrigger(tr.id, tr.name || tr.id);
+
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'btn-secondary-sm';
+            editBtn.style.marginLeft = '4px';
+            editBtn.textContent = 'Edit';
+            editBtn.onclick = () => openTriggerModal(tr);
+
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn-danger-sm';
+            delBtn.style.marginLeft = '4px';
+            delBtn.textContent = 'Delete';
+            delBtn.onclick = () => deleteGameTrigger(tr.id, tr.name || tr.id);
+
+            actionsCell.appendChild(testBtn);
+            actionsCell.appendChild(editBtn);
+            actionsCell.appendChild(delBtn);
+        }
+        tbody.appendChild(row);
+    });
+}
+
+async function toggleGameTrigger(triggerId, enabled) {
+    if (!activeGameId || !triggerId || !window.pywebview?.api?.toggle_game_trigger) return;
+    try {
+        const res = await window.pywebview.api.toggle_game_trigger(activeGameId, triggerId, enabled);
+        if (res && res.success && Array.isArray(res.triggers)) {
+            currentGameTriggersList = res.triggers;
+            renderGameTriggersTable(res.triggers);
+        }
+    } catch (e) {
+        console.error("toggle_game_trigger error:", e);
+    }
+}
+
+async function testGameTrigger(triggerId, name) {
+    if (!activeGameId || !triggerId || !window.pywebview?.api?.test_game_trigger) return;
+    try {
+        const res = await window.pywebview.api.test_game_trigger(activeGameId, triggerId);
+        const msg = (res && res.message) || `Tested trigger "${name}".`;
+        if (window.solenethUI?.showToast) {
+            window.solenethUI.showToast(msg);
+        } else {
+            alert(msg);
+        }
+    } catch (e) {
+        console.error("test_game_trigger error:", e);
+    }
+}
+
+async function deleteGameTrigger(triggerId, name) {
+    if (!activeGameId || !triggerId) return;
+    if (!confirm(`Delete event trigger "${name}"?`)) return;
+    try {
+        const res = await window.pywebview.api.delete_game_trigger(activeGameId, triggerId);
+        if (res && res.success) {
+            currentGameTriggersList = res.triggers || [];
+            renderGameTriggersTable(currentGameTriggersList);
+        }
+    } catch (e) {
+        console.error("delete_game_trigger error:", e);
+    }
+}
+
+function syncTriggerActionFields() {
+    const typeEl = document.getElementById('select-trigger-action-type');
+    const act = typeEl ? typeEl.value : 'keybind';
+    const map = {
+        keybind: 'field-trigger-keybind',
+        macro: 'field-trigger-macro',
+        key_sequence: 'field-trigger-sequence',
+        ui_task: 'field-trigger-ui-task',
+        speak: 'field-trigger-speak',
+    };
+    Object.entries(map).forEach(([k, id]) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('hidden', k !== act);
+    });
+}
+
+function openTriggerModal(existingRule = null) {
+    if (!activeGameId) {
+        alert("Please select a game profile first.");
+        return;
+    }
+    const modal = document.getElementById('modal-edit-trigger');
+    if (!modal) return;
+
+    const titleEl = document.getElementById('modal-edit-trigger-title');
+    const idEl = document.getElementById('input-trigger-id');
+    const nameEl = document.getElementById('input-trigger-name');
+    const evSel = document.getElementById('select-trigger-event');
+    const customEv = document.getElementById('input-trigger-custom-event');
+    const condEl = document.getElementById('input-trigger-condition');
+    const typeEl = document.getElementById('select-trigger-action-type');
+    const delayEl = document.getElementById('input-trigger-delay-ms');
+    const cdEl = document.getElementById('input-trigger-cooldown-sec');
+    const phraseEl = document.getElementById('input-trigger-phrase');
+    const holdEl = document.getElementById('input-trigger-hold-ms');
+    const macroEl = document.getElementById('input-trigger-macro-name');
+    const stepsEl = document.getElementById('textarea-trigger-steps');
+    const goalEl = document.getElementById('input-trigger-goal');
+    const speakEl = document.getElementById('input-trigger-speak-text');
+    const labelEl = document.getElementById('input-trigger-action-label');
+    const enChk = document.getElementById('chk-trigger-enabled');
+    const aiEl = document.getElementById('input-trigger-ai-prompt');
+    const aiStatus = document.getElementById('trigger-ai-status');
+    const errEl = document.getElementById('trigger-modal-error');
+
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    if (aiEl) aiEl.value = '';
+    if (aiStatus) aiStatus.textContent = 'Soleneth will draft the When/If condition and Then action below for you to review or tweak.';
+
+    // Populate event dropdown from active module's declarative trigger_events (grouped by category if present)
+    if (evSel) {
+        evSel.innerHTML = '';
+        const grouped = new Map();
+        (currentGameTriggerEvents || []).forEach(ev => {
+            const cat = ev.category || '';
+            if (!grouped.has(cat)) grouped.set(cat, []);
+            grouped.get(cat).push(ev);
+        });
+        grouped.forEach((items, cat) => {
+            if (cat) {
+                const og = document.createElement('optgroup');
+                og.label = cat;
+                items.forEach(ev => {
+                    const opt = document.createElement('option');
+                    opt.value = ev.event;
+                    opt.textContent = ev.label || ev.event;
+                    og.appendChild(opt);
+                });
+                evSel.appendChild(og);
+            } else {
+                items.forEach(ev => {
+                    const opt = document.createElement('option');
+                    opt.value = ev.event;
+                    opt.textContent = ev.label || ev.event;
+                    evSel.appendChild(opt);
+                });
+            }
+        });
+        const customOpt = document.createElement('option');
+        customOpt.value = '__custom__';
+        customOpt.textContent = 'Custom Telemetry Event...';
+        evSel.appendChild(customOpt);
+    }
+
+    const isEdit = Boolean(existingRule);
+    if (titleEl) titleEl.textContent = isEdit ? `Edit Trigger: ${existingRule.name || existingRule.id}` : 'Add Event Trigger';
+    if (idEl) idEl.value = isEdit ? (existingRule.id || '') : '';
+    if (nameEl) { nameEl.value = isEdit ? (existingRule.name || '') : ''; nameEl.style.borderColor = ''; }
+
+    const targetEv = isEdit ? (existingRule.event || '') : (currentGameTriggerEvents[0]?.event || '__custom__');
+    const hasKnownEv = (currentGameTriggerEvents || []).some(e => e.event === targetEv);
+    if (evSel) evSel.value = hasKnownEv ? targetEv : '__custom__';
+    if (customEv) {
+        customEv.value = hasKnownEv ? '' : targetEv;
+        customEv.classList.toggle('hidden', hasKnownEv);
+    }
+
+    if (condEl) condEl.value = isEdit ? (existingRule.condition || '') : '';
+    if (typeEl) typeEl.value = isEdit ? (existingRule.action_type || 'keybind') : 'keybind';
+    if (delayEl) delayEl.value = isEdit ? String(existingRule.delay_ms || 0) : '0';
+    if (cdEl) cdEl.value = isEdit ? String(existingRule.cooldown_sec != null ? existingRule.cooldown_sec : 5) : '5';
+    if (phraseEl) phraseEl.value = isEdit ? (existingRule.phrase || '') : '';
+    if (holdEl) holdEl.value = isEdit ? String(existingRule.hold_ms || 0) : '0';
+    if (macroEl) macroEl.value = isEdit ? (existingRule.macro_name || '') : '';
+    if (stepsEl) stepsEl.value = isEdit && Array.isArray(existingRule.steps) ? JSON.stringify(existingRule.steps, null, 2) : '[{"action": "click", "button": "right", "hold_ms": 5800}]';
+    if (goalEl) goalEl.value = isEdit ? (existingRule.goal || '') : '';
+    if (speakEl) speakEl.value = isEdit ? (existingRule.speak_text || '') : '';
+    if (labelEl) labelEl.value = isEdit ? (existingRule.action_label || '') : '';
+    if (enChk) enChk.checked = isEdit ? Boolean(existingRule.enabled) : true;
+
+    syncTriggerActionFields();
+    modal.classList.remove('hidden');
+    if (nameEl) nameEl.focus();
+}
+
+function closeTriggerModal() {
+    const modal = document.getElementById('modal-edit-trigger');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function handleGenerateTrigger() {
+    const aiInput = document.getElementById('input-trigger-ai-prompt');
+    const btn = document.getElementById('btn-generate-trigger');
+    const statusEl = document.getElementById('trigger-ai-status');
+    const instruction = (aiInput?.value || '').trim();
+    if (!instruction) {
+        if (aiInput) aiInput.focus();
+        return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Generating...'; }
+    if (statusEl) statusEl.textContent = 'Soleneth is drafting your When/If -> Then trigger...';
+    try {
+        const res = await window.pywebview.api.generate_game_trigger_from_text(activeGameId, instruction);
+        if (res && res.success && res.trigger) {
+            const t = res.trigger;
+            const nameEl = document.getElementById('input-trigger-name');
+            const evSel = document.getElementById('select-trigger-event');
+            const customEv = document.getElementById('input-trigger-custom-event');
+            const condEl = document.getElementById('input-trigger-condition');
+            const typeEl = document.getElementById('select-trigger-action-type');
+            const delayEl = document.getElementById('input-trigger-delay-ms');
+            const cdEl = document.getElementById('input-trigger-cooldown-sec');
+            const phraseEl = document.getElementById('input-trigger-phrase');
+            const holdEl = document.getElementById('input-trigger-hold-ms');
+            const macroEl = document.getElementById('input-trigger-macro-name');
+            const stepsEl = document.getElementById('textarea-trigger-steps');
+            const goalEl = document.getElementById('input-trigger-goal');
+            const speakEl = document.getElementById('input-trigger-speak-text');
+            const labelEl = document.getElementById('input-trigger-action-label');
+
+            if (nameEl && t.name) nameEl.value = t.name;
+            if (t.event && evSel) {
+                const known = (currentGameTriggerEvents || []).some(e => e.event === t.event);
+                evSel.value = known ? t.event : '__custom__';
+                if (customEv) {
+                    customEv.value = known ? '' : t.event;
+                    customEv.classList.toggle('hidden', known);
+                }
+            }
+            if (condEl && t.condition !== undefined) condEl.value = t.condition || '';
+            if (typeEl && t.action_type) typeEl.value = t.action_type;
+            if (delayEl && t.delay_ms != null) delayEl.value = String(t.delay_ms);
+            if (cdEl && t.cooldown_sec != null) cdEl.value = String(t.cooldown_sec);
+            if (phraseEl && t.phrase) phraseEl.value = t.phrase;
+            if (holdEl && t.hold_ms != null) holdEl.value = String(t.hold_ms);
+            if (macroEl && t.macro_name) macroEl.value = t.macro_name;
+            if (stepsEl && Array.isArray(t.steps)) stepsEl.value = JSON.stringify(t.steps, null, 2);
+            if (goalEl && t.goal) goalEl.value = t.goal;
+            if (speakEl && t.speak_text) speakEl.value = t.speak_text;
+            if (labelEl && t.action_label) labelEl.value = t.action_label;
+            syncTriggerActionFields();
+            if (statusEl) statusEl.textContent = 'Draft ready! Review or tweak the fields below, then click Save Trigger.';
+        } else if (statusEl) {
+            statusEl.textContent = (res && res.error) || 'Could not draft trigger.';
+        }
+    } catch (e) {
+        console.error("generate_game_trigger_from_text error:", e);
+        if (statusEl) statusEl.textContent = 'Error generating trigger.';
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '✨ Generate'; }
+    }
+}
+
+async function handleConfirmSaveTrigger() {
+    if (!activeGameId) return;
+    const idEl = document.getElementById('input-trigger-id');
+    const nameEl = document.getElementById('input-trigger-name');
+    const evSel = document.getElementById('select-trigger-event');
+    const customEv = document.getElementById('input-trigger-custom-event');
+    const condEl = document.getElementById('input-trigger-condition');
+    const typeEl = document.getElementById('select-trigger-action-type');
+    const delayEl = document.getElementById('input-trigger-delay-ms');
+    const cdEl = document.getElementById('input-trigger-cooldown-sec');
+    const phraseEl = document.getElementById('input-trigger-phrase');
+    const holdEl = document.getElementById('input-trigger-hold-ms');
+    const macroEl = document.getElementById('input-trigger-macro-name');
+    const stepsEl = document.getElementById('textarea-trigger-steps');
+    const goalEl = document.getElementById('input-trigger-goal');
+    const speakEl = document.getElementById('input-trigger-speak-text');
+    const labelEl = document.getElementById('input-trigger-action-label');
+    const enChk = document.getElementById('chk-trigger-enabled');
+    const errEl = document.getElementById('trigger-modal-error');
+
+    const name = (nameEl?.value || '').trim();
+    const selVal = evSel ? evSel.value : '__custom__';
+    const eventName = selVal === '__custom__' ? (customEv?.value || '').trim() : selVal;
+    const evObj = (currentGameTriggerEvents || []).find(e => e.event === eventName);
+    const actionType = typeEl ? typeEl.value : 'keybind';
+
+    if (!name) {
+        if (nameEl) { nameEl.style.borderColor = '#ef4444'; nameEl.focus(); }
+        return;
+    }
+    if (!eventName) {
+        if (errEl) { errEl.textContent = 'Please select or enter a telemetry event name.'; errEl.style.display = 'block'; }
+        return;
+    }
+
+    let parsedSteps = null;
+    if (actionType === 'key_sequence') {
+        try {
+            parsedSteps = JSON.parse(stepsEl?.value || '[]');
+            if (!Array.isArray(parsedSteps) || parsedSteps.length === 0) {
+                throw new Error('Steps must be a non-empty JSON array.');
+            }
+        } catch (parseErr) {
+            if (errEl) { errEl.textContent = `Invalid steps JSON: ${parseErr.message}`; errEl.style.display = 'block'; }
+            return;
+        }
+    }
+
+    const rule = {
+        id: (idEl?.value || '').trim(),
+        name,
+        event: eventName,
+        event_label: evObj ? evObj.label : eventName,
+        condition: (condEl?.value || '').trim(),
+        action_type: actionType,
+        action_label: (labelEl?.value || '').trim(),
+        phrase: (phraseEl?.value || '').trim(),
+        hold_ms: parseInt(holdEl?.value || '0', 10) || 0,
+        macro_name: (macroEl?.value || '').trim(),
+        steps: parsedSteps,
+        goal: (goalEl?.value || '').trim(),
+        speak_text: (speakEl?.value || '').trim(),
+        delay_ms: parseInt(delayEl?.value || '0', 10) || 0,
+        cooldown_sec: parseFloat(cdEl?.value || '5') || 0,
+        enabled: Boolean(enChk ? enChk.checked : true),
+    };
+
+    try {
+        const res = await window.pywebview.api.save_game_trigger(activeGameId, rule);
+        if (res && res.success) {
+            currentGameTriggersList = res.triggers || [];
+            closeTriggerModal();
+            renderGameTriggersTable(currentGameTriggersList);
+        } else if (errEl) {
+            errEl.textContent = (res && res.error) || 'Failed to save trigger.';
+            errEl.style.display = 'block';
+        }
+    } catch (e) {
+        console.error("save_game_trigger error:", e);
+    }
+}
+
+async function handleScanGamePois(e) {
+    if (!activeGameId || !window.pywebview?.api?.scan_game_pois) return;
+    const btn = e ? e.currentTarget : document.getElementById('btn-scan-pois');
+    const origText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '🔍 Scanning...'; }
+    try {
+        const res = await window.pywebview.api.scan_game_pois(activeGameId);
+        if (res && res.success) {
+            renderGamePoisTable(res.pois || []);
+            const added = Number(res.added || 0);
+            const updated = Number(res.updated || 0);
+            const msg = (added > 0 || updated > 0)
+                ? `POI scan complete: ${added} added, ${updated} updated.`
+                : 'POI scan complete: all known POIs are already up to date.';
+            if (window.solenethUI?.showToast) {
+                window.solenethUI.showToast(msg);
+            }
+        } else {
+            alert((res && res.error) || 'Failed to scan POIs.');
+        }
+    } catch (err) {
+        console.error("scan_game_pois error:", err);
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+    }
+}
+
+function renderCopilotLog(entries) {
+    const listEl = document.getElementById('copilot-log-list');
+    const badgeEl = document.getElementById('badge-copilot-count');
+    if (!listEl) return;
+
+    const list = Array.isArray(entries) ? entries : [];
+    if (badgeEl) badgeEl.textContent = list.length;
+
+    if (list.length === 0) {
+        listEl.innerHTML = `
+            <div style="padding: 24px 12px; text-align: center; color: var(--text-dim); font-size: 0.8rem;">
+                No co-pilot observations logged yet.<br>
+                Soleneth records landmarks, clues, and milestones as you explore.
+            </div>
+        `;
+        return;
+    }
+
+    listEl.innerHTML = '';
+    const reversed = [...list].reverse();
+    reversed.forEach(entry => {
+        const item = document.createElement('div');
+        item.className = 'copilot-entry-item';
+        const cat = String(entry.category || 'intel').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+        const catClass = `cat-${cat}`;
+        const locText = entry.location ? `📍 ${escapeGameHtml(entry.location)}` : '';
+        const timeText = escapeGameHtml(entry.time_str || '');
+        const entryId = String(entry.id || '');
+
+        item.innerHTML = `
+            <div class="copilot-entry-header">
+                <div style="display: flex; align-items: center;">
+                    <span class="copilot-entry-cat ${catClass}">${escapeGameHtml(cat)}</span>
+                    ${locText ? `<span class="copilot-entry-loc">${locText}</span>` : ''}
+                </div>
+                <div class="copilot-entry-right" style="display: flex; align-items: center; gap: 6px;">
+                    <span style="font-size: 0.68rem; color: var(--text-dim);">${timeText}</span>
+                </div>
+            </div>
+            <div class="copilot-entry-summary">${escapeGameHtml(entry.summary || '')}</div>
+        `;
+        const rightContainer = item.querySelector('.copilot-entry-right');
+        if (rightContainer) {
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'copilot-entry-del';
+            delBtn.title = 'Dismiss';
+            delBtn.textContent = '✕';
+            delBtn.onclick = () => deleteCopilotEntry(entryId);
+            rightContainer.appendChild(delBtn);
+        }
+        listEl.appendChild(item);
+    });
+}
+
+async function deleteCopilotEntry(entryId) {
+    if (!activeGameId || !entryId) return;
+    try {
+        const res = await window.pywebview.api.delete_copilot_log_entry(activeGameId, entryId);
+        if (res && res.success) {
+            const profile = currentGamesData?.profiles?.[activeGameId];
+            if (profile && Array.isArray(profile.copilot_log)) {
+                profile.copilot_log = profile.copilot_log.filter(e => e.id !== entryId);
+                renderCopilotLog(profile.copilot_log);
+            }
+        }
+    } catch (e) {
+        console.error("deleteCopilotEntry error:", e);
+    }
+}
+
+async function handleClearCopilotLog() {
+    if (!activeGameId) return;
+    if (!confirm("Clear all Co-Pilot observations and milestone entries for this game?")) return;
+    try {
+        const res = await window.pywebview.api.clear_copilot_log(activeGameId);
+        if (res && res.success) {
+            const profile = currentGamesData?.profiles?.[activeGameId];
+            if (profile) profile.copilot_log = [];
+            renderCopilotLog([]);
+        }
+    } catch (e) {
+        console.error("handleClearCopilotLog error:", e);
+    }
+}
+
+// --- Modal & In-App Dialog Controllers ---
+
+function openAddGameModal() {
+    const modal = document.getElementById('modal-add-game');
+    if (!modal) return;
+    const nameInput = document.getElementById('input-add-game-name');
+    const procInput = document.getElementById('input-add-game-proc');
+    const procPanel = document.getElementById('panel-running-processes');
+    if (nameInput) {
+        nameInput.value = '';
+        nameInput.style.borderColor = '';
+    }
+    if (procInput) procInput.value = '';
+    if (procPanel) procPanel.classList.add('hidden');
+    modal.classList.remove('hidden');
+    if (nameInput) nameInput.focus();
+}
+
+function closeAddGameModal() {
+    const modal = document.getElementById('modal-add-game');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function handleBrowseGameExe() {
+    try {
+        const res = await window.pywebview.api.browse_game_executable();
+        if (res && res.success) {
+            const procInput = document.getElementById('input-add-game-proc');
+            const nameInput = document.getElementById('input-add-game-name');
+            if (procInput) {
+                procInput.value = res.file_path || res.file_name || '';
+                procInput.style.borderColor = '#10b981';
+                procInput.style.boxShadow = '0 0 0 2px rgba(16, 185, 129, 0.25)';
+                setTimeout(() => {
+                    if (procInput) {
+                        procInput.style.borderColor = '';
+                        procInput.style.boxShadow = '';
+                    }
+                }, 3000);
+                procInput.dispatchEvent(new Event('input', { bubbles: true }));
+                procInput.dispatchEvent(new Event('change', { bubbles: true }));
+                procInput.scrollLeft = procInput.scrollWidth;
+            }
+            if (nameInput && !nameInput.value.trim()) {
+                nameInput.value = res.suggested_name || '';
+                nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+                nameInput.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        }
+    } catch (err) {
+        console.error("Failed browsing game executable:", err);
+    }
+}
+
+let cachedRunningProcesses = null;
+
+async function toggleRunningProcesses() {
+    const panel = document.getElementById('panel-running-processes');
+    if (!panel) return;
+    const isHidden = panel.classList.contains('hidden');
+    if (isHidden) {
+        panel.classList.remove('hidden');
+        await loadRunningProcesses();
+    } else {
+        panel.classList.add('hidden');
+    }
+}
+
+async function loadRunningProcesses() {
+    const list = document.getElementById('list-running-processes');
+    if (!list) return;
+    list.innerHTML = '<div style="padding: 12px; text-align: center; color: var(--text-dim); font-size: 0.8rem;">Scanning running processes...</div>';
+    try {
+        const res = await window.pywebview.api.get_running_processes();
+        cachedRunningProcesses = res;
+        renderRunningProcessesList(res);
+    } catch (err) {
+        list.innerHTML = '<div style="padding: 12px; text-align: center; color: #f87171; font-size: 0.8rem;">Could not load running processes.</div>';
+    }
+}
+
+function renderRunningProcessesList(data, filterText = '') {
+    const list = document.getElementById('list-running-processes');
+    if (!list) return;
+    list.innerHTML = '';
+
+    const q = (filterText || '').toLowerCase().trim();
+    const apps = (data && data.applications) || [];
+    const procs = (data && data.processes) || [];
+
+    const filteredApps = apps.filter(a => !q || a.name.toLowerCase().includes(q) || (a.title && a.title.toLowerCase().includes(q)));
+    const filteredProcs = procs.filter(p => !q || p.toLowerCase().includes(q));
+
+    if (filteredApps.length === 0 && filteredProcs.length === 0) {
+        list.innerHTML = '<div style="padding: 12px; text-align: center; color: var(--text-dim); font-size: 0.8rem;">No matching processes found.</div>';
+        return;
+    }
+
+    // 1. Applications with windows
+    if (filteredApps.length > 0) {
+        const sectionHeader = document.createElement('div');
+        sectionHeader.style.cssText = 'padding: 6px 10px; background: rgba(59, 130, 246, 0.08); font-size: 0.72rem; color: #60a5fa; font-weight: 700;';
+        sectionHeader.textContent = 'RUNNING WINDOWED APPLICATIONS';
+        list.appendChild(sectionHeader);
+
+        filteredApps.forEach(app => {
+            const item = document.createElement('div');
+            item.className = 'proc-item';
+            item.innerHTML = `
+                <span class="proc-item-title">🪟 ${escapeGameHtml(app.title || app.name)}</span>
+                <span class="proc-item-exe">${escapeGameHtml(app.name)}</span>
+            `;
+            item.onclick = () => selectRunningProcess(app.name, app.title);
+            list.appendChild(item);
+        });
+    }
+
+    // 2. All running processes
+    if (filteredProcs.length > 0) {
+        const sectionHeader = document.createElement('div');
+        sectionHeader.style.cssText = 'padding: 6px 10px; background: var(--bg-panel); font-size: 0.72rem; color: var(--text-muted); font-weight: 700;';
+        sectionHeader.textContent = 'ALL RUNNING PROCESSES';
+        list.appendChild(sectionHeader);
+
+        filteredProcs.forEach(pname => {
+            const item = document.createElement('div');
+            item.className = 'proc-item';
+            item.innerHTML = `
+                <span class="proc-item-title" style="color: var(--text-secondary);">⚡ ${escapeGameHtml(pname)}</span>
+                <span class="proc-item-exe">${escapeGameHtml(pname)}</span>
+            `;
+            item.onclick = () => selectRunningProcess(pname);
+            list.appendChild(item);
+        });
+    }
+}
+
+function selectRunningProcess(exeName, windowTitle = '') {
+    const procInput = document.getElementById('input-add-game-proc');
+    const nameInput = document.getElementById('input-add-game-name');
+    if (procInput) procInput.value = exeName;
+    if (nameInput && !nameInput.value.trim()) {
+        let clean = windowTitle || exeName.replace(/\.exe$/i, '');
+        clean = clean.replace(/([a-z])([A-Z0-9])/g, '$1 $2').replace(/[_-]/g, ' ').trim();
+        nameInput.value = clean.charAt(0).toUpperCase() + clean.slice(1);
+    }
+    const panel = document.getElementById('panel-running-processes');
+    if (panel) panel.classList.add('hidden');
+}
+
+function handleFilterRunningProcesses(e) {
+    const query = e.target.value;
+    if (cachedRunningProcesses) {
+        renderRunningProcessesList(cachedRunningProcesses, query);
+    }
+}
+
+async function handleOpenTaskManager() {
+    try {
+        await window.pywebview.api.open_task_manager();
+    } catch (err) {
+        console.error("Failed opening task manager:", err);
+    }
+}
+
+async function handleConfirmAddGame() {
+    const nameInput = document.getElementById('input-add-game-name');
+    const procInput = document.getElementById('input-add-game-proc');
+    const name = (nameInput?.value || '').trim();
+    const proc = (procInput?.value || '').trim();
+
+    if (!name) {
+        if (nameInput) {
+            nameInput.style.borderColor = '#ef4444';
+            nameInput.focus();
+        }
+        return;
+    }
+
+    try {
+        const res = await window.pywebview.api.add_game_profile(name, proc);
+        if (res && res.success) {
+            closeAddGameModal();
+            await loadGamesUI();
+        } else {
+            alert((res && res.error) || 'Failed to add game profile.');
+        }
+    } catch (err) {
+        console.error("add_game_profile error:", err);
+    }
+}
+
+// Add Keybind Modal Handlers
+function openAddKeybindModal() {
+    if (!activeGameId) {
+        alert("Please select or add a game first.");
+        return;
+    }
+    const modal = document.getElementById('modal-add-keybind');
+    if (!modal) return;
+    const p = document.getElementById('input-bind-phrase');
+    const k = document.getElementById('input-bind-key');
+    const m = document.getElementById('input-bind-mods');
+    const d = document.getElementById('input-bind-desc');
+    if (p) { p.value = ''; p.style.borderColor = ''; }
+    if (k) { k.value = ''; k.style.borderColor = ''; }
+    if (m) m.value = '';
+    if (d) d.value = '';
+    modal.classList.remove('hidden');
+    if (p) p.focus();
+}
+
+function closeAddKeybindModal() {
+    const modal = document.getElementById('modal-add-keybind');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function handleConfirmAddKeybind() {
+    const p = document.getElementById('input-bind-phrase');
+    const k = document.getElementById('input-bind-key');
+    const m = document.getElementById('input-bind-mods');
+    const d = document.getElementById('input-bind-desc');
+
+    const phrase = (p?.value || '').trim();
+    const key = (k?.value || '').trim();
+    const modsInput = (m?.value || '').trim();
+    const modifiers = modsInput ? modsInput.split(',').map(s => s.trim().toLowerCase()).filter(Boolean) : [];
+    const desc = (d?.value || '').trim() || phrase;
+
+    if (!phrase) {
+        if (p) { p.style.borderColor = '#ef4444'; p.focus(); }
+        return;
+    }
+    if (!key) {
+        if (k) { k.style.borderColor = '#ef4444'; k.focus(); }
+        return;
+    }
+
+    try {
+        const res = await window.pywebview.api.save_game_keybind(activeGameId, phrase, key, modifiers, desc);
+        if (res && res.success) {
+            currentGamesData.profiles[activeGameId].keybinds = res.keybinds;
+            closeAddKeybindModal();
+            renderActiveGameDetail();
+        }
+    } catch (e) {
+        console.error("save_game_keybind error:", e);
+    }
+}
+
+// Legacy alias pointing to modern in-app modal
+const promptAddGame = openAddGameModal;
+
+// Delete Active Game Profile
+async function promptDeleteGame() {
+    if (!activeGameId || !currentGamesData || !currentGamesData.profiles || !currentGamesData.profiles[activeGameId]) {
+        return;
+    }
+    const profile = currentGamesData.profiles[activeGameId];
+    if (!confirm(`Are you sure you want to delete "${profile.display_name || activeGameId}" and all its macros?`)) {
+        return;
+    }
+    try {
+        const res = await window.pywebview.api.delete_game_profile(activeGameId);
+        if (res && res.success) {
+            await loadGamesUI();
+        } else {
+            alert((res && res.error) || "Failed to delete game profile.");
+        }
+    } catch (e) {
+        console.error("delete_game_profile error:", e);
+    }
+}
+
+// Macro Testing
+async function testMacro(phrase) {
+    try {
+        const res = await window.pywebview.api.test_game_macro(phrase);
+        if (res && res.status === 'executed') {
+            console.log(`Pulsed ${phrase} via DirectInput`);
+        } else {
+            alert((res && res.message) || 'Execution error');
+        }
+    } catch (e) {
+        console.error("testMacro error:", e);
+    }
+}
+
+// Macro Deletion
+async function deleteMacro(phrase) {
+    if (!confirm(`Delete voice trigger "${phrase}"?`)) return;
+    try {
+        const res = await window.pywebview.api.delete_game_keybind(activeGameId, phrase);
+        if (res && res.success) {
+            currentGamesData.profiles[activeGameId].keybinds = res.keybinds;
+            renderActiveGameDetail();
+        }
+    } catch (e) {
+        console.error("deleteMacro error:", e);
+    }
+}
+
+let _gameVrSaveTimer = null;
+let _gameVrControlsWired = false;
+
+function _formatGameVrSliderDisplay(id, rawVal) {
+    const num = Number(rawVal);
+    switch (id) {
+        case 'gameVrScaleSlider':
+            return { valId: 'gameVrScaleVal', text: `${num.toFixed(2)}x` };
+        case 'gameVrOpacitySlider':
+            return { valId: 'gameVrOpacityVal', text: `${Math.round(num)}%` };
+        case 'gameVrOffsetXSlider':
+            return { valId: 'gameVrOffsetXVal', text: `${num > 0 ? '+' : ''}${num.toFixed(2)} m` };
+        case 'gameVrOffsetYSlider':
+            return { valId: 'gameVrOffsetYVal', text: `${num > 0 ? '+' : ''}${num.toFixed(2)} m` };
+        case 'gameVrDepthSlider':
+            return { valId: 'gameVrDepthVal', text: `${num.toFixed(2)} m` };
+        case 'gameVrCurvatureSlider':
+            return { valId: 'gameVrCurvatureVal', text: `${Math.round(num)}%` };
+        case 'gameVrRollSlider':
+            return { valId: 'gameVrRollVal', text: `${num > 0 ? '+' : ''}${Math.round(num)}°` };
+        case 'gameVrYawSlider':
+            return { valId: 'gameVrYawVal', text: `${num > 0 ? '+' : ''}${Math.round(num)}°` };
+        case 'gameVrPitchSlider':
+            return { valId: 'gameVrPitchVal', text: `${num > 0 ? '+' : ''}${Math.round(num)}°` };
+        case 'gameVrHmdSmoothingSlider':
+            return { valId: 'gameVrHmdSmoothingVal', text: `${Math.round(num)}%` };
+        case 'gameVrWristSmoothingSlider':
+            return { valId: 'gameVrWristSmoothingVal', text: `${Math.round(num)}%` };
+        default:
+            return null;
+    }
+}
+
+function _collectGameVrPayload() {
+    const numVal = (id, fallback) => {
+        const el = document.getElementById(id);
+        const v = el ? parseFloat(el.value) : NaN;
+        return Number.isFinite(v) ? v : fallback;
+    };
+    return {
+        vr_anchor: document.getElementById('gameVrAnchorSelect')?.value || 'cockpit',
+        vr_wrist_auto_hide: Boolean(document.getElementById('gameVrWristAutoHideCheck')?.checked ?? true),
+        vr_scale: numVal('gameVrScaleSlider', 1.0),
+        vr_opacity: numVal('gameVrOpacitySlider', 95) / 100.0,
+        vr_x: numVal('gameVrOffsetXSlider', 0.0),
+        vr_y: numVal('gameVrOffsetYSlider', -0.12),
+        vr_depth: numVal('gameVrDepthSlider', 1.25),
+        vr_curvature: numVal('gameVrCurvatureSlider', 12) / 100.0,
+        vr_roll: numVal('gameVrRollSlider', 0),
+        vr_yaw: numVal('gameVrYawSlider', 0),
+        vr_pitch: numVal('gameVrPitchSlider', 0),
+        vr_hmd_smoothing: numVal('gameVrHmdSmoothingSlider', 60) / 100.0,
+        vr_wrist_smoothing: numVal('gameVrWristSmoothingSlider', 60) / 100.0,
+    };
+}
+
+function renderGameVrTab(data) {
+    if (!data) return;
+    const overrideEnabled = Boolean(data.override_enabled);
+    const chkOverride = document.getElementById('chkGameVrOverride');
+    if (chkOverride) chkOverride.checked = overrideEnabled;
+
+    const badge = document.getElementById('gameVrProfileBadge');
+    if (badge) {
+        const hmd = data.headset_name || 'Default HMD';
+        badge.textContent = overrideEnabled ? `Override Active (${hmd})` : `Using Global Defaults (${hmd})`;
+        badge.className = `step-status-pill ${overrideEnabled ? 'done' : 'pending'}`;
+    }
+
+    const body = document.getElementById('gameVrOverrideBody');
+    if (body) {
+        body.style.opacity = overrideEnabled ? '1' : '0.45';
+        body.style.pointerEvents = overrideEnabled ? 'auto' : 'none';
+    }
+
+    const presetSel = document.getElementById('gameVrPresetSelect');
+    if (presetSel) {
+        const presets = data.presets && typeof data.presets === 'object' ? data.presets : {};
+        const names = Object.keys(presets);
+        presetSel.innerHTML = '';
+        (names.length ? names : ['Default']).forEach((name) => {
+            const opt = document.createElement('option');
+            opt.value = name;
+            opt.textContent = name;
+            presetSel.appendChild(opt);
+        });
+        if (data.active_preset && names.includes(data.active_preset)) {
+            presetSel.value = data.active_preset;
+        }
+    }
+
+    const autoWrap = document.getElementById('gameVrAutoSwitchWrap');
+    const chkAuto = document.getElementById('chkGameVrAutoSwitch');
+    if (autoWrap) {
+        autoWrap.style.display = data.has_auto_switch_triggers ? 'block' : 'none';
+    }
+    if (chkAuto) {
+        chkAuto.checked = Boolean(data.auto_switch_enabled);
+    }
+
+    const s = data.settings || {};
+    const anchorSel = document.getElementById('gameVrAnchorSelect');
+    if (anchorSel) anchorSel.value = s.vr_anchor || 'cockpit';
+
+    const wristHideChk = document.getElementById('gameVrWristAutoHideCheck');
+    if (wristHideChk) wristHideChk.checked = (s.vr_wrist_auto_hide !== false);
+
+    const sliderValues = {
+        gameVrScaleSlider: Number(s.vr_scale ?? 1.0).toFixed(2),
+        gameVrOpacitySlider: String(Math.round(Number(s.vr_opacity ?? 0.95) * 100)),
+        gameVrOffsetXSlider: Number(s.vr_x ?? 0.0).toFixed(2),
+        gameVrOffsetYSlider: Number(s.vr_y ?? -0.12).toFixed(2),
+        gameVrDepthSlider: Number(s.vr_depth ?? 1.25).toFixed(2),
+        gameVrCurvatureSlider: String(Math.round(Number(s.vr_curvature ?? 0.12) * 100)),
+        gameVrRollSlider: String(Math.round(Number(s.vr_roll ?? 0))),
+        gameVrYawSlider: String(Math.round(Number(s.vr_yaw ?? 0))),
+        gameVrPitchSlider: String(Math.round(Number(s.vr_pitch ?? 0))),
+        gameVrHmdSmoothingSlider: String(Math.round(Number(s.vr_hmd_smoothing ?? 0.60) * 100)),
+        gameVrWristSmoothingSlider: String(Math.round(Number(s.vr_wrist_smoothing ?? 0.60) * 100)),
+    };
+
+    Object.entries(sliderValues).forEach(([sliderId, val]) => {
+        const el = document.getElementById(sliderId);
+        if (el) el.value = val;
+        const dispInfo = _formatGameVrSliderDisplay(sliderId, val);
+        if (dispInfo) {
+            const dispEl = document.getElementById(dispInfo.valId);
+            if (dispEl) dispEl.textContent = dispInfo.text;
+        }
+    });
+}
+window.renderGameVrTab = renderGameVrTab;
+
+async function refreshGameVrTab(gameId) {
+    const gid = gameId || activeGameId;
+    if (!gid || !window.pywebview?.api?.get_game_vr_settings) return;
+    try {
+        const res = await window.pywebview.api.get_game_vr_settings(gid);
+        if (res && res.success && gid === activeGameId) {
+            renderGameVrTab(res);
+        }
+    } catch (err) {
+        console.warn('Could not load per-game VR settings:', err);
+    }
+}
+window.refreshGameVrTab = refreshGameVrTab;
+
+function _scheduleGameVrSave() {
+    if (!activeGameId || !window.pywebview?.api?.update_game_vr_settings) return;
+    const targetGid = activeGameId;
+    clearTimeout(_gameVrSaveTimer);
+    _gameVrSaveTimer = setTimeout(async () => {
+        try {
+            await window.pywebview.api.update_game_vr_settings(targetGid, _collectGameVrPayload());
+        } catch (err) {
+            console.warn('Could not update per-game VR settings:', err);
+        }
+    }, 120);
+}
+
+function wireGameVrControls() {
+    if (_gameVrControlsWired) return;
+    _gameVrControlsWired = true;
+
+    const chkOverride = document.getElementById('chkGameVrOverride');
+    if (chkOverride) {
+        chkOverride.addEventListener('change', async () => {
+            if (!activeGameId || !window.pywebview?.api?.set_game_vr_override) return;
+            const res = await window.pywebview.api.set_game_vr_override(activeGameId, Boolean(chkOverride.checked));
+            if (res && res.success) renderGameVrTab(res);
+        });
+    }
+
+    const presetSel = document.getElementById('gameVrPresetSelect');
+    const presetInp = document.getElementById('gameVrPresetNameInput');
+    const btnSavePreset = document.getElementById('btnGameSaveVrPreset');
+    const btnDelPreset = document.getElementById('btnGameDeleteVrPreset');
+    const chkAutoSwitch = document.getElementById('chkGameVrAutoSwitch');
+
+    if (presetSel) {
+        presetSel.addEventListener('change', async () => {
+            if (!activeGameId || !window.pywebview?.api?.apply_vr_preset) return;
+            await window.pywebview.api.apply_vr_preset(presetSel.value, activeGameId);
+            await refreshGameVrTab(activeGameId);
+        });
+    }
+    if (btnSavePreset) {
+        btnSavePreset.addEventListener('click', async () => {
+            if (!activeGameId || !window.pywebview?.api?.save_vr_preset) return;
+            const name = (presetInp?.value || presetSel?.value || '').trim();
+            if (!name) return;
+            const res = await window.pywebview.api.save_vr_preset(name, activeGameId);
+            if (res && res.success) {
+                if (presetInp) presetInp.value = '';
+                await refreshGameVrTab(activeGameId);
+            }
+        });
+    }
+    if (btnDelPreset) {
+        btnDelPreset.addEventListener('click', async () => {
+            if (!activeGameId || !window.pywebview?.api?.delete_vr_preset || !presetSel?.value) return;
+            await window.pywebview.api.delete_vr_preset(presetSel.value, activeGameId);
+            await refreshGameVrTab(activeGameId);
+        });
+    }
+    if (chkAutoSwitch) {
+        chkAutoSwitch.addEventListener('change', async () => {
+            if (!activeGameId || !window.pywebview?.api?.set_vr_preset_auto_switch) return;
+            await window.pywebview.api.set_vr_preset_auto_switch(Boolean(chkAutoSwitch.checked), activeGameId);
+        });
+    }
+
+    document.getElementById('btnGameRecenterVrHud')?.addEventListener('click', async () => {
+        if (window.pywebview?.api?.recenter_vr_hud) {
+            await window.pywebview.api.recenter_vr_hud();
+        }
+    });
+    document.getElementById('btnGameResetVrSettings')?.addEventListener('click', async () => {
+        if (!activeGameId || !window.pywebview?.api?.reset_game_vr_settings) return;
+        const res = await window.pywebview.api.reset_game_vr_settings(activeGameId);
+        if (res && res.success) {
+            await refreshGameVrTab(activeGameId);
+        }
+    });
+
+    document.getElementById('gameVrAnchorSelect')?.addEventListener('change', _scheduleGameVrSave);
+    document.getElementById('gameVrWristAutoHideCheck')?.addEventListener('change', _scheduleGameVrSave);
+
+    [
+        'gameVrScaleSlider',
+        'gameVrOpacitySlider',
+        'gameVrOffsetXSlider',
+        'gameVrOffsetYSlider',
+        'gameVrDepthSlider',
+        'gameVrCurvatureSlider',
+        'gameVrRollSlider',
+        'gameVrYawSlider',
+        'gameVrPitchSlider',
+        'gameVrHmdSmoothingSlider',
+        'gameVrWristSmoothingSlider',
+    ].forEach((sliderId) => {
+        const el = document.getElementById(sliderId);
+        if (!el) return;
+        el.addEventListener('input', () => {
+            const dispInfo = _formatGameVrSliderDisplay(sliderId, el.value);
+            if (dispInfo) {
+                const dispEl = document.getElementById(dispInfo.valId);
+                if (dispEl) dispEl.textContent = dispInfo.text;
+            }
+            _scheduleGameVrSave();
+        });
+    });
+
+    document.querySelectorAll('#game-subtab-vr .vr-step-btn').forEach((btn) => {
+        if (btn.dataset.wiredVrStep) return;
+        btn.dataset.wiredVrStep = '1';
+        btn.addEventListener('click', () => {
+            const targetId = btn.dataset.target;
+            const delta = parseFloat(btn.dataset.step || '0');
+            const slider = targetId ? document.getElementById(targetId) : null;
+            if (!slider || !Number.isFinite(delta)) return;
+            const minV = parseFloat(slider.min);
+            const maxV = parseFloat(slider.max);
+            const curV = parseFloat(slider.value || '0');
+            let nextV = curV + delta;
+            if (Number.isFinite(minV)) nextV = Math.max(minV, nextV);
+            if (Number.isFinite(maxV)) nextV = Math.min(maxV, nextV);
+            const stepStr = String(slider.step || '1');
+            const decimals = stepStr.includes('.') ? stepStr.split('.')[1].length : 0;
+            slider.value = nextV.toFixed(decimals);
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    });
+}
+
+function initGamesTabEvents() {
+    // Games Sub-Navigation
+    document.querySelectorAll('.game-subtab-btn').forEach(btn => {
+        btn.addEventListener('click', () => switchGameSubtab(btn.dataset.gameSubtab));
+    });
+    wireGameVrControls();
+
+    // Inline Game Display-Name Rename
+    document.getElementById('btn-rename-game')?.addEventListener('click', openRenameGameInline);
+    document.getElementById('btn-save-rename-game')?.addEventListener('click', confirmRenameGame);
+    document.getElementById('btn-cancel-rename-game')?.addEventListener('click', closeRenameGameInline);
+    document.getElementById('input-rename-game')?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); confirmRenameGame(); }
+        else if (e.key === 'Escape') { e.preventDefault(); closeRenameGameInline(); }
+    });
+
+    // Special Instructions autosave & Reset to Module Default
+    document.getElementById('textarea-game-special-instructions')?.addEventListener('input', (e) => {
+        if (!activeGameId || !window.pywebview?.api?.set_game_special_instructions) return;
+        const targetGid = activeGameId;
+        const val = e.target.value;
+        const statusEl = document.getElementById('special-instructions-save-status');
+        const resetBtn = document.getElementById('btn-reset-special-instructions');
+        if (statusEl) statusEl.textContent = 'Saving...';
+        clearTimeout(specialInstructionsDebounceTimer);
+        specialInstructionsDebounceTimer = setTimeout(async () => {
+            try {
+                const res = await window.pywebview.api.set_game_special_instructions(targetGid, val);
+                if (res && res.success && activeGameId === targetGid) {
+                    if (statusEl) {
+                        statusEl.textContent = 'Saved';
+                        setTimeout(() => { if (statusEl && statusEl.textContent === 'Saved') statusEl.textContent = ''; }, 1800);
+                    }
+                    if (resetBtn) resetBtn.classList.toggle('hidden', !(res.module_default && res.is_custom));
+                }
+            } catch (err) {
+                console.error("set_game_special_instructions error:", err);
+                if (statusEl && activeGameId === targetGid) statusEl.textContent = 'Error saving';
+            }
+        }, 550);
+    });
+    document.getElementById('btn-reset-special-instructions')?.addEventListener('click', async () => {
+        if (!activeGameId || !window.pywebview?.api?.set_game_special_instructions) return;
+        try {
+            const res = await window.pywebview.api.set_game_special_instructions(activeGameId, null);
+            if (res && res.success) {
+                const area = document.getElementById('textarea-game-special-instructions');
+                const resetBtn = document.getElementById('btn-reset-special-instructions');
+                if (area) area.value = res.text || '';
+                if (resetBtn) resetBtn.classList.add('hidden');
+            }
+        } catch (err) {
+            console.error("reset special_instructions error:", err);
+        }
+    });
+
+    // Modal Add / Edit Event Trigger actions
+    document.getElementById('btn-add-trigger')?.addEventListener('click', () => openTriggerModal(null));
+    document.getElementById('btn-close-edit-trigger-modal')?.addEventListener('click', closeTriggerModal);
+    document.getElementById('btn-cancel-edit-trigger')?.addEventListener('click', closeTriggerModal);
+    document.getElementById('btn-confirm-save-trigger')?.addEventListener('click', handleConfirmSaveTrigger);
+    document.getElementById('btn-generate-trigger')?.addEventListener('click', handleGenerateTrigger);
+    document.getElementById('select-trigger-action-type')?.addEventListener('change', syncTriggerActionFields);
+    document.getElementById('select-trigger-event')?.addEventListener('change', (e) => {
+        const customEv = document.getElementById('input-trigger-custom-event');
+        if (customEv) customEv.classList.toggle('hidden', e.target.value !== '__custom__');
+    });
+    document.getElementById('modal-edit-trigger')?.addEventListener('click', (e) => {
+        if (e.target.id === 'modal-edit-trigger') closeTriggerModal();
+    });
+
+    // Companion Chit-Chat settings autosave
+    const persistChitChat = async () => {
+        if (!activeGameId || !window.pywebview?.api?.set_game_chitchat_settings) return;
+        const freqEl = document.getElementById('select-game-chitchat-freq');
+        const scrEl = document.getElementById('chk-game-chitchat-screen');
+        const profEl = document.getElementById('chk-game-chitchat-profanity');
+        const emoEl = document.getElementById('chk-game-chitchat-emotive');
+        const jokesEl = document.getElementById('chk-game-chitchat-jokes');
+        const factsEl = document.getElementById('chk-game-chitchat-facts');
+        const relEl = document.getElementById('chk-game-chitchat-relevant');
+        const cLocalEl = document.getElementById('chk-game-chat-local');
+        const cSysEl = document.getElementById('chk-game-chat-system');
+        const cNpcEl = document.getElementById('chk-game-chat-npc');
+        const cShipScanEl = document.getElementById('chk-game-ship-scan');
+        const cSquadEl = document.getElementById('chk-game-chat-squadron');
+        const cPlayerEl = document.getElementById('chk-game-chat-player');
+        const cTransEl = document.getElementById('chk-game-chat-translate');
+        const stEl = document.getElementById('chitchat-save-status');
+        try {
+            const res = await window.pywebview.api.set_game_chitchat_settings(
+                activeGameId,
+                freqEl ? freqEl.value : 'off',
+                Boolean(scrEl && scrEl.checked),
+                Boolean(profEl && profEl.checked),
+                Boolean(emoEl && emoEl.checked),
+                Boolean(jokesEl && jokesEl.checked),
+                factsEl ? Boolean(factsEl.checked) : true,
+                relEl ? Boolean(relEl.checked) : true,
+                Boolean(cLocalEl && cLocalEl.checked),
+                Boolean(cSysEl && cSysEl.checked),
+                Boolean(cNpcEl && cNpcEl.checked),
+                cSquadEl ? Boolean(cSquadEl.checked) : true,
+                cPlayerEl ? Boolean(cPlayerEl.checked) : true,
+                cTransEl ? Boolean(cTransEl.checked) : true,
+                Boolean(cShipScanEl && cShipScanEl.checked),
+            );
+            if (res && res.success) {
+                const prof = currentGamesData?.profiles?.[activeGameId];
+                if (prof) {
+                    prof.chitchat_frequency = res.frequency;
+                    prof.chitchat_screen_peek = res.screen_peek;
+                    prof.chitchat_allow_profanity = res.allow_profanity;
+                    prof.chitchat_emotive_voice = res.emotive_voice;
+                    prof.chitchat_topic_jokes = res.topic_jokes;
+                    prof.chitchat_topic_facts = res.topic_facts;
+                    prof.chitchat_topic_relevant = res.topic_relevant;
+                    prof.chitchat_chat_local = res.chat_local;
+                    prof.chitchat_chat_system = res.chat_system;
+                    prof.chitchat_chat_npc = res.chat_npc;
+                    prof.chitchat_ship_scan = res.ship_scan;
+                    prof.chitchat_chat_squadron = res.chat_squadron;
+                    prof.chitchat_chat_player = res.chat_player;
+                    prof.chitchat_chat_translate = res.chat_translate;
+                }
+                if (stEl) {
+                    stEl.textContent = 'Saved';
+                    setTimeout(() => { if (stEl && stEl.textContent === 'Saved') stEl.textContent = ''; }, 1800);
+                }
+            }
+        } catch (err) {
+            console.error("set_game_chitchat_settings error:", err);
+        }
+    };
+    document.getElementById('select-game-chitchat-freq')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chitchat-screen')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chitchat-profanity')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chitchat-emotive')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chitchat-jokes')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chitchat-facts')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chitchat-relevant')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chat-local')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chat-system')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chat-npc')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-ship-scan')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chat-squadron')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chat-player')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chat-translate')?.addEventListener('change', persistChitChat);
+
+    // Per-Game Action Confirmations Radio Wiring (Silent / Succinct / Verbose)
+    document.querySelectorAll('input[name="gameConfirmationLevel"]').forEach((radio) => {
+        radio.addEventListener('change', async () => {
+            if (!radio.checked || !activeGameId) return;
+            const lvl = radio.value || 'verbose';
+            const stEl = document.getElementById('confirmation-level-save-status');
+            try {
+                const res = await window.pywebview.api.set_game_confirmation_level(activeGameId, lvl);
+                if (res && res.success) {
+                    const prof = currentGamesData?.profiles?.[activeGameId];
+                    if (prof) prof.confirmation_level = res.level;
+                    if (stEl) {
+                        stEl.textContent = 'Saved';
+                        setTimeout(() => { if (stEl && stEl.textContent === 'Saved') stEl.textContent = ''; }, 1800);
+                    }
+                }
+            } catch (err) {
+                console.error("set_game_confirmation_level error:", err);
+            }
+        });
+    });
+
+    // Per-Game Response Length Radio Wiring (Concise / Balanced / Detailed)
+    document.querySelectorAll('input[name="gameResponseLength"]').forEach((radio) => {
+        radio.addEventListener('change', async () => {
+            if (!radio.checked || !activeGameId) return;
+            const lvl = radio.value || 'balanced';
+            const stEl = document.getElementById('response-length-save-status');
+            try {
+                const res = await window.pywebview.api.set_game_response_length(activeGameId, lvl);
+                if (res && res.success) {
+                    const prof = currentGamesData?.profiles?.[activeGameId];
+                    if (prof) prof.response_length = res.level;
+                    if (stEl) {
+                        stEl.textContent = 'Saved';
+                        setTimeout(() => { if (stEl && stEl.textContent === 'Saved') stEl.textContent = ''; }, 1800);
+                    }
+                }
+            } catch (err) {
+                console.error("set_game_response_length error:", err);
+            }
+        });
+    });
+
+    // Live UI sync when user switches confirmation level by voice in-game
+    window.addEventListener('soleneth_confirmation_level_changed', (ev) => {
+        const lvl = (ev?.detail?.level || '').toLowerCase();
+        const gid = ev?.detail?.game_id || activeGameId;
+        if (!lvl) return;
+        if (gid && currentGamesData?.profiles?.[gid]) {
+            currentGamesData.profiles[gid].confirmation_level = lvl;
+        }
+        if (!gid || gid === activeGameId) {
+            const r = document.querySelector(`input[name="gameConfirmationLevel"][value="${lvl}"]`);
+            if (r) r.checked = true;
+        }
+    });
+
+    // Modal Add / Edit POI actions & Scan POIs
+    document.getElementById('btn-scan-pois')?.addEventListener('click', handleScanGamePois);
+    document.getElementById('btn-add-poi')?.addEventListener('click', () => openPoiModal(null));
+    document.getElementById('btn-close-edit-poi-modal')?.addEventListener('click', closePoiModal);
+    document.getElementById('btn-cancel-edit-poi')?.addEventListener('click', closePoiModal);
+    document.getElementById('btn-confirm-save-poi')?.addEventListener('click', handleConfirmSavePoi);
+    document.getElementById('modal-edit-poi')?.addEventListener('click', (e) => {
+        if (e.target.id === 'modal-edit-poi') closePoiModal();
+    });
+
+    // Add Game buttons
+    document.getElementById('btn-add-game')?.addEventListener('click', openAddGameModal);
+    document.getElementById('btn-add-game-empty')?.addEventListener('click', openAddGameModal);
+
+    // Optional Local Game STT Downloader (above Linked Games)
+    wireLocalGameSttDownloader();
+
+    // Modal Add Game actions
+    document.getElementById('btn-close-add-game-modal')?.addEventListener('click', closeAddGameModal);
+    document.getElementById('btn-cancel-add-game')?.addEventListener('click', closeAddGameModal);
+    document.getElementById('btn-confirm-add-game')?.addEventListener('click', handleConfirmAddGame);
+    document.getElementById('btn-browse-game-exe')?.addEventListener('click', handleBrowseGameExe);
+    document.getElementById('btn-toggle-running-procs')?.addEventListener('click', toggleRunningProcesses);
+    document.getElementById('btn-refresh-running-procs')?.addEventListener('click', loadRunningProcesses);
+    document.getElementById('btn-open-taskmgr')?.addEventListener('click', handleOpenTaskManager);
+    document.getElementById('input-filter-running-proc')?.addEventListener('input', handleFilterRunningProcesses);
+
+    // Modal Add Keybind actions
+    document.getElementById('btn-add-keybind')?.addEventListener('click', openAddKeybindModal);
+    document.getElementById('btn-close-add-keybind-modal')?.addEventListener('click', closeAddKeybindModal);
+    document.getElementById('btn-cancel-add-keybind')?.addEventListener('click', closeAddKeybindModal);
+    document.getElementById('btn-confirm-add-keybind')?.addEventListener('click', handleConfirmAddKeybind);
+    document.getElementById('input-filter-keybinds')?.addEventListener('input', () => {
+        const prof = currentGamesData?.profiles?.[activeGameId];
+        if (prof) renderKeybindsTable(prof);
+    });
+
+    // Modal Add / Edit Custom Macro actions
+    document.getElementById('btn-add-macro')?.addEventListener('click', () => openMacroModal());
+    document.getElementById('btn-close-edit-macro-modal')?.addEventListener('click', closeMacroModal);
+    document.getElementById('btn-cancel-edit-macro')?.addEventListener('click', closeMacroModal);
+    document.getElementById('btn-confirm-save-macro')?.addEventListener('click', handleConfirmSaveMacro);
+    document.getElementById('btn-generate-macro-steps')?.addEventListener('click', handleGenerateMacroSteps);
+    document.querySelectorAll('.btn-macro-snippet').forEach(btn => {
+        btn.addEventListener('click', () => insertMacroStepSnippet(btn.dataset.snippet));
+    });
+
+    // Co-Pilot Vibe Preset & Free-Text Personality autosave
+    let copilotVibeDebounce = null;
+    const persistCopilotVibe = async () => {
+        if (!activeGameId || !window.pywebview?.api?.set_game_copilot_vibe) return;
+        const vibeEl = document.getElementById('select-game-copilot-vibe');
+        const textEl = document.getElementById('textarea-game-copilot-personality');
+        const statusEl = document.getElementById('copilot-vibe-save-status');
+        const vibe = vibeEl ? vibeEl.value : 'witty';
+        const customText = textEl ? textEl.value : '';
+        try {
+            const res = await window.pywebview.api.set_game_copilot_vibe(activeGameId, vibe, customText);
+            if (res && res.success) {
+                const prof = currentGamesData?.profiles?.[activeGameId];
+                if (prof) {
+                    prof.copilot_vibe = res.vibe;
+                    prof.copilot_personality = res.custom_personality;
+                }
+                if (statusEl) {
+                    statusEl.textContent = 'Saved';
+                    setTimeout(() => { if (statusEl && statusEl.textContent === 'Saved') statusEl.textContent = ''; }, 1800);
+                }
+            }
+        } catch (err) {
+            console.error("set_game_copilot_vibe error:", err);
+        }
+    };
+    document.getElementById('select-game-copilot-vibe')?.addEventListener('change', persistCopilotVibe);
+    document.getElementById('textarea-game-copilot-personality')?.addEventListener('input', () => {
+        if (copilotVibeDebounce) clearTimeout(copilotVibeDebounce);
+        copilotVibeDebounce = setTimeout(persistCopilotVibe, 600);
+    });
+
+    // Close modals only when BOTH mousedown and click land on the overlay backdrop
+    // (prevents accidental close when highlighting text inside an input and releasing over the backdrop)
+    const wireModalBackdropClose = (modalId, closeFn) => {
+        const el = document.getElementById(modalId);
+        if (!el) return;
+        let mouseDownOnBackdrop = false;
+        el.addEventListener('mousedown', (e) => {
+            mouseDownOnBackdrop = (e.target && e.target.id === modalId);
+        });
+        el.addEventListener('click', (e) => {
+            if (mouseDownOnBackdrop && e.target && e.target.id === modalId) {
+                closeFn();
+            }
+            mouseDownOnBackdrop = false;
+        });
+    };
+    wireModalBackdropClose('modal-add-game', closeAddGameModal);
+    wireModalBackdropClose('modal-add-keybind', closeAddKeybindModal);
+    wireModalBackdropClose('modal-edit-macro', closeMacroModal);
+    wireModalBackdropClose('modal-roster-character', closeRosterCharModal);
+
+    // Character Roster accordion & controls
+    initCharacterRosterEvents();
+
+    // Close modals on Escape key
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            closeAddGameModal();
+            closeAddKeybindModal();
+            closeMacroModal();
+            closePoiModal();
+            closeTriggerModal();
+            closeEddnConfirmModal();
+            closeRosterCharModal();
+            closeRenameGameInline();
+        }
+    });
+
+    // Elite Dangerous Plotter & EDDN Sync Controls
+    initEdPlotterAndEddnEvents();
+
+    // Clear Co-Pilot Log
+    document.getElementById('btn-clear-copilot-log')?.addEventListener('click', handleClearCopilotLog);
+
+    // Delete Game button
+    document.getElementById('btn-delete-game')?.addEventListener('click', promptDeleteGame);
+
+    // Binds Synchronization (Auto-Detection) & Telemetry Toggle
+    const fpsBtnInit = document.getElementById('fps-toggle-btn'); if (fpsBtnInit) { fpsBtnInit.onclick = handleToggleFpsMonitoring; }
+    const telBtnInit = document.getElementById('btn-toggle-telemetry'); if (telBtnInit) { telBtnInit.onclick = handleToggleTelemetry; }
+
+    document.getElementById('btn-scan-keybinds')?.addEventListener('click', async () => {
+        if (!activeGameId) return;
+        const btn = document.getElementById('btn-scan-keybinds');
+        if (!btn) return;
+        btn.disabled = true;
+        btn.textContent = 'Scanning files...';
+
+        try {
+            const res = await window.pywebview.api.sync_game_bindings(activeGameId);
+            if (res && res.success) {
+                currentGamesData.profiles[activeGameId].keybinds = res.keybinds;
+                renderActiveGameDetail();
+                alert(`Auto-detection successful! Loaded ${res.count} keybinds.`);
+            } else {
+                alert((res && res.reason) || 'Auto-scan could not find bindings for this game. You can add them manually.');
+            }
+        } catch (e) {
+            console.error("sync error:", e);
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '<span class="icon">🔍</span> Scan / Sync Keybinds';
+        }
+    });
+
+    // Per-Game Multiple Main Characters Toggle
+    document.getElementById('chk-game-multiple-characters')?.addEventListener('change', async (e) => {
+        if (!activeGameId) return;
+        const checked = Boolean(e.target.checked);
+        try {
+            if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_game_multiple_characters === 'function') {
+                const res = await window.pywebview.api.set_game_multiple_characters(activeGameId, checked);
+                if (res && res.success && currentGamesData?.profiles?.[activeGameId]) {
+                    currentGamesData.profiles[activeGameId].multiple_main_characters = Boolean(res.multiple_main_characters);
+                }
+            }
+        } catch (err) {
+            console.error("Failed saving multiple main characters flag:", err);
+        }
+    });
+
+    // Per-Game Callsign Autosave
+    document.getElementById('input-game-callsign')?.addEventListener('input', (e) => {
+        if (!activeGameId) return;
+        clearTimeout(callsignDebounceTimer);
+        const targetGameId = activeGameId;
+        const val = e.target.value;
+        callsignDebounceTimer = setTimeout(async () => {
+            try {
+                if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_game_callsign === 'function') {
+                    const res = await window.pywebview.api.set_game_callsign(targetGameId, val);
+                    if (res && res.success && currentGamesData?.profiles?.[targetGameId]) {
+                        currentGamesData.profiles[targetGameId].callsign = res.callsign;
+                    }
+                }
+            } catch (err) {
+                console.error("Failed saving game callsign:", err);
+            }
+        }, 450);
+    });
+
+    // 3rd-Party Co-Pilot Alert Suppression Autosave
+    document.getElementById('input-game-suppress-alerts')?.addEventListener('input', (e) => {
+        if (!activeGameId) return;
+        clearTimeout(suppressAlertsDebounceTimer);
+        const targetGameId = activeGameId;
+        const rawVal = e.target.value;
+        suppressAlertsDebounceTimer = setTimeout(async () => {
+            try {
+                if (window.pywebview?.api?.set_game_suppress_alerts) {
+                    const res = await window.pywebview.api.set_game_suppress_alerts(targetGameId, rawVal);
+                    if (res && res.success && currentGamesData?.profiles?.[targetGameId]) {
+                        currentGamesData.profiles[targetGameId].suppress_alerts_when_running = res.suppress_alerts_when_running || [];
+                        if (Array.isArray(res.companion_apps)) {
+                            currentGamesData.profiles[targetGameId].companion_apps = res.companion_apps;
+                            refreshCompanionAppsStatus(targetGameId);
+                        }
+                    }
+                }
+            } catch (err) {
+                console.error("Failed saving alert suppression processes:", err);
+            }
+        }, 500);
+    });
+
+    // 3rd-Party Companion App Modal Triggers & Controls
+    document.getElementById('btn-add-companion-app')?.addEventListener('click', openAddCompanionAppModal);
+    document.getElementById('btn-close-add-companion-modal')?.addEventListener('click', closeAddCompanionAppModal);
+    document.getElementById('btn-cancel-add-companion')?.addEventListener('click', closeAddCompanionAppModal);
+    document.getElementById('btn-confirm-add-companion')?.addEventListener('click', confirmAddCompanionApp);
+    document.getElementById('btn-browse-companion-exe')?.addEventListener('click', handleBrowseCompanionExe);
+    document.getElementById('btn-toggle-companion-running-procs')?.addEventListener('click', toggleCompanionRunningProcesses);
+    document.getElementById('btn-refresh-companion-running-procs')?.addEventListener('click', loadCompanionRunningProcesses);
+    document.getElementById('input-filter-companion-running-proc')?.addEventListener('input', (e) => {
+        if (cachedRunningProcesses) {
+            renderCompanionRunningProcessesList(cachedRunningProcesses, e.target.value);
+        }
+    });
+    document.getElementById('modal-add-companion-app')?.addEventListener('click', (e) => {
+        if (e.target && e.target.id === 'modal-add-companion-app') closeAddCompanionAppModal();
+    });
+
+    // Tier 2 Community Python Extension Import Button
+    document.getElementById('btn-import-game-extension')?.addEventListener('click', async () => {
+        if (!window.pywebview?.api?.import_game_extension_dialog) return;
+        try {
+            const res = await window.pywebview.api.import_game_extension_dialog(activeGameId || '');
+            if (res && res.cancelled) return;
+            if (res && res.success) {
+                await refreshGameExtensions();
+                if (window.solenethUI?.showToast) {
+                    window.solenethUI.showToast(res.message || `Imported Python extension for ${res.module_id}`);
+                }
+            } else {
+                alert((res && res.error) || 'Failed to import Python extension.');
+            }
+        } catch (err) {
+            console.error("Import game extension error:", err);
+        }
+    });
+
+    // Copy AI Module Authoring Prompt Button (paste into any LLM -> save .solenethmodule.json -> Import Module)
+    document.getElementById('btn-copy-module-ai-prompt')?.addEventListener('click', async (e) => {
+        if (!window.pywebview?.api?.get_game_module_ai_prompt) return;
+        const btn = e.currentTarget;
+        const origText = btn ? btn.textContent : '';
+        try {
+            const res = await window.pywebview.api.get_game_module_ai_prompt(activeGameId || '');
+            if (!res || !res.success || !res.prompt) {
+                alert((res && res.error) || 'Could not generate AI module prompt.');
+                return;
+            }
+            let copied = false;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                try {
+                    await navigator.clipboard.writeText(res.prompt);
+                    copied = true;
+                } catch (_) {
+                    copied = false;
+                }
+            }
+            if (!copied) {
+                const ta = document.createElement('textarea');
+                ta.value = res.prompt;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                copied = document.execCommand('copy');
+                document.body.removeChild(ta);
+            }
+            if (btn) {
+                btn.textContent = '✅ Prompt Copied!';
+                setTimeout(() => { btn.textContent = origText; }, 2200);
+            }
+            if (window.solenethUI?.showToast) {
+                window.solenethUI.showToast(
+                    `Copied AI Module Builder prompt for ${res.game_name}. Paste into Gemini/ChatGPT/Claude, save as .solenethmodule.json, then click Import Module.`
+                );
+            }
+        } catch (err) {
+            console.error("Copy AI module prompt error:", err);
+        }
+    });
+
+    // Game Module Import / Export / Auto-Build Buttons
+    document.getElementById('btn-import-game-module')?.addEventListener('click', async () => {
+        if (!window.pywebview?.api?.import_game_module_dialog) return;
+        try {
+            const res = await window.pywebview.api.import_game_module_dialog();
+            if (res && res.cancelled) return;
+            if (res && res.success) {
+                await loadGamesUI();
+                if (res.module_id) await switchActiveGame(res.module_id);
+                if (window.solenethUI?.showToast) {
+                    window.solenethUI.showToast(`Imported game module: ${res.display_name || res.module_id}`);
+                }
+            } else {
+                alert((res && res.error) || 'Failed to import game module.');
+            }
+        } catch (err) {
+            console.error("Import game module error:", err);
+        }
+    });
+
+    document.getElementById('btn-export-game-module')?.addEventListener('click', async () => {
+        if (!activeGameId || !window.pywebview?.api?.export_game_module_dialog) return;
+        try {
+            const res = await window.pywebview.api.export_game_module_dialog(activeGameId);
+            if (res && res.cancelled) return;
+            if (res && res.success) {
+                if (window.solenethUI?.showToast) {
+                    window.solenethUI.showToast(`Exported module to ${res.exported_path}`);
+                }
+            } else {
+                alert((res && res.error) || 'Failed to export game module.');
+            }
+        } catch (err) {
+            console.error("Export game module error:", err);
+        }
+    });
+
+    document.getElementById('btn-calibrate-hud-bars')?.addEventListener('click', async (e) => {
+        if (!activeGameId || !window.pywebview?.api?.calibrate_game_hud_bars) return;
+        const btn = e.currentTarget;
+        const origText = btn ? btn.textContent : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '🎯 Focusing Game (3s)...';
+        }
+        if (window.solenethUI?.showToast) {
+            window.solenethUI.showToast('Switching to game — unpause if needed. Capturing live HUD in 3 seconds...');
+        }
+        try {
+            const res = await window.pywebview.api.calibrate_game_hud_bars(activeGameId);
+            if (res && res.success) {
+                if (window.solenethUI?.showToast) {
+                    window.solenethUI.showToast(res.message || 'HUD bars calibrated.');
+                }
+            } else {
+                alert((res && res.error) || 'Could not calibrate HUD bars.');
+            }
+        } catch (err) {
+            console.error("HUD bar calibration error:", err);
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = origText;
+            }
+        }
+    });
+
+    document.getElementById('btn-autobuild-game-module')?.addEventListener('click', async (e) => {
+        if (!activeGameId || !window.pywebview?.api?.auto_build_game_module) return;
+        const btn = e.currentTarget;
+        const origText = btn ? btn.textContent : '';
+        // Warn before overwriting an existing local module or shadowing a built-in bundled module
+        if (window.pywebview?.api?.get_game_module_status) {
+            try {
+                const st = await window.pywebview.api.get_game_module_status(activeGameId);
+                if (st && st.has_module) {
+                    const label = st.display_name || activeGameId;
+                    const msg = st.is_user_module
+                        ? `A local Game Module already exists for "${label}" (${st.source_path}).\n\nRunning Auto-Build will merge and overwrite that file. Continue?`
+                        : `"${label}" already has a built-in Soleneth Game Module.\n\nRunning Auto-Build will save a local override in data/game_modules/ that shadows future built-in updates until deleted. Continue?`;
+                    if (!confirm(msg)) return;
+                }
+            } catch (_) {
+                // Non-fatal: proceed if status check unavailable
+            }
+        }
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '✨ Building (Auto-Starting Soleneth)...';
+        }
+        try {
+            const res = await window.pywebview.api.auto_build_game_module(activeGameId);
+            if (res && res.success) {
+                await loadGamesUI();
+                const summary = (res.notes && res.notes.length) ? res.notes.join(' ') : 'Module drafted and assimilated.';
+                if (window.solenethUI?.showToast) {
+                    window.solenethUI.showToast(`Auto-Built ${res.display_name}: ${summary}`);
+                }
+            } else {
+                alert((res && res.error) || 'Auto-Build module failed.');
+            }
+        } catch (err) {
+            console.error("Auto-build game module error:", err);
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = origText;
+            }
+        }
+    });
+
+    // Scratchpad Autosave
+    document.getElementById('game-scratchpad-input')?.addEventListener('input', (e) => {
+        if (!activeGameId) return;
+        const targetGameId = activeGameId;
+        const text = e.target.value;
+        const status = document.getElementById('scratchpad-save-status');
+        if (status) status.textContent = 'Saving...';
+        clearTimeout(scratchpadDebounceTimer);
+
+        scratchpadDebounceTimer = setTimeout(async () => {
+            try {
+                await window.pywebview.api.update_game_scratchpad(targetGameId, text);
+                if (currentGamesData && currentGamesData.profiles && currentGamesData.profiles[targetGameId]) {
+                    currentGamesData.profiles[targetGameId].scratchpad_raw = text;
+                }
+                if (status && activeGameId === targetGameId) status.textContent = 'All changes saved locally';
+            } catch (err) {
+                console.error("scratchpad save error:", err);
+                if (status && activeGameId === targetGameId) status.textContent = 'Error saving changes';
+            }
+        }, 600);
+    });
+}
+
+let telemetryPollInterval = null;
+
+function startTelemetryPolling() {
+    if (telemetryPollInterval) clearInterval(telemetryPollInterval);
+    telemetryPollInterval = setInterval(async () => {
+        const gamesPane = document.getElementById('tab-games');
+        if (gamesPane && gamesPane.classList.contains('hidden')) return;
+        if (activeGameId && window.pywebview && window.pywebview.api) {
+            try {
+                const telemetry = await window.pywebview.api.get_game_telemetry();
+                if (telemetry && telemetry.active) {
+                    updateTelemetryHUD(telemetry);
+                }
+                if (telemetry) {
+                    if (telemetry.copilot_entries) {
+                        const profile = currentGamesData?.profiles?.[activeGameId];
+                        if (profile) profile.copilot_log = telemetry.copilot_entries;
+                        renderCopilotLog(telemetry.copilot_entries);
+                    }
+                    if (Array.isArray(telemetry.pois)) {
+                        renderGamePoisTable(telemetry.pois);
+                    }
+                    if (telemetry.scratchpad !== undefined && document.activeElement !== document.getElementById('game-scratchpad-input')) {
+                        const pad = document.getElementById('game-scratchpad-input');
+                        if (pad && pad.value !== telemetry.scratchpad) {
+                            pad.value = telemetry.scratchpad;
+                            const profile = currentGamesData?.profiles?.[activeGameId];
+                            if (profile) profile.scratchpad_raw = telemetry.scratchpad;
+                        }
+                    }
+                }
+                // Refresh live running indicators for linked 3rd-party companion apps
+                refreshCompanionAppsStatus(activeGameId);
+                if (isEliteDangerousProfile(activeGameId)) {
+                    if (activeGameSubtab === 'plotter') {
+                        refreshEdPlotterState();
+                    } else if (activeGameSubtab === 'settings') {
+                        refreshEdEddnStatus(activeGameId);
+                    }
+                }
+            } catch (e) {
+                // Ignore background poll errors
+            }
+        }
+    }, 2500);
+}
+
+// --- 3rd-Party Companion Apps UI & Modal Controller ---
+
+async function refreshCompanionAppsStatus(gameId) {
+    if (!gameId || !window.pywebview?.api?.get_game_companion_apps) return;
+    try {
+        const res = await window.pywebview.api.get_game_companion_apps(gameId);
+        if (res && res.success && gameId === activeGameId) {
+            const apps = Array.isArray(res.apps) ? res.apps : [];
+            if (currentGamesData?.profiles?.[gameId]) {
+                currentGamesData.profiles[gameId].companion_apps = apps;
+            }
+            renderCompanionAppsList(apps);
+        }
+    } catch (_) {
+        // Ignore transient poll errors
+    }
+}
+
+function renderCompanionAppsList(apps) {
+    const container = document.getElementById('game-companion-apps-list');
+    if (!container) return;
+    const list = Array.isArray(apps) ? apps : [];
+
+    if (list.length === 0) {
+        container.innerHTML = `
+            <div style="padding: 14px 12px; border: 1px dashed rgba(148, 163, 184, 0.2); border-radius: 8px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">
+                No 3rd-party companion programs linked yet. Click <strong>+ Add 3rd-Party Program</strong> to link external maps, telemetry loggers, overlays, or helper apps.
+            </div>
+        `;
+        return;
+    }
+
+    container.innerHTML = '';
+    list.forEach(app => {
+        const row = document.createElement('div');
+        row.className = 'companion-app-row';
+        row.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 8px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(148, 163, 184, 0.16);';
+
+        const isRunning = Boolean(app.running);
+        const exeLabel = app.executable ? `<code>${escapeGameHtml(app.executable)}</code>` : '';
+        const purposeLabel = app.purpose ? `<span style="color: var(--text-muted); font-size: 0.78rem;">— ${escapeGameHtml(app.purpose)}</span>` : '';
+        const hasPath = Boolean(app.path);
+
+        const leftDiv = document.createElement('div');
+        leftDiv.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 220px;';
+        leftDiv.innerHTML = `
+            <span class="badge-status ${isRunning ? 'badge-online' : 'badge-offline'}" style="font-size: 0.68rem; padding: 2px 7px;">
+                ${isRunning ? 'RUNNING' : 'IDLE'}
+            </span>
+            <strong style="color: var(--text-main); font-size: 0.88rem;">${escapeGameHtml(app.name || app.id)}</strong>
+            ${exeLabel}
+            ${purposeLabel}
+        `;
+
+        const rightDiv = document.createElement('div');
+        rightDiv.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; gap: 10px;';
+
+        // Prompt to Launch toggle
+        const promptLabel = document.createElement('label');
+        promptLabel.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; font-size: 0.76rem; color: var(--text-secondary); cursor: pointer;';
+        promptLabel.title = 'Ask to start this program when the game launches if it is not running';
+        const promptChk = document.createElement('input');
+        promptChk.type = 'checkbox';
+        promptChk.checked = app.prompt_to_launch !== false;
+        promptChk.onchange = () => toggleCompanionAppFlag(app.id, 'prompt_to_launch', promptChk.checked);
+        promptLabel.appendChild(promptChk);
+        promptLabel.appendChild(document.createTextNode('Prompt on Launch'));
+
+        // Mute Alerts toggle
+        const muteLabel = document.createElement('label');
+        muteLabel.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; font-size: 0.76rem; color: var(--text-secondary); cursor: pointer;';
+        muteLabel.title = 'Mute duplicate Soleneth ship/HUD voice alerts while this program is running';
+        const muteChk = document.createElement('input');
+        muteChk.type = 'checkbox';
+        muteChk.checked = Boolean(app.mute_soleneth_alerts);
+        muteChk.onchange = () => toggleCompanionAppFlag(app.id, 'mute_soleneth_alerts', muteChk.checked);
+        muteLabel.appendChild(muteChk);
+        muteLabel.appendChild(document.createTextNode('Mute Alerts'));
+
+        // Quiet When Running toggle
+        const quietLabel = document.createElement('label');
+        quietLabel.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; font-size: 0.76rem; color: var(--text-secondary); cursor: pointer;';
+        quietLabel.title = 'Keep Soleneth quiet/passive (no unsolicited alerts or chatter) while this program is running';
+        const quietChk = document.createElement('input');
+        quietChk.type = 'checkbox';
+        quietChk.checked = Boolean(app.quiet_when_running);
+        quietChk.onchange = () => toggleCompanionAppFlag(app.id, 'quiet_when_running', quietChk.checked);
+        quietLabel.appendChild(quietChk);
+        quietLabel.appendChild(document.createTextNode('Quiet When Running'));
+
+        // Launch button
+        const launchBtn = document.createElement('button');
+        launchBtn.type = 'button';
+        launchBtn.className = 'btn-secondary-sm';
+        launchBtn.textContent = isRunning ? 'Active' : '▶ Launch';
+        launchBtn.disabled = isRunning;
+        launchBtn.title = hasPath ? `Launch ${app.path}` : `Launch ${app.executable || app.name}`;
+        launchBtn.onclick = () => launchCompanionApp(app.id);
+
+        // Remove button
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn-danger-sm';
+        delBtn.textContent = 'Delete';
+        delBtn.onclick = () => removeCompanionApp(app.id, app.name || app.id);
+
+        rightDiv.appendChild(promptLabel);
+        rightDiv.appendChild(muteLabel);
+        rightDiv.appendChild(quietLabel);
+        if (isEliteDangerousProfile(activeGameId)) {
+            const eddnLabel = document.createElement('label');
+            eddnLabel.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; font-size: 0.76rem; color: var(--text-secondary); cursor: pointer;';
+            eddnLabel.title = 'This companion program uploads telemetry to EDDN (auto-disables Soleneth EDDN Sync)';
+            const eddnChk = document.createElement('input');
+            eddnChk.type = 'checkbox';
+            eddnChk.checked = Boolean(app.syncs_eddn);
+            eddnChk.onchange = () => toggleCompanionAppFlag(app.id, 'syncs_eddn', eddnChk.checked);
+            eddnLabel.appendChild(eddnChk);
+            eddnLabel.appendChild(document.createTextNode('Syncs EDDN'));
+            rightDiv.appendChild(eddnLabel);
+        }
+        rightDiv.appendChild(launchBtn);
+        rightDiv.appendChild(delBtn);
+
+        row.appendChild(leftDiv);
+        row.appendChild(rightDiv);
+        container.appendChild(row);
+    });
+}
+
+async function toggleCompanionAppFlag(appId, field, value) {
+    if (!activeGameId || !window.pywebview?.api?.update_game_companion_app) return;
+    try {
+        const res = await window.pywebview.api.update_game_companion_app(activeGameId, appId, { [field]: Boolean(value) });
+        if (res && res.success) {
+            const prof = currentGamesData?.profiles?.[activeGameId];
+            if (prof) {
+                if (Array.isArray(res.companion_apps)) prof.companion_apps = res.companion_apps;
+                if (Array.isArray(res.suppress_alerts_when_running)) {
+                    prof.suppress_alerts_when_running = res.suppress_alerts_when_running;
+                    const suppressInput = document.getElementById('input-game-suppress-alerts');
+                    if (suppressInput) suppressInput.value = res.suppress_alerts_when_running.join(', ');
+                }
+            }
+            if (Array.isArray(res.companion_apps)) renderCompanionAppsList(res.companion_apps);
+            if (res.eddn_status) applyEdEddnStatusUI(res.eddn_status);
+        }
+    } catch (err) {
+        console.error("Failed updating companion app toggle:", err);
+    }
+}
+
+async function launchCompanionApp(appId) {
+    if (!activeGameId || !window.pywebview?.api?.launch_game_companion_app) return;
+    try {
+        const res = await window.pywebview.api.launch_game_companion_app(activeGameId, appId);
+        if (res && res.success) {
+            if (window.solenethUI?.showToast) {
+                window.solenethUI.showToast(res.message || 'Launched companion program.');
+            }
+            setTimeout(() => refreshCompanionAppsStatus(activeGameId), 1200);
+        } else {
+            alert((res && res.error) || 'Could not launch companion program.');
+        }
+    } catch (err) {
+        console.error("Failed launching companion app:", err);
+    }
+}
+
+async function removeCompanionApp(appId, appName) {
+    if (!activeGameId || !window.pywebview?.api?.remove_game_companion_app) return;
+    if (!confirm(`Remove 3rd-party program "${appName}" from this game?`)) return;
+    try {
+        const res = await window.pywebview.api.remove_game_companion_app(activeGameId, appId);
+        if (res && res.success) {
+            const prof = currentGamesData?.profiles?.[activeGameId];
+            if (prof) {
+                prof.companion_apps = res.companion_apps || [];
+                if (Array.isArray(res.suppress_alerts_when_running)) {
+                    prof.suppress_alerts_when_running = res.suppress_alerts_when_running;
+                    const suppressInput = document.getElementById('input-game-suppress-alerts');
+                    if (suppressInput) suppressInput.value = res.suppress_alerts_when_running.join(', ');
+                }
+            }
+            renderCompanionAppsList(res.companion_apps || []);
+            if (res.eddn_status) applyEdEddnStatusUI(res.eddn_status);
+        }
+    } catch (err) {
+        console.error("Failed removing companion app:", err);
+    }
+}
+
+function openAddCompanionAppModal() {
+    if (!activeGameId) return;
+    const modal = document.getElementById('modal-add-companion-app');
+    if (!modal) return;
+    const nameInput = document.getElementById('input-companion-app-name');
+    const procInput = document.getElementById('input-companion-app-proc');
+    const purposeInput = document.getElementById('input-companion-app-purpose');
+    const promptChk = document.getElementById('chk-companion-prompt-launch');
+    const muteChk = document.getElementById('chk-companion-mute-alerts');
+    const quietChk = document.getElementById('chk-companion-quiet-running');
+    const eddnLbl = document.getElementById('lbl-companion-syncs-eddn');
+    const eddnChk = document.getElementById('chk-companion-syncs-eddn');
+    const procPanel = document.getElementById('panel-companion-running-processes');
+    if (nameInput) {
+        nameInput.value = '';
+        nameInput.style.borderColor = '';
+    }
+    if (procInput) {
+        procInput.value = '';
+        procInput.style.borderColor = '';
+    }
+    if (purposeInput) purposeInput.value = '';
+    if (promptChk) promptChk.checked = true;
+    if (muteChk) muteChk.checked = false;
+    if (quietChk) quietChk.checked = false;
+    if (eddnChk) eddnChk.checked = false;
+    if (eddnLbl) eddnLbl.classList.toggle('hidden', !isEliteDangerousProfile(activeGameId));
+    if (procPanel) procPanel.classList.add('hidden');
+    modal.classList.remove('hidden');
+    if (nameInput) nameInput.focus();
+}
+
+function closeAddCompanionAppModal() {
+    const modal = document.getElementById('modal-add-companion-app');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function handleBrowseCompanionExe() {
+    try {
+        const fn = window.pywebview?.api?.browse_companion_executable || window.pywebview?.api?.browse_game_executable;
+        if (!fn) return;
+        const res = await fn();
+        if (res && res.success) {
+            const procInput = document.getElementById('input-companion-app-proc');
+            const nameInput = document.getElementById('input-companion-app-name');
+            if (procInput) {
+                procInput.value = res.file_path || res.file_name || '';
+                procInput.style.borderColor = '#10b981';
+                setTimeout(() => { if (procInput) procInput.style.borderColor = ''; }, 2500);
+                procInput.scrollLeft = procInput.scrollWidth;
+            }
+            if (nameInput && !nameInput.value.trim()) {
+                nameInput.value = res.suggested_name || '';
+            }
+        }
+    } catch (err) {
+        console.error("Failed browsing companion executable:", err);
+    }
+}
+
+async function toggleCompanionRunningProcesses() {
+    const panel = document.getElementById('panel-companion-running-processes');
+    if (!panel) return;
+    if (panel.classList.contains('hidden')) {
+        panel.classList.remove('hidden');
+        await loadCompanionRunningProcesses();
+    } else {
+        panel.classList.add('hidden');
+    }
+}
+
+async function loadCompanionRunningProcesses() {
+    const list = document.getElementById('list-companion-running-processes');
+    if (!list) return;
+    list.innerHTML = '<div style="padding: 12px; text-align: center; color: var(--text-dim); font-size: 0.8rem;">Scanning running processes...</div>';
+    try {
+        const res = await window.pywebview.api.get_running_processes();
+        cachedRunningProcesses = res;
+        const filterVal = document.getElementById('input-filter-companion-running-proc')?.value || '';
+        renderCompanionRunningProcessesList(res, filterVal);
+    } catch (err) {
+        list.innerHTML = '<div style="padding: 12px; text-align: center; color: #f87171; font-size: 0.8rem;">Could not load running processes.</div>';
+    }
+}
+
+function renderCompanionRunningProcessesList(data, filterText = '') {
+    const list = document.getElementById('list-companion-running-processes');
+    if (!list) return;
+    list.innerHTML = '';
+
+    const q = (filterText || '').toLowerCase().trim();
+    const apps = (data && data.applications) || [];
+    const procs = (data && data.processes) || [];
+    const pathMap = (data && data.process_paths) || {};
+
+    const filteredApps = apps.filter(a => !q || a.name.toLowerCase().includes(q) || (a.title && a.title.toLowerCase().includes(q)));
+    const filteredProcs = procs.filter(p => !q || p.toLowerCase().includes(q));
+
+    if (filteredApps.length === 0 && filteredProcs.length === 0) {
+        list.innerHTML = '<div style="padding: 12px; text-align: center; color: var(--text-dim); font-size: 0.8rem;">No matching processes found.</div>';
+        return;
+    }
+
+    if (filteredApps.length > 0) {
+        const header = document.createElement('div');
+        header.style.cssText = 'padding: 6px 10px; background: rgba(59, 130, 246, 0.08); font-size: 0.72rem; color: #60a5fa; font-weight: 700;';
+        header.textContent = 'RUNNING WINDOWED APPLICATIONS';
+        list.appendChild(header);
+
+        filteredApps.forEach(app => {
+            const item = document.createElement('div');
+            item.className = 'proc-item';
+            item.innerHTML = `
+                <span class="proc-item-title">🪟 ${escapeGameHtml(app.title || app.name)}</span>
+                <span class="proc-item-exe">${escapeGameHtml(app.name)}</span>
+            `;
+            const targetPath = app.exe_path || pathMap[app.name.toLowerCase()] || app.name;
+            item.onclick = () => selectCompanionRunningProcess(targetPath, app.name, app.title);
+            list.appendChild(item);
+        });
+    }
+
+    if (filteredProcs.length > 0) {
+        const header = document.createElement('div');
+        header.style.cssText = 'padding: 6px 10px; background: var(--bg-panel); font-size: 0.72rem; color: var(--text-muted); font-weight: 700;';
+        header.textContent = 'ALL RUNNING PROCESSES';
+        list.appendChild(header);
+
+        filteredProcs.forEach(pname => {
+            const item = document.createElement('div');
+            item.className = 'proc-item';
+            item.innerHTML = `
+                <span class="proc-item-title" style="color: var(--text-secondary);">⚡ ${escapeGameHtml(pname)}</span>
+                <span class="proc-item-exe">${escapeGameHtml(pname)}</span>
+            `;
+            const targetPath = pathMap[pname.toLowerCase()] || pname;
+            item.onclick = () => selectCompanionRunningProcess(targetPath, pname, '');
+            list.appendChild(item);
+        });
+    }
+}
+
+function selectCompanionRunningProcess(targetPath, exeName, windowTitle = '') {
+    const procInput = document.getElementById('input-companion-app-proc');
+    const nameInput = document.getElementById('input-companion-app-name');
+    const panel = document.getElementById('panel-companion-running-processes');
+    if (procInput) {
+        procInput.value = targetPath || exeName;
+        procInput.scrollLeft = procInput.scrollWidth;
+    }
+    if (nameInput && !nameInput.value.trim()) {
+        const cleaned = (windowTitle || exeName.replace(/\.exe$/i, '')).split(' - ')[0].trim();
+        nameInput.value = cleaned;
+    }
+    if (panel) panel.classList.add('hidden');
+}
+
+async function confirmAddCompanionApp() {
+    if (!activeGameId || !window.pywebview?.api?.add_game_companion_app) return;
+    const nameInput = document.getElementById('input-companion-app-name');
+    const procInput = document.getElementById('input-companion-app-proc');
+    const purposeInput = document.getElementById('input-companion-app-purpose');
+    const promptChk = document.getElementById('chk-companion-prompt-launch');
+    const muteChk = document.getElementById('chk-companion-mute-alerts');
+    const quietChk = document.getElementById('chk-companion-quiet-running');
+    const eddnChk = document.getElementById('chk-companion-syncs-eddn');
+
+    const name = (nameInput?.value || '').trim();
+    const procOrPath = (procInput?.value || '').trim();
+    const purpose = (purposeInput?.value || '').trim();
+    const promptToLaunch = promptChk ? Boolean(promptChk.checked) : true;
+    const muteAlerts = muteChk ? Boolean(muteChk.checked) : false;
+    const quietWhenRunning = quietChk ? Boolean(quietChk.checked) : false;
+    const syncsEddn = (eddnChk && isEliteDangerousProfile(activeGameId)) ? Boolean(eddnChk.checked) : false;
+
+    if (!name && !procOrPath) {
+        if (nameInput) {
+            nameInput.style.borderColor = '#ef4444';
+            nameInput.focus();
+        }
+        return;
+    }
+
+    try {
+        const res = await window.pywebview.api.add_game_companion_app(
+            activeGameId,
+            name,
+            procOrPath,
+            purpose,
+            muteAlerts,
+            promptToLaunch,
+            quietWhenRunning,
+            syncsEddn
+        );
+        if (res && res.success) {
+            const prof = currentGamesData?.profiles?.[activeGameId];
+            if (prof) {
+                prof.companion_apps = res.companion_apps || [];
+                if (Array.isArray(res.suppress_alerts_when_running)) {
+                    prof.suppress_alerts_when_running = res.suppress_alerts_when_running;
+                    const suppressInput = document.getElementById('input-game-suppress-alerts');
+                    if (suppressInput) suppressInput.value = res.suppress_alerts_when_running.join(', ');
+                }
+            }
+            renderCompanionAppsList(res.companion_apps || []);
+            if (res.eddn_status) applyEdEddnStatusUI(res.eddn_status);
+            closeAddCompanionAppModal();
+            if (window.solenethUI?.showToast) {
+                window.solenethUI.showToast(`Linked 3rd-party program: ${res.app?.name || name}`);
+            }
+        } else {
+            alert((res && res.error) || 'Failed to add 3rd-party program.');
+        }
+    } catch (err) {
+        console.error("Failed adding companion app:", err);
+    }
+}
+
+async function refreshGameExtensions() {
+    const container = document.getElementById('game-extensions-list');
+    const badge = document.getElementById('badge-extensions-count');
+    if (!container) return;
+    if (!window.pywebview?.api?.list_game_extensions) {
+        container.innerHTML = '';
+        return;
+    }
+    try {
+        const res = await window.pywebview.api.list_game_extensions();
+        const exts = (res && res.success && Array.isArray(res.extensions)) ? res.extensions : [];
+        if (badge) badge.textContent = String(exts.length);
+        renderGameExtensionsList(exts);
+    } catch (err) {
+        console.error("Failed loading game extensions:", err);
+    }
+}
+
+function renderGameExtensionsList(exts) {
+    const container = document.getElementById('game-extensions-list');
+    if (!container) return;
+    const list = Array.isArray(exts) ? exts : [];
+
+    if (list.length === 0) {
+        container.innerHTML = `
+            <div style="padding: 14px 12px; border: 1px dashed rgba(148, 163, 184, 0.2); border-radius: 8px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">
+                No homebrew Python extensions installed. Click <strong>+ Import .py Extension</strong> to load a custom <code>GameExtension</code> script for this game.
+            </div>
+        `;
+        return;
+    }
+
+    container.innerHTML = '';
+    list.forEach(ext => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(148, 163, 184, 0.16);';
+
+        const statusBadge = ext.trusted
+            ? `<span class="badge-status badge-online" style="font-size: 0.68rem; padding: 2px 7px;">TRUSTED</span>`
+            : (ext.hash_changed
+                ? `<span class="badge-status" style="font-size: 0.68rem; padding: 2px 7px; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45);">MODIFIED — RE-TRUST</span>`
+                : `<span class="badge-status badge-offline" style="font-size: 0.68rem; padding: 2px 7px;">UNTRUSTED (DISABLED)</span>`);
+
+        const shortSha = ext.sha256 ? String(ext.sha256).slice(0, 12) : '—';
+        const leftDiv = document.createElement('div');
+        leftDiv.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 220px;';
+        leftDiv.innerHTML = `
+            ${statusBadge}
+            <strong style="color: var(--text-main); font-size: 0.88rem;">${escapeGameHtml(ext.module_id)}</strong>
+            <code style="font-size: 0.74rem; opacity: 0.85;">SHA-256: ${escapeGameHtml(shortSha)}…</code>
+        `;
+
+        const rightDiv = document.createElement('div');
+        rightDiv.style.cssText = 'display: flex; align-items: center; gap: 8px;';
+
+        if (!ext.trusted) {
+            const btnTrust = document.createElement('button');
+            btnTrust.type = 'button';
+            btnTrust.className = 'btn-primary-sm btn-primary-blue';
+            btnTrust.textContent = ext.hash_changed ? 'Re-Trust & Enable' : 'Trust & Enable';
+            btnTrust.onclick = async () => {
+                const ok = confirm(
+                    `Enable Python extension for '${ext.module_id}'?\n\n` +
+                    `SHA-256: ${ext.sha256}\n\n` +
+                    `Only trust .py extensions from sources you review and trust.`
+                );
+                if (!ok) return;
+                const r = await window.pywebview.api.trust_game_extension(ext.module_id);
+                if (r && r.success) {
+                    await refreshGameExtensions();
+                    if (window.solenethUI?.showToast) window.solenethUI.showToast(`Trusted & enabled extension '${ext.module_id}'.`);
+                } else {
+                    alert((r && r.error) || 'Failed to trust extension.');
+                }
+            };
+            rightDiv.appendChild(btnTrust);
+        } else {
+            const btnRevoke = document.createElement('button');
+            btnRevoke.type = 'button';
+            btnRevoke.className = 'btn-secondary-sm';
+            btnRevoke.textContent = 'Revoke Trust';
+            btnRevoke.onclick = async () => {
+                const r = await window.pywebview.api.revoke_game_extension(ext.module_id);
+                if (r && r.success) {
+                    await refreshGameExtensions();
+                    if (window.solenethUI?.showToast) window.solenethUI.showToast(`Revoked trust for extension '${ext.module_id}'.`);
+                }
+            };
+            rightDiv.appendChild(btnRevoke);
+        }
+
+        const btnDelete = document.createElement('button');
+        btnDelete.type = 'button';
+        btnDelete.className = 'btn-danger-sm';
+        btnDelete.textContent = 'Delete';
+        btnDelete.onclick = async () => {
+            if (!confirm(`Delete Python extension for '${ext.module_id}' from disk?`)) return;
+            const r = await window.pywebview.api.delete_game_extension(ext.module_id);
+            if (r && r.success) {
+                await refreshGameExtensions();
+                if (window.solenethUI?.showToast) window.solenethUI.showToast(`Deleted extension '${ext.module_id}'.`);
+            }
+        };
+        rightDiv.appendChild(btnDelete);
+
+        row.appendChild(leftDiv);
+        row.appendChild(rightDiv);
+        container.appendChild(row);
+    });
+}
+
+async function refreshGameElevationWarning(gameId) {
+    const banner = document.getElementById('game-uipi-warning-banner');
+    if (!banner) return;
+    if (!gameId || !window.pywebview?.api?.check_game_elevation_status) {
+        banner.classList.add('hidden');
+        banner.textContent = '';
+        return;
+    }
+    try {
+        const res = await window.pywebview.api.check_game_elevation_status(gameId);
+        if (res && res.uipi_blocked && res.warning) {
+            banner.textContent = `⚠️ ${res.warning}`;
+            banner.classList.remove('hidden');
+        } else {
+            banner.classList.add('hidden');
+            banner.textContent = '';
+        }
+    } catch (_) {
+        banner.classList.add('hidden');
+    }
+}
+
+function updateTelemetryHUD(data) {
+    const banner = document.getElementById('game-process-indicator');
+    if (banner && data && data.active) {
+        if (data.status_summary) {
+            banner.textContent = data.status_summary;
+        } else if (data.star_system) {
+            banner.textContent = `${data.star_system} | ${data.docked ? 'Docked (' + data.station + ')' : (data.supercruise ? 'Supercruise' : 'Normal Space')}`;
+        } else {
+            banner.textContent = 'Telemetry Active';
+        }
+        banner.className = 'badge-status badge-online';
+    }
+}
+
+// --- Optional Local Game STT Downloader (NVIDIA Parakeet CPU) ---
+let _localSttPollTimer = null;
+
+function renderLocalGameSttStatus(st) {
+    const btn = document.getElementById('btn-download-local-stt');
+    const badge = document.getElementById('local-stt-status-badge');
+    const progWrap = document.getElementById('local-stt-progress-wrap');
+    const progBar = document.getElementById('local-stt-progress-bar');
+    if (!btn || !badge) return;
+
+    if (st && st.downloading) {
+        btn.disabled = true;
+        btn.style.opacity = '0.75';
+        const pct = Number(st.percent || 0);
+        if (progWrap && progBar) {
+            progWrap.style.display = 'block';
+            progBar.style.width = `${Math.max(2, Math.min(100, pct))}%`;
+        }
+        if (st.stage === 'extracting') {
+            btn.textContent = '⏳ Extracting Model...';
+            badge.textContent = 'Extracting Parakeet CPU (~630 MB)...';
+            badge.style.color = '#60a5fa';
+        } else {
+            btn.textContent = `⬇ Downloading (${pct}%)`;
+            const dlMb = Number(st.downloaded_mb || 0).toFixed(0);
+            const totMb = Number(st.total_mb || 482).toFixed(0);
+            badge.textContent = `Downloading ${dlMb} / ${totMb} MB...`;
+            badge.style.color = '#60a5fa';
+        }
+        return;
+    }
+
+    if (progWrap) progWrap.style.display = 'none';
+    btn.disabled = false;
+    btn.style.opacity = '1';
+
+    if (st && st.installed) {
+        btn.textContent = '✓ Local Game STT';
+        btn.style.background = 'rgba(34, 197, 94, 0.16)';
+        btn.style.border = '1px solid rgba(34, 197, 94, 0.45)';
+        btn.style.color = '#86efac';
+        badge.innerHTML = '<span style="color:#4ade80; font-weight:600;">● Installed</span> <span style="color:#64748b;">(Parakeet CPU)</span>';
+    } else if (st && st.stage === 'error') {
+        btn.textContent = '⬇ Retry Local Game STT';
+        btn.style.background = '';
+        btn.style.border = '';
+        btn.style.color = '';
+        badge.innerHTML = `<span style="color:#f87171;">● Error</span> <span style="color:#94a3b8;">(click to retry)</span>`;
+        badge.title = st.error || 'Download failed';
+    } else {
+        btn.textContent = '⬇ Download Local Game STT';
+        btn.style.background = '';
+        btn.style.border = '';
+        btn.style.color = '';
+        badge.innerHTML = '<span style="color:#f59e0b; font-weight:600;">○ Not Installed</span> <span style="color:#64748b;">(~482 MB)</span>';
+    }
+}
+
+async function refreshLocalGameSttStatus() {
+    try {
+        if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.get_local_game_stt_status) {
+            return;
+        }
+        const st = await window.pywebview.api.get_local_game_stt_status();
+        renderLocalGameSttStatus(st);
+        if (st && st.downloading) {
+            if (!_localSttPollTimer) {
+                _localSttPollTimer = setInterval(refreshLocalGameSttStatus, 750);
+            }
+        } else if (_localSttPollTimer) {
+            clearInterval(_localSttPollTimer);
+            _localSttPollTimer = null;
+        }
+    } catch (e) {
+        console.debug('refreshLocalGameSttStatus error:', e);
+    }
+}
+
+function wireLocalGameSttDownloader() {
+    const btn = document.getElementById('btn-download-local-stt');
+    if (btn && !btn._localSttWired) {
+        btn._localSttWired = true;
+        btn.addEventListener('click', async () => {
+            try {
+                if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.download_local_game_stt) return;
+                const cur = await window.pywebview.api.get_local_game_stt_status();
+                if (cur && cur.installed && !cur.downloading) {
+                    if (!confirm('Local Game STT (NVIDIA Parakeet CPU) is already installed. Re-download and verify?')) {
+                        return;
+                    }
+                }
+                const res = await window.pywebview.api.download_local_game_stt();
+                renderLocalGameSttStatus(res);
+                if (!_localSttPollTimer) {
+                    _localSttPollTimer = setInterval(refreshLocalGameSttStatus, 750);
+                }
+            } catch (err) {
+                console.error('download_local_game_stt error:', err);
+            }
+        });
+    }
+    // Poll once pywebview API is ready
+    if (window.pywebview && window.pywebview.api) {
+        refreshLocalGameSttStatus();
+    } else {
+        window.addEventListener('pywebviewready', () => refreshLocalGameSttStatus(), { once: true });
+        setTimeout(refreshLocalGameSttStatus, 1200);
+    }
+}
+
+// Global exposure for onclick handlers & external callers
+window.testMacro = testMacro;
+window.deleteMacro = deleteMacro;
+window.deleteCopilotEntry = deleteCopilotEntry;
+window.renderCopilotLog = renderCopilotLog;
+window.loadGamesUI = loadGamesUI;
+window.switchActiveGame = switchActiveGame;
+window.promptAddGame = promptAddGame;
+window.promptDeleteGame = promptDeleteGame;
+window.startTelemetryPolling = startTelemetryPolling;
+window.updateTelemetryHUD = updateTelemetryHUD;
+window.escapeGameHtml = escapeGameHtml;
+window.refreshLocalGameSttStatus = refreshLocalGameSttStatus;
+
+// ============================================================================
+// ELITE DANGEROUS: EDDN SYNC & PLOTTER TAB CONTROLLER
+// ============================================================================
+
+let _edEventsWired = false;
+let _lastPlotterSnapshot = null;
+
+function formatCreditsShort(val) {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n) || n <= 0) return '0 Cr';
+    if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B Cr`;
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M Cr`;
+    if (n >= 1_000) return `${Math.round(n).toLocaleString()} Cr`;
+    return `${Math.round(n)} Cr`;
+}
+
+function formatLsShort(val) {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n) || n <= 0) return '—';
+    if (n >= 1000) return `${(n / 1000).toFixed(1)}k Ls`;
+    return `${Math.round(n)} Ls`;
+}
+
+function openEddnConfirmModal() {
+    const modal = document.getElementById('modal-eddn-confirm');
+    if (modal) modal.classList.remove('hidden');
+}
+
+function closeEddnConfirmModal() {
+    const modal = document.getElementById('modal-eddn-confirm');
+    if (modal) modal.classList.add('hidden');
+}
+
+function applyEdEddnStatusUI(status) {
+    const chkSync = document.getElementById('chk-game-eddn-sync');
+    const lblSync = document.getElementById('lbl-game-eddn-sync');
+    const chkDelay = document.getElementById('chk-game-eddn-delay-exobio');
+    const lblDelay = document.getElementById('lbl-game-eddn-delay-exobio');
+    const conflictNote = document.getElementById('eddn-sync-conflict-note');
+    if (!chkSync || !chkDelay) return;
+
+    const hasConflict = Boolean(status && status.conflict);
+    const enabled = Boolean(status && status.enabled && !hasConflict);
+    const delayed = status && status.delay_exobio_until_docked !== undefined
+        ? Boolean(status.delay_exobio_until_docked)
+        : true;
+
+    chkSync.checked = enabled;
+    chkSync.disabled = hasConflict;
+    if (lblSync) lblSync.classList.toggle('eddn-option-disabled', hasConflict);
+
+    chkDelay.checked = delayed;
+    chkDelay.disabled = !enabled;
+    if (lblDelay) lblDelay.classList.toggle('eddn-option-disabled', !enabled);
+
+    if (conflictNote) {
+        if (hasConflict && status.conflict?.message) {
+            conflictNote.textContent = status.conflict.message;
+            conflictNote.classList.remove('hidden');
+        } else {
+            conflictNote.textContent = '';
+            conflictNote.classList.add('hidden');
+        }
+    }
+
+    if (activeGameId && currentGamesData?.profiles?.[activeGameId]) {
+        currentGamesData.profiles[activeGameId].eddn_sync_enabled = enabled;
+        currentGamesData.profiles[activeGameId].eddn_delay_exobio_until_docked = delayed;
+    }
+}
+
+async function refreshEdEddnStatus(gameId) {
+    if (!gameId || !isEliteDangerousProfile(gameId) || !window.pywebview?.api?.get_ed_eddn_status) return;
+    try {
+        const res = await window.pywebview.api.get_ed_eddn_status(gameId);
+        if (res && res.success && gameId === activeGameId) {
+            applyEdEddnStatusUI(res);
+        }
+    } catch (e) {
+        console.debug('refreshEdEddnStatus error:', e);
+    }
+}
+
+async function copyTextWithFeedback(sysName, btnEl = null) {
+    if (!sysName) return;
+    let copied = false;
+    try {
+        if (window.pywebview?.api?.ed_plotter_copy_system) {
+            const res = await window.pywebview.api.ed_plotter_copy_system(sysName);
+            copied = Boolean(res && res.success);
+        }
+    } catch (_) {
+        copied = false;
+    }
+    if (!copied && navigator.clipboard?.writeText) {
+        try {
+            await navigator.clipboard.writeText(sysName);
+            copied = true;
+        } catch (_) {
+            copied = false;
+        }
+    }
+    if (btnEl && copied) {
+        const orig = btnEl.innerHTML;
+        btnEl.textContent = `✓ Copied "${sysName}"`;
+        setTimeout(() => { btnEl.innerHTML = orig; }, 1400);
+    }
+    if (copied && window.solenethUI?.showToast) {
+        window.solenethUI.showToast(`Copied "${sysName}" to clipboard.`);
+    }
+}
+
+function renderStatusCell(hop) {
+    const st = hop.status || 'pending';
+    if (st === 'completed') {
+        return '<span class="plotter-done-badge" title="Cleared">✓</span>';
+    }
+    if (st === 'current') {
+        return '<span class="plotter-next-badge" title="Next Hop">▶ NEXT</span>';
+    }
+    return `<span style="color: var(--text-muted); font-weight: 600;">#${hop.index || ''}</span>`;
+}
+
+function buildRouteSummaryText(route, extraSuffix = '') {
+    if (!route || !Array.isArray(route.hops) || route.hops.length === 0) return '';
+    const start = route.start_system || route.hops[0]?.system || '—';
+    const dest = route.destination_system || route.hops[route.hops.length - 1]?.system || '—';
+    const cur = route.current_hop_index || 1;
+    const total = route.hops.length;
+    const remLy = route.remaining_ly != null ? `${Number(route.remaining_ly).toFixed(1)} LY` : '';
+    const tail = extraSuffix || remLy;
+    return `Start: ${start} → Destination: ${dest} | Hop ${cur}/${total}${tail ? ` (${tail})` : ''}`;
+}
+
+function renderEdPlotterAccordionHeader(sectionKey, route, activeType, extraSuffix = '') {
+    const card = document.getElementById(`plotter-card-${sectionKey}`);
+    const summaryEl = document.getElementById(`plotter-summary-${sectionKey}`);
+    const badgeActive = document.getElementById(`plotter-badge-active-${sectionKey}`);
+    const btnSetActive = document.getElementById(`btn-set-active-${sectionKey}`);
+    const btnClear = document.getElementById(`btn-clear-${sectionKey}`);
+    const hasRoute = Boolean(route && Array.isArray(route.hops) && route.hops.length > 0);
+    const isActive = activeType === sectionKey;
+
+    if (summaryEl) {
+        if (hasRoute) {
+            summaryEl.textContent = buildRouteSummaryText(route, extraSuffix);
+            summaryEl.classList.remove('hidden');
+        } else {
+            summaryEl.textContent = '';
+            summaryEl.classList.add('hidden');
+        }
+    }
+    if (badgeActive) badgeActive.classList.toggle('hidden', !(hasRoute && isActive));
+    if (btnSetActive) btnSetActive.classList.toggle('hidden', !(hasRoute && !isActive));
+    if (btnClear) btnClear.classList.toggle('hidden', !hasRoute);
+    if (card) {
+        const header = document.getElementById(`plotter-header-${sectionKey}`);
+        if (header) header.setAttribute('aria-expanded', card.classList.contains('collapsed') ? 'false' : 'true');
+    }
+}
+
+function renderNeutronTable(route, telemetry) {
+    const metaEl = document.getElementById('plotter-meta-neutron');
+    const tbody = document.getElementById('tbody-plotter-neutron');
+    if (!tbody) return;
+
+    if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
+        if (metaEl) metaEl.innerHTML = '<span>No Neutron Superhighway route plotted. Ask Soleneth: <em>"Plot a neutron route to Colonia"</em>.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No route plotted yet.</td></tr>';
+        return;
+    }
+
+    const curLoc = telemetry?.star_system || 'Unknown';
+    if (metaEl) {
+        metaEl.innerHTML = `
+            <span class="plotter-meta-item">Start System: <strong>${escapeGameHtml(route.start_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Current Location: <strong>${escapeGameHtml(curLoc)}</strong></span>
+            <span class="plotter-meta-item">Final Destination: <strong>${escapeGameHtml(route.destination_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Total Jumps: <strong>${route.total_jumps ?? route.hops.length}</strong></span>
+            <span class="plotter-meta-item">Remaining LY: <strong>${Number(route.remaining_ly || 0).toFixed(1)} LY</strong></span>
+        `;
+    }
+
+    tbody.innerHTML = '';
+    route.hops.forEach(hop => {
+        const tr = document.createElement('tr');
+        const st = hop.status || 'pending';
+        tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
+
+        const starType = hop.star_type || 'standard';
+        const starBadge = starType === 'neutron'
+            ? '<span class="plotter-star-badge plotter-star-neutron">⚡ Neutron</span>'
+            : (starType === 'fuel'
+                ? '<span class="plotter-star-badge plotter-star-fuel">⛽ Fuel (KGBFOAM)</span>'
+                : '<span class="plotter-star-badge plotter-star-standard">Standard</span>');
+
+        tr.innerHTML = `
+            <td>${renderStatusCell(hop)}</td>
+            <td class="neutron-sys-cell"></td>
+            <td>${starBadge}</td>
+            <td>${Number(hop.distance_ly || 0).toFixed(1)} LY</td>
+            <td>${Number(hop.remaining_ly || 0).toFixed(1)} LY</td>
+        `;
+        const sysCell = tr.querySelector('.neutron-sys-cell');
+        if (sysCell) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'plotter-copy-btn plotter-target-text';
+            btn.title = 'Click to copy system name';
+            btn.innerHTML = `<span>${escapeGameHtml(hop.system || '')}</span><span style="opacity:0.6;font-size:0.74rem;">📋</span>`;
+            btn.onclick = () => copyTextWithFeedback(hop.system || '', btn);
+            sysCell.appendChild(btn);
+        }
+        tbody.appendChild(tr);
+    });
+}
+
+function renderCargoTable(route, telemetry, uiState) {
+    const metaEl = document.getElementById('plotter-meta-cargo');
+    const tbody = document.getElementById('tbody-plotter-cargo');
+    const filterVal = uiState?.cargo_facility_filter || route?.facility_filter || 'ports_and_settlements';
+
+    document.querySelectorAll('#cargo-facility-filter-group .plotter-seg-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.cargoFilter === filterVal);
+    });
+
+    if (!tbody) return;
+    if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
+        if (metaEl) metaEl.innerHTML = '<span>No Cargo Vector trade route plotted. Ask Soleneth: <em>"Plot a 5-hop cargo trade route"</em>.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No trade route plotted yet.</td></tr>';
+        return;
+    }
+
+    const startLabel = route.start_station ? `${route.start_system || '—'} / ${route.start_station}` : (route.start_system || '—');
+    const curLoc = telemetry?.docked && telemetry?.station
+        ? `${telemetry.star_system || '—'} / ${telemetry.station}`
+        : (telemetry?.star_system || 'Unknown');
+    const destLabel = route.destination_station ? `${route.destination_system || '—'} / ${route.destination_station}` : (route.destination_system || '—');
+
+    if (metaEl) {
+        metaEl.innerHTML = `
+            <span class="plotter-meta-item">Start System / Port: <strong>${escapeGameHtml(startLabel)}</strong></span>
+            <span class="plotter-meta-item">Current Location: <strong>${escapeGameHtml(curLoc)}</strong></span>
+            <span class="plotter-meta-item">Final Destination: <strong>${escapeGameHtml(destLabel)}</strong></span>
+            <span class="plotter-meta-item">Est. Total Profit: <strong>${escapeGameHtml(formatCreditsShort(route.est_total_profit || 0))}</strong></span>
+        `;
+    }
+
+    tbody.innerHTML = '';
+    route.hops.forEach(hop => {
+        const tr = document.createElement('tr');
+        const st = hop.status || 'pending';
+        tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
+
+        const icon = hop.facility_type === 'settlement' ? '🏭' : '🛰️';
+        const stnType = hop.station_type_label || (hop.facility_type === 'settlement' ? 'Settlement' : 'Starport');
+        const pad = hop.pad_size || 'M';
+        const lsStr = formatLsShort(hop.distance_ls);
+        const manifestText = hop.is_final_destination
+            ? '<strong>SELL ALL (Final Destination)</strong>'
+            : escapeGameHtml(hop.buy_manifest_text || '—');
+        const profitStr = hop.est_profit > 0 ? formatCreditsShort(hop.est_profit) : '—';
+
+        tr.innerHTML = `
+            <td>${renderStatusCell(hop)}</td>
+            <td><span class="plotter-target-text"><strong>${escapeGameHtml(hop.system || '')}</strong></span></td>
+            <td>
+                <div class="plotter-target-text">${icon} <strong>${escapeGameHtml(hop.station || '—')}</strong></div>
+                <div class="plotter-facility-badge">${escapeGameHtml(stnType)} · ${escapeGameHtml(pad)} · ${escapeGameHtml(lsStr)}</div>
+            </td>
+            <td>${manifestText}</td>
+            <td><strong>${escapeGameHtml(profitStr)}</strong></td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+function renderXenoTable(route, telemetry, uiState) {
+    const metaEl = document.getElementById('plotter-meta-xeno');
+    const tbody = document.getElementById('tbody-plotter-xeno');
+    const hpChk = document.getElementById('chk-xeno-high-payout');
+    const hpOnly = uiState?.xeno_high_payout_only !== undefined ? Boolean(uiState.xeno_high_payout_only) : true;
+    if (hpChk) hpChk.checked = hpOnly;
+    if (!tbody) return;
+
+    if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
+        if (metaEl) metaEl.innerHTML = '<span>No Xeno-Survey route plotted. Ask Soleneth: <em>"Plot an exobiology survey route"</em>.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No exobiology survey plotted yet.</td></tr>';
+        return;
+    }
+
+    const curLoc = telemetry?.star_system || 'Unknown';
+    if (metaEl) {
+        metaEl.innerHTML = `
+            <span class="plotter-meta-item">Start System: <strong>${escapeGameHtml(route.start_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Current Location: <strong>${escapeGameHtml(curLoc)}</strong></span>
+            <span class="plotter-meta-item">Final Destination: <strong>${escapeGameHtml(route.destination_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Est. Survey Value: <strong>${escapeGameHtml(formatCreditsShort(route.est_survey_value || 0))}</strong></span>
+        `;
+    }
+
+    tbody.innerHTML = '';
+    route.hops.forEach(hop => {
+        const tr = document.createElement('tr');
+        const st = hop.status || 'pending';
+        tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
+
+        const ffBadge = hop.first_footfall_bonus
+            ? '<span class="plotter-footfall-badge">★ 5x First Footfall</span>'
+            : '';
+        const targetsHtml = (hop.targets || []).map(t => {
+            const valStr = formatCreditsShort(t.value || 0);
+            return `<div>${escapeGameHtml(t.species || 'Biological')} <span style="color: var(--text-muted);">(~${escapeGameHtml(valStr)})</span></div>`;
+        }).join('') || '—';
+
+        const samplesDone = Number(hop.samples_done || 0);
+        const samplesReq = Number(hop.samples_required || 3);
+        const samplesCls = samplesDone >= samplesReq ? 'plotter-samples-badge complete' : 'plotter-samples-badge';
+
+        tr.innerHTML = `
+            <td>${renderStatusCell(hop)}</td>
+            <td><span class="plotter-target-text"><strong>${escapeGameHtml(hop.system || '')}</strong></span></td>
+            <td><span class="plotter-target-text"><code>${escapeGameHtml(hop.body || '—')}</code></span>${ffBadge}</td>
+            <td>${targetsHtml}</td>
+            <td><span class="${samplesCls}">${samplesDone}/${samplesReq}</span></td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+function renderEdPlotterState(data) {
+    if (!data || !data.success) return;
+    _lastPlotterSnapshot = data;
+
+    const tel = data.telemetry || {};
+    const uiState = data.ui_state || {};
+    const routes = data.routes || {};
+    const activeRt = data.active_route_type || null;
+
+    // Top Header Bar
+    const locEl = document.getElementById('plotter-current-location');
+    if (locEl) {
+        const sys = tel.star_system || 'Unknown';
+        locEl.textContent = (tel.docked && tel.station) ? `${sys} — ${tel.station}` : sys;
+    }
+    const specsEl = document.getElementById('plotter-ship-specs');
+    if (specsEl) {
+        const parts = [];
+        if (tel.ship_name || tel.ship_type) parts.push(tel.ship_name || tel.ship_type);
+        if (tel.max_jump_range > 0) parts.push(`${Number(tel.max_jump_range).toFixed(1)} LY Jump`);
+        if (tel.cargo_capacity > 0) parts.push(`${tel.cargo_capacity}t Cargo`);
+        if (tel.ship_pad_size) parts.push(`Pad ${tel.ship_pad_size}`);
+        specsEl.textContent = parts.length ? parts.join(' · ') : 'Waiting for ship Loadout telemetry...';
+    }
+    const ownerEl = document.getElementById('plotter-active-owner');
+    const nextHopEl = document.getElementById('plotter-active-next-hop');
+    if (ownerEl) {
+        ownerEl.textContent = activeRt ? (data.active_route_label || activeRt) : 'None';
+        ownerEl.className = `badge-status ${activeRt ? 'badge-info' : 'badge-offline'}`;
+    }
+    if (nextHopEl) {
+        nextHopEl.textContent = data.active_next_hop?.system || '—';
+    }
+
+    // Apply persisted collapsed states
+    const collapsed = uiState.collapsed || {};
+    ['neutron', 'cargo', 'xeno'].forEach(sec => {
+        const card = document.getElementById(`plotter-card-${sec}`);
+        if (card) card.classList.toggle('collapsed', Boolean(collapsed[sec]));
+    });
+
+    // Render each section header + body
+    renderEdPlotterAccordionHeader('neutron', routes.neutron, activeRt);
+    renderNeutronTable(routes.neutron, tel);
+
+    renderEdPlotterAccordionHeader(
+        'cargo',
+        routes.cargo,
+        activeRt,
+        routes.cargo?.est_total_profit ? formatCreditsShort(routes.cargo.est_total_profit) : ''
+    );
+    renderCargoTable(routes.cargo, tel, uiState);
+
+    renderEdPlotterAccordionHeader(
+        'xeno',
+        routes.xeno,
+        activeRt,
+        routes.xeno?.est_survey_value ? formatCreditsShort(routes.xeno.est_survey_value) : ''
+    );
+    renderXenoTable(routes.xeno, tel, uiState);
+}
+
+async function refreshEdPlotterState() {
+    if (!activeGameId || !isEliteDangerousProfile(activeGameId) || !window.pywebview?.api?.get_ed_plotter_state) return;
+    try {
+        const res = await window.pywebview.api.get_ed_plotter_state();
+        if (res && res.success) {
+            renderEdPlotterState(res);
+        }
+    } catch (e) {
+        console.debug('refreshEdPlotterState error:', e);
+    }
+}
+
+function initEdPlotterAndEddnEvents() {
+    if (_edEventsWired) return;
+    _edEventsWired = true;
+
+    // 1. EDDN Sync Checkbox -> Confirmation Modal on Enable
+    const chkEddn = document.getElementById('chk-game-eddn-sync');
+    const chkDelay = document.getElementById('chk-game-eddn-delay-exobio');
+    const btnCancelConfirm = document.getElementById('btn-cancel-eddn-confirm');
+    const btnCloseConfirm = document.getElementById('btn-close-eddn-confirm-modal');
+    const btnConfirmEnable = document.getElementById('btn-confirm-enable-eddn');
+    const modalConfirm = document.getElementById('modal-eddn-confirm');
+
+    if (chkEddn) {
+        chkEddn.addEventListener('change', async () => {
+            if (!activeGameId || !isEliteDangerousProfile(activeGameId)) return;
+            if (chkEddn.checked) {
+                // Intercept turning ON and open confirmation modal before activating
+                chkEddn.checked = false;
+                openEddnConfirmModal();
+                return;
+            }
+            try {
+                const res = await window.pywebview.api.set_ed_eddn_sync(activeGameId, false);
+                if (res) applyEdEddnStatusUI(res);
+            } catch (err) {
+                console.error('set_ed_eddn_sync(false) error:', err);
+            }
+        });
+    }
+
+    if (chkDelay) {
+        chkDelay.addEventListener('change', async () => {
+            if (!activeGameId || !isEliteDangerousProfile(activeGameId)) return;
+            try {
+                const res = await window.pywebview.api.set_ed_eddn_delay_exobio(activeGameId, Boolean(chkDelay.checked));
+                if (res) applyEdEddnStatusUI(res);
+            } catch (err) {
+                console.error('set_ed_eddn_delay_exobio error:', err);
+            }
+        });
+    }
+
+    if (btnCancelConfirm) btnCancelConfirm.addEventListener('click', closeEddnConfirmModal);
+    if (btnCloseConfirm) btnCloseConfirm.addEventListener('click', closeEddnConfirmModal);
+    if (modalConfirm) {
+        modalConfirm.addEventListener('click', (e) => {
+            if (e.target && e.target.id === 'modal-eddn-confirm') closeEddnConfirmModal();
+        });
+    }
+    if (btnConfirmEnable) {
+        btnConfirmEnable.addEventListener('click', async () => {
+            closeEddnConfirmModal();
+            if (!activeGameId || !window.pywebview?.api?.set_ed_eddn_sync) return;
+            try {
+                const res = await window.pywebview.api.set_ed_eddn_sync(activeGameId, true);
+                if (res) {
+                    applyEdEddnStatusUI(res);
+                    if (!res.success && res.error && window.solenethUI?.showToast) {
+                        window.solenethUI.showToast(res.error);
+                    }
+                }
+            } catch (err) {
+                console.error('set_ed_eddn_sync(true) error:', err);
+            }
+        });
+    }
+
+    // 2. Plotter Top Quick Action Buttons
+    document.getElementById('btn-plotter-copy-next')?.addEventListener('click', async () => {
+        if (!window.pywebview?.api?.ed_plotter_copy_next_hop) return;
+        const res = await window.pywebview.api.ed_plotter_copy_next_hop('');
+        if (res && res.success && window.solenethUI?.showToast) {
+            window.solenethUI.showToast(`Copied next hop "${res.system}" to clipboard.`);
+        }
+    });
+    document.getElementById('btn-plotter-skip-hop')?.addEventListener('click', async () => {
+        if (!window.pywebview?.api?.ed_plotter_skip_hop) return;
+        const res = await window.pywebview.api.ed_plotter_skip_hop('');
+        if (res && res.success) renderEdPlotterState(res);
+    });
+    document.getElementById('btn-plotter-clear-active')?.addEventListener('click', async () => {
+        if (!window.pywebview?.api?.ed_plotter_clear_route) return;
+        const res = await window.pywebview.api.ed_plotter_clear_route('');
+        if (res && res.success) renderEdPlotterState(res);
+    });
+
+    // 3. Three Collapsible Route Accordions + Set Active / Clear buttons
+    ['neutron', 'cargo', 'xeno'].forEach(sec => {
+        const header = document.getElementById(`plotter-header-${sec}`);
+        const card = document.getElementById(`plotter-card-${sec}`);
+        const toggleSec = async () => {
+            if (!card) return;
+            const willCollapse = !card.classList.contains('collapsed');
+            card.classList.toggle('collapsed', willCollapse);
+            if (header) header.setAttribute('aria-expanded', willCollapse ? 'false' : 'true');
+            if (window.pywebview?.api?.ed_plotter_set_section_collapsed) {
+                try {
+                    await window.pywebview.api.ed_plotter_set_section_collapsed(sec, willCollapse);
+                } catch (_) {}
+            }
+        };
+        if (header) {
+            header.addEventListener('click', (e) => {
+                if (e.target.closest('button')) return;
+                toggleSec();
+            });
+            header.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    if (e.target.closest('button')) return;
+                    e.preventDefault();
+                    toggleSec();
+                }
+            });
+        }
+        document.getElementById(`btn-set-active-${sec}`)?.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            if (!window.pywebview?.api?.ed_plotter_set_active_route) return;
+            const res = await window.pywebview.api.ed_plotter_set_active_route(sec);
+            if (res && res.success) renderEdPlotterState(res);
+        });
+        document.getElementById(`btn-clear-${sec}`)?.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            if (!window.pywebview?.api?.ed_plotter_clear_route) return;
+            const res = await window.pywebview.api.ed_plotter_clear_route(sec);
+            if (res && res.success) renderEdPlotterState(res);
+        });
+    });
+
+    // 4. Cargo Vector Facility Filter Segmented Pills
+    document.querySelectorAll('#cargo-facility-filter-group .plotter-seg-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            const ff = btn.dataset.cargoFilter;
+            if (!ff || !window.pywebview?.api?.ed_plotter_set_cargo_filter) return;
+            document.querySelectorAll('#cargo-facility-filter-group .plotter-seg-btn').forEach(b => {
+                b.classList.toggle('active', b.dataset.cargoFilter === ff);
+            });
+            const res = await window.pywebview.api.ed_plotter_set_cargo_filter(ff);
+            if (res && res.success) renderEdPlotterState(res);
+        });
+    });
+
+    // 5. Xeno-Survey High Payout Only Filter Checkbox
+    document.getElementById('chk-xeno-high-payout')?.addEventListener('change', async (e) => {
+        if (!window.pywebview?.api?.ed_plotter_set_xeno_high_payout) return;
+        const res = await window.pywebview.api.ed_plotter_set_xeno_high_payout(Boolean(e.target.checked));
+        if (res && res.success) renderEdPlotterState(res);
+    });
+}
+
+window.refreshEdPlotterState = refreshEdPlotterState;
+window.renderEdPlotterState = renderEdPlotterState;
+window.refreshEdEddnStatus = refreshEdEddnStatus;
+
+// =========================================================================
+// MULTI-VOICE CHARACTER ROSTER & CUSTOM TTS ACCENTS
+// =========================================================================
+
+function formatAccentTitle(accent) {
+    const raw = String(accent || 'default').trim();
+    if (!raw || raw.toLowerCase() === 'default') return 'Default';
+    return raw.replace(/\b\w/g, ch => ch.toUpperCase());
+}
+
+function updateCopilotVibeDisabledState(rosterEnabled) {
+    const wrapper = document.getElementById('copilot-vibe-wrapper');
+    const vibeSelect = document.getElementById('select-game-copilot-vibe');
+    const personaArea = document.getElementById('textarea-game-copilot-personality');
+    const overrideBadge = document.getElementById('copilot-vibe-override-badge');
+    const isOff = Boolean(rosterEnabled);
+    if (wrapper) wrapper.classList.toggle('roster-vibe-disabled', isOff);
+    if (vibeSelect) vibeSelect.disabled = isOff;
+    if (personaArea) personaArea.disabled = isOff;
+    if (overrideBadge) overrideBadge.classList.toggle('hidden', !isOff);
+}
+
+async function ensureTtsVoicesLoaded() {
+    if (cachedTtsVoices.length && cachedTtsAccents.length) {
+        populateRosterVoiceAndAccentDropdowns();
+        return;
+    }
+    if (!window.pywebview?.api?.get_tts_voices_and_accents) return;
+    try {
+        const res = await window.pywebview.api.get_tts_voices_and_accents();
+        if (res && res.success) {
+            cachedTtsVoices = Array.isArray(res.voices) ? res.voices : [];
+            cachedTtsAccents = Array.isArray(res.accents) ? res.accents : [];
+            populateRosterVoiceAndAccentDropdowns();
+        }
+    } catch (err) {
+        console.error("get_tts_voices_and_accents error:", err);
+    }
+}
+
+function populateRosterVoiceAndAccentDropdowns() {
+    const voiceSel = document.getElementById('select-roster-char-voice');
+    if (voiceSel) {
+        const prevVoice = voiceSel.value;
+        voiceSel.innerHTML = '';
+        cachedTtsVoices.forEach(v => {
+            const opt = document.createElement('option');
+            opt.value = v.name;
+            const trait = v.trait ? ` — ${v.trait}` : '';
+            const gender = v.gender ? ` (${v.gender})` : '';
+            opt.textContent = `${v.name}${trait}${gender}`;
+            voiceSel.appendChild(opt);
+        });
+        if (prevVoice && Array.from(voiceSel.options).some(o => o.value === prevVoice)) {
+            voiceSel.value = prevVoice;
+        }
+    }
+
+    const accentSel = document.getElementById('select-roster-char-accent');
+    if (accentSel) {
+        const prevAcc = accentSel.value;
+        accentSel.innerHTML = '';
+        const defOpt = document.createElement('option');
+        defOpt.value = 'default';
+        defOpt.textContent = 'Default (Native / Standard)';
+        accentSel.appendChild(defOpt);
+
+        cachedTtsAccents.forEach(acc => {
+            const opt = document.createElement('option');
+            opt.value = acc;
+            opt.textContent = formatAccentTitle(acc);
+            accentSel.appendChild(opt);
+        });
+
+        const custOpt = document.createElement('option');
+        custOpt.value = '__custom__';
+        custOpt.textContent = 'Custom...';
+        accentSel.appendChild(custOpt);
+
+        if (prevAcc && Array.from(accentSel.options).some(o => o.value === prevAcc)) {
+            accentSel.value = prevAcc;
+        }
+    }
+}
+
+function refreshRosterPositionDatalist(roster) {
+    const dl = document.getElementById('datalist-roster-positions');
+    if (!dl) return;
+    const basePositions = ['Companion', 'Co-Pilot', 'First Officer', 'Navigation', 'Tactical / Combat', 'Lore / Intel', 'Science'];
+    const seen = new Set(basePositions.map(p => p.toLowerCase()));
+    const combined = [...basePositions];
+    (roster || []).forEach(m => {
+        const pos = String(m?.position || '').trim();
+        if (pos && !seen.has(pos.toLowerCase())) {
+            seen.add(pos.toLowerCase());
+            combined.push(pos);
+        }
+    });
+    dl.innerHTML = combined.map(p => `<option value="${escapeGameHtml(p)}"></option>`).join('');
+}
+
+async function loadCharacterRoster(gameId) {
+    if (!gameId || !window.pywebview?.api?.get_game_character_roster) return;
+    try {
+        const res = await window.pywebview.api.get_game_character_roster(gameId);
+        if (gameId !== activeGameId) return;
+        if (res && res.success) {
+            currentGameRoster = Array.isArray(res.roster) ? res.roster : [];
+            currentGameRosterEnabled = Boolean(res.enabled);
+            currentGameCrewBanterEnabled = Boolean(res.crew_banter_enabled);
+            renderCharacterRoster(currentGameRoster, currentGameRosterEnabled, currentGameCrewBanterEnabled);
+        }
+    } catch (err) {
+        console.error("loadCharacterRoster error:", err);
+    }
+}
+
+function renderCharacterRoster(roster, enabled, crewBanterEnabled = currentGameCrewBanterEnabled) {
+    const list = Array.isArray(roster) ? roster : [];
+    const isEnabled = Boolean(enabled);
+    const banterEnabled = Boolean(crewBanterEnabled);
+    currentGameRoster = list;
+    currentGameRosterEnabled = isEnabled;
+    currentGameCrewBanterEnabled = banterEnabled;
+
+    const chk = document.getElementById('chk-game-character-roster-enabled');
+    if (chk) chk.checked = isEnabled;
+
+    const banterChk = document.getElementById('chk-game-crew-banter');
+    const banterLbl = document.getElementById('lbl-game-crew-banter');
+    if (banterChk) {
+        banterChk.checked = banterEnabled;
+        banterChk.disabled = !isEnabled;
+    }
+    if (banterLbl) {
+        banterLbl.classList.toggle('eddn-option-disabled', !isEnabled);
+    }
+
+    updateCopilotVibeDisabledState(isEnabled);
+    refreshRosterPositionDatalist(list);
+
+    const summaryEl = document.getElementById('roster-summary-characters');
+    if (summaryEl) {
+        if (!isEnabled) {
+            summaryEl.textContent = 'Off • Single Co-Pilot Vibe';
+        } else if (list.length === 0) {
+            summaryEl.textContent = 'On • 0 Characters (Add a character)';
+        } else {
+            const prim = list.find(m => m.is_primary) || list[0];
+            const primAcc = formatAccentTitle(prim.accent || 'default');
+            const primLabel = `${prim.name || prim.position} (${prim.voice || 'Achernar'} • ${primAcc})`;
+            summaryEl.textContent = `${list.length} Character${list.length === 1 ? '' : 's'} • Primary: ${primLabel}`;
+        }
+    }
+
+    const tbody = document.getElementById('tbody-character-roster');
+    if (!tbody) return;
+    if (list.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No custom characters configured. Click + Add Character to create a voice persona.</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = list.map(m => {
+        const id = escapeGameHtml(m.id || '');
+        const name = escapeGameHtml(m.name || 'Unnamed');
+        const pos = escapeGameHtml(m.position || 'Companion');
+        const voice = escapeGameHtml(m.voice || 'Achernar');
+        const accent = escapeGameHtml(formatAccentTitle(m.accent || 'default'));
+        const primBadge = m.is_primary ? '<span class="roster-primary-badge">★ Primary</span>' : '';
+        const trigs = Array.isArray(m.triggers) && m.triggers.length
+            ? `<code>${escapeGameHtml(m.triggers.join(', '))}</code>`
+            : '<span style="color: var(--text-muted);">general</span>';
+        const miscRaw = String(m.misc || '').trim();
+        const miscShort = miscRaw.length > 72 ? `${miscRaw.slice(0, 69)}...` : miscRaw;
+        const miscHtml = miscShort ? `<div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 2px;">${escapeGameHtml(miscShort)}</div>` : '';
+        return `
+            <tr data-roster-id="${id}">
+                <td><strong>${name}</strong>${primBadge}</td>
+                <td>${pos}</td>
+                <td>${voice} <span style="color: var(--text-muted);">• ${accent}</span></td>
+                <td>${trigs}${miscHtml}</td>
+                <td style="text-align: right; white-space: nowrap;">
+                    <button type="button" class="btn-secondary-sm btn-roster-row-test" data-id="${id}" title="Test Voice Preview">🔊</button>
+                    <button type="button" class="btn-secondary-sm btn-roster-row-edit" data-id="${id}" title="Edit Character">✏️</button>
+                    <button type="button" class="btn-danger-sm btn-roster-row-delete" data-id="${id}" title="Delete Character">🗑️</button>
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    tbody.querySelectorAll('.btn-roster-row-test').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const member = currentGameRoster.find(x => x.id === btn.dataset.id);
+            if (member) handleTestRosterVoice(member.voice || 'Achernar', member.accent || 'default');
+        });
+    });
+    tbody.querySelectorAll('.btn-roster-row-edit').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const member = currentGameRoster.find(x => x.id === btn.dataset.id);
+            if (member) openRosterCharModal(member);
+        });
+    });
+    tbody.querySelectorAll('.btn-roster-row-delete').forEach(btn => {
+        btn.addEventListener('click', () => handleDeleteRosterChar(btn.dataset.id));
+    });
+}
+
+function setRosterAccordionExpanded(expanded) {
+    const card = document.getElementById('roster-card-characters');
+    const header = document.getElementById('roster-header-characters');
+    const chevron = document.getElementById('roster-chevron-characters');
+    if (!card) return;
+    card.classList.toggle('collapsed', !expanded);
+    if (header) header.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    if (chevron) chevron.textContent = expanded ? '▾' : '▸';
+}
+
+function syncRosterCustomAccentInput() {
+    const accentSel = document.getElementById('select-roster-char-accent');
+    const customRow = document.getElementById('roster-custom-accent-row');
+    if (!accentSel || !customRow) return;
+    customRow.classList.toggle('hidden', accentSel.value !== '__custom__');
+}
+
+async function openRosterCharModal(member = null) {
+    await ensureTtsVoicesLoaded();
+    const modal = document.getElementById('modal-roster-character');
+    if (!modal) return;
+
+    const titleEl = document.getElementById('modal-roster-char-title');
+    const idEl = document.getElementById('input-roster-char-id');
+    const nameEl = document.getElementById('input-roster-char-name');
+    const posEl = document.getElementById('input-roster-char-position');
+    const voiceSel = document.getElementById('select-roster-char-voice');
+    const accentSel = document.getElementById('select-roster-char-accent');
+    const customAccentEl = document.getElementById('input-roster-char-custom-accent');
+    const miscEl = document.getElementById('textarea-roster-char-misc');
+    const trigsEl = document.getElementById('input-roster-char-triggers');
+    const primChk = document.getElementById('chk-roster-char-primary');
+
+    const isEdit = Boolean(member && member.id);
+    if (titleEl) titleEl.textContent = isEdit ? `Edit Character: ${member.name || member.position}` : 'Add Character Persona';
+    if (idEl) idEl.value = isEdit ? member.id : '';
+    if (nameEl) nameEl.value = member?.name || '';
+    if (posEl) posEl.value = member?.position || '';
+    if (voiceSel) {
+        const targetV = member?.voice || 'Achernar';
+        voiceSel.value = Array.from(voiceSel.options).some(o => o.value === targetV) ? targetV : (voiceSel.options[0]?.value || '');
+    }
+
+    const rawAcc = String(member?.accent || 'default').trim();
+    const accLow = rawAcc.toLowerCase();
+    if (accentSel) {
+        if (!rawAcc || accLow === 'default') {
+            accentSel.value = 'default';
+            if (customAccentEl) customAccentEl.value = '';
+        } else if (cachedTtsAccents.some(a => a.toLowerCase() === accLow)) {
+            accentSel.value = cachedTtsAccents.find(a => a.toLowerCase() === accLow);
+            if (customAccentEl) customAccentEl.value = '';
+        } else {
+            accentSel.value = '__custom__';
+            if (customAccentEl) customAccentEl.value = rawAcc;
+        }
+        syncRosterCustomAccentInput();
+    }
+
+    if (miscEl) miscEl.value = member?.misc || '';
+    if (trigsEl) trigsEl.value = Array.isArray(member?.triggers) ? member.triggers.join(', ') : (member?.triggers || '');
+    if (primChk) primChk.checked = Boolean(member?.is_primary);
+
+    modal.classList.remove('hidden');
+    if (nameEl) nameEl.focus();
+}
+
+function closeRosterCharModal() {
+    document.getElementById('modal-roster-character')?.classList.add('hidden');
+}
+
+function getModalEffectiveAccent() {
+    const accentSel = document.getElementById('select-roster-char-accent');
+    const customAccentEl = document.getElementById('input-roster-char-custom-accent');
+    if (!accentSel) return 'default';
+    if (accentSel.value === '__custom__') {
+        return (customAccentEl?.value || '').trim() || 'default';
+    }
+    return accentSel.value || 'default';
+}
+
+async function handleTestRosterVoice(voiceName, accent) {
+    if (!window.pywebview?.api?.preview_tts_voice) return;
+    try {
+        await window.pywebview.api.preview_tts_voice(voiceName || 'Achernar', accent || 'default');
+    } catch (err) {
+        console.error("preview_tts_voice error:", err);
+    }
+}
+
+async function handleSaveRosterChar() {
+    if (!activeGameId || !window.pywebview?.api?.save_game_character_roster_member) return;
+    const idEl = document.getElementById('input-roster-char-id');
+    const nameEl = document.getElementById('input-roster-char-name');
+    const posEl = document.getElementById('input-roster-char-position');
+    const voiceSel = document.getElementById('select-roster-char-voice');
+    const miscEl = document.getElementById('textarea-roster-char-misc');
+    const trigsEl = document.getElementById('input-roster-char-triggers');
+    const primChk = document.getElementById('chk-roster-char-primary');
+
+    const name = (nameEl?.value || '').trim();
+    const position = (posEl?.value || '').trim();
+    if (!name && !position) {
+        if (nameEl) nameEl.focus();
+        return;
+    }
+
+    const memberPayload = {
+        id: (idEl?.value || '').trim(),
+        name: name || position,
+        position: position || name,
+        voice: voiceSel?.value || 'Achernar',
+        accent: getModalEffectiveAccent(),
+        misc: (miscEl?.value || '').trim(),
+        triggers: (trigsEl?.value || '').split(',').map(s => s.trim()).filter(Boolean),
+        is_primary: Boolean(primChk?.checked),
+        enabled: true,
+    };
+
+    try {
+        const res = await window.pywebview.api.save_game_character_roster_member(activeGameId, memberPayload);
+        if (res && res.success) {
+            closeRosterCharModal();
+            renderCharacterRoster(res.roster || [], currentGameRosterEnabled);
+            setRosterAccordionExpanded(true);
+        }
+    } catch (err) {
+        console.error("save_game_character_roster_member error:", err);
+    }
+}
+
+async function handleDeleteRosterChar(memberId) {
+    if (!activeGameId || !memberId || !window.pywebview?.api?.delete_game_character_roster_member) return;
+    try {
+        const res = await window.pywebview.api.delete_game_character_roster_member(activeGameId, memberId);
+        if (res && res.success) {
+            renderCharacterRoster(res.roster || [], currentGameRosterEnabled);
+        }
+    } catch (err) {
+        console.error("delete_game_character_roster_member error:", err);
+    }
+}
+
+function initCharacterRosterEvents() {
+    const header = document.getElementById('roster-header-characters');
+    const card = document.getElementById('roster-card-characters');
+    const actions = document.getElementById('roster-actions-characters');
+    if (header && card) {
+        const toggle = () => {
+            const willExpand = card.classList.contains('collapsed');
+            setRosterAccordionExpanded(willExpand);
+        };
+        header.addEventListener('click', toggle);
+        header.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggle();
+            }
+        });
+    }
+    if (actions) {
+        actions.addEventListener('click', (e) => e.stopPropagation());
+    }
+
+    document.getElementById('chk-game-character-roster-enabled')?.addEventListener('change', async (e) => {
+        if (!activeGameId || !window.pywebview?.api?.set_game_character_roster_enabled) return;
+        const enabled = Boolean(e.target.checked);
+        try {
+            const res = await window.pywebview.api.set_game_character_roster_enabled(activeGameId, enabled);
+            if (res && res.success) {
+                renderCharacterRoster(
+                    res.roster || currentGameRoster,
+                    res.enabled,
+                    res.crew_banter_enabled !== undefined ? res.crew_banter_enabled : currentGameCrewBanterEnabled
+                );
+                if (enabled) setRosterAccordionExpanded(true);
+            }
+        } catch (err) {
+            console.error("set_game_character_roster_enabled error:", err);
+        }
+    });
+
+    document.getElementById('chk-game-crew-banter')?.addEventListener('change', async (e) => {
+        if (!activeGameId || !window.pywebview?.api?.set_game_crew_banter_enabled) return;
+        const enabled = Boolean(e.target.checked);
+        try {
+            const res = await window.pywebview.api.set_game_crew_banter_enabled(activeGameId, enabled);
+            if (res && res.success) {
+                currentGameCrewBanterEnabled = Boolean(res.crew_banter_enabled);
+            }
+        } catch (err) {
+            console.error("set_game_crew_banter_enabled error:", err);
+        }
+    });
+
+    document.getElementById('btn-add-roster-character')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openRosterCharModal(null);
+    });
+    document.getElementById('btn-close-roster-char-modal')?.addEventListener('click', closeRosterCharModal);
+    document.getElementById('btn-cancel-roster-char')?.addEventListener('click', closeRosterCharModal);
+    document.getElementById('btn-save-roster-char')?.addEventListener('click', handleSaveRosterChar);
+    document.getElementById('select-roster-char-accent')?.addEventListener('change', syncRosterCustomAccentInput);
+    document.getElementById('btn-roster-test-voice')?.addEventListener('click', () => {
+        const v = document.getElementById('select-roster-char-voice')?.value || 'Achernar';
+        const acc = getModalEffectiveAccent();
+        handleTestRosterVoice(v, acc);
+    });
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initGamesTabEvents);
+} else {
+    initGamesTabEvents();
+}

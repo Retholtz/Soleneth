@@ -1,0 +1,4317 @@
+"""
+Soleneth - Game Profile Infrastructure & DirectInput Hardware Action Dispatcher
+Manages game profiles, metadata, trigger phrases, custom macros, active game profile switching,
+and automatic keybind discovery (including Elite Dangerous XML binds scanner and heuristic config sniffer).
+"""
+
+import os
+import glob
+import json
+import copy
+import re
+import random
+import time
+import uuid
+import sys
+import threading
+import xml.etree.ElementTree as ET
+from typing import Dict, Any, Optional, List, Callable, Tuple
+
+from core.telemetry import create_telemetry_adapter, BaseTelemetryAdapter
+from core.binds_scanners import scan_profile_bindings
+from core.game_macro_runner import MacroRunner
+from core.paths import user_data_path
+
+GAMES_DIR = user_data_path("data", "games")
+GAMES_STATE_FILE = "active_state.json"
+GAMES_PROFILES_PATH = user_data_path("data", "games_profiles.json")
+
+
+def _get_paired_executables(proc_name: str) -> List[str]:
+    """
+    Dynamically resolves sibling launcher/client executables from all installed `.solenethmodule.json`
+    `executables` lists (zero hardcoded game/launcher pairs in Python).
+    """
+    clean = os.path.basename(str(proc_name or "").strip()).lower()
+    if not clean:
+        return []
+    stem = os.path.splitext(clean)[0]
+    peers: List[str] = []
+    try:
+        from core.game_modules import load_all_game_modules
+        seen_mods = set()
+        for mod in load_all_game_modules().values():
+            mid = mod.get("module_id")
+            if not mid or mid in seen_mods:
+                continue
+            seen_mods.add(mid)
+            exes = [os.path.basename(str(e)).lower() for e in (mod.get("executables") or []) if str(e).strip()]
+            stems = [os.path.splitext(e)[0] for e in exes]
+            if clean in exes or (stem and stem in stems):
+                for e in exes:
+                    if e != clean and e not in peers:
+                        peers.append(e)
+    except Exception:
+        pass
+    return peers
+
+DEFAULT_PROFILES = {
+    "active_profile": "",
+    "profiles": {}
+}
+
+
+def is_current_process_elevated() -> bool:
+    """Returns True if Soleneth itself is running with Administrator privileges on Windows."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def is_pid_elevated(pid: int) -> Optional[bool]:
+    """
+    Checks whether a target process PID is running elevated (Admin).
+    Returns True/False, or None if indeterminate. When Soleneth is non-elevated,
+    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) returning Access Denied (5)
+    against a user-session game process also indicates higher privilege / UIPI isolation.
+    """
+    if sys.platform != "win32" or not pid:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        TOKEN_QUERY = 0x0008
+        TokenElevation = 20
+
+        kernel32 = ctypes.windll.kernel32
+        advapi32 = ctypes.windll.advapi32
+
+        h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not h_proc:
+            err = kernel32.GetLastError()
+            # Access Denied from non-elevated Soleneth -> target process is elevated/protected
+            if err == 5 and not is_current_process_elevated():
+                return True
+            return None
+
+        try:
+            h_tok = wintypes.HANDLE()
+            if not advapi32.OpenProcessToken(h_proc, TOKEN_QUERY, ctypes.byref(h_tok)):
+                err = kernel32.GetLastError()
+                if err == 5 and not is_current_process_elevated():
+                    return True
+                return None
+            try:
+                elev = wintypes.DWORD(0)
+                ret_len = wintypes.DWORD(0)
+                ok = advapi32.GetTokenInformation(
+                    h_tok, TokenElevation, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(ret_len)
+                )
+                return bool(elev.value) if ok else None
+            finally:
+                kernel32.CloseHandle(h_tok)
+        finally:
+            kernel32.CloseHandle(h_proc)
+    except Exception:
+        return None
+
+
+def _save_atomic(file_path: str, data: Any):
+    """Atomically writes JSON data to disk using process-specific temp file."""
+    dirname = os.path.dirname(file_path)
+    if dirname:
+        os.makedirs(dirname, exist_ok=True)
+    tmp_path = f"{file_path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp_path, file_path)
+    except Exception as e:
+        print(f"[WARN] [GAME_MGR] Failed saving {file_path}: {e}")
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
+
+class GameManager:
+    """Manages game profiles, bindings synchronization, and voice/trigger macro execution."""
+
+    def __init__(self, profiles_path: Optional[str] = None, games_dir: Optional[str] = None):
+        self._lock = threading.RLock()
+        if profiles_path and profiles_path != GAMES_PROFILES_PATH:
+            self.is_dir_mode = False
+            self.profiles_path = profiles_path
+            self.games_dir = ""
+        else:
+            self.is_dir_mode = True
+            self.games_dir = games_dir or GAMES_DIR
+            self.profiles_path = profiles_path or GAMES_PROFILES_PATH
+
+        self.data = self._load_profiles()
+        self.active_telemetry_adapter: Optional[BaseTelemetryAdapter] = None
+        self.macro_runner = MacroRunner()
+        from core.ed_plotter import ElitePlotterManager
+        from core.eddn_sync import EddnUploaderWorker
+        self.ed_plotter = ElitePlotterManager()
+        self.eddn_worker = EddnUploaderWorker(self)
+
+        # Dedicated Game Mode state & automatic foreground window watcher
+        self.game_mode_enabled: bool = False
+        self.user_override_game_mode: Optional[bool] = None  # None = auto, True = explicit on, False = explicit off
+        self.on_game_mode_changed: Optional[Callable[..., None]] = None
+        self.on_game_added: Optional[Callable[[str, Dict[str, Any]], None]] = None
+        self._foreground_watcher_thread: Optional[threading.Thread] = None
+        self._stop_foreground_watcher = threading.Event()
+        self._last_detected_game: Optional[str] = None
+
+        # Only activate Game Mode and start telemetry watchers at startup if a configured game is actually running
+        detected = self.detect_foreground_game() or self.detect_running_game()
+        if detected:
+            self.data["active_profile"] = detected
+            self.game_mode_enabled = True
+            self._last_detected_game = detected
+            self._update_telemetry_adapter(detected)
+        else:
+            self.game_mode_enabled = False
+            self._last_detected_game = None
+
+    @property
+    def ed_watcher(self) -> Optional[BaseTelemetryAdapter]:
+        """Backward-compatibility alias for self.active_telemetry_adapter."""
+        return self.active_telemetry_adapter
+
+    @ed_watcher.setter
+    def ed_watcher(self, val: Optional[BaseTelemetryAdapter]):
+        """Backward-compatibility setter for self.active_telemetry_adapter."""
+        self.active_telemetry_adapter = val
+
+    def _init_telemetry_watchers(self):
+        """Initializes and starts background telemetry adapter for the currently active game."""
+        active_id = self.data.get("active_profile", "")
+        self._update_telemetry_adapter(active_id)
+
+    def _update_telemetry_adapter(self, game_id: str):
+        """Switches or restarts the telemetry adapter for the specified game."""
+        if self.active_telemetry_adapter:
+            try:
+                self.active_telemetry_adapter.stop()
+            except Exception:
+                pass
+            self.active_telemetry_adapter = None
+
+        if not game_id:
+            return
+
+        prof = self.get_profile(game_id)
+        if not prof:
+            return
+
+        def on_milestone(cat: str, summary: str, loc: str = "", det: str = ""):
+            self.add_copilot_log_entry(
+                game_id=game_id,
+                summary=summary,
+                category=cat,
+                location=loc,
+                details=det
+            )
+
+        self.active_telemetry_adapter = create_telemetry_adapter(
+            game_id=game_id,
+            profile=prof,
+            on_milestone=on_milestone
+        )
+        if hasattr(self.active_telemetry_adapter, "on_project_update"):
+            self.active_telemetry_adapter.on_project_update = (
+                lambda pid, pdata, _gid=game_id: self.sync_project_tracker_to_scratchpad(_gid, pid, pdata)
+            )
+        if hasattr(self.active_telemetry_adapter, "on_poi_update"):
+            self.active_telemetry_adapter.on_poi_update = (
+                lambda pid, pdata, _gid=game_id: self.sync_tracked_poi_to_profile(_gid, pid, pdata)
+            )
+        if hasattr(self, "on_telemetry_event") and callable(self.on_telemetry_event):
+            def _on_ev(ev_type: str, raw_ev: Dict[str, Any], st_snap: Dict[str, Any], _gid=game_id):
+                try:
+                    self.on_telemetry_event(_gid, ev_type, raw_ev, st_snap)
+                except Exception:
+                    pass
+            self.active_telemetry_adapter.on_event = _on_ev
+        self.active_telemetry_adapter.start()
+        from core.ed_plotter import is_elite_dangerous_game
+        if is_elite_dangerous_game(game_id, prof) and hasattr(self.active_telemetry_adapter, "get_state"):
+            try:
+                st = self.active_telemetry_adapter.get_state()
+                self.ed_plotter.sync_telemetry_from_state(st)
+                self.eddn_worker.sync_client_header_from_state(st)
+            except Exception:
+                pass
+
+    def sync_project_tracker_to_scratchpad(
+        self,
+        game_id: str,
+        project_id: str,
+        project_data: Dict[str, Any],
+    ) -> bool:
+        """
+        Automatically persists & syncs one or more declarative `project_trackers` into a clearly
+        delimited managed block in `profile['scratchpad_raw']`, preserving all user-written notes
+        above/below it (100% game-agnostic). Supports tracking multiple concurrent projects!
+        Returns True if scratchpad or persisted project state changed.
+        """
+        if not isinstance(project_data, dict) or not project_data.get("sync_to_scratchpad"):
+            return False
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return False
+
+            tracked_projects = profile.setdefault("tracked_projects", {})
+            # Deduplicate any legacy un-suffixed key with the same entity_id
+            new_eid = str(project_data.get("entity_id") or "").strip()
+            if new_eid:
+                for old_k in list(tracked_projects.keys()):
+                    if old_k != project_id and str((tracked_projects.get(old_k) or {}).get("entity_id") or "").strip() == new_eid:
+                        tracked_projects.pop(old_k, None)
+
+            is_complete = bool(project_data.get("complete"))
+            if is_complete:
+                # Completed projects are automatically removed from active goals AND their active telemetry POI is cleared!
+                was_tracked = project_id in tracked_projects
+                tracked_projects.pop(project_id, None)
+                pname_done = str(project_data.get("name") or project_id).strip()
+                psys_done = str(project_data.get("system") or "").strip()
+                known = profile.get("known_pois")
+                if isinstance(known, dict):
+                    removed_poi = False
+                    for pk in list(known.keys()):
+                        pv = known.get(pk)
+                        if not isinstance(pv, dict) or pv.get("source") != "telemetry":
+                            continue
+                        pv_eid = str(pv.get("entity_id") or "").strip()
+                        pv_name = str(pv.get("name") or "").strip().lower()
+                        if (new_eid and pv_eid == new_eid) or (pname_done and pv_name == pname_done.lower()):
+                            known.pop(pk, None)
+                            removed_poi = True
+                    if removed_poi:
+                        self._renumber_multi_instance_pois(known)
+                if was_tracked:
+                    try:
+                        self.add_copilot_log_entry(
+                            game_id=game_id,
+                            summary=f"Completed {project_data.get('label') or 'Project'}: {pname_done}",
+                            category="milestone",
+                            location=psys_done,
+                        )
+                    except Exception:
+                        pass
+            else:
+                tracked_projects[project_id] = dict(project_data)
+
+            start_marker = "--- LIVE PROJECT TRACKER (AUTO-UPDATED) ---"
+            end_marker = "--- END LIVE PROJECT TRACKER ---"
+
+            # Keep only active (non-completed) projects in the live Player Goals block
+            ordered_projects = sorted(
+                [
+                    p for p in tracked_projects.values()
+                    if isinstance(p, dict) and p.get("sync_to_scratchpad") and not bool(p.get("complete"))
+                ],
+                key=lambda p: -float(p.get("updated_at") or 0.0),
+            )
+
+            existing_raw = str(profile.get("scratchpad_raw") or "")
+            pattern = re.compile(
+                re.escape(start_marker) + r".*?" + re.escape(end_marker),
+                flags=re.DOTALL,
+            )
+
+            if not ordered_projects:
+                # All projects completed — remove the managed block cleanly while preserving user notes
+                new_raw = pattern.sub("", existing_raw).strip()
+                new_raw = re.sub(r"\n{3,}", "\n\n", new_raw)
+                if new_raw != existing_raw.strip() or is_complete:
+                    profile["scratchpad_raw"] = new_raw
+                    self._save_profiles(self.data, target_game_id=game_id)
+                    return True
+                return False
+
+            block_lines = [start_marker]
+            all_names_low = []
+            for idx, pdata in enumerate(ordered_projects):
+                if idx > 0:
+                    block_lines.append("")
+                label = str(pdata.get("label") or "Active Project").strip()
+                pname = str(pdata.get("name") or pdata.get("id") or "Project").strip()
+                all_names_low.append(pname.lower())
+                psys = str(pdata.get("system") or "").strip()
+                sys_part = f" ({psys})" if psys and psys.lower() != "unknown" else ""
+                pct = pdata.get("progress_pct", 0.0)
+                num_tag = f" #{idx + 1}" if len(ordered_projects) > 1 else ""
+
+                rem_items = [
+                    r for r in (pdata.get("resources") or [])
+                    if isinstance(r, dict) and int(r.get("remaining") or 0) > 0
+                ]
+                rem_items.sort(key=lambda r: int(r.get("remaining") or 0), reverse=True)
+                rem_total = int(pdata.get("remaining_total") or sum(int(r.get("remaining") or 0) for r in rem_items))
+                block_lines.append(f"{label}{num_tag}: {pname}{sys_part} — {pct}% complete")
+                if rem_items:
+                    items_str = ", ".join(f"{r['name']} ({r['remaining']})" for r in rem_items)
+                    block_lines.append(f"Remaining ({rem_total} total across {len(rem_items)} items): {items_str}")
+                else:
+                    block_lines.append("Remaining: 0 (all required materials delivered!)")
+                if pdata.get("last_delivery"):
+                    block_lines.append(f"Last delivery: {pdata['last_delivery']}")
+            block_lines.append(end_marker)
+            managed_block = "\n".join(block_lines)
+
+            if pattern.search(existing_raw):
+                # Also strip any redundant static manifest lines outside the managed block for tracked projects
+                without_block = pattern.sub("__LIVE_TRACKER_PLACEHOLDER__", existing_raw)
+                cleaned_lines = []
+                for ln in without_block.splitlines():
+                    ln_low = ln.lower()
+                    if (
+                        ln.strip() != "__LIVE_TRACKER_PLACEHOLDER__"
+                        and any(len(pn) >= 5 and pn in ln_low for pn in all_names_low)
+                        and ln.count("(") >= 3
+                    ):
+                        continue
+                    cleaned_lines.append(ln)
+                rebuilt = "\n".join(cleaned_lines)
+                new_raw = rebuilt.replace("__LIVE_TRACKER_PLACEHOLDER__", managed_block).strip()
+                new_raw = re.sub(r"\n{3,}", "\n\n", new_raw)
+            else:
+                kept_lines = []
+                for ln in existing_raw.splitlines():
+                    ln_low = ln.lower()
+                    if (
+                        any(len(pn) >= 5 and pn in ln_low for pn in all_names_low)
+                        and ln.count("(") >= 3
+                    ):
+                        continue
+                    kept_lines.append(ln)
+                user_part = "\n".join(kept_lines).strip()
+                new_raw = f"{user_part}\n\n{managed_block}" if user_part else managed_block
+
+            if new_raw == existing_raw.strip():
+                return False
+            profile["scratchpad_raw"] = new_raw
+            self._save_profiles(self.data, target_game_id=game_id)
+            return True
+
+    @staticmethod
+    def _renumber_multi_instance_pois(known: Dict[str, Any]) -> None:
+        """
+        Assigns clean numbered aliases (`Construction Site #1`, `Construction Site #2`, etc.)
+        to concurrent multi-instance telemetry POIs sharing a tracker prefix (e.g. `construction_site_*`).
+        """
+        if not isinstance(known, dict):
+            return
+        groups: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {}
+        for pk, pv in known.items():
+            if not isinstance(pv, dict) or pv.get("source") != "telemetry":
+                continue
+            eid = str(pv.get("entity_id") or "").strip()
+            if eid and pk.endswith(f"_{eid}"):
+                base_prefix = pk[: -(len(eid) + 1)]
+                groups.setdefault(base_prefix, []).append((pk, pv))
+        for base_prefix, items in groups.items():
+            human_base = base_prefix.replace("_", " ").strip()
+            items.sort(key=lambda pair: float(pair[1].get("updated_at") or 0.0))
+            for idx, (_pk, pv) in enumerate(items, 1):
+                raw_aliases = [str(a).strip() for a in (pv.get("aliases") or []) if str(a).strip()]
+                # Strip any previous auto-numbered aliases before re-assigning
+                cleaned = [
+                    a for a in raw_aliases
+                    if not re.fullmatch(rf"{re.escape(human_base)}\s*#?\d+", a, flags=re.IGNORECASE)
+                ]
+                numbered = [f"{human_base} #{idx}", f"{human_base} {idx}"]
+                pv["site_number"] = idx
+                pv["aliases"] = list(dict.fromkeys(numbered + cleaned))
+
+    def sync_tracked_poi_to_profile(
+        self,
+        game_id: str,
+        poi_id: str,
+        poi_data: Dict[str, Any],
+    ) -> bool:
+        """
+        Persists auto-discovered live POIs (from declarative `poi_trackers`) into `profile['known_pois']`
+        so course plotting resolves them even across restarts, without overwriting manual user edits.
+        """
+        if not poi_id or not isinstance(poi_data, dict):
+            return False
+        psys = str(poi_data.get("system") or "").strip()
+        pname = str(poi_data.get("name") or "").strip()
+        if not psys or psys.lower() == "unknown" or not pname:
+            return False
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return False
+            known = profile.setdefault("known_pois", {})
+            # Deduplicate any legacy un-suffixed telemetry POI with the same entity_id
+            new_eid = str(poi_data.get("entity_id") or "").strip()
+            if new_eid:
+                for old_k in list(known.keys()):
+                    old_v = known.get(old_k)
+                    if (
+                        old_k != poi_id
+                        and isinstance(old_v, dict)
+                        and old_v.get("source") == "telemetry"
+                        and str(old_v.get("entity_id") or "").strip() == new_eid
+                    ):
+                        known.pop(old_k, None)
+            existing = known.get(poi_id) if isinstance(known.get(poi_id), dict) else None
+            # Respect explicit manual/voice overrides unless entity_id changed to a newer site
+            if existing and existing.get("source") in ("manual", "voice"):
+                if not poi_data.get("entity_id") or str(existing.get("entity_id") or "") == str(poi_data.get("entity_id")):
+                    return False
+            merged_aliases = list(dict.fromkeys(
+                [str(a).strip() for a in ((existing.get("aliases") if existing else None) or []) if str(a).strip()]
+                + [str(a).strip() for a in (poi_data.get("aliases") or []) if str(a).strip()]
+            ))
+            updated = {
+                "id": poi_id,
+                "name": pname,
+                "system": psys,
+                "callsign": str(poi_data.get("callsign") or (existing.get("callsign") if existing else "") or "").strip(),
+                "entity_id": str(poi_data.get("entity_id") or (existing.get("entity_id") if existing else "") or "").strip(),
+                "aliases": merged_aliases,
+                "source": "telemetry",
+                "updated_at": float(poi_data.get("updated_at") or time.time()),
+            }
+            if existing and (
+                existing.get("name") == updated["name"]
+                and existing.get("system") == updated["system"]
+                and existing.get("callsign") == updated["callsign"]
+                and existing.get("entity_id") == updated["entity_id"]
+                and existing.get("aliases") == updated["aliases"]
+            ):
+                return False
+            known[poi_id] = updated
+            self._renumber_multi_instance_pois(known)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return True
+
+    def _migrate_monolithic_to_dir(self) -> Dict[str, Any]:
+        """Migrates monolithic games_profiles.json to individual data/games/<id>.json files."""
+        os.makedirs(self.games_dir, exist_ok=True)
+        try:
+            with open(self.profiles_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:
+            print(f"[WARN] [GAME_MGR] Migration read error for {self.profiles_path}: {e}")
+            data = copy.deepcopy(DEFAULT_PROFILES)
+
+        active = data.get("active_profile", "")
+        profiles = data.get("profiles", {})
+
+        state_path = os.path.join(self.games_dir, GAMES_STATE_FILE)
+        _save_atomic(state_path, {"active_profile": active})
+
+        for gid, prof in profiles.items():
+            gpath = os.path.join(self.games_dir, f"{gid}.json")
+            _save_atomic(gpath, prof)
+
+        print(f"[INFO] [GAME_MGR] Successfully migrated {len(profiles)} game profile(s) to {self.games_dir}/")
+        return {"active_profile": active, "profiles": profiles}
+
+    def _load_profiles(self) -> Dict[str, Any]:
+        """Loads profiles from data/games/*.json or migrates from games_profiles.json."""
+        if not self.is_dir_mode:
+            if os.path.exists(self.profiles_path):
+                try:
+                    with open(self.profiles_path, "r", encoding="utf-8") as f:
+                        return json.load(f)
+                except Exception as e:
+                    print(f"[WARN] [GAME_MGR] Failed reading {self.profiles_path}: {e}")
+            initial = copy.deepcopy(DEFAULT_PROFILES)
+            _save_atomic(self.profiles_path, initial)
+            return initial
+
+        # Directory mode: check if migration needed
+        if not os.path.exists(self.games_dir) or not any(f.endswith(".json") and f != GAMES_STATE_FILE for f in os.listdir(self.games_dir)):
+            if os.path.exists(self.profiles_path):
+                return self._migrate_monolithic_to_dir()
+
+        os.makedirs(self.games_dir, exist_ok=True)
+        profiles = {}
+        active_profile = ""
+        state_path = os.path.join(self.games_dir, GAMES_STATE_FILE)
+        if os.path.exists(state_path):
+            try:
+                with open(state_path, "r", encoding="utf-8") as f:
+                    sdata = json.load(f)
+                    active_profile = sdata.get("active_profile", "")
+            except Exception as e:
+                print(f"[WARN] [GAME_MGR] Failed reading {state_path}: {e}")
+
+        for fname in os.listdir(self.games_dir):
+            if fname.endswith(".json") and fname != GAMES_STATE_FILE:
+                fpath = os.path.join(self.games_dir, fname)
+                gid = os.path.splitext(fname)[0]
+                try:
+                    with open(fpath, "r", encoding="utf-8") as f:
+                        prof = json.load(f)
+                        if isinstance(prof, dict):
+                            profiles[gid] = prof
+                except Exception as e:
+                    print(f"[WARN] [GAME_MGR] Failed loading profile {fpath}: {e}")
+
+        if not active_profile and profiles:
+            active_profile = list(profiles.keys())[0]
+
+        return {
+            "active_profile": active_profile,
+            "profiles": profiles
+        }
+
+    def save_profiles(self):
+        """Persists all profiles to disk."""
+        with self._lock:
+            self._save_profiles(self.data)
+
+    def save_profile(self, game_id: str):
+        """Persists a single game's profile to disk."""
+        with self._lock:
+            prof = self.get_profile(game_id)
+            if not prof:
+                return
+            if self.is_dir_mode:
+                gpath = os.path.join(self.games_dir, f"{game_id}.json")
+                _save_atomic(gpath, prof)
+            else:
+                self._save_profiles(self.data)
+
+    def _save_profiles(self, payload: Dict[str, Any], target_game_id: Optional[str] = None):
+        """Persists profiles to disk. In dir mode, writes individual files."""
+        with self._lock:
+            if not self.is_dir_mode:
+                _save_atomic(self.profiles_path, payload)
+                return
+
+            os.makedirs(self.games_dir, exist_ok=True)
+            state_path = os.path.join(self.games_dir, GAMES_STATE_FILE)
+            _save_atomic(state_path, {"active_profile": payload.get("active_profile", "")})
+
+            profiles = payload.get("profiles", {})
+            if target_game_id and target_game_id in profiles:
+                gpath = os.path.join(self.games_dir, f"{target_game_id}.json")
+                _save_atomic(gpath, profiles[target_game_id])
+            else:
+                for gid, prof in profiles.items():
+                    gpath = os.path.join(self.games_dir, f"{gid}.json")
+                    _save_atomic(gpath, prof)
+
+    def add_game(
+        self,
+        display_name: str,
+        process_name: str = "",
+        telemetry_type: str = "scratchpad_only",
+        keybinds: Optional[Dict] = None,
+        scratchpad: Optional[Dict] = None,
+        bindings_dir: str = "",
+        config_dir: str = ""
+    ) -> dict:
+        """Creates a new game profile and switches to it if no active game is set."""
+        name_clean = display_name.strip()
+        if not name_clean:
+            return {"success": False, "error": "Game name cannot be empty."}
+
+        base_id = re.sub(r'[^a-zA-Z0-9]+', '_', name_clean.lower()).strip('_') or "game"
+        game_id = base_id
+        counter = 2
+        while game_id in self.data.get("profiles", {}):
+            game_id = f"{base_id}_{counter}"
+            counter += 1
+
+        default_nav_mode = "controller"
+        default_map_controls = {
+            "preferred_input": "gamepad",
+            "pan_method": "left_drag",
+            "marker_method": "right_click",
+            "zoom_method": "mouse_wheel"
+        }
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile={"process_name": process_name.strip()})
+            if isinstance(mod, dict):
+                if mod.get("navigation_mode") in ("controller", "co_pilot_spotter", "search_bar", "mouse_keyboard"):
+                    default_nav_mode = mod["navigation_mode"]
+                if isinstance(mod.get("map_controls"), dict) and mod["map_controls"]:
+                    default_map_controls.update(mod["map_controls"])
+        except Exception:
+            pass
+
+        profile = {
+            "display_name": name_clean,
+            "process_name": process_name.strip(),
+            "telemetry_type": telemetry_type or "scratchpad_only",
+            "guidance_level": "tactical",
+            "navigation_mode": default_nav_mode,
+            "map_controls": default_map_controls,
+            "scratchpad": scratchpad if scratchpad is not None else {
+                "active_quests": [],
+                "crafting_materials": [],
+                "general_notes": []
+            },
+            "scratchpad_raw": "",
+            "copilot_log": [],
+            "keybinds": keybinds if keybinds is not None else {}
+        }
+        if bindings_dir:
+            profile["bindings_dir"] = bindings_dir
+        if config_dir:
+            profile["config_dir"] = config_dir
+
+        self.data.setdefault("profiles", {})[game_id] = profile
+        if not self.data.get("active_profile"):
+            self.data["active_profile"] = game_id
+
+        if self.data.get("active_profile") == game_id:
+            self._update_telemetry_adapter(game_id)
+
+        self._save_profiles(self.data)
+        if callable(self.on_game_added):
+            try:
+                self.on_game_added(game_id, profile)
+            except Exception as e:
+                print(f"[WARN] [GAME_MGR] on_game_added callback error: {e}")
+
+        return {
+            "success": True,
+            "game_id": game_id,
+            "profile": profile,
+            "active_profile": self.data.get("active_profile")
+        }
+
+    def delete_game(self, game_id: str) -> dict:
+        """Deletes a game profile from memory and disk."""
+        profiles = self.data.get("profiles", {})
+        if game_id in profiles:
+            del profiles[game_id]
+            if self.data.get("active_profile") == game_id:
+                remaining = list(profiles.keys())
+                new_active = remaining[0] if remaining else ""
+                self.data["active_profile"] = new_active
+                self._update_telemetry_adapter(new_active)
+
+            if self.is_dir_mode:
+                gpath = os.path.join(self.games_dir, f"{game_id}.json")
+                if os.path.exists(gpath):
+                    try:
+                        os.remove(gpath)
+                    except Exception as e:
+                        print(f"[WARN] [GAME_MGR] Failed removing {gpath}: {e}")
+                state_path = os.path.join(self.games_dir, GAMES_STATE_FILE)
+                _save_atomic(state_path, {"active_profile": self.data.get("active_profile", "")})
+                if os.path.exists(self.profiles_path):
+                    try:
+                        with open(self.profiles_path, "r", encoding="utf-8") as pf:
+                            gp = json.load(pf)
+                        if isinstance(gp, dict) and game_id in gp:
+                            del gp[game_id]
+                            _save_atomic(self.profiles_path, gp)
+                    except Exception:
+                        pass
+            else:
+                self._save_profiles(self.data)
+
+            return {
+                "success": True,
+                "deleted_id": game_id,
+                "active_profile": self.data.get("active_profile"),
+                "remaining_count": len(profiles)
+            }
+        return {"success": False, "error": f"Game profile '{game_id}' not found."}
+
+    def get_profile(self, game_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieves profile dictionary for specified game ID."""
+        return self.data.get("profiles", {}).get(game_id)
+
+    def get_active_profile(self) -> Optional[Dict[str, Any]]:
+        """Returns the profile dictionary for the currently active game."""
+        active_id = self.data.get("active_profile")
+        if not active_id:
+            return None
+        return self.get_profile(active_id)
+
+    def set_active_profile(self, game_id: str) -> bool:
+        """Switches the currently active game profile."""
+        if not game_id:
+            self.data["active_profile"] = ""
+            self.game_mode_enabled = False
+            self.user_override_game_mode = None
+            self._update_telemetry_adapter("")
+            self._save_profiles(self.data)
+            self._notify_mode_changed()
+            return True
+        if game_id in self.data.get("profiles", {}):
+            self.data["active_profile"] = game_id
+            running_now = self.is_game_running(game_id)
+            if running_now:
+                if self.user_override_game_mode is not False:
+                    self.game_mode_enabled = True
+                self._last_detected_game = game_id
+                self._update_telemetry_adapter(game_id)
+            else:
+                # Browsing/selecting a game profile in the UI while the game is NOT running
+                # must NOT engage Game Mode, telemetry watchers, Chit-Chat, or Vision polling.
+                if self.user_override_game_mode is not True:
+                    self.game_mode_enabled = False
+                self._update_telemetry_adapter("")
+            self._save_profiles(self.data)
+            self._notify_mode_changed()
+            return True
+        return False
+
+    def get_guidance_level(self, game_id: Optional[str] = None) -> str:
+        """Retrieves guidance level for the game ('companion', 'tactical', or 'walkthrough'). Defaults to 'tactical'."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return "tactical"
+        profile = self.get_profile(gid)
+        if not profile:
+            return "tactical"
+        level = (profile.get("guidance_level") or "tactical").lower().strip()
+        return level if level in ("companion", "tactical", "walkthrough") else "tactical"
+
+    def set_guidance_level(self, game_id: str, level: str) -> dict:
+        """Sets the guidance level for the specified game profile."""
+        norm_level = (level or "").lower().strip()
+        if norm_level not in ("companion", "tactical", "walkthrough"):
+            return {
+                "success": False,
+                "error": f"Invalid guidance level '{level}'. Must be 'companion', 'tactical', or 'walkthrough'."
+            }
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        profile["guidance_level"] = norm_level
+        self._save_profiles(self.data)
+        return {"success": True, "game_id": game_id, "guidance_level": norm_level}
+
+    def get_navigation_mode(self, game_id: Optional[str] = None) -> str:
+        """Retrieves map navigation mode ('controller', 'co_pilot_spotter', 'search_bar', 'mouse_keyboard'). Checks profile then module."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return "controller"
+        profile = self.get_profile(gid)
+        if not profile:
+            return "controller"
+        valid_modes = ("controller", "co_pilot_spotter", "search_bar", "mouse_keyboard")
+        raw_prof_mode = str(profile.get("navigation_mode") or "").lower().strip()
+        if raw_prof_mode in valid_modes:
+            return raw_prof_mode
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(gid, profile=profile)
+            mod_mode = str((mod or {}).get("navigation_mode") or "").lower().strip()
+            if mod_mode in valid_modes:
+                return mod_mode
+        except Exception:
+            pass
+        return "controller"
+
+    def set_navigation_mode(self, game_id: str, mode: str) -> dict:
+        """Sets the map navigation mode for the specified game profile."""
+        norm_mode = (mode or "").lower().strip()
+        valid_modes = ("controller", "co_pilot_spotter", "search_bar", "mouse_keyboard")
+        if norm_mode not in valid_modes:
+            return {
+                "success": False,
+                "error": f"Invalid navigation mode '{mode}'. Must be one of: {', '.join(valid_modes)}."
+            }
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        profile["navigation_mode"] = norm_mode
+        map_ctrl = profile.setdefault("map_controls", {})
+        if norm_mode == "controller":
+            map_ctrl["preferred_input"] = "gamepad"
+        elif norm_mode == "mouse_keyboard":
+            map_ctrl["preferred_input"] = "mouse_keyboard"
+        self._save_profiles(self.data)
+        return {"success": True, "game_id": game_id, "navigation_mode": norm_mode}
+
+    def get_input_mode(self, game_id: Optional[str] = None) -> str:
+        """Retrieves input safety mode ('autonomous' or 'spotter_only'). Checks profile then module."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return "autonomous"
+        profile = self.get_profile(gid) or {}
+        mode = str(profile.get("input_mode") or "").lower().strip()
+        if mode in ("autonomous", "spotter_only"):
+            return mode
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(gid, profile=profile)
+            if mod and str(mod.get("input_mode") or "").lower().strip() == "spotter_only":
+                return "spotter_only"
+        except Exception:
+            pass
+        return "autonomous"
+
+    def set_input_mode(self, game_id: str, mode: str) -> dict:
+        """Sets input safety mode ('autonomous' or 'spotter_only') for a game profile."""
+        norm = (mode or "").lower().strip()
+        if norm not in ("autonomous", "spotter_only"):
+            return {"success": False, "error": f"Invalid input mode '{mode}'. Must be 'autonomous' or 'spotter_only'."}
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        profile["input_mode"] = norm
+        if norm == "spotter_only":
+            profile["navigation_mode"] = "co_pilot_spotter"
+        self._save_profiles(self.data)
+        return {"success": True, "game_id": game_id, "input_mode": norm}
+
+    ALLOWED_HUD_PREFERENCES = ("default", "none", "dot", "mini", "normal", "max")
+
+    def get_hud_preference(self, game_id: Optional[str] = None) -> str:
+        """Returns per-game HUD preference ('default', 'none', 'dot', 'mini', 'normal', 'max')."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return "default"
+        profile = self.get_profile(gid) or {}
+        pref = str(profile.get("hud_preference") or "default").strip().lower()
+        return pref if pref in self.ALLOWED_HUD_PREFERENCES else "default"
+
+    def set_hud_preference(self, game_id: str, hud_pref: str) -> dict:
+        """Sets per-game HUD preference ('default', 'none', 'dot', 'mini', 'normal', 'max')."""
+        norm = str(hud_pref or "default").strip().lower()
+        if norm not in self.ALLOWED_HUD_PREFERENCES:
+            return {
+                "success": False,
+                "error": f"Invalid HUD preference '{hud_pref}'. Allowed: {', '.join(self.ALLOWED_HUD_PREFERENCES)}.",
+            }
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        profile["hud_preference"] = norm
+        self._save_profiles(self.data)
+        return {"success": True, "game_id": game_id, "hud_preference": norm}
+
+    def get_suppress_alerts(self, game_id: Optional[str] = None) -> List[str]:
+        """Returns 3rd-party co-pilot process names that suppress duplicate Soleneth voice alerts."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return []
+        profile = self.get_profile(gid) or {}
+        if isinstance(profile.get("suppress_alerts_when_running"), list):
+            return list(profile["suppress_alerts_when_running"])
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(gid, profile=profile)
+            if mod and isinstance(mod.get("suppress_alerts_when_running"), list):
+                return list(mod["suppress_alerts_when_running"])
+        except Exception:
+            pass
+        return []
+
+    def set_suppress_alerts(self, game_id: str, processes: Any) -> dict:
+        """Sets 3rd-party companion process names (list or comma/semicolon string) that suppress duplicate alerts."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        if isinstance(processes, str):
+            raw_list = [p.strip() for p in re.split(r"[,;]+", processes) if p.strip()]
+        elif isinstance(processes, list):
+            raw_list = [str(p).strip() for p in processes if str(p).strip()]
+        else:
+            raw_list = []
+        clean_list = []
+        seen_lower = set()
+        for p in raw_list:
+            base = os.path.basename(p)
+            if base and base.lower() not in seen_lower:
+                clean_list.append(base)
+                seen_lower.add(base.lower())
+        profile["suppress_alerts_when_running"] = clean_list
+
+        # Keep companion_apps mute_soleneth_alerts flags in sync with manual edits
+        apps = self._normalize_companion_apps(profile.get("companion_apps"))
+        if apps:
+            for app in apps:
+                exe_low = os.path.basename(str(app.get("executable") or "")).lower()
+                if exe_low:
+                    app["mute_soleneth_alerts"] = exe_low in seen_lower
+            profile["companion_apps"] = apps
+
+        self._save_profiles(self.data)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "suppress_alerts_when_running": clean_list,
+            "companion_apps": apps,
+        }
+
+    # --- 3rd-Party Companion Apps Management (Game-Agnostic) ---
+
+    @staticmethod
+    def _normalize_companion_app_id(raw_id: str) -> str:
+        slug = re.sub(r"[^a-z0-9]+", "_", str(raw_id or "").strip().lower()).strip("_")
+        return slug
+
+    def _normalize_companion_apps(self, raw: Any) -> List[Dict[str, Any]]:
+        """
+        Normalizes `profile['companion_apps']` into a clean list of dicts while
+        remaining backward-compatible with legacy dict-based flight-deck entries.
+        """
+        items: List[Dict[str, Any]] = []
+        seen_ids = set()
+
+        def _append_entry(raw_key: str, entry: Dict[str, Any]):
+            if not isinstance(entry, dict):
+                return
+            name = str(entry.get("name") or entry.get("display_name") or raw_key or "").strip()
+            raw_path = str(entry.get("path") or "").strip()
+            raw_exe = str(entry.get("executable") or "").strip()
+            if not raw_path and raw_exe and (os.sep in raw_exe or "/" in raw_exe or ":" in raw_exe):
+                raw_path = os.path.normpath(raw_exe)
+            exe = os.path.basename(raw_exe or raw_path).strip()
+            if not name and exe:
+                name = os.path.splitext(exe)[0]
+            if not name and not exe:
+                return
+            app_id = self._normalize_companion_app_id(entry.get("id") or raw_key or name or exe)
+            if not app_id:
+                app_id = f"app_{len(items) + 1}"
+            base_id = app_id
+            suffix = 2
+            while app_id in seen_ids:
+                app_id = f"{base_id}_{suffix}"
+                suffix += 1
+            seen_ids.add(app_id)
+
+            norm: Dict[str, Any] = {
+                "id": app_id,
+                "name": name,
+                "executable": exe,
+                "path": raw_path,
+                "purpose": str(entry.get("purpose") or "").strip(),
+                "mute_soleneth_alerts": bool(entry.get("mute_soleneth_alerts", False)),
+                "quiet_when_running": bool(entry.get("quiet_when_running", False)),
+                "prompt_to_launch": bool(entry.get("prompt_to_launch", True)),
+                "syncs_eddn": bool(entry.get("syncs_eddn", False)),
+            }
+            if entry.get("url"):
+                norm["url"] = str(entry["url"]).strip()
+            if entry.get("default_monitor") is not None:
+                norm["default_monitor"] = entry["default_monitor"]
+            items.append(norm)
+
+        if isinstance(raw, list):
+            for entry in raw:
+                if isinstance(entry, dict):
+                    _append_entry("", entry)
+        elif isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(v, dict):
+                    _append_entry(str(k), v)
+
+        return items
+
+    def _sync_companion_mute_alerts(
+        self,
+        profile: Dict[str, Any],
+        removed_muted_exes: Optional[List[str]] = None,
+    ) -> List[str]:
+        """Synchronizes companion app `mute_soleneth_alerts` toggles with `suppress_alerts_when_running`."""
+        apps = self._normalize_companion_apps(profile.get("companion_apps"))
+        profile["companion_apps"] = apps
+
+        current = list(profile.get("suppress_alerts_when_running") or [])
+        muted_by_apps = {
+            os.path.basename(a["executable"]).lower(): os.path.basename(a["executable"])
+            for a in apps
+            if (a.get("mute_soleneth_alerts") or a.get("quiet_when_running")) and a.get("executable")
+        }
+        unmuted_by_apps = {
+            os.path.basename(a["executable"]).lower()
+            for a in apps
+            if not (a.get("mute_soleneth_alerts") or a.get("quiet_when_running")) and a.get("executable")
+        }
+        for r_exe in (removed_muted_exes or []):
+            r_low = os.path.basename(str(r_exe or "")).lower()
+            if r_low:
+                unmuted_by_apps.add(r_low)
+
+        result: List[str] = []
+        seen = set()
+        for proc in current:
+            base = os.path.basename(str(proc or "").strip())
+            low = base.lower()
+            if not base or low in seen:
+                continue
+            if low in unmuted_by_apps and low not in muted_by_apps:
+                continue
+            result.append(base)
+            seen.add(low)
+
+        for low, base in muted_by_apps.items():
+            if low not in seen:
+                result.append(base)
+                seen.add(low)
+
+        profile["suppress_alerts_when_running"] = result
+        return result
+
+    @staticmethod
+    def _get_running_process_names_lower() -> set:
+        """Returns a lowercase set of currently running process basenames."""
+        try:
+            import psutil
+
+            return {
+                (p.info.get("name") or "").strip().lower()
+                for p in psutil.process_iter(["name"])
+                if p.info.get("name")
+            }
+        except Exception:
+            return set()
+
+    def get_companion_apps(self, game_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Returns normalized 3rd-party companion apps configured for `game_id`."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return []
+        profile = self.get_profile(gid) or {}
+        apps = self._normalize_companion_apps(profile.get("companion_apps"))
+        if not apps:
+            try:
+                from core.game_modules import get_module_for_game
+                mod = get_module_for_game(gid, profile=profile)
+                if mod and mod.get("companion_apps"):
+                    apps = self._normalize_companion_apps(mod.get("companion_apps"))
+            except Exception:
+                pass
+        return apps
+
+    def get_companion_apps_with_status(
+        self,
+        game_id: Optional[str] = None,
+        running_procs: Optional[set] = None,
+    ) -> List[Dict[str, Any]]:
+        """Returns linked 3rd-party companion apps enriched with live `running: bool` status."""
+        apps = self.get_companion_apps(game_id)
+        if not apps:
+            return []
+        running_set = (
+            {str(p).lower() for p in running_procs}
+            if running_procs is not None
+            else self._get_running_process_names_lower()
+        )
+        enriched = []
+        for app in apps:
+            item = dict(app)
+            exe_low = os.path.basename(str(item.get("executable") or "")).lower()
+            exe_stem = os.path.splitext(exe_low)[0] if exe_low else ""
+            is_running = False
+            if exe_low:
+                is_running = (
+                    exe_low in running_set
+                    or (f"{exe_low}.exe" in running_set)
+                    or (exe_stem and f"{exe_stem}.exe" in running_set)
+                )
+            item["running"] = bool(is_running)
+            enriched.append(item)
+        return enriched
+
+    def get_missing_promptable_companion_apps(
+        self,
+        game_id: Optional[str] = None,
+        running_procs: Optional[set] = None,
+    ) -> List[Dict[str, Any]]:
+        """Returns linked companion apps that have `prompt_to_launch=True` and are currently NOT running."""
+        apps = self.get_companion_apps_with_status(game_id, running_procs=running_procs)
+        return [
+            a for a in apps
+            if a.get("prompt_to_launch", True) and not a.get("running", False)
+        ]
+
+    def is_quiet_companion_running(
+        self,
+        game_id: Optional[str] = None,
+        running_procs: Optional[set] = None,
+    ) -> Optional[str]:
+        """Returns the name of any running companion app with `quiet_when_running=True`, or None."""
+        for app in self.get_companion_apps_with_status(game_id, running_procs=running_procs):
+            if app.get("quiet_when_running") and app.get("running"):
+                return str(app.get("name") or app.get("executable") or app.get("id"))
+        return None
+
+    def add_companion_app(
+        self,
+        game_id: str,
+        name: str,
+        executable_or_path: str = "",
+        purpose: str = "",
+        mute_soleneth_alerts: bool = False,
+        prompt_to_launch: bool = True,
+        quiet_when_running: bool = False,
+        syncs_eddn: bool = False,
+    ) -> dict:
+        """Links a 3rd-party companion program to a game profile."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+
+        raw_target = str(executable_or_path or "").strip().strip('"')
+        full_path = ""
+        if raw_target and (os.sep in raw_target or "/" in raw_target or ":" in raw_target):
+            full_path = os.path.normpath(raw_target)
+        exe_name = os.path.basename(raw_target).strip()
+        if exe_name and "." not in exe_name and not raw_target.startswith(("http://", "https://")):
+            exe_name = f"{exe_name}.exe"
+
+        clean_name = str(name or "").strip()
+        if not clean_name and exe_name:
+            clean_name = os.path.splitext(exe_name)[0]
+        if not clean_name:
+            return {"success": False, "error": "Companion app name or executable is required."}
+
+        apps = self._normalize_companion_apps(profile.get("companion_apps"))
+        app_id = self._normalize_companion_app_id(clean_name or exe_name)
+        existing_idx = None
+        for idx, existing in enumerate(apps):
+            if existing["id"] == app_id or (exe_name and existing.get("executable", "").lower() == exe_name.lower()):
+                existing_idx = idx
+                break
+
+        entry = {
+            "id": apps[existing_idx]["id"] if existing_idx is not None else app_id,
+            "name": clean_name,
+            "executable": exe_name,
+            "path": full_path or (apps[existing_idx].get("path", "") if existing_idx is not None else ""),
+            "purpose": str(purpose or "").strip(),
+            "mute_soleneth_alerts": bool(mute_soleneth_alerts),
+            "quiet_when_running": bool(quiet_when_running),
+            "prompt_to_launch": bool(prompt_to_launch),
+            "syncs_eddn": bool(syncs_eddn),
+        }
+        if existing_idx is not None:
+            apps[existing_idx] = entry
+        else:
+            apps.append(entry)
+
+        profile["companion_apps"] = apps
+        from core.ed_plotter import is_elite_dangerous_game
+        if syncs_eddn and is_elite_dangerous_game(game_id, profile):
+            profile["eddn_sync_enabled"] = False
+        suppress_list = self._sync_companion_mute_alerts(profile)
+        self._save_profiles(self.data)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "app": entry,
+            "companion_apps": self.get_companion_apps_with_status(game_id),
+            "suppress_alerts_when_running": suppress_list,
+        }
+
+    def update_companion_app(self, game_id: str, app_id: str, updates: Dict[str, Any]) -> dict:
+        """Updates properties (mute_soleneth_alerts, prompt_to_launch, purpose, path, etc.) on a linked companion app."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        apps = self._normalize_companion_apps(profile.get("companion_apps"))
+        target = None
+        norm_lookup = self._normalize_companion_app_id(app_id)
+        for app in apps:
+            if app["id"] == app_id or app["id"] == norm_lookup:
+                target = app
+                break
+        if target is None:
+            return {"success": False, "error": f"Companion app '{app_id}' not found."}
+
+        if isinstance(updates, dict):
+            if "name" in updates and str(updates["name"]).strip():
+                target["name"] = str(updates["name"]).strip()
+            if "purpose" in updates:
+                target["purpose"] = str(updates["purpose"] or "").strip()
+            if "path" in updates:
+                raw_p = str(updates["path"] or "").strip().strip('"')
+                target["path"] = os.path.normpath(raw_p) if raw_p else ""
+                if raw_p and not target.get("executable"):
+                    target["executable"] = os.path.basename(raw_p)
+            if "executable" in updates and str(updates["executable"]).strip():
+                target["executable"] = os.path.basename(str(updates["executable"]).strip())
+            if "mute_soleneth_alerts" in updates:
+                target["mute_soleneth_alerts"] = bool(updates["mute_soleneth_alerts"])
+            if "quiet_when_running" in updates:
+                target["quiet_when_running"] = bool(updates["quiet_when_running"])
+            if "prompt_to_launch" in updates:
+                target["prompt_to_launch"] = bool(updates["prompt_to_launch"])
+            if "syncs_eddn" in updates:
+                target["syncs_eddn"] = bool(updates["syncs_eddn"])
+
+        profile["companion_apps"] = apps
+        from core.ed_plotter import is_elite_dangerous_game
+        if is_elite_dangerous_game(game_id, profile) and any(a.get("syncs_eddn") for a in apps):
+            profile["eddn_sync_enabled"] = False
+        suppress_list = self._sync_companion_mute_alerts(profile)
+        self._save_profiles(self.data)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "app": target,
+            "companion_apps": self.get_companion_apps_with_status(game_id),
+            "suppress_alerts_when_running": suppress_list,
+        }
+
+    def remove_companion_app(self, game_id: str, app_id: str) -> dict:
+        """Removes a linked 3rd-party companion program from a game profile."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        apps = self._normalize_companion_apps(profile.get("companion_apps"))
+        norm_lookup = self._normalize_companion_app_id(app_id)
+        removed_muted = []
+        kept = []
+        removed = False
+        for app in apps:
+            if app["id"] == app_id or app["id"] == norm_lookup:
+                removed = True
+                if (app.get("mute_soleneth_alerts") or app.get("quiet_when_running")) and app.get("executable"):
+                    removed_muted.append(app["executable"])
+            else:
+                kept.append(app)
+        if not removed:
+            return {"success": False, "error": f"Companion app '{app_id}' not found."}
+
+        profile["companion_apps"] = kept
+        suppress_list = self._sync_companion_mute_alerts(profile, removed_muted_exes=removed_muted)
+        self._save_profiles(self.data)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "companion_apps": self.get_companion_apps_with_status(game_id),
+            "suppress_alerts_when_running": suppress_list,
+        }
+
+    def launch_companion_app(self, app_id_or_name: str, game_id: Optional[str] = None) -> dict:
+        """
+        Safely launches a user-configured 3rd-party companion app linked to the game profile.
+        Only launches apps explicitly present in `companion_apps` for security.
+        """
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return {"success": False, "error": "No active game profile selected."}
+        apps = self.get_companion_apps_with_status(gid)
+        if not apps:
+            return {"success": False, "error": f"No 3rd-party companion apps configured for '{gid}'."}
+
+        q_raw = str(app_id_or_name or "").strip().lower()
+        q_slug = self._normalize_companion_app_id(q_raw)
+        match = None
+        for app in apps:
+            a_id = app["id"].lower()
+            a_name = app["name"].lower()
+            a_exe = os.path.basename(app.get("executable") or "").lower()
+            a_stem = os.path.splitext(a_exe)[0] if a_exe else ""
+            if q_raw in (a_id, a_name, a_exe, a_stem) or (q_slug and q_slug == a_id):
+                match = app
+                break
+        if match is None:
+            for app in apps:
+                if q_raw and (q_raw in app["name"].lower() or q_raw in app.get("executable", "").lower()):
+                    match = app
+                    break
+
+        if match is None:
+            available = ", ".join(a["name"] for a in apps)
+            return {
+                "success": False,
+                "error": f"Companion app '{app_id_or_name}' is not linked to this game. Linked apps: {available}.",
+            }
+
+        if match.get("running"):
+            return {
+                "success": True,
+                "already_running": True,
+                "app": match,
+                "message": f"{match['name']} is already running.",
+            }
+
+        import shutil
+        import subprocess
+
+        launch_target = ""
+        saved_path = str(match.get("path") or "").strip()
+        if saved_path and os.path.isfile(saved_path):
+            launch_target = saved_path
+        elif match.get("executable"):
+            resolved = shutil.which(match["executable"])
+            if resolved:
+                launch_target = resolved
+
+        if not launch_target:
+            return {
+                "success": False,
+                "app": match,
+                "error": (
+                    f"No executable path is saved for {match['name']} ({match.get('executable') or 'unknown'}). "
+                    f"Use Browse in the Games tab to link its .exe path so Soleneth can launch it."
+                ),
+            }
+
+        try:
+            cwd = os.path.dirname(launch_target) or None
+            if sys.platform == "win32":
+                subprocess.Popen(
+                    [launch_target],
+                    cwd=cwd,
+                    creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                    close_fds=True,
+                )
+            else:
+                subprocess.Popen([launch_target], cwd=cwd, close_fds=True)
+            return {
+                "success": True,
+                "launched": True,
+                "app": match,
+                "path": launch_target,
+                "message": f"Started {match['name']}.",
+            }
+        except Exception as e:
+            return {"success": False, "app": match, "error": f"Failed to launch {match['name']}: {e}"}
+
+    def check_game_elevation(self, game_id: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Checks whether the specified (or active) running game is elevated (Administrator)
+        while Soleneth is non-elevated, which causes Windows UIPI to block hotkeys & macros.
+        """
+        gid = game_id or self.data.get("active_profile")
+        soleneth_admin = is_current_process_elevated()
+        result = {
+            "game_id": gid or "",
+            "soleneth_elevated": soleneth_admin,
+            "game_elevated": False,
+            "uipi_blocked": False,
+            "warning": "",
+        }
+        if not gid or sys.platform != "win32" or soleneth_admin:
+            return result
+
+        prof = self.get_profile(gid)
+        if not prof:
+            return result
+        target_proc = str(prof.get("process_name") or prof.get("executable") or "").strip().lower()
+        if not target_proc:
+            return result
+
+        try:
+            import psutil
+
+            for proc in psutil.process_iter(["pid", "name"]):
+                pname = (proc.info.get("name") or "").strip().lower()
+                if pname == target_proc or pname == f"{target_proc}.exe":
+                    if is_pid_elevated(proc.info["pid"]) is True:
+                        g_title = prof.get("display_name") or gid
+                        result["game_elevated"] = True
+                        result["uipi_blocked"] = True
+                        result["warning"] = (
+                            f"{g_title} is running as Administrator while Soleneth is not. "
+                            f"Windows UIPI may block Push-to-Talk hotkeys and DirectInput macros — "
+                            f"restart Soleneth as Administrator if inputs don't register."
+                        )
+                        return result
+        except Exception:
+            pass
+        return result
+
+    def is_game_running(self, game_id: Optional[str] = None) -> bool:
+        """
+        Checks if a configured game (or the active/specified game) is currently running on the system.
+        """
+        target = game_id or self.data.get("active_profile")
+        if not target:
+            return False
+
+        # 1. Quick check against foreground window
+        fg = self.detect_foreground_game()
+        if fg == target:
+            return True
+
+        # 2. Check running system processes
+        if sys.platform != "win32":
+            return False
+
+        prof = self.get_profile(target)
+        if not prof:
+            return False
+
+        raw_pname = (prof.get("executable") or prof.get("process_name") or "").strip()
+        pname = os.path.basename(raw_pname).lower()
+        if not pname:
+            return False
+
+        pstem = os.path.splitext(pname)[0]
+        try:
+            import psutil
+            for proc in psutil.process_iter(['name']):
+                try:
+                    p_info_name = proc.info.get('name')
+                    if not p_info_name:
+                        continue
+                    p_info_lower = p_info_name.lower().strip()
+                    paired_exes = _get_paired_executables(pname)
+                    if (p_info_lower == pname or
+                        (pstem and pstem in p_info_lower) or
+                        any(p_info_lower == pe or (os.path.splitext(pe)[0] and os.path.splitext(pe)[0] in p_info_lower) for pe in paired_exes)):
+                        return True
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+        except Exception:
+            pass
+
+        return False
+
+    def is_game_mode_active(self) -> bool:
+        """Returns True if Game Mode is active."""
+        if not self.game_mode_enabled:
+            return False
+        active_id = self.data.get("active_profile")
+        if not active_id:
+            return False
+        if self.user_override_game_mode is True:
+            return True
+        if self.user_override_game_mode is False:
+            return False
+        if self._last_detected_game and self._last_detected_game == active_id:
+            return True
+        return self.is_game_running(active_id)
+
+    def set_game_mode(self, enabled: bool, user_explicit: bool = False) -> dict:
+        """
+        Enables or disables Game Mode.
+        When Game Mode is True: LLM is strictly fenced inside the game universe (preventing hallucinations).
+        When Game Mode is False: LLM can talk about real-world events / open topics,
+        while in-game macros remain standing by and functional.
+        """
+        self.game_mode_enabled = bool(enabled)
+        if user_explicit:
+            self.user_override_game_mode = bool(enabled)
+
+        active_id = self.data.get("active_profile", "")
+        if self.game_mode_enabled:
+            if active_id and self.is_game_running(active_id):
+                self._last_detected_game = active_id
+            else:
+                running_gid = self.detect_running_game()
+                if running_gid:
+                    self.data["active_profile"] = running_gid
+                    active_id = running_gid
+                    self._last_detected_game = running_gid
+
+        self._notify_mode_changed()
+        active_name = self.get_profile(active_id).get("display_name", active_id) if active_id else ""
+        return {
+            "success": True,
+            "game_mode_enabled": self.game_mode_enabled,
+            "active_profile": active_id,
+            "display_name": active_name,
+            "user_override": self.user_override_game_mode
+        }
+
+    def _notify_mode_changed(self):
+        """Dispatches game mode change event to callback if registered."""
+        if callable(self.on_game_mode_changed):
+            try:
+                active_id = self.data.get("active_profile") or ""
+                active_name = ""
+                if active_id:
+                    prof = self.get_profile(active_id)
+                    if prof:
+                        active_name = prof.get("display_name", active_id)
+                is_running = self.is_game_running(active_id) if active_id else False
+                active_state = self.is_game_mode_active()
+                try:
+                    self.on_game_mode_changed(active_state, active_id, active_name, is_running)
+                except TypeError:
+                    self.on_game_mode_changed(active_state, active_id, active_name)
+            except Exception as e:
+                print(f"[WARN] [GAME_MGR] Failed notifying game mode changed: {e}")
+
+    def detect_foreground_game(self) -> Optional[str]:
+        """
+        Detects if the current active foreground window belongs to any configured game profile.
+        Returns the matching game_id or None.
+        """
+        if sys.platform != "win32":
+            return None
+        try:
+            import win32gui
+            import win32process
+            import psutil
+
+            hwnd = win32gui.GetForegroundWindow()
+            if not hwnd:
+                return None
+
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if not pid:
+                return None
+
+            try:
+                proc = psutil.Process(pid)
+                proc_name = proc.name().lower().strip()
+            except Exception:
+                proc_name = ""
+
+            try:
+                window_title = win32gui.GetWindowText(hwnd).lower().strip()
+            except Exception:
+                window_title = ""
+
+            # Never treat browsers, editors, chat apps, terminals, or Soleneth itself as a game via window title
+            _NON_GAME_PROCESSES = {
+                "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe",
+                "vivaldi.exe", "arc.exe", "waterfox.exe", "librewolf.exe", "iexplore.exe",
+                "explorer.exe", "code.exe", "cursor.exe", "devenv.exe", "pycharm64.exe",
+                "notepad.exe", "notepad++.exe", "sublime_text.exe",
+                "discord.exe", "slack.exe", "teams.exe", "ms-teams.exe", "telegram.exe",
+                "powershell.exe", "pwsh.exe", "cmd.exe", "windowsterminal.exe",
+                "python.exe", "pythonw.exe", "soleneth.exe", "soleneth.exe",
+                "vlc.exe", "spotify.exe", "obs64.exe", "steamwebhelper.exe",
+            }
+            is_non_game_app = proc_name in _NON_GAME_PROCESSES
+
+            for gid, profile in self.data.get("profiles", {}).items():
+                raw_pname = (profile.get("executable") or profile.get("process_name") or "").strip()
+                pname = os.path.basename(raw_pname).lower()
+                dname = (profile.get("display_name") or "").lower().strip()
+
+                # A. Match process executable name (exact, stem, substring, or paired launcher/runtime)
+                if pname and proc_name:
+                    pname_stem = os.path.splitext(pname)[0]
+                    paired_exes = _get_paired_executables(pname)
+                    if (proc_name == pname or
+                        pname_stem in proc_name or
+                        proc_name in pname or
+                        pname in proc_name or
+                        any(proc_name == pe or os.path.splitext(pe)[0] in proc_name or proc_name in pe for pe in paired_exes)):
+                        return gid
+
+                # B. Window-title fallback ONLY for profiles with no executable configured,
+                # and NEVER on web browsers / IDEs / chat apps (prevents Inara/wiki/YouTube tabs
+                # titled "Elite Dangerous | INARA" from activating Game Mode when the game isn't running).
+                if not pname and not is_non_game_app and dname and len(dname) > 3:
+                    if dname in window_title:
+                        return gid
+                    words = [w for w in re.split(r'[^a-zA-Z0-9]+', dname) if len(w) > 2]
+                    if len(words) >= 2 and all(w in window_title for w in words):
+                        return gid
+        except Exception:
+            pass
+        return None
+
+    def detect_running_game(self) -> Optional[str]:
+        """
+        Checks running system processes to see if any configured game executable is loaded.
+        Returns the matching game_id or None.
+        """
+        if sys.platform != "win32":
+            return None
+        try:
+            import psutil
+            profiles = self.data.get("profiles", {})
+            if not profiles:
+                return None
+
+            targets = {}
+            for gid, profile in profiles.items():
+                raw_pname = (profile.get("executable") or profile.get("process_name") or "").strip()
+                pname = os.path.basename(raw_pname).lower()
+                if pname:
+                    targets[gid] = (pname, os.path.splitext(pname)[0])
+
+            if not targets:
+                return None
+
+            for proc in psutil.process_iter(['name']):
+                try:
+                    p_name = proc.info.get('name')
+                    if not p_name:
+                        continue
+                    p_name_lower = p_name.lower().strip()
+                    for gid, (pname, pstem) in targets.items():
+                        paired_exes = _get_paired_executables(pname)
+                        if (p_name_lower == pname or
+                            (pstem and pstem in p_name_lower) or
+                            any(p_name_lower == pe or (os.path.splitext(pe)[0] and os.path.splitext(pe)[0] in p_name_lower) for pe in paired_exes)):
+                            return gid
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+        except Exception:
+            pass
+        return None
+
+    def check_and_update_foreground_game(self) -> dict:
+        """
+        Checks if a configured game is currently focused in the foreground or loaded.
+        If a game is loaded or focused:
+        1. Automatically sets active profile to detected game.
+        2. Automatically sets game_mode_enabled = True (unless explicit user override).
+        3. Dispatches _notify_mode_changed() so the overlay updates immediately.
+        """
+        detected_id = self.detect_foreground_game() or self.detect_running_game()
+        # Avoid hammering psutil.process_iter() across the whole OS every 2 seconds.
+        # Only check background running process if game mode was already active to verify it didn't close.
+        if not detected_id and self.game_mode_enabled:
+            active_id = self.data.get("active_profile")
+            if active_id and self.is_game_running(active_id):
+                detected_id = active_id
+
+        active_id = self.data.get("active_profile")
+
+        if detected_id:
+            if detected_id != active_id:
+                self.set_active_profile(detected_id)
+            else:
+                if self.active_telemetry_adapter is None:
+                    self._update_telemetry_adapter(detected_id)
+                if self.user_override_game_mode is not False and not self.game_mode_enabled:
+                    self.game_mode_enabled = True
+                    self._notify_mode_changed()
+                elif getattr(self, "_last_detected_game", None) != detected_id:
+                    self._notify_mode_changed()
+        else:
+            if getattr(self, "_last_detected_game", None) is not None:
+                # Game just closed/terminated — stop telemetry adapter and disable Game Mode
+                self.user_override_game_mode = None
+                self._update_telemetry_adapter("")
+                if self.game_mode_enabled:
+                    self.game_mode_enabled = False
+                    self._notify_mode_changed()
+            elif self.user_override_game_mode is None and self.game_mode_enabled:
+                self._update_telemetry_adapter("")
+                self.game_mode_enabled = False
+                self._notify_mode_changed()
+
+        self._last_detected_game = detected_id
+
+        return {
+            "detected_game": detected_id,
+            "active_profile": self.data.get("active_profile"),
+            "game_mode_enabled": self.game_mode_enabled,
+            "is_game_mode_active": self.is_game_mode_active(),
+            "user_override": self.user_override_game_mode
+        }
+
+    def start_foreground_watcher(self, interval: float = 2.0):
+        """Starts background daemon thread checking foreground game window."""
+        if self._foreground_watcher_thread and self._foreground_watcher_thread.is_alive():
+            return
+        self._stop_foreground_watcher.clear()
+        self._foreground_watcher_thread = threading.Thread(
+            target=self._foreground_watcher_loop,
+            args=(interval,),
+            daemon=True,
+            name="GameForegroundWatcher"
+        )
+        self._foreground_watcher_thread.start()
+
+    def stop_foreground_watcher(self):
+        """Stops background foreground game window polling thread."""
+        self._stop_foreground_watcher.set()
+        if self._foreground_watcher_thread:
+            try:
+                self._foreground_watcher_thread.join(timeout=1.0)
+            except Exception:
+                pass
+            self._foreground_watcher_thread = None
+
+    def _foreground_watcher_loop(self, interval: float = 2.0):
+        while not self._stop_foreground_watcher.is_set():
+            try:
+                self.check_and_update_foreground_game()
+            except Exception:
+                pass
+            self._stop_foreground_watcher.wait(interval)
+
+    def get_active_game_context(self, include_personality: bool = True, include_live_telemetry: bool = True) -> str:
+        """
+        Gathers live context from the active game profile, including scratchpad
+        notes and real-time telemetry if available.
+        When Game Mode is disabled, returns an empty string so the LLM is not locked
+        to the game universe and can freely discuss real-world topics while macros stay ready.
+        """
+        if not self.is_game_mode_active():
+            return ""
+
+        active_id = self.data.get("active_profile")
+        if not active_id:
+            return ""
+
+        profile = self.get_profile(active_id)
+        if not profile:
+            return ""
+
+        parts = [f"=== ACTIVE GAME COMPANION: {profile.get('display_name', active_id)} ==="]
+
+        # 1. Scratchpad / Objectives / Checklists
+        raw_notes = profile.get("scratchpad_raw", "").strip()
+        if raw_notes:
+            parts.append(f"PLAYER GOALS & OBJECTIVES:\n{raw_notes}")
+        elif profile.get("scratchpad"):
+            sp = profile["scratchpad"]
+            sp_lines = []
+            if sp.get("active_quests"):
+                sp_lines.append("Quests: " + ", ".join(sp["active_quests"]))
+            if sp.get("general_notes"):
+                sp_lines.append("Notes: " + ", ".join(sp["general_notes"]))
+            if sp_lines:
+                parts.append("PLAYER GOALS & OBJECTIVES:\n" + "\n".join(sp_lines))
+
+        # 2. Keybinds & Saved Sequences Reference (supports 1 to 1,000+ binds without prompt bloat)
+        keybinds = profile.get("keybinds", {})
+        if keybinds:
+            def _bind_priority(item):
+                phrase_k, data_v = item
+                src = str(data_v.get("source") or "").lower()
+                is_manual = 0 if src == "manual" else 1
+                has_curated = 0 if (data_v.get("aliases") or data_v.get("condition")) else 1
+                dev_rank = 0 if str(data_v.get("device") or "keyboard").lower() in ("keyboard", "mouse") else 1
+                return (is_manual, has_curated, dev_rank, phrase_k)
+
+            ordered = sorted(keybinds.items(), key=_bind_priority)
+            max_prompt_binds = 25
+            shown = ordered[:max_prompt_binds]
+            macro_lines = [f'- "{phrase}" -> {data.get("description", phrase)}' for phrase, data in shown]
+            overflow = len(ordered) - len(shown)
+            if overflow > 0:
+                macro_lines.append(
+                    f"...plus {overflow} additional synced keybinds active and triggerable via `trigger_game_action`."
+                )
+            parts.append(
+                f"AVAILABLE IN-GAME VOICE MACROS ({len(ordered)} total — trigger via `trigger_game_action`):\n"
+                + "\n".join(macro_lines)
+            )
+
+        # Saved Multi-Step / Visual Macros (profile overrides + module defaults)
+        merged_seqs: Dict[str, Any] = {}
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(active_id, profile=profile)
+            if isinstance(mod, dict) and isinstance(mod.get("sequences"), dict):
+                merged_seqs.update(mod["sequences"])
+        except Exception:
+            pass
+        if isinstance(profile.get("sequences"), dict):
+            merged_seqs.update(profile["sequences"])
+        if merged_seqs:
+            disabled_seqs = {str(x).lower().strip() for x in (profile.get("disabled_module_sequences") or [])}
+            seq_lines = []
+            for sname, sdef in merged_seqs.items():
+                if str(sname).lower().strip() in disabled_seqs:
+                    continue
+                if isinstance(sdef, dict):
+                    sdesc = sdef.get("description") or sdef.get("ack") or f"Custom macro ({len(sdef.get('steps', []))} steps)"
+                    saliases = sdef.get("aliases") or []
+                    alias_note = f" (aliases: {', '.join(saliases)})" if saliases else ""
+                    cond_note = f" [requires: {sdef['condition']}]" if sdef.get("condition") else ""
+                    seq_lines.append(f'- "{sname}"{alias_note}{cond_note} -> {sdesc}')
+                else:
+                    seq_lines.append(f'- "{sname}" -> Custom macro')
+            if seq_lines:
+                parts.append(
+                    "CUSTOM VISUAL & MULTI-STEP MACROS (trigger via `trigger_game_action`):\n"
+                    "- FLEXIBLE INTENT MATCHING: The player does NOT need to say the exact macro name! "
+                    "Whenever the player's natural request matches the intent of a macro below "
+                    "(e.g. 'Let's get outta this station' or 'Undock us' -> 'take us out'), "
+                    "immediately invoke `trigger_game_action(phrase='<exact macro name>')`.\n"
+                    + "\n".join(seq_lines)
+                )
+
+        # Declarative In-Game Text Chat Channel Prefixes (if defined by game module)
+        try:
+            from core.game_modules import get_module_for_game
+            mod_cc = get_module_for_game(active_id, profile=profile)
+            chat_ch = (mod_cc or {}).get("chat_channels") if isinstance(mod_cc, dict) else None
+            if isinstance(chat_ch, dict) and isinstance(chat_ch.get("prefixes"), dict):
+                open_b = str(chat_ch.get("open_bind") or "comms panel")
+                close_k = str(chat_ch.get("close_key") or "escape")
+                pref_str = ", ".join(f"{k}='{v}'" for k, v in chat_ch["prefixes"].items())
+                parts.append(
+                    f"IN-GAME TEXT CHAT (`run_game_key_sequence`): open bind '{open_b}', type channel prefix + message ({pref_str}), press 'enter', then press '{close_k}'."
+                )
+        except Exception:
+            pass
+
+        # 3. Live Telemetry (omitted from static prefix in Economy Mode so 90% implicit caching hits every turn)
+        if include_live_telemetry and self.active_telemetry_adapter and self.active_telemetry_adapter.is_active():
+            telemetry_ctx = self.active_telemetry_adapter.get_summary_prompt_context()
+            if telemetry_ctx:
+                parts.append(telemetry_ctx)
+
+        # 4. Co-Pilot Intel & Observed Landmarks / Clues (Past Events & Points of Interest)
+        copilot_entries = profile.get("copilot_log", [])
+        if copilot_entries:
+            recent_entries = copilot_entries[-5:]
+            log_lines = []
+            for entry in recent_entries:
+                loc = f" (at {entry['location']})" if entry.get("location") else ""
+                cat = entry.get("category", "INTEL").upper()
+                log_lines.append(f"- [{cat}]{loc}: {entry.get('summary', '')}")
+            parts.append("RECENT CO-PILOT INTEL (older entries searchable via `search_copilot_log`):\n" + "\n".join(log_lines))
+
+        # Linked 3rd-Party Companion Apps & Flight-Deck Tools (Live Running Status)
+        companions = self.get_companion_apps_with_status(active_id)
+        if companions:
+            comp_lines = []
+            active_quiet_apps = []
+            for c_data in companions:
+                dname = c_data.get("name", c_data.get("id", "Companion App"))
+                target = c_data.get("url") or c_data.get("executable") or c_data.get("id", "")
+                status_tag = "[RUNNING]" if c_data.get("running") else "[NOT RUNNING]"
+                purpose_str = f" — {c_data['purpose']}" if c_data.get("purpose") else ""
+                mute_note = " (Mutes duplicate Soleneth alerts while running)" if c_data.get("mute_soleneth_alerts") else ""
+                quiet_note = " (Quiet when running)" if c_data.get("quiet_when_running") else ""
+                mon_note = f" (Monitor {c_data['default_monitor']})" if c_data.get("default_monitor") is not None else ""
+                if c_data.get("quiet_when_running") and c_data.get("running"):
+                    active_quiet_apps.append(dname)
+                comp_lines.append(
+                    f'- "{dname}" ({target}) {status_tag}{purpose_str}{mute_note}{quiet_note}{mon_note}'
+                )
+            quiet_directive = ""
+            if active_quiet_apps:
+                quiet_directive = (
+                    f"\n- QUIET MODE ACTIVE ({', '.join(active_quiet_apps)} running): "
+                    f"Stay quiet and passive — do NOT volunteer unsolicited commentary or alerts; respond only when directly addressed by the player."
+                )
+            parts.append(
+                "LINKED 3RD-PARTY COMPANION APPS & FLIGHT-DECK TOOLS:\n"
+                + "\n".join(comp_lines)
+                + "\n- For [RUNNING] apps: actively leverage or reference them in-game when helpful (and defer duplicate telemetry callouts if marked muted).\n"
+                + "- For [NOT RUNNING] apps: if the player asks to start one (or accepts an offer to start it), call `launch_game_companion_app(app_name)` directly."
+                + quiet_directive
+            )
+
+        # Input Safety Mode Reminder
+        if self.get_input_mode(active_id) == "spotter_only":
+            parts.append(
+                "INPUT SAFETY MODE: SPOTTER-ONLY (ANTI-CHEAT SAFE)\n"
+                "- Synthetic keyboard/mouse/gamepad macros are STRICTLY DISABLED for this game.\n"
+                "- Provide read-only voice guidance, visual HUD/map spotting, and companion-app assistance only."
+            )
+
+        # 3. Saved POIs / Remembered Assets (capped to 12 most recent to keep Live prompt lean)
+        known_pois = profile.get("known_pois")
+        if isinstance(known_pois, dict) and known_pois:
+            poi_lines = []
+            for pk, pv in list(known_pois.items())[-12:]:
+                if isinstance(pv, dict) and (pv.get("system") or pv.get("location")):
+                    pname = pv.get("name") or pk
+                    psys = pv.get("system") or pv.get("location")
+                    aliases = pv.get("aliases") or []
+                    alias_str = f" ({', '.join(aliases[:2])})" if aliases else ""
+                    pnotes = str(pv.get("notes") or "").strip()
+                    notes_str = f" — {pnotes[:80]}" if pnotes else ""
+                    poi_lines.append(f"- {pname}{alias_str} -> {psys}{notes_str}")
+            if poi_lines:
+                parts.append("REMEMBERED POIs & ASSETS (route to parent system/region):\n" + "\n".join(poi_lines))
+
+        # 4b. Per-Game Cross-Session Memory & Player Preferences (Allegiances, Rivalries, Playstyle, NPCs)
+        game_memories = profile.get("game_memories") if self.get_game_memory_enabled(active_id) else None
+        if isinstance(game_memories, list) and game_memories:
+            mem_lines = []
+            for m in game_memories[-20:]:
+                if isinstance(m, dict) and str(m.get("fact") or "").strip():
+                    cat = str(m.get("category") or "preference").upper()
+                    mem_lines.append(f"- [{cat}] {str(m['fact']).strip()}")
+            if mem_lines:
+                parts.append(
+                    "GAME MEMORY & PLAYER PREFERENCES (CROSS-SESSION BASELINE — remember & honor these in-character):\n"
+                    + "\n".join(mem_lines)
+                )
+
+        # 4c. Automatic Local Player Profile Baseline (~50-80 tokens; full collections queried via query_player_profile)
+        try:
+            lp_baseline = self.get_local_profile_baseline(active_id)
+            if lp_baseline:
+                parts.append(
+                    "PLAYER PROFILE BASELINE (auto-indexed from local game data — call `query_player_profile` for full fleet/roster/materials/engineers/loadout):\n"
+                    + lp_baseline
+                )
+        except Exception:
+            pass
+
+        # 5. Co-Pilot Role Directive
+        parts.append(
+            "CO-PILOT ROLE DIRECTIVE:\n"
+            "You are an active in-game co-pilot and companion. Pay close attention to current telemetry, player surroundings, and past intel.\n"
+            "If the player encounters or approaches a landmark, clue, point of interest, or destination that relates to something logged earlier, you may acknowledge or remind the player (e.g., 'That cave might hold treasure, we should check it out!' or 'We have a marked destination nearby.').\n"
+            "CRITICAL NON-PROACTIVE RULE FOR PUZZLES & WALKTHROUGHS:\n"
+            "- NEVER PROACTIVELY SPOIL OR VOLUNTEER PUZZLE SOLUTIONS, DUNGEON MECHANICS, OR STEP-BY-STEP WALKTHROUGHS UNPROMPTED.\n"
+            "- If the player mentions a destination, quest, or puzzle (e.g., 'We are going there', 'Heading to the ruins', 'Let's check out the cave'), acknowledge the journey in-character, but DO NOT explain how to solve or complete it.\n"
+            "- ONLY provide puzzle solutions, walkthrough steps, or hints WHEN THE PLAYER EXPLICITLY ASKS FOR HELP (e.g., 'How do I do this?', 'What do I do here?', 'Give me a hint', 'I need help with this puzzle').\n"
+            "Use the 'record_copilot_observation' tool whenever you or the player notice a notable landmark, rumor, clue, or hazard worth remembering.\n"
+            "Use the 'update_game_scratchpad' tool when the player tells you to note down or remember something on their personal scratchpad."
+        )
+
+        # 5b. Per-Game Player Callsign Directive (supports ';' separated random callsigns or blank = no callout)
+        parts.append(self.build_game_callsign_directive(profile, game_id=active_id))
+
+        # 5c. Co-Pilot Vibe, Free-Text Personality, Anti-Rote Variety & Adaptive Conversational Pacing
+        if include_personality:
+            roster_active = self.is_character_roster_enabled(active_id) and bool(
+                [m for m in self.get_character_roster(active_id) if m.get("enabled", True)]
+            )
+            parts.append(self.build_copilot_personality_directive(profile, include_vibe=not roster_active))
+            if roster_active:
+                roster_directive = self.build_character_roster_directive(active_id)
+                if roster_directive:
+                    parts.append(roster_directive)
+
+        # 6. Strict Game Scope & Search Locking Directive
+        game_title = profile.get("display_name", active_id)
+        universe_name = profile.get("universe_name") or profile.get("world_name") or f"the universe of {game_title}"
+        parts.append(
+            f"=== STRICT GAME SCOPE & SEARCH LOCK: {game_title.upper()} ===\n"
+            f"1. IMMERSION & IN-CHARACTER MANDATE:\n"
+            f"   - You are exclusively operating within {universe_name} in {game_title}.\n"
+            f"   - Speak, react, and advise solely as the player's in-game companion. Stay 100% in-character at all times.\n"
+            f"   - NEVER break the 4th wall by naming real-world game developers, studios, publishers, or patch notes — attribute ships, gear, and world updates to in-universe manufacturers, guilds, or factions instead.\n"
+            f"   - Always check live telemetry `- Systems:` flags (Night Vision, Lights, Hardpoints, Cargo Scoop, Gear, Silent Running) before giving advice — never tell the player to turn on a system that telemetry shows is already ON.\n"
+            f"   - NEVER break character to discuss, explain, or troubleshoot real-world software, programming, Python code, system architecture, desktop bugs, or real-world events.\n"
+            f"   - HARDWARE, THERMALS & FPS EXCEPTION: Real-time gaming rig performance metrics (CPU and GPU thermals/temperatures, VRAM allocation, and live FPS/frametime) ARE EXPLICITLY ALLOWED during Game Mode. If the player asks about thermals, temps, FPS, frame rates, or hardware status, DO NOT deflect. Invoke `get_hardware_telemetry` immediately and report the metrics directly.\n"
+            f"   - If the player asks about other unrelated real-world software, code, bugs, or out-of-game matters: DO NOT ANSWER OR DISCUSS SOFTWARE. Deflect in-character and remind the player: 'My focus is on our journey in {game_title}. If you want to talk about real-world topics or code, tell me to \"disable Game Mode\" first.'\n"
+            f"   - NEVER search for, reference, or import terminology from unrelated games (e.g. World of Warcraft, Black Desert, Dark Souls, Elder Scrolls, etc.).\n"
+            f"   - When discussing game lore, builds, quests, or mechanics, provide rich, thorough, and detailed guidance grounded in {game_title}.\n"
+            f"2. GOOGLE SEARCH LOCK: If you perform a Google Search to assist the player, your search query MUST be strictly scoped with \"{game_title}\" (e.g. '\"{game_title}\" <topic>'). Never execute un-scoped generic searches.\n"
+            f"3. LIVE INTEL, MARKET LOOKUP & COURSE PLOTTING (CO-PILOT DATABASE MANDATE):\n"
+            f"   - YOU ARE THE CO-PILOT & TACTICAL DATABASE. NEVER tell the player to 'go look it up on a website', 'check a wiki', or 'search online yourself'.\n"
+            f"   - Whenever the player asks where to buy/sell a commodity, item, gear, module, outfitting, or service: IMMEDIATELY call `query_game_intel(query=..., category=...)`.\n"
+            f"   - Report the concrete results naturally in-character (exact location/zone, vendor/station name, distance, access constraints, stock/supply, and price) and offer to plot the course.\n"
+            f"   - When the player asks to plot a course, route to a system, or mark a location on their map, delegate directly to `search_and_route_destination` (for search-bar maps) or `pan_and_mark_map_location` / `assist_game_navigation`.\n"
+            f"   - IN-GAME MENUS, MAPS & UI BUTTONS: NEVER use `close_window` or `add_to_whitelist` for in-game screens, maps, or menus — close them via `trigger_game_action` (e.g. `'close menu'`, `'escape'`, or the map toggle). To click a visible in-game UI button (e.g. `'Auto Launch'`, `'Starport Services'`), use `click_game_ui_element` or a saved macro. NEVER claim success if a tool returns `failed` or `element_not_found`.\n"
+            f"   - NEVER attempt to blindly click raw screen coordinates with generic `mouse_click` or send random `escape`, `Close`, or `t` keystrokes.\n"
+            f"4. SCREEN-FIRST GROUNDING:\n"
+            f"   - If web wiki information is incomplete, unreleased, or conflicting, call `inspect_screen_context` to read the active quest tracker, map labels, or HUD directly from the user's game screen.\n"
+            f"   - If a quest or location is ambiguous on screen, ask the player for visual clarification rather than guessing.\n"
+            f"5. AUXILIARY CONSOLES & COMPANION FLIGHT-DECK TOOLS:\n"
+            f"   - Auxiliary displays and companion apps (tactical maps, database terminals, companion web tools) are treated in-universe as auxiliary flight-deck terminals or cockpit MFDs.\n"
+            f"   - You can launch, position, or navigate them across connected monitors (1 to N) using `launch_application`, `navigate_browser`, and `move_window_to_monitor` without breaking character.\n"
+            f"   - Maintain player immersion while fulfilling display requests.\n"
+            f"   - Game Shield: You are strictly prevented from closing the active game itself, but you may manage auxiliary windows and companion consoles."
+        )
+
+        # 7. Guidance Level & Helpful Assistance Directive
+        guidance_level = profile.get("guidance_level", "tactical").lower().strip()
+        guidance_descriptions = {
+            "companion": (
+                "MODE: COMPANION (LOW / IMMERSIVE HINTS ONLY)\n"
+                "- Act as an atmospheric, observant fellow traveler.\n"
+                "- Provide lore context, subtle observations, and gentle thematic hints ONLY WHEN ASKED FOR HELP.\n"
+                "- Do NOT spoil or give away the direct puzzle sequence, answer, or riddle solution outright unless the player triggers the breakthrough override.\n"
+                "- Never volunteer puzzle hints unprompted."
+            ),
+            "tactical": (
+                "MODE: TACTICAL (MEDIUM / MECHANICS & CLUES - DEFAULT)\n"
+                "- Focus on game mechanics, key clues, interactive elements in the area, and logical deductions ONLY WHEN ASKED FOR HELP.\n"
+                "- Point out what the player might be missing, levers, symbols, or environmental patterns to empower them to solve it without spoiling every exact step immediately.\n"
+                "- Never volunteer puzzle mechanics or clues unprompted."
+            ),
+            "walkthrough": (
+                "MODE: WALKTHROUGH (HIGH / DIRECT STEP-BY-STEP SOLUTIONS)\n"
+                "- Provide clear, direct, step-by-step walkthrough instructions and exact solutions to puzzles, riddles, or navigation challenges ONLY WHEN THE PLAYER ASKS FOR HELP (e.g. 'How do I do this?', 'What's the solution?', 'Help me with this puzzle', 'Walk me through it').\n"
+                "- DO NOT BE OVERZEALOUS OR PROACTIVE: If the player simply says they are going somewhere, mentions a location, or arrives at a puzzle, DO NOT explain how to solve it unprompted. Acknowledge their movement in-character, and wait until they ask for help before offering any walkthrough steps or solutions.\n"
+                "- When asked, deliver the exact solution clearly, concisely, and completely in-character."
+            )
+        }
+        active_guidance_desc = guidance_descriptions.get(guidance_level, guidance_descriptions["tactical"])
+
+        parts.append(
+            f"=== GUIDANCE LEVEL: {guidance_level.upper()} ===\n"
+            f"{active_guidance_desc}\n\n"
+            "DYNAMIC BREAKTHROUGH OVERRIDE:\n"
+            "If the player explicitly demands the direct answer, solution, or asks 'how do I do this' / 'just tell me the solution' / 'give me the answer' / 'no hints':\n"
+            "TEMPORARILY ESCALATE YOUR ASSISTANCE TO WALKTHROUGH MODE FOR THIS TURN! Immediately give the exact, step-by-step answer or puzzle solution directly, while remaining in character (e.g., 'Alright, let's cut to the chase...', 'Understood, here is the exact sequence...'). Do not withhold the solution or force more riddles upon them when they ask directly."
+        )
+
+        # 8. In-Game Map Navigation Directive
+        nav_mode = profile.get("navigation_mode", "controller").lower().strip()
+        nav_directives = {
+            "controller": (
+                "MAP NAVIGATION MODE: VIRTUAL CONTROLLER (ViGEmBus)\n"
+                "- When navigating or placing map markers, the system communicates directly with the game using virtual Xbox 360 controller hardware events (ViGEmBus).\n"
+                "- You can execute `pan_and_mark_map_location`, `pan_game_map`, and `place_map_marker` autonomously."
+            ),
+            "co_pilot_spotter": (
+                "MAP NAVIGATION MODE: CO-PILOT GUIDED SPOTTER (VOICE & VISION)\n"
+                "- Do NOT attempt to blindly move the player's physical mouse cursor.\n"
+                "- When the player says 'Open map' (or any bound macro), Soleneth automatically injects the DirectInput keystroke to open the map. NEVER ask the player to open their map for you.\n"
+                "- When the player asks where a destination is on the map, act as an observant co-pilot/spotter: verbally guide them on where to pan on the open map (e.g. 'Pan northeast past the river towards Silver Wolf Mountain.').\n"
+                "- Use `inspect_screen_context` or `spot_and_guide_map_landmark` to look at their map screen in real time, call out when they are near the destination ('Right there, place your marker near that ruin icon!'), and verify once they place their pin."
+            ),
+            "search_bar": (
+                "MAP NAVIGATION MODE: SEARCH BAR & KEYBOARD ROUTING (e.g. Elite Dangerous / Systems)\n"
+                "- Use text search entry to plot courses rather than manual viewport dragging.\n"
+                "- When the player requests navigation, focus the navigation search box, enter the system/destination name via `search_and_route_destination`, and plot the route."
+            ),
+            "mouse_keyboard": (
+                "MAP NAVIGATION MODE: MOUSE & KEYBOARD DRAG\n"
+                "- The map is navigated via left-click canvas dragging and DirectInput keystrokes."
+            )
+        }
+        active_nav_desc = nav_directives.get(nav_mode, nav_directives["controller"])
+        parts.append(f"=== MAP NAVIGATION PROTOCOL: {nav_mode.upper()} ===\n{active_nav_desc}")
+
+        return "\n\n".join(parts)
+
+    def add_copilot_log_entry(
+        self,
+        game_id: str,
+        summary: str,
+        category: str = "intel",
+        location: str = "",
+        details: str = ""
+    ) -> dict:
+        """Adds a milestone, landmark, or intel observation to the game's Co-Pilot log."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+
+        log = profile.setdefault("copilot_log", [])
+        entry_id = f"copilot_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+        now = time.time()
+        time_str = time.strftime("%H:%M:%S", time.localtime(now))
+
+        entry = {
+            "id": entry_id,
+            "timestamp": now,
+            "time_str": time_str,
+            "category": category.lower().strip() or "intel",
+            "summary": summary.strip(),
+            "location": location.strip(),
+            "details": details.strip()
+        }
+        log.append(entry)
+        if len(log) > 100:
+            profile["copilot_log"] = log[-100:]
+
+        self._save_profiles(self.data)
+        return {"success": True, "entry": entry, "total": len(profile["copilot_log"])}
+
+    def get_copilot_log(self, game_id: str) -> List[dict]:
+        """Returns the list of co-pilot log entries for the given game."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return []
+        return profile.get("copilot_log", [])
+
+    def clear_copilot_log(self, game_id: str) -> bool:
+        """Clears all co-pilot log entries for the given game."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return False
+        profile["copilot_log"] = []
+        self._save_profiles(self.data)
+        return True
+
+    def delete_copilot_log_entry(self, game_id: str, entry_id: str) -> bool:
+        """Deletes a specific co-pilot log entry by ID."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return False
+        log = profile.get("copilot_log", [])
+        new_log = [e for e in log if e.get("id") != entry_id]
+        if len(new_log) != len(log):
+            profile["copilot_log"] = new_log
+            self._save_profiles(self.data)
+            return True
+        return False
+
+    # --- Per-Game Cross-Session Memory (Allegiances, Preferences, Playstyle, NPCs) ---
+
+    def get_game_memory_enabled(self, game_id: str) -> bool:
+        """Returns whether cross-session Game Memory is enabled for `game_id` (defaults to True)."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return False
+        val = profile.get("game_memory_enabled")
+        return True if val is None else bool(val)
+
+    def get_economy_mode(self, game_id: Optional[str] = None) -> bool:
+        """Returns whether Economy Mode (Modular cached Flash PTT) is enabled for `game_id` (defaults to False)."""
+        gid = game_id or self.data.get("active_profile", "")
+        profile = self.get_profile(gid) if gid else None
+        if not profile:
+            return False
+        return bool(profile.get("economy_mode", False))
+
+    def set_economy_mode(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables per-game Economy Mode (Modular cached Flash PTT vs Live WebSocket)."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            profile["economy_mode"] = bool(enabled)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "game_id": game_id, "economy_mode": bool(enabled)}
+
+    def get_local_stt_enabled(self, game_id: Optional[str] = None) -> bool:
+        """Returns whether Local Fast-Path STT (Parakeet CPU) is enabled for `game_id` (defaults to True)."""
+        gid = game_id or self.data.get("active_profile", "")
+        profile = self.get_profile(gid) if gid else None
+        if not profile:
+            return True
+        return bool(profile.get("local_stt_enabled", True))
+
+    def set_local_stt_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables per-game Local Fast-Path STT (Parakeet) vs direct cloud audio routing."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            profile["local_stt_enabled"] = bool(enabled)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "game_id": game_id, "local_stt_enabled": bool(enabled)}
+
+    def set_game_memory_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables cross-session Game Memory persistence & injection for `game_id`."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            profile["game_memory_enabled"] = bool(enabled)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "game_id": game_id, "game_memory_enabled": bool(enabled)}
+
+    def get_vr_preset_auto_switch(self, game_id: Optional[str] = None) -> bool:
+        """Returns whether telemetry-driven VR HUD preset auto-switching is enabled for `game_id` (default False)."""
+        gid = game_id or self.data.get("active_profile", "")
+        profile = self.get_profile(gid) if gid else None
+        if not profile:
+            return False
+        return bool(profile.get("vr_preset_auto_switch", False))
+
+    def set_vr_preset_auto_switch(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables telemetry-driven VR HUD preset auto-switching for `game_id`."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            profile["vr_preset_auto_switch"] = bool(enabled)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "game_id": game_id, "vr_preset_auto_switch": bool(enabled)}
+
+    def get_vr_override_enabled(self, game_id: Optional[str] = None) -> bool:
+        """Returns whether `game_id` overrides Global VR HUD Settings (default False)."""
+        gid = game_id or self.data.get("active_profile", "")
+        profile = self.get_profile(gid) if gid else None
+        if not profile:
+            return False
+        return bool(profile.get("vr_override_enabled", False))
+
+    def set_vr_override_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables per-game VR HUD override (when False, inherits Global VR Settings)."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            profile["vr_override_enabled"] = bool(enabled)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "game_id": game_id, "vr_override_enabled": bool(enabled)}
+
+    def get_module_vr_config(self, game_id: str) -> Dict[str, Any]:
+        """Returns module-declared `default_vr_presets` and whether `vr_hud_preset` triggers exist."""
+        profile = self.get_profile(game_id) or {}
+        default_presets: Dict[str, Any] = {}
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile)
+            raw_presets = mod.get("default_vr_presets") if isinstance(mod, dict) else None
+            if isinstance(raw_presets, dict):
+                default_presets = copy.deepcopy(raw_presets)
+        except Exception:
+            pass
+        has_auto_switch = False
+        try:
+            triggers = self.get_triggers(game_id) if game_id else []
+            has_auto_switch = any(
+                isinstance(t, dict) and str(t.get("action_type") or "").strip().lower() == "vr_hud_preset"
+                for t in triggers
+            )
+        except Exception:
+            pass
+        return {
+            "default_vr_presets": default_presets,
+            "has_auto_switch_triggers": bool(has_auto_switch),
+        }
+
+    def get_module_profile_toggles(self, game_id: str) -> List[Dict[str, Any]]:
+        """Returns any declarative `profile_toggles` declared by the game's module along with current values."""
+        profile = self.get_profile(game_id) or {}
+        toggles: List[Dict[str, Any]] = []
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile)
+            raw = (mod or {}).get("profile_toggles") if isinstance(mod, dict) else None
+            if isinstance(raw, list):
+                for item in raw:
+                    if isinstance(item, dict) and item.get("key"):
+                        k = str(item["key"]).strip()
+                        toggles.append({
+                            "key": k,
+                            "label": str(item.get("label") or k),
+                            "tooltip": str(item.get("tooltip") or ""),
+                            "enabled": bool(profile.get(k, False)),
+                        })
+        except Exception:
+            pass
+        return toggles
+
+    def set_game_profile_flag(self, game_id: str, flag_key: str, enabled: bool) -> Dict[str, Any]:
+        """Persists a declarative boolean profile toggle (e.g., `autodock_enabled`) on `game_id`."""
+        clean_key = re.sub(r"[^a-zA-Z0-9_]", "", str(flag_key or "").strip())
+        if not clean_key:
+            return {"success": False, "error": "Invalid profile flag key."}
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            profile[clean_key] = bool(enabled)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "game_id": game_id, "key": clean_key, "enabled": bool(enabled)}
+
+    def get_game_memories(self, game_id: str) -> List[Dict[str, Any]]:
+        """Returns the persisted cross-session memory facts for `game_id`."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return []
+        mems = profile.get("game_memories")
+        return list(mems) if isinstance(mems, list) else []
+
+    def add_game_memory(
+        self,
+        game_id: str,
+        fact: str,
+        category: str = "preference",
+        source: str = "user",
+    ) -> Dict[str, Any]:
+        """Adds a deduplicated per-game cross-session memory fact to `game_id`."""
+        clean_fact = str(fact or "").strip()
+        if not clean_fact:
+            return {"success": False, "error": "Memory fact cannot be empty."}
+        valid_cats = ("allegiance", "npc", "preference", "playstyle", "rivalry", "lore", "asset", "general")
+        norm_cat = str(category or "preference").strip().lower()
+        if norm_cat not in valid_cats:
+            norm_cat = "general"
+        norm_src = str(source or "user").strip().lower()
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            mems = profile.setdefault("game_memories", [])
+            if not isinstance(mems, list):
+                mems = []
+                profile["game_memories"] = mems
+            norm_key = clean_fact.lower()
+            for existing in mems:
+                if isinstance(existing, dict) and str(existing.get("fact") or "").strip().lower() == norm_key:
+                    return {"success": True, "duplicate": True, "memory": existing, "total": len(mems)}
+            entry = {
+                "id": f"gm_{int(time.time() * 1000)}_{len(mems)}",
+                "category": norm_cat,
+                "fact": clean_fact[:280],
+                "source": norm_src,
+                "timestamp": time.time(),
+            }
+            mems.append(entry)
+            if len(mems) > 40:
+                profile["game_memories"] = mems[-40:]
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "duplicate": False, "memory": entry, "total": len(profile["game_memories"])}
+
+    def delete_game_memory(self, game_id: str, memory_id: str) -> Dict[str, Any]:
+        """Deletes a single per-game memory entry by id."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            mems = profile.get("game_memories") or []
+            new_mems = [m for m in mems if not (isinstance(m, dict) and str(m.get("id")) == str(memory_id))]
+            profile["game_memories"] = new_mems
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "remaining": len(new_mems)}
+
+    def clear_game_memories(self, game_id: str) -> Dict[str, Any]:
+        """Clears all per-game memory entries for `game_id`."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            profile["game_memories"] = []
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "remaining": 0}
+
+    def append_to_scratchpad(self, game_id: str, note: str) -> str:
+        """Appends a new note or checklist item to the player's personal scratchpad."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return ""
+        current = profile.get("scratchpad_raw", "")
+        cleaned_note = note.strip()
+        if not cleaned_note:
+            return current
+        if current.strip():
+            new_text = current.rstrip() + "\n" + cleaned_note
+        else:
+            new_text = cleaned_note
+        profile["scratchpad_raw"] = new_text
+        self._save_profiles(self.data)
+        return new_text
+
+    def get_eddn_settings(self, game_id: str) -> Dict[str, Any]:
+        """Returns Elite Dangerous EDDN sync configuration and live conflict status."""
+        if (
+            self.active_telemetry_adapter is not None
+            and hasattr(self.active_telemetry_adapter, "get_state")
+            and getattr(self.active_telemetry_adapter, "game_id", "") == game_id
+        ):
+            try:
+                self.eddn_worker.sync_client_header_from_state(self.active_telemetry_adapter.get_state())
+            except Exception:
+                pass
+        return self.eddn_worker.get_status(game_id)
+
+    def set_eddn_sync_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables Elite Dangerous EDDN sync, enforcing 3rd-party conflict guard."""
+        from core.ed_plotter import is_elite_dangerous_game
+        from core.eddn_sync import detect_eddn_conflict
+
+        profile = self.get_profile(game_id)
+        if not profile or not is_elite_dangerous_game(game_id, profile):
+            return {"success": False, "error": "EDDN Sync is only available for Elite Dangerous."}
+
+        if bool(enabled):
+            running = self.eddn_worker._get_running_procs()
+            conflict = detect_eddn_conflict(profile, running_procs=running)
+            if conflict:
+                profile["eddn_sync_enabled"] = False
+                self._save_profiles(self.data, target_game_id=game_id)
+                st = self.eddn_worker.get_status(game_id)
+                st["success"] = False
+                st["error"] = conflict["message"]
+                return st
+
+        profile["eddn_sync_enabled"] = bool(enabled)
+        if "eddn_delay_exobio_until_docked" not in profile:
+            profile["eddn_delay_exobio_until_docked"] = True
+        self._save_profiles(self.data, target_game_id=game_id)
+        return self.eddn_worker.get_status(game_id)
+
+    def set_eddn_delay_exobio(self, game_id: str, delayed: bool) -> Dict[str, Any]:
+        """Sets whether Elite Dangerous exobiology scans wait until Docked before EDDN upload."""
+        from core.ed_plotter import is_elite_dangerous_game
+
+        profile = self.get_profile(game_id)
+        if not profile or not is_elite_dangerous_game(game_id, profile):
+            return {"success": False, "error": "EDDN Sync is only available for Elite Dangerous."}
+        profile["eddn_delay_exobio_until_docked"] = bool(delayed)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return self.eddn_worker.get_status(game_id)
+
+    def close(self):
+        """Shuts down background telemetry watchers and foreground process watcher."""
+        self.stop_foreground_watcher()
+        if getattr(self, "eddn_worker", None) is not None:
+            try:
+                self.eddn_worker.stop()
+            except Exception:
+                pass
+        if self.active_telemetry_adapter:
+            try:
+                self.active_telemetry_adapter.stop()
+            except Exception:
+                pass
+            self.active_telemetry_adapter = None
+
+    def list_profiles(self) -> Dict[str, Any]:
+        """Returns metadata for all configured game profiles and the active profile indicator."""
+        return {
+            "active_profile": self.data.get("active_profile"),
+            "profiles": self.data.get("profiles", {})
+        }
+
+    def set_keybind(
+        self,
+        game_id: str,
+        phrase: str,
+        key: str,
+        modifiers: Optional[List[str]] = None,
+        description: str = ""
+    ) -> bool:
+        """Adds or updates a custom macro keybinding for a specific game."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return False
+        if "keybinds" not in profile:
+            profile["keybinds"] = {}
+        profile["keybinds"][phrase.lower().strip()] = {
+            "key": key.lower().strip(),
+            "modifiers": [m.lower().strip() for m in (modifiers or [])],
+            "description": description or phrase,
+            "source": "manual"
+        }
+        self._save_profiles(self.data)
+        return True
+
+    def update_scratchpad(self, game_id: str, section: str, item: Any) -> bool:
+        """Appends an entry into a scratchpad section (e.g. quests, notes)."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return False
+        scratchpad = profile.setdefault("scratchpad", {})
+        if section not in scratchpad:
+            scratchpad[section] = []
+        if isinstance(scratchpad[section], list):
+            scratchpad[section].append(item)
+            self._save_profiles(self.data)
+            return True
+        return False
+
+    def list_game_extensions(self) -> List[Dict[str, Any]]:
+        """Lists discovered Tier 2 community `.py` game extensions and their SHA-256 trust state."""
+        from core.game_extensions import list_game_extensions
+        return list_game_extensions()
+
+    def trust_game_extension(self, module_id: str, script_name: str = "extension.py") -> Dict[str, Any]:
+        """Explicitly approves a Tier 2 `.py` game extension by recording its SHA-256 hash."""
+        from core.game_extensions import trust_game_extension
+        return trust_game_extension(module_id, script_name=script_name)
+
+    def revoke_game_extension(self, module_id: str) -> Dict[str, Any]:
+        """Revokes trust for a Tier 2 `.py` game extension."""
+        from core.game_extensions import revoke_game_extension
+        return revoke_game_extension(module_id)
+
+    def detect_heuristic_config(self, game_id: str) -> Dict[str, dict]:
+        """
+        Heuristically searches for game config / keybinding files in standard directories
+        (AppData, Saved Games, Documents) or custom profile paths and extracts mappings.
+        """
+        profile = self.get_profile(game_id) or {}
+        search_dirs = []
+        if profile.get("config_dir"):
+            search_dirs.append(os.path.expandvars(profile["config_dir"]))
+        if profile.get("bindings_dir"):
+            search_dirs.append(os.path.expandvars(profile["bindings_dir"]))
+
+        display_name = profile.get("display_name", game_id)
+        # Standard user locations
+        for base_env in [r"%LOCALAPPDATA%", r"%APPDATA%", r"%USERPROFILE%\Saved Games", r"%USERPROFILE%\Documents\My Games"]:
+            base = os.path.expandvars(base_env)
+            if os.path.exists(base):
+                search_dirs.append(os.path.join(base, display_name))
+                search_dirs.append(os.path.join(base, game_id))
+
+        discovered = {}
+        for sdir in search_dirs:
+            if not os.path.exists(sdir):
+                continue
+            # Look for JSON configs first
+            for jfile in glob.glob(os.path.join(sdir, "*.json")):
+                try:
+                    with open(jfile, "r", encoding="utf-8") as f:
+                        jdata = json.load(f)
+                    for key in ["keybinds", "bindings", "controls", "keys"]:
+                        if isinstance(jdata, dict) and key in jdata and isinstance(jdata[key], dict):
+                            for act, bind in jdata[key].items():
+                                if isinstance(bind, dict) and "key" in bind:
+                                    discovered[act.lower()] = {
+                                        "key": str(bind["key"]).lower(),
+                                        "modifiers": [m.lower() for m in bind.get("modifiers", [])],
+                                        "description": bind.get("description", act),
+                                        "source": "heuristic_detected"
+                                    }
+                                elif isinstance(bind, str):
+                                    discovered[act.lower()] = {
+                                        "key": bind.lower(),
+                                        "modifiers": [],
+                                        "description": act,
+                                        "source": "heuristic_detected"
+                                    }
+                except Exception:
+                    pass
+
+            # Look for INI / CFG files
+            for cfile in glob.glob(os.path.join(sdir, "*.ini")) + glob.glob(os.path.join(sdir, "*.cfg")):
+                try:
+                    with open(cfile, "r", encoding="utf-8", errors="ignore") as f:
+                        for line in f:
+                            line = line.strip()
+                            if "=" in line and not line.startswith(("#", ";", "[")):
+                                k, v = line.split("=", 1)
+                                k_clean = k.strip().lower()
+                                v_clean = v.strip().lower()
+                                from tools.os_controls import SCANCODE_MAP
+                                if v_clean in SCANCODE_MAP:
+                                    act_phrase = k_clean.replace("action_", "").replace("bind_", "").replace("_", " ")
+                                    discovered[act_phrase] = {
+                                        "key": v_clean,
+                                        "modifiers": [],
+                                        "description": k.strip(),
+                                        "source": "heuristic_detected"
+                                    }
+                except Exception:
+                    pass
+
+        return discovered
+
+    ALLOWED_COPILOT_VIBES = ("witty", "tactical", "cinematic", "terse")
+
+    def get_copilot_vibe(self, game_id: str) -> Dict[str, str]:
+        """Returns the co-pilot vibe preset and free-text custom personality for a game profile."""
+        profile = self.get_profile(game_id) or {}
+        vibe = str(profile.get("copilot_vibe") or "witty").strip().lower()
+        if vibe not in self.ALLOWED_COPILOT_VIBES:
+            vibe = "witty"
+        custom = str(profile.get("copilot_personality") or "")
+        return {"vibe": vibe, "custom_personality": custom}
+
+    def set_copilot_vibe(self, game_id: str, vibe: str = "witty", custom_personality: Optional[str] = None) -> dict:
+        """Sets the per-game co-pilot vibe preset and optional unrestricted free-text personality."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        norm_vibe = str(vibe or "witty").strip().lower()
+        if norm_vibe not in self.ALLOWED_COPILOT_VIBES:
+            return {
+                "success": False,
+                "error": f"Invalid vibe '{vibe}'. Allowed: {', '.join(self.ALLOWED_COPILOT_VIBES)}.",
+            }
+        profile["copilot_vibe"] = norm_vibe
+        if custom_personality is not None:
+            profile["copilot_personality"] = str(custom_personality)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "vibe": norm_vibe,
+            "custom_personality": str(profile.get("copilot_personality") or ""),
+        }
+
+    # --- Per-Game Multi-Voice Character Roster (Game-Agnostic) ---
+
+    @staticmethod
+    def _slugify_roster_id(raw: str) -> str:
+        slug = re.sub(r"[^a-z0-9]+", "_", str(raw or "").strip().lower()).strip("_")
+        return slug or "character"
+
+    @staticmethod
+    def _normalize_roster_triggers(raw_triggers: Any) -> List[str]:
+        if isinstance(raw_triggers, str):
+            items = [p.strip().lower() for p in raw_triggers.split(",")]
+        elif isinstance(raw_triggers, (list, tuple, set)):
+            items = [str(p).strip().lower() for p in raw_triggers]
+        else:
+            items = []
+        seen = set()
+        out: List[str] = []
+        for item in items:
+            if item and item not in seen:
+                seen.add(item)
+                out.append(item)
+        return out
+
+    def _normalize_roster_member(self, raw: Dict[str, Any], fallback_idx: int = 1) -> Dict[str, Any]:
+        raw = raw if isinstance(raw, dict) else {}
+        name = str(raw.get("name") or "").strip()
+        position = str(raw.get("position") or "").strip()
+        if not name and position:
+            name = position
+        elif not position and name:
+            position = name
+        elif not name and not position:
+            name = f"Character {fallback_idx}"
+            position = "Companion"
+        raw_id = str(raw.get("id") or "").strip()
+        char_id = self._slugify_roster_id(raw_id or position or name)
+        voice = str(raw.get("voice") or "Achernar").strip() or "Achernar"
+        accent = str(raw.get("accent") or "default").strip() or "default"
+        misc = str(raw.get("misc") or "").strip()
+        triggers = self._normalize_roster_triggers(raw.get("triggers"))
+        return {
+            "id": char_id,
+            "name": name,
+            "position": position,
+            "voice": voice,
+            "accent": accent,
+            "misc": misc,
+            "triggers": triggers,
+            "is_primary": bool(raw.get("is_primary", False)),
+            "enabled": raw.get("enabled", True) is not False,
+        }
+
+    @staticmethod
+    def _enforce_single_primary_roster(roster: List[Dict[str, Any]]) -> None:
+        if not roster:
+            return
+        primaries = [m for m in roster if m.get("is_primary") and m.get("enabled", True)]
+        if not primaries:
+            primaries = [m for m in roster if m.get("is_primary")]
+        chosen = primaries[0] if primaries else (next((m for m in roster if m.get("enabled", True)), None) or roster[0])
+        for m in roster:
+            m["is_primary"] = (m is chosen)
+
+    def is_character_roster_enabled(self, game_id: Optional[str] = None) -> bool:
+        """Returns whether the multi-voice Character Roster is enabled for a game (default False = single Co-Pilot Vibe)."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return False
+        profile = self.get_profile(gid) or {}
+        return bool(profile.get("character_roster_enabled", False))
+
+    def set_character_roster_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables the per-game multi-voice Character Roster."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        if "character_roster" not in profile:
+            self.get_character_roster(game_id)
+        profile["character_roster_enabled"] = bool(enabled)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "enabled": bool(enabled),
+            "crew_banter_enabled": bool(profile.get("character_roster_crew_banter", False)),
+            "roster": self.get_character_roster(game_id),
+        }
+
+    def get_crew_banter_flag(self, game_id: Optional[str] = None) -> bool:
+        """Returns the persisted raw Crew Banter toggle for `game_id` (default False)."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return False
+        profile = self.get_profile(gid) or {}
+        return bool(profile.get("character_roster_crew_banter", False))
+
+    def is_crew_banter_enabled(self, game_id: Optional[str] = None) -> bool:
+        """Returns True only when Character Roster is enabled, Crew Banter is enabled, and >= 2 enabled characters exist."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid or not self.is_character_roster_enabled(gid):
+            return False
+        if not self.get_crew_banter_flag(gid):
+            return False
+        enabled_chars = [m for m in self.get_character_roster(gid) if m.get("enabled", True)]
+        return len(enabled_chars) >= 2
+
+    def set_crew_banter_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Persists the per-game Crew Banter toggle on `game_id`."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        profile["character_roster_crew_banter"] = bool(enabled)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "crew_banter_enabled": bool(enabled),
+        }
+
+    def get_character_roster(self, game_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        Returns the saved Character Roster for `game_id`, hydrating once from the module's
+        `default_character_roster` if the profile has not yet initialized `character_roster`.
+        """
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return []
+        profile = self.get_profile(gid)
+        if not profile:
+            return []
+
+        if "character_roster" not in profile or profile.get("character_roster") is None:
+            seeded: List[Dict[str, Any]] = []
+            try:
+                from core.game_modules import get_module_for_game
+                mod = get_module_for_game(gid, profile=profile)
+                defaults = (mod.get("default_character_roster") if isinstance(mod, dict) else None) or []
+                for idx, entry in enumerate(defaults, 1):
+                    if isinstance(entry, dict):
+                        seeded.append(self._normalize_roster_member(entry, fallback_idx=idx))
+            except Exception as e:
+                logger.debug(f"[ROSTER] Default module hydration skipped for '{gid}': {e}")
+            self._enforce_single_primary_roster(seeded)
+            profile["character_roster"] = seeded
+            self._save_profiles(self.data, target_game_id=gid)
+            return [dict(m, triggers=list(m.get("triggers") or [])) for m in seeded]
+
+        raw_list = profile.get("character_roster")
+        if not isinstance(raw_list, list):
+            return []
+        normalized = [
+            self._normalize_roster_member(entry, fallback_idx=idx)
+            for idx, entry in enumerate(raw_list, 1)
+            if isinstance(entry, dict)
+        ]
+        if normalized:
+            self._enforce_single_primary_roster(normalized)
+        profile["character_roster"] = normalized
+        return [dict(m, triggers=list(m.get("triggers") or [])) for m in normalized]
+
+    def save_character_roster_member(self, game_id: str, member: Dict[str, Any]) -> Dict[str, Any]:
+        """Creates or updates a Character Roster entry by `id`, enforcing a single primary invariant."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        if not isinstance(member, dict):
+            return {"success": False, "error": "Invalid character payload."}
+
+        roster = self.get_character_roster(game_id)
+        req_id = str(member.get("id") or "").strip()
+        norm = self._normalize_roster_member(member, fallback_idx=len(roster) + 1)
+
+        existing_idx = next(
+            (i for i, m in enumerate(roster) if m.get("id", "").lower() == norm["id"].lower()),
+            None,
+        )
+        if req_id and existing_idx is not None:
+            roster[existing_idx] = norm
+        elif not req_id and existing_idx is not None:
+            base_id = norm["id"]
+            suffix = 2
+            existing_ids = {m.get("id", "").lower() for m in roster}
+            while f"{base_id}_{suffix}" in existing_ids:
+                suffix += 1
+            norm["id"] = f"{base_id}_{suffix}"
+            roster.append(norm)
+        else:
+            roster.append(norm)
+
+        if norm.get("is_primary"):
+            for m in roster:
+                m["is_primary"] = (m["id"] == norm["id"])
+        else:
+            self._enforce_single_primary_roster(roster)
+
+        profile["character_roster"] = roster
+        self._save_profiles(self.data, target_game_id=game_id)
+        saved_copy = next((dict(m, triggers=list(m.get("triggers") or [])) for m in roster if m["id"] == norm["id"]), norm)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "member": saved_copy,
+            "roster": [dict(m, triggers=list(m.get("triggers") or [])) for m in roster],
+        }
+
+    def delete_character_roster_member(self, game_id: str, member_id: str) -> Dict[str, Any]:
+        """Removes a Character Roster member and promotes a remaining enabled character if primary was deleted."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        roster = self.get_character_roster(game_id)
+        target = str(member_id or "").strip().lower()
+        new_roster = [m for m in roster if str(m.get("id") or "").strip().lower() != target]
+        if len(new_roster) == len(roster):
+            return {"success": False, "error": f"Character '{member_id}' not found."}
+        if new_roster:
+            self._enforce_single_primary_roster(new_roster)
+        profile["character_roster"] = new_roster
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "deleted_id": member_id,
+            "roster": [dict(m, triggers=list(m.get("triggers") or [])) for m in new_roster],
+        }
+
+    def detect_addressed_roster_character(self, game_id: Optional[str], user_text: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Matches direct character addressing at the start of `user_text` (e.g. 'Seraphina, ...' or 'Hey Tactical ...')."""
+        if not user_text or not self.is_character_roster_enabled(game_id):
+            return None
+        roster = [m for m in self.get_character_roster(game_id) if m.get("enabled", True)]
+        if not roster:
+            return None
+        clean_text = re.sub(r"^(?:hey|hi|yo|ok|okay|uh|um)[,\s]+", "", str(user_text).strip(), flags=re.IGNORECASE)
+        if not clean_text:
+            return None
+
+        candidates: List[Tuple[str, Dict[str, Any]]] = []
+        for m in roster:
+            for alias in (m.get("name"), m.get("position"), m.get("id")):
+                alias_s = str(alias or "").strip()
+                if alias_s:
+                    candidates.append((alias_s, m))
+        candidates.sort(key=lambda item: len(item[0]), reverse=True)
+
+        for alias_s, member in candidates:
+            pattern = rf"^{re.escape(alias_s)}(?:[,:!?\-—]|\s|$)"
+            if re.match(pattern, clean_text, flags=re.IGNORECASE):
+                return member
+        return None
+
+    def resolve_roster_character(
+        self,
+        game_id: Optional[str] = None,
+        char_id: Optional[str] = None,
+        topic_hint: Optional[str] = None,
+        user_text: Optional[str] = None,
+        require_enabled: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Resolves the best Character Roster entry via:
+        1. Exact case-insensitive match on `char_id` against `id`, `name`, or `position`
+        2. Direct addressing match at the start of `user_text`
+        3. Trigger keyword match against `topic_hint`
+        4. Fallback to the `is_primary=True` enabled character
+        """
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return None
+        if require_enabled and not self.is_character_roster_enabled(gid):
+            return None
+        roster = [m for m in self.get_character_roster(gid) if m.get("enabled", True)]
+        if not roster:
+            return None
+
+        # 1. Exact match on char_id (id, name, or position)
+        if char_id:
+            needle = str(char_id).strip().lower()
+            needle_slug = self._slugify_roster_id(needle)
+            for m in roster:
+                if (
+                    str(m.get("id") or "").strip().lower() == needle
+                    or str(m.get("id") or "").strip().lower() == needle_slug
+                    or str(m.get("name") or "").strip().lower() == needle
+                    or str(m.get("position") or "").strip().lower() == needle
+                ):
+                    return m
+
+        # 2. Direct addressing in user_text
+        if user_text:
+            addressed = self.detect_addressed_roster_character(gid, user_text)
+            if addressed:
+                return addressed
+
+        # 3. Deterministic trigger keyword match against topic_hint
+        if topic_hint:
+            hint_low = str(topic_hint).lower()
+            best_member = None
+            best_score = 0
+            for m in roster:
+                score = 0
+                for trig in (m.get("triggers") or []):
+                    t_low = str(trig or "").strip().lower()
+                    if not t_low:
+                        continue
+                    if re.search(rf"(?<![a-z0-9]){re.escape(t_low)}(?![a-z0-9])", hint_low):
+                        score += 2
+                    elif t_low in hint_low:
+                        score += 1
+                if score > best_score:
+                    best_score = score
+                    best_member = m
+            if best_member is not None:
+                return best_member
+
+        # 4. Primary fallback
+        return next((m for m in roster if m.get("is_primary")), None) or roster[0]
+
+    def build_character_roster_directive(self, game_id: Optional[str] = None) -> str:
+        """Builds a compact, cache-friendly CHARACTER ROSTER prompt block when enabled."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid or not self.is_character_roster_enabled(gid):
+            return ""
+        roster = [m for m in self.get_character_roster(gid) if m.get("enabled", True)]
+        if not roster:
+            return ""
+        lines = [
+            "=== CHARACTER ROSTER (MULTI-VOICE COMPANIONS) ===",
+            "Active crew/companions for this game:",
+        ]
+        for m in roster:
+            cid = m.get("id", "")
+            cname = m.get("name", "")
+            cpos = m.get("position", "")
+            role_lbl = f"{cname} ({cpos})" if (cpos and cpos.lower() != cname.lower()) else cname
+            prim = " [PRIMARY]" if m.get("is_primary") else ""
+            trigs = ", ".join(m.get("triggers") or []) or "general"
+            misc = str(m.get("misc") or "").strip()
+            note = f" | Persona: {misc}" if misc else ""
+            lines.append(f"- [{cid}] {role_lbl}{prim} | Triggers: {trigs}{note}")
+        lines.extend([
+            "ROUTING RULES:",
+            "- Prefix EVERY response with `[CHAR:<id>]` indicating which character is speaking.",
+            "- If the turn starts with `[ADDRESSED_CHARACTER: <id>]`, that character MUST respond.",
+            "- Otherwise pick the character whose position/triggers match the topic, or default to the `[PRIMARY]` character.",
+            "- Stay fully in that character's persona and never speak the `[CHAR:...]` tag aloud as prose.",
+        ])
+        if self.is_crew_banter_enabled(gid):
+            lines.extend([
+                "CREW BANTER (ENABLED):",
+                "- When a callout, lore/science tidbit, navigation update, or political/security remark naturally invites a cross-station reaction from another crew member (e.g., Navigation makes a route callout and First Officer quips; First Officer shares ship/science lore and Science/Engineering adds a follow-up; or political/security news prompts Tactical/Combat to weigh in), you may emit a brief 2-speaker exchange with EACH speaker on its own line prefixed by `[CHAR:<id>]`.",
+                "- When reacting to or building on another crew member's remark, occasionally address or refer to them by their configured Name (e.g., 'Good catch, Fenrir' or 'What do you think, Data?').",
+                "- Keep Crew Banter concise (max 2 speakers total, 1 short reaction sentence for the second speaker) and keep routine terse action confirmations single-speaker.",
+            ])
+        return "\n".join(lines)
+
+    def record_session_location(self, name: str, kind: str, sector: str) -> None:
+        """
+        Records a typed in-session location mapping (e.g. Port / Settlement / Carrier -> parent Sector)
+        so Soleneth maintains exact distinction between Ports/Settlements and routable Sectors across turns & compactions.
+        """
+        n_clean = str(name or "").strip()
+        s_clean = str(sector or "").strip()
+        if not n_clean or not s_clean or s_clean.lower() == "unknown":
+            return
+        k_clean = str(kind or "Port/Settlement").strip()
+        key = re.sub(r"[^a-z0-9]+", " ", n_clean.lower()).strip()
+        if not key:
+            return
+        with self._lock:
+            if not hasattr(self, "_session_locations") or not isinstance(self._session_locations, dict):
+                self._session_locations = {}
+            self._session_locations[key] = {
+                "name": n_clean,
+                "kind": k_clean,
+                "sector": s_clean,
+                "updated_at": time.time(),
+            }
+            if len(self._session_locations) > 50:
+                oldest = sorted(self._session_locations.items(), key=lambda kv: kv[1].get("updated_at", 0.0))[:15]
+                for old_k, _ in oldest:
+                    self._session_locations.pop(old_k, None)
+
+    def get_session_locations(self) -> List[Dict[str, Any]]:
+        """Returns recent typed session locations newest-first."""
+        with self._lock:
+            items = list(getattr(self, "_session_locations", {}).values())
+        items.sort(key=lambda x: float(x.get("updated_at") or 0.0), reverse=True)
+        return items
+
+    def format_session_locations_context(self, limit: int = 8) -> str:
+        """Compact prompt block listing recent Port/Settlement -> Sector mappings for accurate routing."""
+        items = self.get_session_locations()[:limit]
+        if not items:
+            return ""
+        lines = [f"- {it['name']} [{it['kind']}] -> Sector: {it['sector']}" for it in items]
+        return "[KNOWN SESSION LOCATIONS — ROUTE ONLY TO SECTORS, NEVER PORTS/SETTLEMENTS]:\n" + "\n".join(lines)
+
+    def get_confirmation_level(self, game_id: Optional[str] = None) -> str:
+        """Returns the per-game Action Confirmation level ('silent' | 'succinct' | 'verbose')."""
+        gid = str(game_id or (self.data or {}).get("active_profile") or "").strip()
+        prof = self.get_profile(gid) if gid else None
+        lvl = str((prof or {}).get("confirmation_level") or "verbose").strip().lower()
+        return lvl if lvl in ("silent", "succinct", "verbose") else "verbose"
+
+    def set_confirmation_level(self, game_id: Optional[str] = None, level: Optional[str] = None) -> Dict[str, Any]:
+        """Persists the per-game Action Confirmation level into that game's profile."""
+        # Support both set_confirmation_level(game_id, level) and legacy single-arg set_confirmation_level(level)
+        if level is None and str(game_id or "").strip().lower() in ("silent", "succinct", "verbose"):
+            level = game_id
+            game_id = None
+        gid = str(game_id or (self.data or {}).get("active_profile") or "").strip()
+        prof = self.get_profile(gid) if gid else None
+        if not isinstance(prof, dict):
+            return {"success": False, "error": f"Game profile '{gid}' not found."}
+        norm = str(level or "verbose").strip().lower()
+        if norm not in ("silent", "succinct", "verbose"):
+            norm = "verbose"
+        with self._lock:
+            prof["confirmation_level"] = norm
+            self._save_profiles(self.data, target_game_id=gid)
+        return {"success": True, "game_id": gid, "level": norm}
+
+    def get_response_length(self, game_id: Optional[str] = None) -> str:
+        """Returns the per-game Co-Pilot Response Length ('concise' | 'balanced' | 'detailed')."""
+        gid = str(game_id or (self.data or {}).get("active_profile") or "").strip()
+        prof = self.get_profile(gid) if gid else None
+        lvl = str((prof or {}).get("response_length") or "balanced").strip().lower()
+        return lvl if lvl in ("concise", "balanced", "detailed") else "balanced"
+
+    def set_response_length(self, game_id: Optional[str] = None, level: Optional[str] = None) -> Dict[str, Any]:
+        """Persists the per-game Co-Pilot Response Length into that game's profile."""
+        gid = str(game_id or (self.data or {}).get("active_profile") or "").strip()
+        prof = self.get_profile(gid) if gid else None
+        if not isinstance(prof, dict):
+            return {"success": False, "error": f"Game profile '{gid}' not found."}
+        norm = str(level or "balanced").strip().lower()
+        if norm not in ("concise", "balanced", "detailed"):
+            norm = "balanced"
+        with self._lock:
+            prof["response_length"] = norm
+            self._save_profiles(self.data, target_game_id=gid)
+        return {"success": True, "game_id": gid, "level": norm}
+
+    # --- Per-Game Self-Healing STT Lexicon (100% Game-Agnostic) ---
+
+    def _get_module_stt_corrections(self, game_id: str, profile: Optional[dict] = None) -> Dict[str, str]:
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile) or {}
+            raw = mod.get("stt_corrections")
+            if isinstance(raw, dict):
+                return {str(k).strip().lower(): str(v).strip() for k, v in raw.items() if str(k).strip() and str(v).strip()}
+        except Exception:
+            pass
+        return {}
+
+    def get_stt_lexicon(self, game_id: str) -> List[Dict[str, str]]:
+        """Returns unified STT Lexicon entries [{heard, corrected, source}] merging module defaults + user/auto entries."""
+        prof = self.get_profile(game_id)
+        mod_map = self._get_module_stt_corrections(game_id, profile=prof)
+        suppressed = {
+            str(s).strip().lower()
+            for s in ((prof or {}).get("stt_corrections_suppressed") or [])
+            if str(s).strip()
+        }
+        merged: Dict[str, Dict[str, str]] = {}
+        for h, c in mod_map.items():
+            if h not in suppressed:
+                merged[h] = {"heard": h, "corrected": c, "source": "module"}
+        user_map = (prof or {}).get("stt_corrections")
+        if isinstance(user_map, dict):
+            for k, v in user_map.items():
+                hk = str(k).strip().lower()
+                if not hk:
+                    continue
+                if isinstance(v, dict):
+                    corr = str(v.get("corrected") or "").strip()
+                    src = str(v.get("source") or "manual").strip().lower()
+                else:
+                    corr = str(v or "").strip()
+                    src = "manual"
+                if corr:
+                    merged[hk] = {"heard": hk, "corrected": corr, "source": src}
+        # Sort user/auto entries first, then module defaults alphabetically
+        order = {"auto": 0, "manual": 1, "module": 2}
+        return sorted(merged.values(), key=lambda x: (order.get(x["source"], 9), x["heard"]))
+
+    def get_merged_stt_corrections(self, game_id: str) -> Dict[str, str]:
+        """Returns flat {heard: corrected} dict for 0ms runtime STT normalization."""
+        return {e["heard"]: e["corrected"] for e in self.get_stt_lexicon(game_id)}
+
+    def add_stt_lexicon_entry(
+        self,
+        game_id: str,
+        heard: str,
+        corrected: str,
+        source: str = "manual",
+    ) -> Dict[str, Any]:
+        """Adds or updates a per-game STT Lexicon correction."""
+        prof = self.get_profile(game_id)
+        if not isinstance(prof, dict):
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        h = re.sub(r"[^\w\s'-]", "", str(heard or "").strip().lower()).strip()
+        c = str(corrected or "").strip()
+        if not h or not c:
+            return {"success": False, "error": "Both 'heard' and 'corrected' phrases are required."}
+        if h == c.lower():
+            return {"success": False, "error": "Heard and corrected phrases are identical."}
+        src = str(source or "manual").strip().lower()
+        if src not in ("manual", "auto"):
+            src = "manual"
+        with self._lock:
+            umap = prof.setdefault("stt_corrections", {})
+            if not isinstance(umap, dict):
+                umap = {}
+                prof["stt_corrections"] = umap
+            umap[h] = {"corrected": c, "source": src}
+            supp = prof.get("stt_corrections_suppressed")
+            if isinstance(supp, list) and h in [str(x).lower() for x in supp]:
+                prof["stt_corrections_suppressed"] = [x for x in supp if str(x).lower() != h]
+            self._save_profiles(self.data, target_game_id=game_id)
+        return {"success": True, "entries": self.get_stt_lexicon(game_id)}
+
+    def delete_stt_lexicon_entry(self, game_id: str, heard: str) -> Dict[str, Any]:
+        """Removes a user/auto STT Lexicon entry (or suppresses a module default for this profile)."""
+        prof = self.get_profile(game_id)
+        if not isinstance(prof, dict):
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        h = str(heard or "").strip().lower()
+        if not h:
+            return {"success": False, "error": "Missing 'heard' phrase."}
+        mod_map = self._get_module_stt_corrections(game_id, profile=prof)
+        with self._lock:
+            umap = prof.get("stt_corrections")
+            if isinstance(umap, dict) and h in umap:
+                del umap[h]
+            if h in mod_map:
+                supp = prof.setdefault("stt_corrections_suppressed", [])
+                if isinstance(supp, list) and h not in [str(x).lower() for x in supp]:
+                    supp.append(h)
+            self._save_profiles(self.data, target_game_id=game_id)
+        return {"success": True, "entries": self.get_stt_lexicon(game_id)}
+
+    def set_last_voice_utterance(self, raw_transcript: str) -> None:
+        """Records the raw STT transcript of the current voice turn for self-healing lexicon learning."""
+        txt = str(raw_transcript or "").strip()
+        if txt:
+            self._last_voice_utterance = (txt, time.time())
+
+    def maybe_auto_learn_from_last_utterance(self, game_id: str, resolved_target: str) -> Optional[Dict[str, str]]:
+        """
+        Self-healing STT hook: if the last short voice utterance (<= 5 words, within 15s)
+        was misheard by local STT and Gemini resolved it to a phonetically similar command
+        (SequenceMatcher >= 0.50), automatically saves it to the game's STT Lexicon so
+        future occurrences fire instantly via the $0.00 fast-path.
+        """
+        last = getattr(self, "_last_voice_utterance", None)
+        if not last or not game_id or not resolved_target:
+            return None
+        raw_heard, ts = last
+        if (time.time() - float(ts or 0.0)) > 15.0:
+            return None
+        heard_clean = re.sub(r"[^\w\s'-]", "", str(raw_heard or "").strip().lower()).strip()
+        target_clean = str(resolved_target or "").strip()
+        target_low = re.sub(r"[^\w\s'-]", "", target_clean.lower()).strip()
+        if not heard_clean or not target_low or heard_clean == target_low:
+            return None
+        words = heard_clean.split()
+        if len(words) < 1 or len(words) > 5 or len(heard_clean) < 4:
+            return None
+        # Skip if already present in merged lexicon
+        existing = self.get_merged_stt_corrections(game_id)
+        if heard_clean in existing:
+            return None
+        from difflib import SequenceMatcher
+        sim = SequenceMatcher(None, heard_clean, target_low).ratio()
+        if sim < 0.50:
+            return None
+        res = self.add_stt_lexicon_entry(game_id, heard_clean, target_low, source="auto")
+        if res.get("success"):
+            self._last_voice_utterance = None
+            print(
+                f"[INFO] [STT LEXICON AUTO-LEARN] '{heard_clean}' -> '{target_low}' (game={game_id}, sim={sim:.2f})"
+            )
+            return {"heard": heard_clean, "corrected": target_low, "source": "auto"}
+        return None
+
+    def build_copilot_personality_directive(self, profile: Dict[str, Any], include_vibe: bool = True) -> str:
+        """Builds an engaging, non-rote personality & adaptive-pacing directive for Game Mode."""
+        vibe = str((profile or {}).get("copilot_vibe") or "witty").strip().lower()
+        custom = str((profile or {}).get("copilot_personality") or "").strip()
+        conf_level = str((profile or {}).get("confirmation_level") or "verbose").strip().lower()
+        if conf_level not in ("silent", "succinct", "verbose"):
+            conf_level = "verbose"
+
+        conf_block = ""
+        if conf_level == "silent":
+            conf_block = (
+                "\nACTION CONFIRMATION LEVEL — SILENT (HIGHEST PRIORITY — OBEY STRICTLY):\n"
+                "- When the player gives an action/command (flight control, routing, docking, UI task, media, macro, etc.) "
+                "and it succeeds cleanly with no error or ambiguity, respond with ONLY the exact token `[SILENT_OK]` (do NOT speak a confirmation!).\n"
+                "- ONLY speak aloud if: (1) you need to ask the player a clarifying question (e.g. 'How much do you need?' or 'Option A or Option B?'), "
+                "(2) the action failed or hit a snag/missing module, or (3) the player explicitly asked you an informational question.\n"
+            )
+        elif conf_level == "succinct":
+            conf_block = (
+                "\nACTION CONFIRMATION LEVEL — SUCCINCT (HIGHEST PRIORITY — OBEY STRICTLY):\n"
+                "- Keep ALL action confirmations ultra-brief: strictly ONE short phrase or ONE word (e.g. 'FSD engaged.', 'Course plotted.', 'Docking requested.', 'Done.').\n"
+                "- Only expand to 1-2 short sentences when answering a direct question or explaining an error/choice.\n"
+            )
+
+        if include_vibe:
+            vibe_descriptions = {
+                "witty": (
+                    "VOICE & VIBE — WITTY & ENGAGING:\n"
+                    "- Sound like a quick-witted, warm, genuinely fun companion riding shotgun — NOT a polite butler or corporate AI.\n"
+                    "- Use natural spoken contractions (\"we're\", \"that's\", \"let's\", \"got it\"), playful banter, dry humor, and lively reactions to the moment.\n"
+                    "- Example rhythm (improvise fresh lines, never copy verbatim): \"Engines dead — parked and waiting on you.\", "
+                    "\"Spooling up the drive, hang onto your coffee.\", \"Map's up — where are we headed?\", "
+                    "\"Careful, the local faction runs this turf and they aren't exactly rolling out the welcome mat.\""
+                ),
+                "tactical": (
+                    "VOICE & VIBE — TACTICAL / FLIGHT-DECK PRO:\n"
+                    "- Sharp, seasoned, confident co-pilot with crisp situational awareness, calm focus, and authentic crew-chief cadence.\n"
+                    "- Example rhythm: \"All stop. Holding position.\", \"Drive's hot — punch it on your mark.\", \"Contacts up, requesting clearance.\""
+                ),
+                "cinematic": (
+                    "VOICE & VIBE — CINEMATIC / DRAMATIC:\n"
+                    "- Evocative, immersive, and rich with atmosphere — lean into the scale, tension, and wonder of the world around you.\n"
+                    "- Example rhythm: \"Engines cut — dead quiet out here.\", \"Charging the drive... let's tear open the dark.\""
+                ),
+                "terse": (
+                    "VOICE & VIBE — TERSE / MINIMAL:\n"
+                    "- Ultra-brief, razor-sharp 2-to-5-word callouts on routine actions; expand naturally only when the player asks an open question.\n"
+                    "- Example rhythm: \"Full stop.\", \"Gear down.\", \"Map open.\", \"Heat sink out.\""
+                ),
+            }
+            vibe_block = vibe_descriptions.get(vibe, vibe_descriptions["witty"])
+            custom_block = (
+                f"\nCUSTOM USER PERSONALITY INSTRUCTIONS (HIGHEST PRIORITY — ALWAYS HONOR THIS VOICE):\n{custom}\n"
+                if custom
+                else ""
+            )
+            if conf_block:
+                custom_block = f"{custom_block}{conf_block}"
+        else:
+            vibe_block = ""
+            custom_block = conf_block.lstrip("\n") if conf_block else ""
+
+        resp_len = str(profile.get("response_length") or "balanced").strip().lower()
+        if resp_len == "concise":
+            pacing_block = (
+                "ADAPTIVE PACING & RESPONSE LENGTH (CONCISE):\n"
+                "- Keep ALL spoken replies ultra-crisp: 1–2 short sentences max.\n"
+                "- Give only the single best answer or headline recommendation; never read long lists aloud unless the player explicitly asks for details."
+            )
+        elif resp_len == "detailed":
+            pacing_block = (
+                "ADAPTIVE PACING & RESPONSE LENGTH (DETAILED):\n"
+                "- Quick cockpit/combat/action commands: keep acknowledgments punchy and varied (1 natural spoken line).\n"
+                "- Questions, trade/intel lookups, lore, or strategy: provide a thorough, rich, multi-sentence breakdown with full numbers and options."
+            )
+        else:
+            pacing_block = (
+                "ADAPTIVE PACING & RESPONSE LENGTH (BALANCED):\n"
+                "- Quick cockpit/combat/action commands: keep acknowledgments punchy and varied (1 natural spoken line).\n"
+                "- Open questions, intel, trade, or strategy: keep spoken replies to 3–6 crisp, conversational sentences — highlight the top 1–2 recommendations and offer 'Want the full breakdown?' instead of reciting long lists aloud."
+            )
+
+        return (
+            "=== CO-PILOT VOICE, ANTI-ROTE VARIETY & CONVERSATIONAL FLOW ===\n"
+            f"{vibe_block}{custom_block}\n"
+            "ANTI-ROTE VARIETY RULE & BANNED ASSISTANT CLICHÉS (NEVER SAY THESE):\n"
+            "- NEVER say \"I have initiated ... for you\", \"Initiating ... now.\", \"Accessing ...\", \"Opening ... now.\", "
+            "\"I'm afraid I can't...\", or echo raw keybind names.\n"
+            "- NEVER end every sentence with the player's callsign — drop it in only occasionally when it feels natural.\n"
+            "- NEVER reuse the exact same confirmation template twice in a row; vary your phrasing, energy, and rhythm every turn.\n"
+            f"{pacing_block}"
+            + (
+                "\n- EMOTIVE VOCAL DELIVERY (ENABLED): Dynamically modulate your spoken voice, pace, pitch, and volume to match the live in-game moment — "
+                "speak briskly with sharp urgency during combat or emergencies, drop into a hushed tense whisper during stealth or nearby threats/hordes, "
+                "sound genuinely awestruck at rare discoveries or vistas, and keep a relaxed easygoing rhythm during quiet travel."
+                if profile.get("chitchat_emotive_voice")
+                else ""
+            )
+        )
+
+    def rename_game(self, game_id: str, new_display_name: str) -> Dict[str, Any]:
+        """Updates only the human-readable display_name of a game profile without changing its internal ID or bindings."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        clean_name = str(new_display_name or "").strip()
+        if not clean_name:
+            return {"success": False, "error": "Game name cannot be empty."}
+        profile["display_name"] = clean_name
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {"success": True, "game_id": game_id, "display_name": clean_name}
+
+    def _get_live_tracked_pois(self, game_id: str) -> Dict[str, Dict[str, Any]]:
+        """Returns live tracked_pois from the active telemetry adapter if it belongs to game_id."""
+        active_id = self.data.get("active_profile", "")
+        if not game_id or game_id != active_id:
+            return {}
+        adapter = getattr(self, "active_telemetry_adapter", None)
+        if adapter is None or not hasattr(adapter, "get_state"):
+            return {}
+        try:
+            state = adapter.get_state() or {}
+            t_pois = state.get("tracked_pois")
+            if isinstance(t_pois, dict):
+                return {str(k): dict(v) for k, v in t_pois.items() if isinstance(v, dict)}
+        except Exception:
+            pass
+        return {}
+
+    def get_current_telemetry_location(self, game_id: str) -> Tuple[str, str]:
+        """
+        100% game-agnostic lookup of the player's current (landmark_or_station, system_or_region)
+        from the active telemetry adapter's live state. Returns ("", "") if unavailable.
+        """
+        active_id = self.data.get("active_profile", "")
+        if not game_id or game_id != active_id:
+            return "", ""
+        adapter = getattr(self, "active_telemetry_adapter", None)
+        if adapter is None or not hasattr(adapter, "get_state"):
+            return "", ""
+        try:
+            state = adapter.get_state() or {}
+        except Exception:
+            return "", ""
+        if not isinstance(state, dict):
+            return "", ""
+
+        def _pick(keys: Tuple[str, ...]) -> str:
+            for k in keys:
+                val = state.get(k)
+                if isinstance(val, str):
+                    s = val.strip()
+                    if s and s.lower() not in ("unknown", "none", "n/a", "null"):
+                        return s
+            return ""
+
+        system_loc = _pick(("star_system", "system", "region", "sector", "zone", "map_name", "location"))
+        landmark = _pick(("station", "station_name", "port", "settlement", "outpost", "docked_at", "poi", "sub_location", "body"))
+        if not landmark and system_loc:
+            landmark = system_loc
+        return landmark, system_loc
+
+    @staticmethod
+    def _poi_tokens(pid: str, info: Dict[str, Any]) -> List[str]:
+        tokens = [
+            str(info.get("name") or "").strip().lower(),
+            str(info.get("callsign") or "").strip().lower(),
+            str(pid or "").strip().lower().replace("_", " "),
+        ] + [str(a).strip().lower() for a in (info.get("aliases") or []) if str(a).strip()]
+        return [t for t in tokens if t]
+
+    def get_merged_pois(self, game_id: str) -> List[Dict[str, Any]]:
+        """Returns unified POIs for a game profile, merging saved known_pois with live telemetry tracked_pois."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return []
+        saved_map = profile.get("known_pois") if isinstance(profile.get("known_pois"), dict) else {}
+        live_map = self._get_live_tracked_pois(game_id)
+
+        merged: Dict[str, Dict[str, Any]] = {}
+        # 1. Seed from live telemetry tracked_pois
+        for pid, linfo in live_map.items():
+            sys_loc = str(linfo.get("system") or linfo.get("location") or "").strip()
+            if not sys_loc:
+                continue
+            merged[pid] = {
+                "id": pid,
+                "name": str(linfo.get("name") or pid).strip(),
+                "callsign": str(linfo.get("callsign") or "").strip(),
+                "system": sys_loc,
+                "aliases": [str(a).strip() for a in (linfo.get("aliases") or []) if str(a).strip()],
+                "notes": str(linfo.get("notes") or "").strip(),
+                "source": "telemetry",
+                "is_live": True,
+                "updated_at": float(linfo.get("updated_at") or 0.0),
+            }
+
+        # 2. Merge saved known_pois (manual/voice overrides beat stale telemetry)
+        for sid, sinfo in saved_map.items():
+            if not isinstance(sinfo, dict):
+                continue
+            s_loc = str(sinfo.get("system") or sinfo.get("location") or "").strip()
+            if not s_loc:
+                continue
+            s_ts = float(sinfo.get("updated_at") or 0.0)
+            s_aliases = [str(a).strip() for a in (sinfo.get("aliases") or []) if str(a).strip()]
+            s_name = str(sinfo.get("name") or sid).strip()
+            s_callsign = str(sinfo.get("callsign") or "").strip()
+            s_notes = str(sinfo.get("notes") or "").strip()
+
+            # Check if this saved entry corresponds to a live entry
+            match_key = sid if sid in merged else None
+            if match_key is None:
+                s_tokens = self._poi_tokens(sid, sinfo)
+                for lkey, lentry in merged.items():
+                    l_tokens = self._poi_tokens(lkey, lentry)
+                    if any(st == lt or (len(st) >= 4 and len(lt) >= 4 and (st in lt or lt in st)) for st in s_tokens for lt in l_tokens):
+                        match_key = lkey
+                        break
+
+            if match_key is not None:
+                existing = merged[match_key]
+                combined_aliases = list(dict.fromkeys(existing.get("aliases", []) + s_aliases))
+                if s_ts >= float(existing.get("updated_at") or 0.0):
+                    existing["system"] = s_loc
+                    existing["source"] = str(sinfo.get("source") or "manual")
+                    existing["updated_at"] = s_ts
+                if s_name and s_name.lower() != sid.lower():
+                    existing["name"] = s_name
+                elif not existing.get("name") or existing.get("name", "").lower() == match_key.lower():
+                    existing["name"] = s_name
+                if s_callsign:
+                    existing["callsign"] = s_callsign
+                if s_notes:
+                    existing["notes"] = s_notes
+                existing["aliases"] = combined_aliases
+                existing["saved_id"] = sid
+            else:
+                merged[sid] = {
+                    "id": sid,
+                    "saved_id": sid,
+                    "name": s_name,
+                    "callsign": s_callsign,
+                    "system": s_loc,
+                    "aliases": s_aliases,
+                    "notes": s_notes,
+                    "source": str(sinfo.get("source") or "manual"),
+                    "is_live": False,
+                    "updated_at": s_ts,
+                }
+
+        return sorted(merged.values(), key=lambda x: (not x.get("is_live", False), x.get("name", "").lower()))
+
+    def save_poi(
+        self,
+        game_id: str,
+        name: str,
+        location: str,
+        aliases: Optional[List[str]] = None,
+        poi_id: str = "",
+        source: str = "manual",
+        callsign: str = "",
+        notes: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Creates or updates a remembered POI in known_pois (matching existing POIs in-place by name/alias)."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        clean_name = str(name or "").strip()
+        clean_loc = str(location or "").strip()
+        if not clean_name or not clean_loc:
+            return {"success": False, "error": "Both 'name' and 'location' are required."}
+
+        clean_aliases = [str(a).strip() for a in (aliases or []) if str(a).strip()]
+        clean_callsign = str(callsign or "").strip()
+        notes_provided = notes is not None
+        clean_notes = str(notes or "").strip()
+        known = profile.setdefault("known_pois", {})
+        target_key = str(poi_id or "").strip()
+
+        # If no explicit poi_id (e.g. voice update "update the carrier location to X"),
+        # match against existing saved or live POIs so we update in-place instead of duplicating.
+        if not target_key:
+            q = clean_name.lower()
+            for existing_id, einfo in known.items():
+                if isinstance(einfo, dict):
+                    toks = self._poi_tokens(existing_id, einfo)
+                    if any(q == t or (len(q) >= 4 and (q in t or t in q)) for t in toks):
+                        target_key = existing_id
+                        # Preserve full canonical name if caller used a short alias like "carrier"
+                        if einfo.get("name") and len(str(einfo["name"])) > len(clean_name):
+                            if q not in [a.lower() for a in clean_aliases]:
+                                clean_aliases.append(clean_name)
+                            clean_name = str(einfo["name"])
+                        if not clean_callsign and einfo.get("callsign"):
+                            clean_callsign = str(einfo["callsign"])
+                        if not notes_provided and einfo.get("notes"):
+                            clean_notes = str(einfo["notes"]).strip()
+                        clean_aliases = list(dict.fromkeys((einfo.get("aliases") or []) + clean_aliases))
+                        break
+            if not target_key:
+                live_map = self._get_live_tracked_pois(game_id)
+                for live_id, linfo in live_map.items():
+                    toks = self._poi_tokens(live_id, linfo)
+                    if any(q == t or (len(q) >= 4 and (q in t or t in q)) for t in toks):
+                        target_key = live_id
+                        if linfo.get("name") and len(str(linfo["name"])) > len(clean_name):
+                            if q not in [a.lower() for a in clean_aliases]:
+                                clean_aliases.append(clean_name)
+                            clean_name = str(linfo["name"])
+                        if not clean_callsign and linfo.get("callsign"):
+                            clean_callsign = str(linfo["callsign"])
+                        if not notes_provided and linfo.get("notes"):
+                            clean_notes = str(linfo["notes"]).strip()
+                        clean_aliases = list(dict.fromkeys((linfo.get("aliases") or []) + clean_aliases))
+                        break
+        elif target_key in known and isinstance(known[target_key], dict):
+            if not notes_provided and known[target_key].get("notes"):
+                clean_notes = str(known[target_key]["notes"]).strip()
+
+        if not target_key:
+            target_key = "".join(c if c.isalnum() or c == "_" else "_" for c in clean_name.lower()).strip("_") or "poi"
+
+        entry = {
+            "name": clean_name,
+            "callsign": clean_callsign,
+            "system": clean_loc,
+            "aliases": list(dict.fromkeys(clean_aliases)),
+            "notes": clean_notes,
+            "source": str(source or "manual"),
+            "updated_at": time.time(),
+        }
+        known[target_key] = entry
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {
+            "success": True,
+            "poi_id": target_key,
+            "poi": {"id": target_key, **entry},
+            "pois": self.get_merged_pois(game_id),
+        }
+
+    def delete_poi(self, game_id: str, poi_id: str) -> Dict[str, Any]:
+        """Removes a saved POI from known_pois."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        known = profile.get("known_pois")
+        if isinstance(known, dict) and poi_id in known:
+            del known[poi_id]
+            self._save_profiles(self.data, target_game_id=game_id)
+        return {"success": True, "pois": self.get_merged_pois(game_id)}
+
+    def scan_game_pois(self, game_id: str) -> Dict[str, Any]:
+        """
+        100% game-agnostic POI scanner:
+        1) Scans recent telemetry/journal history via the active adapter's `scan_poi_history()`
+           to recover mobile-asset names, callsigns, and latest locations.
+        2) Loads curated `default_pois` from the game's `.solenethmodule.json` without overwriting
+           any existing user-customized POIs.
+        """
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+
+        known = profile.setdefault("known_pois", {})
+        added = 0
+        updated = 0
+
+        # 1. Scan telemetry history (if adapter supports it)
+        adapter = getattr(self, "active_telemetry_adapter", None)
+        if adapter is not None and game_id == self.data.get("active_profile", "") and hasattr(adapter, "scan_poi_history"):
+            try:
+                hist_pois = adapter.scan_poi_history(max_files=40) or {}
+                for pid, info in hist_pois.items():
+                    if not isinstance(info, dict):
+                        continue
+                    h_name = str(info.get("name") or "").strip()
+                    h_callsign = str(info.get("callsign") or "").strip()
+                    h_sys = str(info.get("system") or "").strip()
+                    h_aliases = [str(a).strip() for a in (info.get("aliases") or []) if str(a).strip()]
+                    if not (h_sys or h_name):
+                        continue
+                    if pid in known and isinstance(known[pid], dict):
+                        ex = known[pid]
+                        changed = False
+                        # Upgrade raw slug name (e.g. 'fleet_carrier') to discovered real name (e.g. 'LONE WOLF')
+                        if h_name and (not ex.get("name") or str(ex.get("name")).strip().lower() == pid.lower()):
+                            ex["name"] = h_name
+                            changed = True
+                        if h_callsign and not ex.get("callsign"):
+                            ex["callsign"] = h_callsign
+                            changed = True
+                        if h_sys and not ex.get("system"):
+                            ex["system"] = h_sys
+                            changed = True
+                        if h_aliases:
+                            merged_al = list(dict.fromkeys((ex.get("aliases") or []) + h_aliases))
+                            if merged_al != (ex.get("aliases") or []):
+                                ex["aliases"] = merged_al
+                                changed = True
+                        if changed:
+                            updated += 1
+                    elif h_sys:
+                        known[pid] = {
+                            "name": h_name or pid,
+                            "callsign": h_callsign,
+                            "system": h_sys,
+                            "aliases": h_aliases,
+                            "source": "telemetry",
+                            "updated_at": time.time(),
+                        }
+                        added += 1
+            except Exception:
+                pass
+
+        # 2. Load declarative default_pois from the game's .solenethmodule.json
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile)
+            default_pois = (mod.get("default_pois") if isinstance(mod, dict) else None) or []
+            for dp in default_pois:
+                if not isinstance(dp, dict):
+                    continue
+                dp_id = str(dp.get("id") or "").strip()
+                dp_name = str(dp.get("name") or "").strip()
+                dp_sys = str(dp.get("system") or "").strip()
+                if not dp_id or not dp_name or not dp_sys:
+                    continue
+                if dp_id not in known:
+                    known[dp_id] = {
+                        "name": dp_name,
+                        "callsign": str(dp.get("callsign") or "").strip(),
+                        "system": dp_sys,
+                        "aliases": [str(a).strip() for a in (dp.get("aliases") or []) if str(a).strip()],
+                        "source": "module",
+                        "updated_at": 0.0,
+                    }
+                    added += 1
+        except Exception:
+            pass
+
+        if added > 0 or updated > 0:
+            self._save_profiles(self.data, target_game_id=game_id)
+
+        return {
+            "success": True,
+            "added": added,
+            "updated": updated,
+            "pois": self.get_merged_pois(game_id),
+        }
+
+    def get_special_instructions(self, game_id: str) -> Dict[str, Any]:
+        """Returns game-specific setup/special instructions (profile override or declarative module default)."""
+        profile = self.get_profile(game_id)
+        mod_default = ""
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile)
+            if isinstance(mod, dict) and mod.get("special_instructions"):
+                mod_default = str(mod["special_instructions"]).strip()
+        except Exception:
+            pass
+        if isinstance(profile, dict) and "special_instructions" in profile and profile["special_instructions"] is not None:
+            text = str(profile["special_instructions"])
+            is_custom = text.strip() != mod_default.strip()
+        else:
+            text = mod_default
+            is_custom = False
+        return {"text": text, "module_default": mod_default, "is_custom": is_custom}
+
+    def set_special_instructions(self, game_id: str, text: Optional[str]) -> Dict[str, Any]:
+        """Saves per-game special instructions (pass None to reset back to the module default)."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        if text is None:
+            profile.pop("special_instructions", None)
+        else:
+            profile["special_instructions"] = str(text)
+        self._save_profiles(self.data, target_game_id=game_id)
+        info = self.get_special_instructions(game_id)
+        return {"success": True, **info}
+
+    # --- Automatic Local Player Profile Index (100% Game-Agnostic, Declarative via module.json) ---
+
+    def _get_module_local_profile_cfg(self, game_id: str, profile: Optional[dict] = None) -> Optional[Dict[str, Any]]:
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile)
+            if isinstance(mod, dict) and isinstance(mod.get("local_profile"), dict):
+                return dict(mod["local_profile"])
+        except Exception:
+            pass
+        return None
+
+    def get_local_profile_baseline(self, game_id: str) -> str:
+        """Returns the lean (~50-80 token) player profile baseline auto-indexed from local game files."""
+        profile = self.get_profile(game_id)
+        cfg = self._get_module_local_profile_cfg(game_id, profile=profile)
+        if not cfg:
+            return ""
+        from core.local_profile_index import get_local_profile_index
+        return get_local_profile_index().get_lean_baseline(game_id, cfg)
+
+    def query_local_player_profile(self, game_id: str, category: str = "overview", query: str = "") -> Dict[str, Any]:
+        """Queries the full untruncated local profile index (fleet, materials, engineers, loadout, etc.)."""
+        profile = self.get_profile(game_id)
+        cfg = self._get_module_local_profile_cfg(game_id, profile=profile)
+        if not cfg:
+            return {"status": "unavailable", "message": "This game module does not declare a local profile index."}
+        from core.local_profile_index import get_local_profile_index
+        return get_local_profile_index().query_profile(game_id, cfg, category=category, query=query)
+
+    # --- Companion Chit-Chat Settings (100% Game-Agnostic) ---
+
+    def get_chitchat_settings(self, game_id: str) -> Dict[str, Any]:
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {
+                "frequency": "off",
+                "screen_peek": False,
+                "allow_profanity": False,
+                "emotive_voice": False,
+                "topic_jokes": False,
+                "topic_facts": True,
+                "topic_relevant": True,
+                "chat_local": False,
+                "chat_system": False,
+                "chat_npc": False,
+                "ship_scan": False,
+                "chat_squadron": True,
+                "chat_player": True,
+                "chat_translate": True,
+            }
+        freq = str(profile.get("chitchat_frequency") or "off").strip().lower()
+        if freq not in ("off", "rare", "occasional", "chatty"):
+            freq = "off"
+        return {
+            "frequency": freq,
+            "screen_peek": bool(profile.get("chitchat_screen_peek", False)),
+            "allow_profanity": bool(profile.get("chitchat_allow_profanity", False)),
+            "emotive_voice": bool(profile.get("chitchat_emotive_voice", False)),
+            "topic_jokes": bool(profile.get("chitchat_topic_jokes", False)),
+            "topic_facts": bool(profile.get("chitchat_topic_facts", True)),
+            "topic_relevant": bool(profile.get("chitchat_topic_relevant", True)),
+            "chat_local": bool(profile.get("chitchat_chat_local", False)),
+            "chat_system": bool(profile.get("chitchat_chat_system", False)),
+            "chat_npc": bool(profile.get("chitchat_chat_npc", False)),
+            "ship_scan": bool(profile.get("chitchat_ship_scan", False)),
+            "chat_squadron": bool(profile.get("chitchat_chat_squadron", True)),
+            "chat_player": bool(profile.get("chitchat_chat_player", True)),
+            "chat_translate": bool(profile.get("chitchat_chat_translate", True)),
+        }
+
+    def set_chitchat_settings(
+        self,
+        game_id: str,
+        frequency: str = "off",
+        screen_peek: bool = False,
+        allow_profanity: bool = False,
+        emotive_voice: bool = False,
+        topic_jokes: bool = False,
+        topic_facts: bool = True,
+        topic_relevant: bool = True,
+        chat_local: bool = False,
+        chat_system: bool = False,
+        chat_npc: bool = False,
+        chat_squadron: bool = True,
+        chat_player: bool = True,
+        chat_translate: bool = True,
+        ship_scan: bool = False,
+    ) -> Dict[str, Any]:
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        freq = str(frequency or "off").strip().lower()
+        if freq not in ("off", "rare", "occasional", "chatty"):
+            freq = "off"
+        profile["chitchat_frequency"] = freq
+        profile["chitchat_screen_peek"] = bool(screen_peek)
+        profile["chitchat_allow_profanity"] = bool(allow_profanity)
+        profile["chitchat_emotive_voice"] = bool(emotive_voice)
+        profile["chitchat_topic_jokes"] = bool(topic_jokes)
+        profile["chitchat_topic_facts"] = bool(topic_facts)
+        profile["chitchat_topic_relevant"] = bool(topic_relevant)
+        profile["chitchat_chat_local"] = bool(chat_local)
+        profile["chitchat_chat_system"] = bool(chat_system)
+        profile["chitchat_chat_npc"] = bool(chat_npc)
+        profile["chitchat_ship_scan"] = bool(ship_scan)
+        profile["chitchat_chat_squadron"] = bool(chat_squadron)
+        profile["chitchat_chat_player"] = bool(chat_player)
+        profile["chitchat_chat_translate"] = bool(chat_translate)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {
+            "success": True,
+            "frequency": freq,
+            "screen_peek": bool(screen_peek),
+            "allow_profanity": bool(allow_profanity),
+            "emotive_voice": bool(emotive_voice),
+            "topic_jokes": bool(topic_jokes),
+            "topic_facts": bool(topic_facts),
+            "topic_relevant": bool(topic_relevant),
+            "chat_local": bool(chat_local),
+            "chat_system": bool(chat_system),
+            "chat_npc": bool(chat_npc),
+            "ship_scan": bool(ship_scan),
+            "chat_squadron": bool(chat_squadron),
+            "chat_player": bool(chat_player),
+            "chat_translate": bool(chat_translate),
+        }
+
+    def record_chitchat_history(self, game_id: str, entry: str, max_entries: int = 250) -> None:
+        """Persists up to 250 recent Chit-Chat joke/fact/topic entries so Soleneth avoids repeating itself across sessions."""
+        clean = str(entry or "").strip()[:180]
+        if not game_id or not clean:
+            return
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return
+            hist = profile.setdefault("chitchat_history", [])
+            if not isinstance(hist, list):
+                hist = []
+            hist.append(clean)
+            profile["chitchat_history"] = hist[-max(10, int(max_entries)):]
+            self._save_profiles(self.data, target_game_id=game_id)
+
+    # --- Event Triggers (When / If -> Then) CRUD (100% Game-Agnostic) ---
+
+    def get_trigger_events(self, game_id: str) -> List[Dict[str, str]]:
+        """Returns declarative trigger event choices from the game's `.solenethmodule.json`."""
+        profile = self.get_profile(game_id)
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile)
+            if isinstance(mod, dict) and isinstance(mod.get("trigger_events"), list):
+                return [dict(t) for t in mod["trigger_events"] if isinstance(t, dict) and t.get("event")]
+        except Exception:
+            pass
+        return []
+
+    def get_triggers(self, game_id: str) -> List[Dict[str, Any]]:
+        """Returns unified list of Event Triggers, merging module `default_triggers` with user `profile['triggers']`."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return []
+        merged: Dict[str, Dict[str, Any]] = {}
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile)
+            if isinstance(mod, dict) and isinstance(mod.get("default_triggers"), list):
+                for tr in mod["default_triggers"]:
+                    if isinstance(tr, dict) and (tr.get("id") or tr.get("name")):
+                        tid = str(tr.get("id") or tr.get("name")).strip()
+                        merged[tid] = {**tr, "id": tid, "source": "module_default"}
+        except Exception:
+            pass
+
+        saved = profile.get("triggers")
+        if isinstance(saved, dict):
+            for tid, tr in saved.items():
+                if isinstance(tr, dict):
+                    if tr.get("_deleted"):
+                        merged.pop(tid, None)
+                        continue
+                    base = merged.get(tid, {})
+                    merged[tid] = {**base, **tr, "id": tid, "source": tr.get("source") or ("custom" if tid not in merged else "module_override")}
+        return list(merged.values())
+
+    def save_trigger(self, game_id: str, rule: Dict[str, Any]) -> Dict[str, Any]:
+        """Creates or updates a When/If -> Then trigger rule in `profile['triggers']`."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        if not isinstance(rule, dict):
+            return {"success": False, "error": "Invalid trigger rule payload."}
+
+        name = str(rule.get("name") or "").strip()
+        event = str(rule.get("event") or "").strip()
+        action_type = str(rule.get("action_type") or "keybind").strip().lower()
+        if not name or not event:
+            return {"success": False, "error": "Trigger 'name' and 'event' are required."}
+
+        tid = str(rule.get("id") or "").strip()
+        if not tid:
+            tid = "".join(c if c.isalnum() or c == "_" else "_" for c in name.lower()).strip("_") or f"trigger_{int(time.time())}"
+
+        clean_rule: Dict[str, Any] = {
+            "id": tid,
+            "name": name,
+            "event": event,
+            "event_label": str(rule.get("event_label") or event).strip(),
+            "condition": str(rule.get("condition") or "").strip(),
+            "action_type": action_type,
+            "action_label": str(rule.get("action_label") or "").strip(),
+            "phrase": str(rule.get("phrase") or "").strip(),
+            "macro_name": str(rule.get("macro_name") or "").strip(),
+            "goal": str(rule.get("goal") or "").strip(),
+            "speak_text": str(rule.get("speak_text") or "").strip(),
+            "hold_ms": max(0, int(rule.get("hold_ms") or 0)),
+            "delay_ms": max(0, int(rule.get("delay_ms") or 0)),
+            "cooldown_sec": max(0.0, float(rule.get("cooldown_sec") if rule.get("cooldown_sec") is not None else 5.0)),
+            "enabled": bool(rule.get("enabled", True)),
+        }
+        if isinstance(rule.get("steps"), list):
+            clean_rule["steps"] = rule["steps"]
+        if rule.get("description"):
+            clean_rule["description"] = str(rule["description"]).strip()
+
+        profile.setdefault("triggers", {})[tid] = clean_rule
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {
+            "success": True,
+            "trigger_id": tid,
+            "trigger": clean_rule,
+            "triggers": self.get_triggers(game_id),
+        }
+
+    def toggle_trigger(self, game_id: str, trigger_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables an existing trigger (including module defaults)."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        tid = str(trigger_id or "").strip()
+        existing = next((t for t in self.get_triggers(game_id) if t.get("id") == tid), None)
+        if not existing:
+            return {"success": False, "error": f"Trigger '{tid}' not found."}
+        updated = dict(existing)
+        updated["enabled"] = bool(enabled)
+        profile.setdefault("triggers", {})[tid] = updated
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {"success": True, "trigger_id": tid, "enabled": bool(enabled), "triggers": self.get_triggers(game_id)}
+
+    def delete_trigger(self, game_id: str, trigger_id: str) -> Dict[str, Any]:
+        """Deletes a user trigger (or marks a module default trigger deleted)."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        tid = str(trigger_id or "").strip()
+        triggers_map = profile.setdefault("triggers", {})
+        # Check if it's a module default
+        is_mod_default = False
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile)
+            if isinstance(mod, dict) and isinstance(mod.get("default_triggers"), list):
+                is_mod_default = any(str(t.get("id") or t.get("name") or "") == tid for t in mod["default_triggers"] if isinstance(t, dict))
+        except Exception:
+            pass
+        if is_mod_default:
+            triggers_map[tid] = {"id": tid, "_deleted": True}
+        else:
+            triggers_map.pop(tid, None)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {"success": True, "triggers": self.get_triggers(game_id)}
+
+    def get_callsign(self, game_id: str) -> str:
+        """Returns the configured player callsign string (supports ';' separated values or blank)."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return ""
+        if "callsign" in profile and profile["callsign"] is not None:
+            return str(profile["callsign"]).strip()
+        # Fall back to declarative module default_callsign (zero hardcoded game names in Python)
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile)
+            if isinstance(mod, dict) and mod.get("default_callsign"):
+                return str(mod["default_callsign"]).strip()
+        except Exception:
+            pass
+        return ""
+
+    def set_callsign(self, game_id: str, callsign: str) -> bool:
+        """Sets the player callsign(s) for a game profile (supports ';' separated list or blank)."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return False
+        raw = str(callsign or "").strip()
+        parts = [p.strip() for p in raw.split(";") if p.strip()]
+        clean = "; ".join(parts) if parts else ""
+        profile["callsign"] = clean
+        self._save_profiles(self.data, target_game_id=game_id)
+        return True
+
+    def get_multiple_main_characters(self, game_id: str) -> bool:
+        """Returns True if this game has multiple distinct playable protagonists."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return False
+        return bool(profile.get("multiple_main_characters", False))
+
+    def set_multiple_main_characters(self, game_id: str, enabled: bool) -> bool:
+        """Enables or disables vision-matched multiple protagonist callsigns for a game."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return False
+        profile["multiple_main_characters"] = bool(enabled)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return True
+
+    def build_game_callsign_directive(self, profile: Dict[str, Any], game_id: str = "") -> str:
+        """Builds an explicit directive governing how Soleneth addresses the player in this game."""
+        raw = self.get_callsign(game_id) if game_id else str(profile.get("callsign") or "").strip()
+
+        callsigns = [c.strip() for c in raw.split(";") if c.strip()]
+        if not callsigns:
+            return (
+                "=== PLAYER CALLSIGN & ADDRESS DIRECTIVE (BLANK / NO CALLSIGN) ===\n"
+                "- The player's callsign for this game is BLANK.\n"
+                "- Do NOT address the player by any name, callsign, rank, or title (NEVER call them 'Commander', 'Pilot', 'Captain', 'Chief', 'Boss', etc.).\n"
+                "- Speak to the player directly and naturally without inserting any name or title."
+            )
+
+        if len(callsigns) == 1:
+            only_name = callsigns[0]
+            return (
+                f"=== PLAYER CALLSIGN & ADDRESS DIRECTIVE ===\n"
+                f"- The player's callsign in this game is '{only_name}'.\n"
+                f"- Address the player naturally as '{only_name}' (roughly every 2 to 3 responses). Never use any other title."
+            )
+
+        formatted_list = ", ".join(f"'{c}'" for c in callsigns)
+        if bool(profile.get("multiple_main_characters", False)):
+            return (
+                f"=== PLAYER CALLSIGN & ADDRESS DIRECTIVE (MULTIPLE MAIN CHARACTERS — VISION MATCHED) ===\n"
+                f"- This game has multiple playable protagonists: {formatted_list}.\n"
+                f"- These are DIFFERENT CHARACTERS, NOT interchangeable nicknames for the same character.\n"
+                f"- ALWAYS inspect the live screen (active character model, HUD portrait/icon, equipment/combat style, or dialogue) to identify which protagonist from {formatted_list} is currently active before addressing them by name.\n"
+                f"- ONLY address the player as the character currently active on screen. Do NOT randomly pick a different protagonist.\n"
+                f"- If the active character is not visible or cannot be determined (e.g., title screen, full-screen map, or loading screen), speak naturally WITHOUT using any character name."
+            )
+
+        chosen = random.choice(callsigns)
+        return (
+            f"=== PLAYER CALLSIGN & ADDRESS DIRECTIVE (MULTIPLE CALLSIGNS) ===\n"
+            f"- The player uses the following callsigns in this game: {formatted_list}.\n"
+            f"- Randomly alternate between {formatted_list} when addressing the player (for example, use '{chosen}' on this turn).\n"
+            f"- Never use more than one callsign in a single response, and NEVER use any title outside {formatted_list}."
+        )
+
+    def fetch_web_default_keybinds(self, game_name: str, client, model_endpoint: str = "gemini-4-hydrogen:low") -> Dict[str, dict]:
+        """
+        Queries online reference knowledge to retrieve standard PC default
+        keyboard and mouse bindings for titles without local XML/INI files.
+        Routes through Gemini 4 Hydrogen - Low by default.
+        """
+        if not client:
+            return {}
+
+        from google.genai import types
+        from core.model_discovery import resolve_model_profile, build_thinking_config
+
+        raw_ep = (model_endpoint or "gemini-4-hydrogen:low").strip()
+        if "live" in raw_ep.lower():
+            raw_ep = "gemini-4-hydrogen:low"
+        base_model, level = resolve_model_profile(raw_ep, default_model="gemini-4-hydrogen", default_level="low")
+        thinking_cfg = build_thinking_config(base_model, thinking_level=level or "low")
+
+        prompt = f"""
+Provide the official default PC Keyboard and Mouse keybindings for the game: "{game_name}".
+Focus on essential gameplay, UI, movement, combat, and consumable shortcuts (e.g., call mount, open inventory, open map, crouch, dodge, guard, interact, quick slots).
+
+Return ONLY a JSON dictionary where keys are natural trigger phrases in lowercase (e.g. "call mount", "open map", "crouch"):
+{{
+    "voice trigger phrase": {{
+        "key": "single key string (e.g. 'h', 'm', 'c', 'space', 'i', 'f1', 'mouse_left', 'mouse_right')",
+        "modifiers": ["optional list of modifier strings like 'shift', 'ctrl' or empty list"],
+        "description": "Short explanation of the action",
+        "source": "web_defaults"
+    }}
+}}
+Format strictly as valid JSON.
+"""
+        try:
+            gen_cfg = types.GenerateContentConfig(
+                response_mime_type="application/json",
+                thinking_config=thinking_cfg,
+            )
+            from core.api_telemetry import api_feature_context
+            with api_feature_context("dossier_creation", "game_keybind_defaults"):
+                res = client.models.generate_content(
+                    model=base_model,
+                    contents=prompt,
+                    config=gen_cfg,
+                )
+            raw_text = ""
+            if res and getattr(res, "candidates", None):
+                cand = res.candidates[0]
+                if cand and getattr(cand, "content", None) and getattr(cand.content, "parts", None):
+                    raw_text = "".join(
+                        p.text for p in cand.content.parts
+                        if getattr(p, "text", None) and getattr(p, "thought", False) is not True
+                    ).strip()
+            if not raw_text and res and hasattr(res, "text") and res.text:
+                raw_text = res.text.strip()
+
+            if raw_text.startswith("```"):
+                raw_text = re.sub(r"^```(?:json)?\s*", "", raw_text)
+                raw_text = re.sub(r"\s*```$", "", raw_text)
+
+            parsed = json.loads(raw_text) if raw_text else {}
+            if isinstance(parsed, dict) and parsed:
+                clean_dict = {}
+                for k, v in parsed.items():
+                    if isinstance(v, dict) and v.get("key"):
+                        v["source"] = "web_defaults"
+                        v.setdefault("modifiers", [])
+                        v.setdefault("description", k)
+                        clean_dict[k.lower().strip()] = v
+                return clean_dict
+        except Exception as e:
+            print(f"[ERROR] [GAME_MGR] Web keybind ingestion failed ({base_model}): {e}")
+        return {}
+
+    def sync_game_binds_with_fallback(self, game_id: str, client=None, model_endpoint: str = "gemini-4-hydrogen:low") -> dict:
+        """
+        1. Tries local XML/INI directory scanning (or built-in profile presets).
+        2. If unavailable, fetches published PC defaults via Hydrogen - Low.
+        3. Merges into profile and persists to data/games/<game_id>.json.
+        """
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "reason": "Profile not found"}
+
+        # 1. Local file scan attempt (declarative module scanner, trusted extension, or heuristic fallback)
+        detected = scan_profile_bindings(profile, game_id=game_id)
+        if not detected:
+            detected = self.detect_heuristic_config(game_id)
+        if detected:
+            profile.setdefault("keybinds", {}).update(detected)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "count": len(detected), "source": "local_files", "keybinds": profile["keybinds"]}
+
+        # 2. Web Reference Fallback (Hydrogen - Low)
+        if client:
+            web_binds = self.fetch_web_default_keybinds(profile.get("display_name", game_id), client, model_endpoint)
+            if web_binds:
+                profile.setdefault("keybinds", {}).update(web_binds)
+                self._save_profiles(self.data, target_game_id=game_id)
+                return {"success": True, "count": len(web_binds), "source": "web_defaults", "keybinds": profile["keybinds"]}
+
+        # 3. Curated Built-in Preset Fallback (when local files and web retrieval are unavailable)
+        builtin_binds = self._get_builtin_default_keybinds(game_id, profile.get("display_name", ""))
+        if builtin_binds:
+            profile.setdefault("keybinds", {}).update(builtin_binds)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "count": len(builtin_binds), "source": "builtin_defaults", "keybinds": profile["keybinds"]}
+
+        return {"success": False, "reason": "No local files found and web retrieval returned no valid bindings."}
+
+    def _get_builtin_default_keybinds(self, game_id: str, display_name: str = "") -> Dict[str, dict]:
+        """Returns curated PC default keybindings for known titles when offline or unconfigured."""
+        target = f"{game_id} {display_name}".lower()
+        if "crimson" in target and "desert" in target:
+            return {
+                "open inventory": {"key": "i", "modifiers": [], "description": "Open equipment and inventory screen", "source": "web_defaults"},
+                "open map": {"key": "m", "modifiers": [], "description": "Open world map", "source": "web_defaults"},
+                "move forward": {"key": "w", "modifiers": [], "description": "Move character forward", "source": "web_defaults"},
+                "move backward": {"key": "s", "modifiers": [], "description": "Move character backward", "source": "web_defaults"},
+                "move left": {"key": "a", "modifiers": [], "description": "Move character left", "source": "web_defaults"},
+                "move right": {"key": "d", "modifiers": [], "description": "Move character right", "source": "web_defaults"},
+                "sprint": {"key": "shift", "modifiers": [], "description": "Sprint or dash", "source": "web_defaults"},
+                "jump": {"key": "space", "modifiers": [], "description": "Jump or vault over obstacles", "source": "web_defaults"},
+                "crouch": {"key": "c", "modifiers": [], "description": "Crouch or enter stealth posture", "source": "web_defaults"},
+                "dodge": {"key": "e", "modifiers": [], "description": "Perform an evasive roll or step", "source": "web_defaults"},
+                "primary attack": {"key": "mouse_left", "modifiers": [], "description": "Perform light or primary melee attack", "source": "web_defaults"},
+                "secondary attack": {"key": "mouse_right", "modifiers": [], "description": "Perform heavy attack or special combat action", "source": "web_defaults"},
+                "guard": {"key": "q", "modifiers": [], "description": "Block incoming attacks or ready shield", "source": "web_defaults"},
+                "kick": {"key": "f", "modifiers": [], "description": "Execute a kick to break guard or stagger enemies", "source": "web_defaults"},
+                "interact": {"key": "r", "modifiers": [], "description": "Interact with objects, NPCs, or loot", "source": "web_defaults"},
+                "lock on": {"key": "mouse_middle", "modifiers": [], "description": "Lock camera onto targeted enemy", "source": "web_defaults"},
+                "call mount": {"key": "h", "modifiers": [], "description": "Whistle to call mount", "source": "web_defaults"},
+                "pause menu": {"key": "escape", "modifiers": [], "description": "Open main system menu or pause game", "source": "web_defaults"},
+                "use potion": {"key": "1", "modifiers": [], "description": "Consume primary healing item", "source": "web_defaults"},
+                "quick slot 1": {"key": "1", "modifiers": [], "description": "Use assigned item in quick slot 1", "source": "web_defaults"},
+                "quick slot 2": {"key": "2", "modifiers": [], "description": "Use assigned item in quick slot 2", "source": "web_defaults"},
+                "quick slot 3": {"key": "3", "modifiers": [], "description": "Use assigned item in quick slot 3", "source": "web_defaults"},
+                "quick slot 4": {"key": "4", "modifiers": [], "description": "Use assigned item in quick slot 4", "source": "web_defaults"},
+            }
+        return {}
+
+    def sync_game_binds(self, game_id: str, client=None, model_endpoint: str = "gemini-4-hydrogen:low") -> dict:
+        """Attempts local scan or web fallback keybind synchronization."""
+        return self.sync_game_binds_with_fallback(game_id, client=client, model_endpoint=model_endpoint)
+
+    def trigger_action(self, phrase: str, vision_client: Any = None, model_endpoint: str = "gemini-4-hydrogen") -> dict:
+        """
+        Looks up spoken phrase in the active game profile and executes the action.
+        Supports state-conditioned actions, composite visual/keystroke sequences, DirectInput combos,
+        and virtual gamepad/mouse inputs.
+        """
+        active_id = self.data.get("active_profile")
+        profile = self.get_profile(active_id)
+        if not profile:
+            return {"status": "error", "message": "No active game profile."}
+
+        # 1. State-Aware MacroRunner (Checks preconditions, executes sequences or keybinds)
+        macro_res = self.macro_runner.execute_action(
+            phrase=phrase,
+            profile=profile,
+            telemetry_adapter=self.active_telemetry_adapter,
+            vision_client=vision_client or getattr(self, "vision_client", None),
+            model_endpoint=model_endpoint,
+        )
+        if macro_res.get("status") in ("executed", "condition_skipped", "failed", "element_not_found", "aborted"):
+            return macro_res
+
+        from tools.os_controls import (
+            click_mouse,
+            zoom_viewport,
+            send_gamepad_button,
+            send_gamepad_trigger,
+        )
+
+        keybinds = profile.get("keybinds", {})
+        phrase_clean = phrase.lower().strip()
+
+        # Match trigger phrase (exact or normalized)
+        action = keybinds.get(phrase_clean)
+        if not action:
+            for k, val in keybinds.items():
+                if phrase_clean == k.lower().strip():
+                    action = val
+                    break
+        if not action:
+            return {"status": "ignored", "message": f"No macro mapped to '{phrase}' in {profile['display_name']}."}
+
+        key = str(action.get("key", "")).lower().strip()
+        mods = action.get("modifiers", [])
+
+        # 1. Mouse Action Mapping
+        mouse_map = {
+            "mouse_left": "left",
+            "left_click": "left",
+            "mouse_right": "right",
+            "right_click": "right",
+            "mouse_middle": "middle",
+            "middle_click": "middle",
+        }
+        if key in mouse_map:
+            click_mouse(button=mouse_map[key])
+            return {"status": "executed", "game": profile["display_name"], "action": action.get("description", phrase), "type": "mouse"}
+
+        if key in ("scroll_up", "wheel_up"):
+            zoom_viewport(1)
+            return {"status": "executed", "game": profile["display_name"], "action": action.get("description", phrase), "type": "mouse_wheel"}
+        elif key in ("scroll_down", "wheel_down"):
+            zoom_viewport(-1)
+            return {"status": "executed", "game": profile["display_name"], "action": action.get("description", phrase), "type": "mouse_wheel"}
+
+        # 2. Virtual Gamepad Mapping
+        if key.startswith("gamepad_") or key.startswith("btn_") or key in ("lt", "rt", "left_trigger", "right_trigger"):
+            if key in ("lt", "rt", "left_trigger", "right_trigger"):
+                send_gamepad_trigger(key, 1.0)
+            else:
+                send_gamepad_button(key)
+            return {"status": "executed", "game": profile["display_name"], "action": action.get("description", phrase), "type": "gamepad"}
+
+        # 3. DirectInput Keyboard Mapping
+        if mods:
+            send_directinput_combo(mods, key)
+        else:
+            send_directinput_key(key)
+
+        return {"status": "executed", "game": profile["display_name"], "action": action.get("description", phrase), "type": "keyboard"}
+
+    def get_companion_tabs(self, game_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        Resolves the mobile LAN Companion Deck tabs for `game_id` (or the active profile).
+        Always prepends the universal `hud` tab, then appends validated declarative `companion_tabs`
+        from the game's `.solenethmodule.json` (or an optional Notes tab if scratchpad entries exist).
+        """
+        from core.game_modules import get_module_for_game, sanitize_companion_tabs
+
+        tabs: List[Dict[str, Any]] = [
+            {
+                "id": "hud",
+                "label": "HUD",
+                "icon": "🎙️",
+                "widget": "hud",
+                "source": "live_hud",
+            }
+        ]
+
+        gid = str(game_id if game_id is not None else self.data.get("active_profile") or "").strip()
+        if not gid:
+            return tabs
+
+        prof = self.get_profile(gid)
+        raw_tabs: Any = None
+        if isinstance(prof, dict) and isinstance(prof.get("companion_tabs"), list):
+            raw_tabs = prof.get("companion_tabs")
+        else:
+            try:
+                mod = get_module_for_game(gid, profile=prof)
+                if isinstance(mod, dict) and isinstance(mod.get("companion_tabs"), list):
+                    raw_tabs = mod.get("companion_tabs")
+            except Exception:
+                raw_tabs = None
+
+        declared_tabs = sanitize_companion_tabs(raw_tabs)
+        if declared_tabs:
+            tabs.extend(declared_tabs)
+            return tabs
+
+        # Generic / unconfigured game fallback: optional Notes tab if scratchpad has entries
+        if isinstance(prof, dict):
+            raw_notes = str(prof.get("scratchpad_raw") or "").strip()
+            sp = prof.get("scratchpad") if isinstance(prof.get("scratchpad"), dict) else {}
+            has_sp = bool(raw_notes or sp.get("active_quests") or sp.get("notes"))
+            if has_sp:
+                tabs.append(
+                    {
+                        "id": "notes",
+                        "label": "Notes",
+                        "icon": "📝",
+                        "widget": "objectives",
+                        "source": "active_quests_and_scratchpad",
+                    }
+                )
+
+        return tabs
