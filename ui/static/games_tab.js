@@ -32,7 +32,7 @@ function isEliteDangerousProfile(gameId, profile = null, uiCaps = null) {
 window.isEliteDangerousProfile = isEliteDangerousProfile;
 
 function switchGameSubtab(tabKey) {
-    const valid = ['settings', 'intel', 'plotter', 'controls', 'memory', 'lexicon', 'vr'];
+    const valid = ['settings', 'intel', 'plotter', 'controls', 'memory', 'lexicon', 'vr', 'modules'];
     const isED = activeGameId ? isEliteDangerousProfile(activeGameId) : false;
     let target = valid.includes(tabKey) ? tabKey : 'settings';
     if (target === 'plotter' && !isED) {
@@ -59,6 +59,9 @@ function switchGameSubtab(tabKey) {
     }
     if (target === 'vr' && activeGameId) {
         refreshGameVrTab(activeGameId);
+    }
+    if (target === 'modules') {
+        loadDesktopModulesBrowser(false);
     }
 }
 window.switchGameSubtab = switchGameSubtab;
@@ -5064,3 +5067,151 @@ if (document.readyState === 'loading') {
 } else {
     initGamesTabEvents();
 }
+
+
+// =========================================================================
+// Phase 1.5: Desktop Games Tab Local | GitHub Repo Module Browser
+// =========================================================================
+let desktopModuleSource = 'local';
+
+function updateDesktopModuleSourceButtons() {
+    const localBtn = document.getElementById('btn-desktop-mod-local');
+    const repoBtn = document.getElementById('btn-desktop-mod-repo');
+    if (localBtn && repoBtn) {
+        localBtn.className = desktopModuleSource === 'local' ? 'btn-primary-sm' : 'btn-secondary-sm';
+        repoBtn.className = desktopModuleSource === 'repo' ? 'btn-primary-sm' : 'btn-secondary-sm';
+    }
+}
+
+async function triggerLocalModuleJsonDownload(moduleId) {
+    if (!window.pywebview?.api?.get_local_module_download_payload) return;
+    try {
+        const res = await window.pywebview.api.get_local_module_download_payload(moduleId);
+        if (!res || !res.ok) return;
+        const blob = new Blob([res.content || '{}'], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = res.filename || `${moduleId}.solenethmodule.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+        console.error('triggerLocalModuleJsonDownload error:', err);
+    }
+}
+
+async function loadDesktopModulesBrowser(forceRefresh = false) {
+    const listEl = document.getElementById('desktop-modules-list');
+    const statusEl = document.getElementById('desktop-modules-status');
+    if (!listEl) return;
+    updateDesktopModuleSourceButtons();
+    listEl.innerHTML = '<div class="plotter-empty-cell">Loading modules…</div>';
+    if (statusEl) statusEl.textContent = '';
+
+    try {
+        if (desktopModuleSource === 'local') {
+            if (!window.pywebview?.api?.list_local_modules) {
+                listEl.innerHTML = '<div class="plotter-empty-cell">Local module API unavailable.</div>';
+                return;
+            }
+            const res = await window.pywebview.api.list_local_modules();
+            const mods = Array.isArray(res?.modules) ? res.modules : [];
+            if (statusEl) statusEl.textContent = `${mods.length} installed module${mods.length === 1 ? '' : 's'} detected.`;
+            if (!mods.length) {
+                listEl.innerHTML = '<div class="plotter-empty-cell">No local .solenethmodule.json files found.</div>';
+                return;
+            }
+            listEl.innerHTML = mods.map((m) => `
+                <div class="game-card" style="margin: 0; padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                        <strong>🎮 ${escapeGameHtml(m.name || m.id)}</strong>
+                        <span class="field-hint">v${escapeGameHtml(m.version || '1.0.0')}</span>
+                    </div>
+                    <div class="field-hint">${escapeGameHtml(m.description || 'Installed Soleneth game module.')}</div>
+                    <div style="display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap;">
+                        <button type="button" class="btn-secondary-sm btn-desk-dl-mod" data-mod-id="${escapeGameHtml(m.id)}">⬇️ Download .solenethmodule.json</button>
+                    </div>
+                </div>
+            `).join('');
+            listEl.querySelectorAll('.btn-desk-dl-mod').forEach((btn) => {
+                btn.addEventListener('click', () => triggerLocalModuleJsonDownload(btn.dataset.modId));
+            });
+        } else {
+            if (!window.pywebview?.api?.list_repo_modules) {
+                listEl.innerHTML = '<div class="plotter-empty-cell">GitHub repository API unavailable.</div>';
+                return;
+            }
+            const res = await window.pywebview.api.list_repo_modules(Boolean(forceRefresh));
+            const mods = Array.isArray(res?.modules) ? res.modules : [];
+            if (!mods.length) {
+                const msg = res?.message || res?.error || 'No modules available from the configured GitHub repository.';
+                listEl.innerHTML = `<div class="plotter-empty-cell">${escapeGameHtml(msg)}</div>`;
+                return;
+            }
+            if (statusEl) statusEl.textContent = `${mods.length} module${mods.length === 1 ? '' : 's'} available in GitHub Repo.`;
+            listEl.innerHTML = mods.map((m) => {
+                const actionBtn = (m.installed && !m.update_available)
+                    ? `<span class="badge-status badge-online" style="font-size: 0.72rem;">Installed ✓</span>`
+                    : `<button type="button" class="btn-primary-sm btn-desk-install-mod" data-mod-id="${escapeGameHtml(m.id)}" data-dl-url="${escapeGameHtml(m.download_url || '')}">${m.update_available ? '⬆️ Update' : '📥 Install'}</button>`;
+                return `
+                    <div class="game-card" style="margin: 0; padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                            <strong>🌐 ${escapeGameHtml(m.name || m.id)}</strong>
+                            <span class="field-hint">v${escapeGameHtml(m.version || '1.0.0')} • ${escapeGameHtml(m.author || 'Community')}</span>
+                        </div>
+                        <div class="field-hint">${escapeGameHtml(m.description || '')}</div>
+                        <div style="display: flex; gap: 8px; margin-top: 6px; align-items: center; flex-wrap: wrap;">
+                            ${actionBtn}
+                            <a class="btn-secondary-sm" href="${escapeGameHtml(m.download_url || '#')}" target="_blank" rel="noopener noreferrer" download style="text-decoration: none;">⬇️ Download</a>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            listEl.querySelectorAll('.btn-desk-install-mod').forEach((btn) => {
+                btn.addEventListener('click', async () => {
+                    const mid = btn.dataset.modId;
+                    const dlUrl = btn.dataset.dlUrl || null;
+                    btn.disabled = true;
+                    btn.textContent = 'Installing…';
+                    try {
+                        const r = await window.pywebview.api.install_repo_module(mid, dlUrl);
+                        if (r && r.ok) {
+                            loadDesktopModulesBrowser(false);
+                        } else {
+                            btn.disabled = false;
+                            btn.textContent = '📥 Install';
+                            if (statusEl) statusEl.textContent = r?.error || 'Install failed.';
+                        }
+                    } catch (err) {
+                        btn.disabled = false;
+                        btn.textContent = '📥 Install';
+                        console.error('install_repo_module error:', err);
+                    }
+                });
+            });
+        }
+    } catch (err) {
+        console.error('loadDesktopModulesBrowser error:', err);
+        listEl.innerHTML = '<div class="plotter-empty-cell">Error loading game modules.</div>';
+    }
+}
+
+document.getElementById('btn-desktop-mod-local')?.addEventListener('click', () => {
+    desktopModuleSource = 'local';
+    loadDesktopModulesBrowser(false);
+});
+document.getElementById('btn-desktop-mod-repo')?.addEventListener('click', () => {
+    desktopModuleSource = 'repo';
+    loadDesktopModulesBrowser(false);
+});
+document.getElementById('btn-desktop-mod-refresh')?.addEventListener('click', () => {
+    loadDesktopModulesBrowser(desktopModuleSource === 'repo');
+});
+
+window.handleDesktopModulesUpdated = function () {
+    if (activeGameSubtab === 'modules') {
+        loadDesktopModulesBrowser(false);
+    }
+};

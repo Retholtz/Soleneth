@@ -554,6 +554,29 @@ def get_voice_catalog(
         return fallback
 
 
+def get_cached_voices_offline(cache_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    """
+    Returns cached voice records instantly without performing any network fetch.
+    Order: in-memory catalog -> disk cache (merged with Studio Classics) -> Studio Classics fallback.
+    """
+    global _MEMORY_CATALOG
+    target_path = cache_path or get_voice_catalog_cache_path()
+    with _CATALOG_LOCK:
+        if _MEMORY_CATALOG is not None and cache_path is None:
+            voices = _MEMORY_CATALOG.get("voices")
+            if isinstance(voices, list) and voices:
+                return list(voices)
+        disk_data = _load_disk_cache(target_path)
+        if disk_data is not None:
+            voices = _merge_studio_classics(disk_data.get("voices") or [])
+            if voices:
+                if cache_path is None:
+                    disk_data["voices"] = voices
+                    _MEMORY_CATALOG = disk_data
+                return list(voices)
+        return build_studio_classics_fallback()
+
+
 def resolve_voice_metadata(voice_id: Optional[str]) -> Optional[Dict[str, Any]]:
     """Looks up normalized metadata for `voice_id` from memory/disk cache (no network call)."""
     target = str(voice_id or "").strip().lower()

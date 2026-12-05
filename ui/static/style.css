@@ -3512,7 +3512,7 @@ select option,
 
 .ingestion-tray {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 15px;
     margin: 15px 0;
 }
@@ -3541,10 +3541,13 @@ select option,
     display: flex;
     gap: 8px;
     align-items: center;
+    min-width: 0;
 }
 
 .url-importer input {
-    flex: 1;
+    flex: 1 1 0;
+    min-width: 0;
+    width: auto;
     background: var(--bg-card);
     border: 1px solid var(--border);
     color: var(--text-main);
@@ -3552,6 +3555,31 @@ select option,
     border-radius: 6px;
     font-family: var(--font-mono);
     font-size: 12px;
+}
+
+.url-importer button {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.url-import-status {
+    grid-column: 1 / -1;
+    font-size: 0.78rem;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.65);
+    color: var(--text-dim);
+}
+.url-import-status.is-error {
+    border-color: rgba(248, 113, 113, 0.5);
+    color: #fca5a5;
+    background: rgba(127, 29, 29, 0.28);
+}
+.url-import-status.is-success {
+    border-color: rgba(52, 211, 153, 0.5);
+    color: #6ee7b7;
+    background: rgba(6, 78, 59, 0.28);
 }
 
 .url-importer input:focus {

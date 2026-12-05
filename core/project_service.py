@@ -12,8 +12,10 @@ import html
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Optional, Dict, Any, List
@@ -76,12 +78,14 @@ def find_system_browser() -> Optional[str]:
 def fetch_with_headless_browser(url: str, timeout: int = 15) -> Optional[str]:
     """
     Fallback headless browser fetch for sites guarded by strict CDN/WAF anti-bot protections.
-    Runs headless Chromium/Edge with anti-bot automation flags disabled to dump the DOM.
+    Runs headless Chromium/Edge with an isolated temporary profile to dump the DOM.
     """
     browser_exe = find_system_browser()
     if not browser_exe:
         return None
+    tmp_dir = None
     try:
+        tmp_dir = tempfile.mkdtemp(prefix="soleneth_scrape_")
         cmd = [
             browser_exe,
             "--headless=new",
@@ -92,6 +96,7 @@ def fetch_with_headless_browser(url: str, timeout: int = 15) -> Optional[str]:
             "--disable-sync",
             "--disable-extensions",
             "--disable-blink-features=AutomationControlled",
+            f"--user-data-dir={tmp_dir}",
             f"--user-agent={DEFAULT_SCRAPE_HEADERS['User-Agent']}",
             "--dump-dom",
             url
@@ -112,6 +117,9 @@ def fetch_with_headless_browser(url: str, timeout: int = 15) -> Optional[str]:
                 return proc.stdout
     except Exception as e:
         logger.warning(f"[PROJECT] Headless browser fetch failed for '{url}': {e}")
+    finally:
+        if tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
     return None
 
 
@@ -860,7 +868,7 @@ class ProjectService:
         Fetches web content using multi-tiered resilience (aiohttp -> requests -> headless Edge/Chrome),
         strips HTML markup/scripts, and saves clean Markdown into the project repository.
         """
-        raw_url = (url or "").strip()
+        raw_url = (url or "").strip().strip('"').strip("'")
         if not raw_url:
             return {"status": "error", "message": "No URL provided."}
 
@@ -874,7 +882,10 @@ class ProjectService:
         if not parsed.netloc:
             return {"status": "error", "message": f"Invalid URL '{url}'"}
 
+        logger.info(f"[PROJECT] Importing URL '{target_url}' into project '{project_id}'...")
+
         html_text: Optional[str] = None
+        content_type: str = ""
         last_error_status: Optional[int] = None
         last_error_msg: Optional[str] = None
 
@@ -890,9 +901,11 @@ class ProjectService:
                 timeout=aiohttp.ClientTimeout(total=10.0)
             ) as resp:
                 if resp.status == 200:
-                    body = await resp.text()
+                    body = await resp.text(errors="replace")
                     if not is_bot_challenge_page(body):
                         html_text = body
+                        hdrs = getattr(resp, "headers", None)
+                        content_type = str(hdrs.get("Content-Type", "") or "").lower() if isinstance(hdrs, Mapping) else ""
                     else:
                         logger.info(f"[PROJECT] aiohttp received challenge page for '{target_url}', attempting fallback...")
                 else:
@@ -905,19 +918,25 @@ class ProjectService:
 
         # Strategy 2: requests.Session fallback (handles cookies, complex redirect chains, and alternate TLS handling)
         if not html_text:
-            def _requests_fetch() -> Optional[str]:
+            def _requests_fetch() -> Optional[tuple]:
                 try:
                     s = requests.Session()
                     s.headers.update(DEFAULT_SCRAPE_HEADERS)
                     r = s.get(target_url, timeout=10, verify=certifi.where())
                     if r.status_code == 200 and not is_bot_challenge_page(r.text):
-                        return r.text
+                        hdrs = getattr(r, "headers", None)
+                        ct = str(hdrs.get("Content-Type", "") or "").lower() if isinstance(hdrs, Mapping) else ""
+                        return (r.text, ct)
                 except Exception as ex:
                     logger.debug(f"[PROJECT] requests fallback error for '{target_url}': {ex}")
                 return None
 
             try:
-                html_text = await asyncio.to_thread(_requests_fetch)
+                req_res = await asyncio.to_thread(_requests_fetch)
+                if isinstance(req_res, tuple):
+                    html_text, content_type = req_res[0], req_res[1]
+                elif isinstance(req_res, str):
+                    html_text = req_res
             except Exception:
                 pass
 
@@ -933,42 +952,53 @@ class ProjectService:
             err = last_error_msg or (f"HTTP {last_error_status}" if last_error_status else "Unable to retrieve page content")
             return {"status": "error", "message": f"Failed to fetch {target_url} ({err})"}
 
+        is_plain_text = any(
+            ct in content_type for ct in ("text/plain", "text/markdown", "application/json")
+        )
+
         # Extract title
-        title_match = re.search(r'<title[^>]*>(.*?)</title>', html_text, re.IGNORECASE | re.DOTALL)
-        if title_match:
-            raw_title = re.sub(r'\s+', ' ', title_match.group(1)).strip()
-            page_title = html.unescape(raw_title)
+        if is_plain_text:
+            path_leaf = os.path.basename(parsed.path.rstrip("/"))
+            page_title = path_leaf or parsed.netloc or "scraped_page"
         else:
-            h1_match = re.search(r'<h1[^>]*>(.*?)</h1>', html_text, re.IGNORECASE | re.DOTALL)
-            if h1_match:
-                page_title = html.unescape(re.sub(r'<[^>]+>', '', h1_match.group(1)).strip())
+            title_match = re.search(r'<title[^>]*>(.*?)</title>', html_text, re.IGNORECASE | re.DOTALL)
+            if title_match:
+                raw_title = re.sub(r'\s+', ' ', title_match.group(1)).strip()
+                page_title = html.unescape(raw_title)
             else:
-                page_title = parsed.netloc or "scraped_page"
+                h1_match = re.search(r'<h1[^>]*>(.*?)</h1>', html_text, re.IGNORECASE | re.DOTALL)
+                if h1_match:
+                    page_title = html.unescape(re.sub(r'<[^>]+>', '', h1_match.group(1)).strip())
+                else:
+                    page_title = parsed.netloc or "scraped_page"
 
         clean_title = re.sub(r'[^a-zA-Z0-9_-]', '_', page_title).strip('_')[:50]
         if not clean_title:
             clean_title = f"web_page_{int(time.time())}"
 
-        # Strip scripts, styles, boilerplates, embeds
-        clean_html = re.sub(r'<script.*?</script>', '', html_text, flags=re.DOTALL | re.IGNORECASE)
-        clean_html = re.sub(r'<style.*?</style>', '', clean_html, flags=re.DOTALL | re.IGNORECASE)
-        clean_html = re.sub(r'<noscript.*?</noscript>', '', clean_html, flags=re.DOTALL | re.IGNORECASE)
-        clean_html = re.sub(r'<svg.*?</svg>', '', clean_html, flags=re.DOTALL | re.IGNORECASE)
-        clean_html = re.sub(r'<nav.*?</nav>', '', clean_html, flags=re.DOTALL | re.IGNORECASE)
-        clean_html = re.sub(r'<header.*?</header>', '', clean_html, flags=re.DOTALL | re.IGNORECASE)
-        clean_html = re.sub(r'<footer.*?</footer>', '', clean_html, flags=re.DOTALL | re.IGNORECASE)
+        if is_plain_text:
+            clean_text = html_text.strip()
+        else:
+            # Strip scripts, styles, boilerplates, embeds
+            clean_html = re.sub(r'<script.*?</script>', '', html_text, flags=re.DOTALL | re.IGNORECASE)
+            clean_html = re.sub(r'<style.*?</style>', '', clean_html, flags=re.DOTALL | re.IGNORECASE)
+            clean_html = re.sub(r'<noscript.*?</noscript>', '', clean_html, flags=re.DOTALL | re.IGNORECASE)
+            clean_html = re.sub(r'<svg.*?</svg>', '', clean_html, flags=re.DOTALL | re.IGNORECASE)
+            clean_html = re.sub(r'<nav.*?</nav>', '', clean_html, flags=re.DOTALL | re.IGNORECASE)
+            clean_html = re.sub(r'<header.*?</header>', '', clean_html, flags=re.DOTALL | re.IGNORECASE)
+            clean_html = re.sub(r'<footer.*?</footer>', '', clean_html, flags=re.DOTALL | re.IGNORECASE)
 
-        # Convert simple tags to markdown syntax
-        clean_html = re.sub(r'<h[1-6][^>]*>(.*?)</h[1-6]>', r'\n## \1\n', clean_html, flags=re.IGNORECASE)
-        clean_html = re.sub(r'<li[^>]*>(.*?)</li>', r'\n- \1', clean_html, flags=re.IGNORECASE)
-        clean_html = re.sub(r'<p[^>]*>(.*?)</p>', r'\n\1\n', clean_html, flags=re.IGNORECASE)
-        clean_html = re.sub(r'<br\s*/?>', '\n', clean_html, flags=re.IGNORECASE)
-        clean_html = re.sub(r'<code[^>]*>(.*?)</code>', r'`\1`', clean_html, flags=re.IGNORECASE)
-        clean_html = re.sub(r'<a\s+[^>]*href="([^"]+)"[^>]*>(.*?)</a>', r'[\2](\1)', clean_html, flags=re.IGNORECASE)
-        clean_text = re.sub(r'<[^>]+>', ' ', clean_html)
-        clean_text = html.unescape(clean_text)
-        clean_text = re.sub(r'[ \t]+', ' ', clean_text)
-        clean_text = re.sub(r'\n\s*\n', '\n\n', clean_text).strip()
+            # Convert simple tags to markdown syntax
+            clean_html = re.sub(r'<h[1-6][^>]*>(.*?)</h[1-6]>', r'\n## \1\n', clean_html, flags=re.IGNORECASE)
+            clean_html = re.sub(r'<li[^>]*>(.*?)</li>', r'\n- \1', clean_html, flags=re.IGNORECASE)
+            clean_html = re.sub(r'<p[^>]*>(.*?)</p>', r'\n\1\n', clean_html, flags=re.IGNORECASE)
+            clean_html = re.sub(r'<br\s*/?>', '\n', clean_html, flags=re.IGNORECASE)
+            clean_html = re.sub(r'<code[^>]*>(.*?)</code>', r'`\1`', clean_html, flags=re.IGNORECASE)
+            clean_html = re.sub(r'<a\s+[^>]*href="([^"]+)"[^>]*>(.*?)</a>', r'[\2](\1)', clean_html, flags=re.IGNORECASE)
+            clean_text = re.sub(r'<[^>]+>', ' ', clean_html)
+            clean_text = html.unescape(clean_text)
+            clean_text = re.sub(r'[ \t]+', ' ', clean_text)
+            clean_text = re.sub(r'\n\s*\n', '\n\n', clean_text).strip()
 
         final_md = f"# {page_title}\n**Source:** {target_url}\n**Ingested:** {datetime.now(timezone.utc).isoformat()}\n\n---\n\n{clean_text}"
         filename = f"{clean_title}.md"
@@ -980,4 +1010,5 @@ class ProjectService:
             source_type="scraped_url",
             source_url=target_url
         )
+        logger.info(f"[PROJECT] Imported URL '{target_url}' as '{filename}' into project '{project_id}'.")
         return {"status": "success", "metadata": meta, "file": meta}

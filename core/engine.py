@@ -349,8 +349,71 @@ def build_accent_reminder(accent: Optional[str]) -> str:
     )
 
 
-_ROSTER_TAG_RE = re.compile(r"^\s*\[(?:CHAR|ROLE):\s*([a-zA-Z0-9_\-\s]+?)\]\s*", re.IGNORECASE)
-_ROSTER_MULTI_TAG_RE = re.compile(r"\[(?:CHAR|ROLE):\s*([a-zA-Z0-9_\-\s]+?)\]\s*", re.IGNORECASE)
+_ROSTER_TAG_RE = re.compile(r"^\s*\[(?:CHAR|ROLE):\s*([a-zA-Z0-9_\-\s]+?)(?:\s*\|\s*([^\]\n]+))?\]\s*", re.IGNORECASE)
+_ROSTER_MULTI_TAG_RE = re.compile(r"\[(?:CHAR|ROLE):\s*([a-zA-Z0-9_\-\s]+?)(?:\s*\|\s*([^\]\n]+))?\]\s*", re.IGNORECASE)
+
+_STAGE_DIRECTION_KEYWORDS = frozenset({
+    "whisper", "whispers", "whispering", "whispered", "hushed", "quiet", "quietly",
+    "soft", "softly", "sotto", "shout", "shouts", "shouting", "yell", "yells", "yelling",
+    "scream", "screams", "screaming", "angry", "angrily", "furious", "furiously",
+    "gruff", "gruffly", "raspy", "hoarse", "hoarsely", "sigh", "sighs", "sighing",
+    "gasp", "gasps", "gasping", "pant", "pants", "panting", "breathless", "breathlessly",
+    "nervous", "nervously", "scared", "fearful", "fearfully", "trembling", "shaky",
+    "sarcastic", "sarcastically", "dry", "dryly", "deadpan", "teasing", "teasingly",
+    "playful", "playfully", "warm", "warmly", "gentle", "gently", "calm", "calmly",
+    "cold", "coldly", "stern", "sternly", "firm", "firmly", "urgent", "urgently",
+    "excited", "excitedly", "cheerful", "cheerfully", "happy", "happily", "sad", "sadly",
+    "somber", "somberly", "solemn", "solemnly", "ominous", "ominously", "menacing",
+    "menacingly", "growl", "growls", "growling", "snarl", "snarls", "snarling",
+    "laugh", "laughs", "laughing", "chuckle", "chuckles", "chuckling", "crying",
+    "sobbing", "mutter", "mutters", "muttering", "mumble", "mumbles", "mumbling",
+    "dramatic", "dramatically", "heroic", "heroically", "breath", "heavily", "low",
+    "tense", "tensely", "panicked", "frantic", "frantically", "weary", "wearily",
+})
+
+_STAGE_DIRECTION_RE = re.compile(
+    r"(?:^|\s)(?:\*([^*\n]{2,45})\*|\(([^()\n]{2,45})\))(?=\s|$|[.,!?;:\"'—-])"
+)
+
+
+def extract_stage_direction_delivery(text: Optional[str], base_style: str = "") -> Tuple[str, str]:
+    """
+    Detects leading or standalone asterisk/parenthetical stage directions
+    (e.g. `*whispers*`, `*hushed*`, `(shouting)`, `(out of breath)`) inside a spoken segment,
+    strips them from the spoken text so TTS never reads them aloud, and returns
+    `(clean_text, effective_style)`.
+    """
+    raw = str(text or "").strip()
+    clean_base = str(base_style or "").strip()
+    if not raw:
+        return "", clean_base
+
+    extracted_cues: List[str] = []
+
+    def _replace_dir(match: re.Match) -> str:
+        inner = (match.group(1) or match.group(2) or "").strip()
+        if not inner:
+            return match.group(0)
+        words = re.findall(r"[a-z]+", inner.lower())
+        if not words or len(words) > 5:
+            return match.group(0)
+        is_delivery = any(w in _STAGE_DIRECTION_KEYWORDS for w in words) or (
+            "out of breath" in inner.lower() or "under breath" in inner.lower() or "low voice" in inner.lower()
+        )
+        if not is_delivery:
+            return match.group(0)
+        extracted_cues.append(inner)
+        return " "
+
+    cleaned = _STAGE_DIRECTION_RE.sub(_replace_dir, raw)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    # Clean stray leading punctuation left behind after stripping a leading stage direction
+    cleaned = re.sub(r"^[,;:\-—]\s*", "", cleaned).strip()
+
+    effective_style = clean_base
+    if not effective_style and extracted_cues:
+        effective_style = ", ".join(extracted_cues)
+    return cleaned, effective_style
 
 
 def parse_character_roster_tag(text: Optional[str]) -> Tuple[Optional[str], str]:
@@ -366,60 +429,124 @@ def parse_character_roster_tag(text: Optional[str]) -> Tuple[Optional[str], str]
     return (parsed_id or None), stripped
 
 
-def parse_character_roster_segments(text: Optional[str]) -> List[Tuple[Optional[str], str]]:
+def parse_character_roster_segments_ex(text: Optional[str]) -> List[Tuple[Optional[str], str, str]]:
     """
-    Splits a single- or multi-speaker response into ordered `(char_id, clean_text)` segments.
-    Supports multi-line or inline `[CHAR:<id>]` / `[ROLE:<id>]` Crew Banter exchanges.
+    Splits a single- or multi-speaker Game Mode response into ordered
+    `(char_id, clean_text, delivery_style)` segments.
+    Supports `[CHAR:<id>]`, `[CHAR:<id>|<delivery>]`, and stage-direction fallback stripping.
     """
     raw = str(text or "").strip()
     if not raw:
         return []
     matches = list(_ROSTER_MULTI_TAG_RE.finditer(raw))
     if not matches:
-        return [(None, raw)]
+        clean_t, style = extract_stage_direction_delivery(raw, "")
+        return [(None, clean_t or raw, style)]
 
-    segments: List[Tuple[Optional[str], str]] = []
+    segments: List[Tuple[Optional[str], str, str]] = []
     leading = raw[:matches[0].start()].strip()
     if leading:
-        segments.append((None, leading))
+        clean_l, style_l = extract_stage_direction_delivery(leading, "")
+        if clean_l:
+            segments.append((None, clean_l, style_l))
 
     for idx, m in enumerate(matches):
         char_id = m.group(1).strip() or None
+        tag_style = (m.group(2) or "").strip()
         seg_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw)
-        seg_text = raw[m.end():seg_end].strip()
-        if seg_text:
-            segments.append((char_id, seg_text))
+        seg_raw = raw[m.end():seg_end].strip()
+        clean_t, eff_style = extract_stage_direction_delivery(seg_raw, tag_style)
+        if clean_t:
+            segments.append((char_id, clean_t, eff_style))
 
-    return segments or [(None, raw)]
-
-
-_TTRPG_VOICE_TAG_RE = re.compile(r"\[(DM|NPC\s*:\s*[^\]\n]+)\]\s*", re.IGNORECASE)
+    return segments or [(None, raw, "")]
 
 
-def parse_ttrpg_voice_segments(text: Optional[str]) -> List[Tuple[Optional[str], str]]:
+def parse_character_roster_segments(text: Optional[str]) -> List[Tuple[Optional[str], str]]:
     """
-    Splits a TTRPG GM response into ordered `(speaker_tag, clean_text)` segments.
-    Supports `[DM]` and `[NPC:<name>]` tags for multi-voice narration.
+    Splits a single- or multi-speaker response into ordered `(char_id, clean_text)` segments.
+    Supports multi-line or inline `[CHAR:<id>]` / `[ROLE:<id>]` Crew Banter exchanges.
+    """
+    return [(cid, txt) for cid, txt, _ in parse_character_roster_segments_ex(text)]
+
+
+_TTRPG_VOICE_TAG_RE = re.compile(r"\[(DM|NPC\s*:\s*[^\]|\n]+?)(?:\s*\|\s*([^\]\n]+))?\]\s*", re.IGNORECASE)
+
+
+def parse_ttrpg_voice_segments_ex(text: Optional[str]) -> List[Tuple[Optional[str], str, str]]:
+    """
+    Splits a TTRPG GM response into ordered `(speaker_tag, clean_text, delivery_style)` segments.
+    Supports `[DM]`, `[DM|<style>]`, `[NPC:<name>]`, `[NPC:<name>|<style>]`, and extracts
+    leading/standalone stage directions (`*whispers*`, `(shouting)`) into `delivery_style`.
     """
     raw = str(text or "").strip()
     if not raw:
         return []
     matches = list(_TTRPG_VOICE_TAG_RE.finditer(raw))
     if not matches:
-        return [(None, raw)]
+        clean_t, style = extract_stage_direction_delivery(raw, "")
+        return [(None, clean_t or raw, style)]
 
-    segments: List[Tuple[Optional[str], str]] = []
+    segments: List[Tuple[Optional[str], str, str]] = []
     leading = raw[:matches[0].start()].strip()
     if leading:
-        segments.append((None, leading))
+        clean_l, style_l = extract_stage_direction_delivery(leading, "")
+        if clean_l:
+            segments.append((None, clean_l, style_l))
 
     for idx, m in enumerate(matches):
         tag = m.group(1).strip()
+        tag_style = (m.group(2) or "").strip()
         seg_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw)
-        seg_text = raw[m.end():seg_end].strip()
-        if seg_text:
-            segments.append((tag, seg_text))
-    return segments or [(None, raw)]
+        seg_raw = raw[m.end():seg_end].strip()
+        clean_t, eff_style = extract_stage_direction_delivery(seg_raw, tag_style)
+        if clean_t:
+            segments.append((tag, clean_t, eff_style))
+    return segments or [(None, raw, "")]
+
+
+def parse_ttrpg_voice_segments(text: Optional[str]) -> List[Tuple[Optional[str], str]]:
+    """
+    Splits a TTRPG GM response into ordered `(speaker_tag, clean_text)` segments.
+    Supports `[DM]` and `[NPC:<name>]` (with optional `|style`) tags for multi-voice narration.
+    """
+    return [(tag, txt) for tag, txt, _ in parse_ttrpg_voice_segments_ex(text)]
+
+
+def infer_npc_voice_hints(npc_name: str, turn_text: str = "") -> Tuple[str, str]:
+    """
+    Lightweight heuristic extracting `(gender_hint, archetype)` for an on-the-fly NPC
+    from its name and surrounding turn narration.
+    """
+    blob = f"{npc_name} {turn_text}".lower()
+    name_low = str(npc_name or "").lower()
+    tokens = set(re.findall(r"[a-z]+", blob))
+    name_tokens = set(re.findall(r"[a-z]+", name_low))
+
+    male_cues = {"he", "him", "his", "himself", "man", "boy", "sir", "lord", "king", "duke", "baron", "father", "brother", "beard", "bearded", "mr"}
+    female_cues = {"she", "her", "hers", "herself", "woman", "girl", "maiden", "lady", "queen", "duchess", "baroness", "mother", "sister", "mrs", "ms", "miss"}
+    common_male_names = {"johan", "filip", "tane", "garrick", "boris", "marcus", "thomas", "arthur", "aldric", "roland", "gareth", "cedric", "doran", "torin", "bram", "kieran"}
+    common_female_names = {"shandra", "imis", "mira", "elena", "lyra", "seraphina", "aria", "clara", "freya", "isolde", "maeve", "nadia", "rowan", "sylvia", "talia", "vera"}
+
+    male_score = len(tokens & male_cues) + (3 if (name_tokens & common_male_names) else 0)
+    female_score = len(tokens & female_cues) + (3 if (name_tokens & common_female_names) else 0)
+    if male_score > female_score:
+        gender_hint = "male"
+    elif female_score > male_score:
+        gender_hint = "female"
+    else:
+        gender_hint = ""
+
+    archetype_words = [
+        w for w in (
+            "ranger", "veteran", "barkeep", "innkeeper", "guard", "soldier", "commander",
+            "chief", "noble", "rogue", "thief", "wizard", "mage", "illusionist", "elf",
+            "dwarf", "orc", "merchant", "healer", "priest", "scout", "bard", "elder",
+            "gruff", "gentle", "young", "old", "boss",
+        )
+        if w in tokens
+    ]
+    return gender_hint, " ".join(archetype_words[:3])
 
 
 def strip_accent_directive(instruction: str) -> str:
@@ -3536,14 +3663,15 @@ class SolenethEngine:
 
         if callout_text:
             try:
-                segments = parse_character_roster_segments(callout_text)
+                segments = parse_character_roster_segments_ex(callout_text)
                 if not banter_enabled and len(segments) > 1:
                     # Keep single speaker when Crew Banter is off
                     first_id = segments[0][0]
-                    combined_txt = " ".join(seg_t for _, seg_t in segments if seg_t).strip()
-                    segments = [(first_id, combined_txt)]
+                    first_style = segments[0][2]
+                    combined_txt = " ".join(seg_t for _, seg_t, _ in segments if seg_t).strip()
+                    segments = [(first_id, combined_txt, first_style)]
 
-                combined_clean = "\n".join(seg_t for _, seg_t in segments if seg_t).strip()
+                combined_clean = "\n".join(seg_t for _, seg_t, _ in segments if seg_t).strip()
                 self._last_proactive_callout = (time.time(), combined_clean or str(callout_text).strip())
                 # Feed spoken lines into Chit-Chat anti-repetition history immediately
                 try:
@@ -3554,7 +3682,7 @@ class SolenethEngine:
                 except Exception:
                     pass
 
-                for idx, (seg_char_id, seg_text) in enumerate(segments):
+                for idx, (seg_char_id, seg_text, seg_style) in enumerate(segments):
                     if not seg_text or not getattr(self, "is_running", False):
                         continue
                     resolved_voice = voice_name if idx == 0 else None
@@ -3588,6 +3716,7 @@ class SolenethEngine:
                         voice_name=resolved_voice,
                         voice_accent=resolved_accent,
                         voice_pace=resolved_pace,
+                        voice_style=seg_style,
                     )
             except Exception as fb_err:
                 logger.warning(f"[TELEMETRY] Tactical speech error: {fb_err}")
@@ -6401,13 +6530,19 @@ class SolenethEngine:
                             if seg_item is None:
                                 break
                             if isinstance(seg_item, tuple):
-                                if len(seg_item) >= 4:
+                                if len(seg_item) >= 5:
+                                    seg, seg_voice, seg_accent, seg_pace, seg_style = (
+                                        seg_item[0], seg_item[1], seg_item[2], seg_item[3], seg_item[4]
+                                    )
+                                elif len(seg_item) >= 4:
                                     seg, seg_voice, seg_accent, seg_pace = seg_item[0], seg_item[1], seg_item[2], seg_item[3]
+                                    seg_style = ""
                                 else:
                                     seg, seg_voice, seg_accent = seg_item[0], seg_item[1], seg_item[2]
                                     seg_pace = voice_pace
+                                    seg_style = ""
                             else:
-                                seg, seg_voice, seg_accent, seg_pace = seg_item, voice_name, voice_accent, voice_pace
+                                seg, seg_voice, seg_accent, seg_pace, seg_style = seg_item, voice_name, voice_accent, voice_pace, ""
                             if not str(seg).strip():
                                 continue
                             if "[SILENT_OK]" in str(seg).upper() or str(seg).strip().upper() == "SILENT_OK":
@@ -6421,6 +6556,7 @@ class SolenethEngine:
                                 stop_event=stop_playback_event,
                                 voice_accent=seg_accent or voice_accent,
                                 voice_pace=seg_pace or voice_pace,
+                                voice_style=seg_style,
                             )
                         if not self._kill_playback_flag and not stop_playback_event.is_set():
                             self._finish_tts_output()
@@ -6877,52 +7013,29 @@ class SolenethEngine:
                     )
 
                     if ttrpg_active and isinstance(ttrpg_voices, dict):
-                        dm_v = str(ttrpg_voices.get("dm_voice") or "").strip() or voice_name
-                        dm_acc = str(ttrpg_voices.get("dm_accent") or "").strip() or voice_accent
-                        npc_list = ttrpg_voices.get("npc_voices") if isinstance(ttrpg_voices.get("npc_voices"), list) else []
-                        npc_map = {
-                            str(n.get("name") or "").strip().lower(): n
-                            for n in npc_list
-                            if isinstance(n, dict) and str(n.get("name") or "").strip()
-                        }
-                        ttrpg_segs = parse_ttrpg_voice_segments(assistant_text)
-                        combined_spoken_parts: List[str] = []
-                        queued_speech_items: List[Tuple[str, str, str]] = []
-                        for tag, seg_text in ttrpg_segs:
-                            if not seg_text:
-                                continue
-                            seg_v = dm_v
-                            seg_acc = dm_acc
-                            evt_agent = agent_name
-                            if tag and tag.upper().startswith("NPC:"):
-                                npc_name = tag.split(":", 1)[1].strip()
-                                npc_rec = npc_map.get(npc_name.lower())
-                                if npc_rec:
-                                    seg_v = str(npc_rec.get("voice") or "").strip() or dm_v
-                                    seg_acc = str(npc_rec.get("accent") or "").strip() or "default"
-                                evt_agent = npc_name or agent_name
-                            self.notify("chat_event", {
-                                "type": "assistant",
-                                "agent_name": evt_agent,
-                                "content": seg_text,
-                                "workspace_type": getattr(self, "active_workspace_type", "campaign"),
-                                "context_id": getattr(self, "active_workspace_context_id", "default"),
-                            })
-                            combined_spoken_parts.append(seg_text)
-                            queued_speech_items.append((seg_text, seg_v, seg_acc))
+                        combined_spoken_parts, queued_speech_items = self._resolve_ttrpg_turn_segments(
+                            assistant_text=assistant_text,
+                            ttrpg_voices=ttrpg_voices,
+                            voice_name=voice_name,
+                            voice_accent=voice_accent,
+                            voice_pace=voice_pace,
+                            agent_name=agent_name,
+                            emit_chat_events=True,
+                        )
                     else:
-                        segments = parse_character_roster_segments(assistant_text)
+                        segments = parse_character_roster_segments_ex(assistant_text)
                         if not banter_on and len(segments) > 1:
                             first_id = segments[0][0]
-                            combined_seg = " ".join(s_txt for _, s_txt in segments if s_txt).strip()
-                            segments = [(first_id, combined_seg)]
+                            first_style = segments[0][2]
+                            combined_seg = " ".join(s_txt for _, s_txt, _ in segments if s_txt).strip()
+                            segments = [(first_id, combined_seg, first_style)]
                         if not segments:
-                            segments = [(None, assistant_text)]
+                            segments = [(None, assistant_text, "")]
 
                         combined_spoken_parts = []
                         queued_speech_items = []
 
-                        for seg_idx, (seg_char_id, seg_text) in enumerate(segments):
+                        for seg_idx, (seg_char_id, seg_text, seg_style) in enumerate(segments):
                             if not seg_text:
                                 continue
                             turn_voice_name = voice_name
@@ -6967,7 +7080,7 @@ class SolenethEngine:
                                 chat_evt_payload["speaker_position"] = speaker_position
                             self.notify("chat_event", chat_evt_payload)
                             combined_spoken_parts.append(seg_text)
-                            queued_speech_items.append((seg_text, turn_voice_name, turn_voice_accent, turn_voice_pace))
+                            queued_speech_items.append((seg_text, turn_voice_name, turn_voice_accent, turn_voice_pace, seg_style))
 
                     combined_spoken = "\n".join(combined_spoken_parts).strip() or assistant_text
                     assistant_text = combined_spoken
@@ -8052,6 +8165,8 @@ class SolenethEngine:
             f"You are a vocal speech synthesis engine. Read the user input aloud directly{accent_phrase} "
             f"with natural, pleasant expression.{pace_clause} Vocalize the entire provided text completely from beginning to end "
             f"without stopping, skipping, summarizing, or cutting short. Do not add any commentary, greetings, or conversational filler. "
+            f"If the user input begins with [DELIVERY: <cue>], perform the following text using that exact vocal delivery/emotion "
+            f"without ever speaking the bracketed tag aloud. "
             f"Only vocalize the exact text provided."
         )
         tts_lexicon = self.user_memory.build_lexicon_instruction() if hasattr(self, "user_memory") and self.user_memory else ""
@@ -8339,6 +8454,83 @@ class SolenethEngine:
             self._tts_playback_lock_loop = cur_loop
         return lock
 
+    def _resolve_ttrpg_turn_segments(
+        self,
+        assistant_text: str,
+        ttrpg_voices: Dict[str, Any],
+        voice_name: str,
+        voice_accent: str,
+        voice_pace: str,
+        agent_name: str = "Soleneth",
+        emit_chat_events: bool = True,
+    ) -> Tuple[List[str], List[Tuple[str, str, str, str, str]]]:
+        """
+        Segments a TTRPG DM turn into ordered 5-tuples `(seg_text, voice, accent, pace, style)`:
+        - When `voice_roster_enabled` is False, routes all segments to live Global Settings.
+        - Dynamically resolves DM voice/accent/pace (empty string inherits live Global Settings;
+          explicit `"default"` accent stays Native/Voice Default).
+        - Resolves NPC speakers via alias-aware lookup and auto-casts unregistered NPCs on the fly.
+        """
+        roster_enabled = bool(ttrpg_voices.get("voice_roster_enabled", True))
+        cid = str(ttrpg_voices.get("campaign_id") or "").strip() or None
+        dm_v = str(ttrpg_voices.get("dm_voice") or "").strip() or voice_name
+        dm_acc = str(ttrpg_voices.get("dm_accent") or "").strip() or voice_accent
+        raw_dm_pace = str(ttrpg_voices.get("dm_pace") or "").strip()
+        dm_pace = normalize_voice_pace(raw_dm_pace, default="natural") if raw_dm_pace else voice_pace
+
+        ttrpg_segs = parse_ttrpg_voice_segments_ex(assistant_text)
+        combined_spoken_parts: List[str] = []
+        queued_speech_items: List[Tuple[str, str, str, str, str]] = []
+
+        svc = getattr(self, "ttrpg_service", None)
+        for tag, seg_text, seg_style in ttrpg_segs:
+            if not seg_text:
+                continue
+            evt_agent = agent_name
+            if not roster_enabled:
+                seg_v, seg_acc, seg_pace = voice_name, voice_accent, voice_pace
+                if tag and tag.upper().startswith("NPC:"):
+                    evt_agent = tag.split(":", 1)[1].strip() or agent_name
+            else:
+                seg_v, seg_acc, seg_pace = dm_v, dm_acc, dm_pace
+                if tag and tag.upper().startswith("NPC:"):
+                    npc_name = tag.split(":", 1)[1].strip()
+                    evt_agent = npc_name or agent_name
+                    npc_rec = None
+                    if svc is not None and npc_name:
+                        if hasattr(svc, "resolve_campaign_npc"):
+                            npc_rec = svc.resolve_campaign_npc(cid, npc_name)
+                        if npc_rec is None and hasattr(svc, "auto_cast_npc"):
+                            g_hint, arch_hint = infer_npc_voice_hints(npc_name, assistant_text)
+                            cast_res = svc.auto_cast_npc(
+                                campaign_id=cid,
+                                name=npc_name,
+                                gender_hint=g_hint,
+                                archetype=arch_hint,
+                                dm_voice_exclude=dm_v,
+                                source="mid_turn",
+                            )
+                            if isinstance(cast_res, dict):
+                                npc_rec = cast_res.get("npc")
+                    if isinstance(npc_rec, dict):
+                        seg_v = str(npc_rec.get("voice") or "").strip() or dm_v
+                        seg_acc = str(npc_rec.get("accent") or "").strip() or "default"
+                        raw_npc_pace = str(npc_rec.get("pace") or npc_rec.get("voice_pace") or "").strip()
+                        seg_pace = normalize_voice_pace(raw_npc_pace, default="natural") if raw_npc_pace else dm_pace
+
+            if emit_chat_events:
+                self.notify("chat_event", {
+                    "type": "assistant",
+                    "agent_name": evt_agent,
+                    "content": seg_text,
+                    "workspace_type": getattr(self, "active_workspace_type", "campaign"),
+                    "context_id": getattr(self, "active_workspace_context_id", "default"),
+                })
+            combined_spoken_parts.append(seg_text)
+            queued_speech_items.append((seg_text, seg_v, seg_acc, seg_pace, seg_style))
+
+        return combined_spoken_parts, queued_speech_items
+
     async def _stream_synthesize_speech(
         self,
         text: str,
@@ -8351,6 +8543,7 @@ class SolenethEngine:
         voice_speed: Optional[float] = None,
         allow_when_stopped: bool = False,
         voice_pace: Optional[str] = None,
+        voice_style: str = "",
     ):
         """
         Streams synthesized speech directly to the audio playback buffer in real time.
@@ -8369,6 +8562,7 @@ class SolenethEngine:
                 voice_speed=voice_speed,
                 allow_when_stopped=allow_when_stopped,
                 voice_pace=voice_pace,
+                voice_style=voice_style,
             )
 
     async def _stream_synthesize_speech_unlocked(
@@ -8384,6 +8578,7 @@ class SolenethEngine:
         allow_when_stopped: bool = False,
         emit_chat_fallback: bool = False,
         voice_pace: Optional[str] = None,
+        voice_style: str = "",
     ):
         """
         Inner implementation of `_stream_synthesize_speech` (caller holds `_tts_playback_lock`).
@@ -8447,6 +8642,7 @@ class SolenethEngine:
                 return chunks or [s]
 
             tts_chunks = _split_tts_chunks(text, max_chars=750)
+            clean_style = str(voice_style or "").strip()
 
             async def _run_live_tts_turn(active_ctx, active_session) -> bool:
                 audio_received = False
@@ -8463,13 +8659,14 @@ class SolenethEngine:
                             c_ctx = client.aio.live.connect(model=live_model, config=config)
                             chunk_session = await c_ctx.__aenter__()
                             extra_ctxs.append(c_ctx)
+                        outbound_txt = f"[DELIVERY: {clean_style}] {chunk_txt}" if clean_style else chunk_txt
                         if hasattr(chunk_session, "send_client_content"):
                             await chunk_session.send_client_content(
-                                turns=types.Content(role="user", parts=[types.Part(text=chunk_txt)]),
+                                turns=types.Content(role="user", parts=[types.Part(text=outbound_txt)]),
                                 turn_complete=True,
                             )
                         else:
-                            await chunk_session.send_realtime_input(text=chunk_txt)
+                            await chunk_session.send_realtime_input(text=outbound_txt)
                         recv_iter = chunk_session.receive().__aiter__()
                         chunk_audio_received = False
                         while True:
@@ -8584,6 +8781,7 @@ class SolenethEngine:
         voice_speed: Optional[float] = None,
         stop_event: Optional[asyncio.Event] = None,
         voice_pace: Optional[str] = None,
+        voice_style: str = "",
     ):
         """Speaks a short feedback utterance (e.g. for fast-path voice interception, alerts, or voice preview)."""
         if not text:
@@ -8619,6 +8817,7 @@ class SolenethEngine:
                 stop_event=stop_event,
                 voice_accent=v_accent,
                 voice_pace=v_pace,
+                voice_style=voice_style,
             )
             if not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                 self._finish_tts_output()

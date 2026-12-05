@@ -302,6 +302,10 @@ class CompanionServer:
         document_content_handler: Optional[Callable[[str, str], Dict[str, Any]]] = None,
         sessions_store: Any = None,
         time_fn: Callable[[], float] = time.time,
+        context_provider: Optional[Callable[[], Dict[str, Any]]] = None,
+        mode_switch_handler: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+        module_manager: Any = None,
+        read_aloud_handler: Optional[Callable[[str, str], Dict[str, Any]]] = None,
     ):
         self._snapshot_provider = snapshot_provider
         self._action_handler = action_handler
@@ -318,6 +322,12 @@ class CompanionServer:
         self._document_content_handler = document_content_handler
         self._sessions_store = sessions_store
         self._time_fn = time_fn
+        self._context_provider = context_provider
+        self._mode_switch_handler = mode_switch_handler
+        self._module_manager = module_manager
+        self._read_aloud_handler = read_aloud_handler
+        self._preview_module_id: Optional[str] = None
+        self._live_game_active: bool = False
 
         self._lifecycle_lock = threading.RLock()
         self._auth_lock = threading.RLock()
@@ -1041,6 +1051,22 @@ class CompanionServer:
         app.router.add_post("/api/companion/action", self._handle_action)
         app.router.add_get("/api/companion/documents", self._handle_documents_list)
         app.router.add_get("/api/companion/documents/content", self._handle_document_content)
+        app.router.add_get("/api/companion/context", self._handle_context_get)
+        app.router.add_get("/api/companion/campaigns", self._handle_campaigns_list)
+        app.router.add_get("/api/companion/projects", self._handle_projects_list)
+        app.router.add_post("/api/companion/projects/create", self._handle_project_create)
+        app.router.add_get("/api/companion/projects/{project_id}", self._handle_project_details)
+        app.router.add_post("/api/companion/projects/{project_id}/instructions", self._handle_project_instructions)
+        app.router.add_post("/api/companion/projects/{project_id}/import-url", self._handle_project_import_url)
+        app.router.add_post("/api/companion/projects/{project_id}/upload", self._handle_project_upload)
+        app.router.add_get("/api/companion/projects/{project_id}/file", self._handle_project_file_read)
+        app.router.add_delete("/api/companion/projects/{project_id}/file", self._handle_project_file_delete)
+        app.router.add_get("/api/companion/games", self._handle_games_list)
+        app.router.add_get("/api/companion/ttrpg/character/{char_id}", self._handle_ttrpg_character_sheet)
+        app.router.add_get("/api/companion/modules/local", self._handle_modules_local)
+        app.router.add_get("/api/companion/modules/repo", self._handle_modules_repo)
+        app.router.add_post("/api/companion/modules/install", self._handle_modules_install)
+        app.router.add_get("/api/companion/modules/{module_id}/download", self._handle_module_download)
         app.router.add_post("/api/companion/command", self._handle_text_command)
         app.router.add_post("/api/companion/voice", self._handle_voice_command)
         app.router.add_get("/ws/companion", self._handle_ws)
@@ -1093,7 +1119,7 @@ class CompanionServer:
             body=raw,
             content_type="text/css",
             charset="utf-8",
-            headers={"Cache-Control": "no-cache"},
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
         )
 
     async def _handle_companion_js(self, request: web.Request) -> web.Response:
@@ -1104,7 +1130,7 @@ class CompanionServer:
             body=raw,
             content_type="application/javascript",
             charset="utf-8",
-            headers={"Cache-Control": "no-cache"},
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
         )
 
     async def _handle_manifest(self, request: web.Request) -> web.Response:
@@ -1396,6 +1422,11 @@ class CompanionServer:
             return web.json_response({"ok": False, "error": f"Action '{action}' is not allowed"}, status=400)
 
         payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+        if action == "trigger_macro" and (payload.get("preview_mode") or (self._preview_module_id and not self._live_game_active)):
+            return web.json_response(
+                {"ok": False, "preview_mode": True, "error": "Preview Mode — desktop macro not sent"},
+                status=200,
+            )
         try:
             result = self._action_handler(action, payload)
         except Exception as exc:
@@ -1436,6 +1467,390 @@ class CompanionServer:
         if isinstance(res, dict) and not res.get("success"):
             return web.json_response(res, status=404)
         return web.json_response(res if isinstance(res, dict) else {"success": False, "error": "Not found"})
+
+    def _build_context_response(self) -> Dict[str, Any]:
+        ctx: Dict[str, Any] = {
+            "mode": "chat",
+            "context_id": "default",
+            "title": "General Chat",
+            "live_game_running": bool(self._live_game_active),
+            "live_game_id": "",
+            "live_game_name": "",
+            "preview_mode": False,
+            "preview_module_id": "",
+            "preview_module_name": "",
+            "preview_hud_schema": None,
+        }
+        if callable(self._context_provider):
+            try:
+                provided = self._context_provider()
+                if isinstance(provided, dict):
+                    ctx.update(provided)
+            except Exception as exc:
+                logger.debug(f"[COMPANION] context_provider error: {exc}")
+
+        if ctx.get("live_game_running"):
+            self._live_game_active = True
+            self._preview_module_id = None
+            ctx["mode"] = "game_live"
+            ctx["preview_mode"] = False
+            ctx["preview_module_id"] = ""
+            ctx["preview_module_name"] = ""
+            ctx["preview_hud_schema"] = None
+        elif self._preview_module_id:
+            mod = self._module_manager.get_local_module(self._preview_module_id) if self._module_manager else None
+            resolved_name = (
+                str(ctx.get("preview_module_name") or "").strip()
+                or (mod.get("name") if isinstance(mod, dict) else "")
+                or self._preview_module_id
+            )
+            ctx["mode"] = "game_preview"
+            ctx["preview_mode"] = True
+            ctx["preview_module_id"] = self._preview_module_id
+            ctx["preview_module_name"] = resolved_name
+            ctx["title"] = f"Preview: {resolved_name}"
+            ctx["preview_hud_schema"] = mod.get("hud_schema") if isinstance(mod, dict) else None
+        return ctx
+
+    def notify_game_launched(self, game_id: str, game_name: str = "") -> None:
+        """Auto hot-swap: clears any preview mode and switches connected phones to game_live."""
+        self._live_game_active = True
+        self._preview_module_id = None
+        payload = {"game_id": str(game_id or ""), "game_name": str(game_name or game_id or "")}
+        self.broadcast("game_launched", payload)
+        self.broadcast("context_updated", self._build_context_response())
+
+    def notify_game_closed(self, game_id: str = "") -> None:
+        """Auto hot-swap: leaves game_live and returns connected phones to default HUD."""
+        self._live_game_active = False
+        self.broadcast("game_closed", {"game_id": str(game_id or "")})
+        self.broadcast("context_updated", self._build_context_response())
+
+    async def _handle_context_get(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        return web.json_response({"ok": True, **self._build_context_response()})
+
+    async def _handle_campaigns_list(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        handler = self._mode_switch_handler
+        if not callable(handler):
+            return web.json_response({"ok": True, "campaigns": [], "active_campaign": ""})
+        try:
+            res = await asyncio.to_thread(handler, "list_campaigns", {})
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        return web.json_response(res if isinstance(res, dict) else {"ok": True, "campaigns": []})
+
+    async def _handle_projects_list(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        handler = self._mode_switch_handler
+        if not callable(handler):
+            return web.json_response({"ok": True, "projects": [], "active_project": ""})
+        try:
+            res = await asyncio.to_thread(handler, "list_projects", {})
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        return web.json_response(res if isinstance(res, dict) else {"ok": True, "projects": []})
+
+    async def _handle_project_create(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        handler = self._mode_switch_handler
+        if not callable(handler):
+            return web.json_response({"ok": False, "error": "Project service unavailable"}, status=500)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
+        name = str((body or {}).get("name") or "").strip()
+        description = str((body or {}).get("description") or "").strip()
+        if not name:
+            return web.json_response({"ok": False, "error": "Project name is required"}, status=400)
+        try:
+            res = await asyncio.to_thread(handler, "create_project", {"name": name, "description": description})
+            if isinstance(res, dict) and res.get("ok"):
+                ctx = self._build_context_response()
+                self.broadcast("context_updated", ctx)
+                try:
+                    snap = self._snapshot_provider()
+                    self.broadcast("full_snapshot", snap)
+                except Exception:
+                    pass
+                res = {**res, "context": ctx}
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        status = 200 if (isinstance(res, dict) and res.get("ok")) else 400
+        return web.json_response(res if isinstance(res, dict) else {"ok": False}, status=status)
+
+    async def _handle_project_details(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        handler = self._mode_switch_handler
+        if not callable(handler):
+            return web.json_response({"ok": False, "error": "Project service unavailable"}, status=500)
+        pid = str(request.match_info.get("project_id") or "").strip()
+        try:
+            res = await asyncio.to_thread(handler, "get_project_details", {"project_id": pid})
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        status = 200 if (isinstance(res, dict) and res.get("ok")) else 404
+        return web.json_response(res if isinstance(res, dict) else {"ok": False}, status=status)
+
+    async def _handle_project_instructions(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        handler = self._mode_switch_handler
+        if not callable(handler):
+            return web.json_response({"ok": False, "error": "Project service unavailable"}, status=500)
+        pid = str(request.match_info.get("project_id") or "").strip()
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
+        instructions = str((body or {}).get("custom_instructions") or "")
+        try:
+            res = await asyncio.to_thread(
+                handler,
+                "update_project_instructions",
+                {"project_id": pid, "custom_instructions": instructions},
+            )
+            if isinstance(res, dict) and res.get("ok"):
+                try:
+                    snap = self._snapshot_provider()
+                    self.broadcast("full_snapshot", snap)
+                except Exception:
+                    pass
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        status = 200 if (isinstance(res, dict) and res.get("ok")) else 400
+        return web.json_response(res if isinstance(res, dict) else {"ok": False}, status=status)
+
+    async def _handle_project_import_url(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        handler = self._mode_switch_handler
+        if not callable(handler):
+            return web.json_response({"ok": False, "error": "Project service unavailable"}, status=500)
+        pid = str(request.match_info.get("project_id") or "").strip()
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
+        url = str((body or {}).get("url") or "").strip()
+        if not url:
+            return web.json_response({"ok": False, "error": "URL is required"}, status=400)
+        try:
+            res = await asyncio.to_thread(handler, "import_project_url", {"project_id": pid, "url": url})
+            if isinstance(res, dict) and res.get("ok"):
+                self.broadcast("context_updated", self._build_context_response())
+                try:
+                    self.broadcast("full_snapshot", self._snapshot_provider())
+                except Exception:
+                    pass
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        status = 200 if (isinstance(res, dict) and res.get("ok")) else 400
+        return web.json_response(res if isinstance(res, dict) else {"ok": False}, status=status)
+
+    async def _handle_project_upload(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        handler = self._mode_switch_handler
+        if not callable(handler):
+            return web.json_response({"ok": False, "error": "Project service unavailable"}, status=500)
+        pid = str(request.match_info.get("project_id") or "").strip()
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
+        filename = str((body or {}).get("filename") or "").strip()
+        content_base64 = str((body or {}).get("content_base64") or "").strip()
+        if not filename or not content_base64:
+            return web.json_response({"ok": False, "error": "filename and content_base64 are required"}, status=400)
+        try:
+            res = await asyncio.to_thread(
+                handler,
+                "upload_project_file",
+                {"project_id": pid, "filename": filename, "content_base64": content_base64},
+            )
+            if isinstance(res, dict) and res.get("ok"):
+                self.broadcast("context_updated", self._build_context_response())
+                try:
+                    self.broadcast("full_snapshot", self._snapshot_provider())
+                except Exception:
+                    pass
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        status = 200 if (isinstance(res, dict) and res.get("ok")) else 400
+        return web.json_response(res if isinstance(res, dict) else {"ok": False}, status=status)
+
+    async def _handle_project_file_read(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        handler = self._mode_switch_handler
+        if not callable(handler):
+            return web.json_response({"ok": False, "error": "Project service unavailable"}, status=500)
+        pid = str(request.match_info.get("project_id") or "").strip()
+        filename = str(request.query.get("filename") or "").strip()
+        if not filename:
+            return web.json_response({"ok": False, "error": "filename query parameter is required"}, status=400)
+        try:
+            res = await asyncio.to_thread(handler, "read_project_file", {"project_id": pid, "filename": filename})
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        status = 200 if (isinstance(res, dict) and res.get("ok")) else 404
+        return web.json_response(res if isinstance(res, dict) else {"ok": False}, status=status)
+
+    async def _handle_project_file_delete(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        handler = self._mode_switch_handler
+        if not callable(handler):
+            return web.json_response({"ok": False, "error": "Project service unavailable"}, status=500)
+        pid = str(request.match_info.get("project_id") or "").strip()
+        filename = str(request.query.get("filename") or "").strip()
+        if not filename:
+            try:
+                body = await request.json()
+                filename = str((body or {}).get("filename") or "").strip()
+            except Exception:
+                filename = ""
+        if not filename:
+            return web.json_response({"ok": False, "error": "filename is required"}, status=400)
+        try:
+            res = await asyncio.to_thread(handler, "delete_project_file", {"project_id": pid, "filename": filename})
+            if isinstance(res, dict) and res.get("ok"):
+                self.broadcast("context_updated", self._build_context_response())
+                try:
+                    self.broadcast("full_snapshot", self._snapshot_provider())
+                except Exception:
+                    pass
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        status = 200 if (isinstance(res, dict) and res.get("ok")) else 400
+        return web.json_response(res if isinstance(res, dict) else {"ok": False}, status=status)
+
+    async def _handle_games_list(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        handler = self._mode_switch_handler
+        if callable(handler):
+            try:
+                res = await asyncio.to_thread(handler, "list_games", {})
+                if isinstance(res, dict) and isinstance(res.get("games"), list):
+                    return web.json_response({"ok": True, "games": res["games"]})
+            except Exception as exc:
+                return web.json_response({"ok": False, "error": str(exc), "games": []}, status=500)
+        if self._module_manager is not None:
+            try:
+                mods = await asyncio.to_thread(self._module_manager.list_local_modules)
+                return web.json_response({"ok": True, "games": mods})
+            except Exception as exc:
+                return web.json_response({"ok": False, "error": str(exc), "games": []}, status=500)
+        return web.json_response({"ok": True, "games": []})
+
+    async def _handle_ttrpg_character_sheet(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        char_id = str(request.match_info.get("char_id") or "").strip()
+        if not char_id:
+            return web.json_response({"ok": False, "error": "Missing character ID"}, status=400)
+        handler = self._mode_switch_handler
+        if not callable(handler):
+            return web.json_response({"ok": False, "error": "TTRPG service unavailable"}, status=500)
+        try:
+            res = await asyncio.to_thread(handler, "get_character_sheet", {"char_id": char_id})
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        if not isinstance(res, dict) or not res.get("ok"):
+            return web.json_response(res if isinstance(res, dict) else {"ok": False, "error": "Character not found"}, status=404)
+        return web.json_response(res)
+
+    async def _handle_modules_local(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        if self._module_manager is None:
+            return web.json_response({"ok": True, "modules": []})
+        try:
+            mods = await asyncio.to_thread(self._module_manager.list_local_modules)
+            if callable(self._mode_switch_handler):
+                try:
+                    gres = await asyncio.to_thread(self._mode_switch_handler, "list_games", {})
+                    linked_games = gres.get("games") if isinstance(gres, dict) else None
+                    if isinstance(linked_games, list) and linked_games:
+                        allowed_ids = set()
+                        for g in linked_games:
+                            if not isinstance(g, dict):
+                                continue
+                            for key_field in ("id", "module_id"):
+                                val = str(g.get(key_field) or "").strip().lower()
+                                if val:
+                                    allowed_ids.add(val)
+                                    if val.endswith("_64"):
+                                        allowed_ids.add(val[:-3])
+                        if allowed_ids:
+                            mods = [
+                                m for m in mods
+                                if isinstance(m, dict) and str(m.get("id") or "").strip().lower() in allowed_ids
+                            ]
+                except Exception:
+                    pass
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        return web.json_response({"ok": True, "modules": mods})
+
+    async def _handle_modules_repo(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        if self._module_manager is None:
+            return web.json_response({"ok": True, "modules": [], "offline": True})
+        force = str(request.query.get("refresh") or "").strip().lower() in ("1", "true", "yes")
+        try:
+            res = await asyncio.to_thread(self._module_manager.list_repo_modules, force)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        return web.json_response(res if isinstance(res, dict) else {"ok": True, "modules": []})
+
+    async def _handle_modules_install(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        if self._module_manager is None:
+            return web.json_response({"ok": False, "error": "Module manager unavailable"}, status=500)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
+        module_id = str((body or {}).get("module_id") or "").strip()
+        download_url = str((body or {}).get("download_url") or "").strip() or None
+        if not module_id:
+            return web.json_response({"ok": False, "error": "Missing module_id"}, status=400)
+        try:
+            res = await asyncio.to_thread(self._module_manager.install_repo_module, module_id, download_url)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        status = 200 if res.get("ok") else 400
+        return web.json_response(res, status=status)
+
+    async def _handle_module_download(self, request: web.Request) -> web.StreamResponse:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        if self._module_manager is None:
+            return web.json_response({"error": "Module manager unavailable"}, status=404)
+        module_id = str(request.match_info.get("module_id") or "").strip()
+        fpath = await asyncio.to_thread(self._module_manager.get_local_module_file_path, module_id)
+        if not fpath or not os.path.isfile(fpath):
+            return web.json_response({"error": f"Module '{module_id}' not found"}, status=404)
+        safe_dl_name = f"{module_id}.solenethmodule.json"
+        with open(fpath, "rb") as f:
+            raw = f.read()
+        return web.Response(
+            body=raw,
+            content_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{safe_dl_name}"'},
+        )
 
     async def _dispatch_text_command(self, text: str) -> Dict[str, Any]:
         handler = self._text_command_handler
@@ -1591,6 +2006,139 @@ class CompanionServer:
                             except Exception as exc:
                                 logger.warning(f"[COMPANION] stop_playback error: {exc}")
                         self.broadcast_tts_control("tts_flush", all_clients=True)
+                    elif mtype == "set_mode":
+                        req_mode = str(parsed.get("mode") or "chat").strip().lower()
+                        self._preview_module_id = None
+                        res = {"ok": True}
+                        if callable(self._mode_switch_handler):
+                            res = await asyncio.to_thread(self._mode_switch_handler, "set_mode", {"mode": req_mode})
+                        ctx = self._build_context_response()
+                        self.broadcast("context_updated", ctx)
+                        snap = None
+                        try:
+                            snap = self._snapshot_provider()
+                            self.broadcast("full_snapshot", snap)
+                        except Exception:
+                            pass
+                        await ws.send_str(json.dumps({"type": "mode_ack", "ok": bool(res.get("ok", True)), "context": ctx, "snapshot": snap}, default=str))
+                    elif mtype == "select_campaign":
+                        cid = str(parsed.get("campaign_id") or "").strip()
+                        self._preview_module_id = None
+                        res = {"ok": False, "error": "Mode switch handler unavailable"}
+                        if callable(self._mode_switch_handler):
+                            res = await asyncio.to_thread(self._mode_switch_handler, "select_campaign", {"campaign_id": cid})
+                        ctx = self._build_context_response()
+                        self.broadcast("context_updated", ctx)
+                        snap = None
+                        try:
+                            snap = self._snapshot_provider()
+                            self.broadcast("full_snapshot", snap)
+                        except Exception:
+                            pass
+                        await ws.send_str(json.dumps({"type": "campaign_selected", "ok": bool(res.get("ok", False)), "context": ctx, "snapshot": snap, "result": res}, default=str))
+                    elif mtype == "select_project":
+                        pid = str(parsed.get("project_id") or "").strip()
+                        self._preview_module_id = None
+                        res = {"ok": False, "error": "Mode switch handler unavailable"}
+                        if callable(self._mode_switch_handler):
+                            res = await asyncio.to_thread(self._mode_switch_handler, "select_project", {"project_id": pid})
+                        ctx = self._build_context_response()
+                        self.broadcast("context_updated", ctx)
+                        snap = None
+                        try:
+                            snap = self._snapshot_provider()
+                            self.broadcast("full_snapshot", snap)
+                        except Exception:
+                            pass
+                        await ws.send_str(json.dumps({"type": "project_selected", "ok": bool(res.get("ok", False)), "context": ctx, "snapshot": snap, "result": res}, default=str))
+                    elif mtype == "create_project":
+                        pname = str(parsed.get("name") or "").strip()
+                        pdesc = str(parsed.get("description") or "").strip()
+                        self._preview_module_id = None
+                        res = {"ok": False, "error": "Project service unavailable"}
+                        if callable(self._mode_switch_handler) and pname:
+                            res = await asyncio.to_thread(self._mode_switch_handler, "create_project", {"name": pname, "description": pdesc})
+                        ctx = self._build_context_response()
+                        snap = None
+                        if isinstance(res, dict) and res.get("ok"):
+                            self.broadcast("context_updated", ctx)
+                            try:
+                                snap = self._snapshot_provider()
+                                self.broadcast("full_snapshot", snap)
+                            except Exception:
+                                pass
+                        await ws.send_str(json.dumps({"type": "project_created", "ok": bool(res.get("ok", False)), "context": ctx, "snapshot": snap, "result": res}, default=str))
+                    elif mtype == "read_document_aloud":
+                        doc_id = str(parsed.get("doc_id") or parsed.get("filename") or "").strip()
+                        category = str(parsed.get("category") or "dossiers").strip()
+                        res = {"ok": False, "error": "Read-aloud unavailable"}
+                        if callable(self._read_aloud_handler) and doc_id:
+                            res = await asyncio.to_thread(self._read_aloud_handler, category, doc_id)
+                        await ws.send_str(json.dumps({"type": "read_aloud_ack", **res}, default=str))
+                    elif mtype == "preview_game_module":
+                        mid = str(parsed.get("module_id") or parsed.get("game_id") or "").strip()
+                        mod = None
+                        resolved_id = ""
+                        if callable(self._mode_switch_handler) and mid:
+                            try:
+                                gres = await asyncio.to_thread(self._mode_switch_handler, "resolve_game", {"game_id": mid})
+                                if isinstance(gres, dict) and gres.get("ok") and isinstance(gres.get("game"), dict):
+                                    ginfo = gres["game"]
+                                    resolved_id = str(ginfo.get("id") or mid)
+                                    mod_id_hint = str(ginfo.get("module_id") or resolved_id)
+                                    if self._module_manager:
+                                        mod = self._module_manager.get_local_module(mod_id_hint) or self._module_manager.get_local_module(resolved_id)
+                                    if mod is None:
+                                        mod = {
+                                            "id": resolved_id,
+                                            "name": str(ginfo.get("name") or resolved_id),
+                                            "version": "1.0.0",
+                                            "description": "",
+                                            "hud_schema": {"module_id": mod_id_hint, "display_name": str(ginfo.get("name") or resolved_id), "companion_tabs": [], "macros": []},
+                                        }
+                            except Exception:
+                                pass
+                        if not resolved_id and self._module_manager and mid:
+                            mod = self._module_manager.get_local_module(mid)
+                            if isinstance(mod, dict):
+                                resolved_id = mod["id"]
+                        if not resolved_id:
+                            await ws.send_str(json.dumps({"type": "preview_ack", "ok": False, "error": f"Module '{mid}' not found"}))
+                        else:
+                            if callable(self._mode_switch_handler):
+                                try:
+                                    await asyncio.to_thread(self._mode_switch_handler, "set_mode", {"mode": "game_preview"})
+                                except Exception:
+                                    pass
+                            self._preview_module_id = resolved_id
+                            ctx = self._build_context_response()
+                            self.broadcast("context_updated", ctx)
+                            snap = None
+                            try:
+                                snap = self._snapshot_provider()
+                                self.broadcast("full_snapshot", snap)
+                            except Exception:
+                                pass
+                            await ws.send_str(json.dumps({"type": "preview_ack", "ok": True, "context": ctx, "snapshot": snap, "module": mod}, default=str))
+                    elif mtype == "exit_game_preview":
+                        self._preview_module_id = None
+                        ctx = self._build_context_response()
+                        self.broadcast("context_updated", ctx)
+                        snap = None
+                        try:
+                            snap = self._snapshot_provider()
+                            self.broadcast("full_snapshot", snap)
+                        except Exception:
+                            pass
+                        await ws.send_str(json.dumps({"type": "preview_ack", "ok": True, "context": ctx, "snapshot": snap}, default=str))
+                    elif mtype == "trigger_macro":
+                        is_prev = bool(parsed.get("preview_mode")) or bool(self._preview_module_id and not self._live_game_active)
+                        if is_prev:
+                            await ws.send_str(json.dumps({"type": "macro_ack", "ok": False, "preview_mode": True, "error": "Preview Mode — desktop macro not sent"}))
+                        else:
+                            macro_id = str(parsed.get("macro_id") or "").strip()
+                            res = await asyncio.to_thread(self._action_handler, "trigger_macro", {"macro_id": macro_id})
+                            await ws.send_str(json.dumps({"type": "macro_ack", **(res if isinstance(res, dict) else {"ok": True})}, default=str))
                 elif msg.type == WSMsgType.ERROR:
                     break
         finally:
@@ -1919,10 +2467,36 @@ def _extract_ttrpg_party_source(gui_bridge: Any = None) -> Dict[str, Any]:
     for char_id, c in chars_map.items():
         if not isinstance(c, dict):
             continue
-        cur_hp = int(c.get("current_health") if c.get("current_health") is not None else c.get("hp", 0) or 0)
-        max_hp = int(c.get("max_health") if c.get("max_health") is not None else c.get("max_hp", cur_hp) or cur_hp)
-        temp_hp = int(c.get("temp_hp") or 0)
-        ac = c.get("armor_class") if c.get("armor_class") is not None else c.get("guard", 10)
+        vitals = c.get("vitals") if isinstance(c.get("vitals"), dict) else {}
+        health_v = vitals.get("health") if isinstance(vitals.get("health"), dict) else {}
+        guard_v = vitals.get("guard") if isinstance(vitals.get("guard"), dict) else {}
+
+        raw_cur_hp = (
+            health_v.get("current")
+            if health_v.get("current") is not None
+            else (
+                c.get("current_health")
+                if c.get("current_health") is not None
+                else (c.get("hp_current") if c.get("hp_current") is not None else c.get("hp", 0))
+            )
+        )
+        raw_max_hp = (
+            health_v.get("max")
+            if health_v.get("max") is not None
+            else (
+                c.get("max_health")
+                if c.get("max_health") is not None
+                else (c.get("hp_max") if c.get("hp_max") is not None else c.get("max_hp", raw_cur_hp))
+            )
+        )
+        cur_hp = int(raw_cur_hp or 0)
+        max_hp = int(raw_max_hp or cur_hp or 0)
+        temp_hp = int(c.get("temp_hp") or health_v.get("temp") or 0)
+        ac = (
+            c.get("armor_class")
+            if c.get("armor_class") is not None
+            else (guard_v.get("current") if guard_v.get("current") is not None else c.get("guard", 10))
+        )
         slots_summary = []
         raw_slots = c.get("spell_slots") if isinstance(c.get("spell_slots"), dict) else {}
         for sk, sv in sorted(raw_slots.items()):
@@ -1932,6 +2506,12 @@ def _extract_ttrpg_party_source(gui_bridge: Any = None) -> Dict[str, Any]:
                 if tot > 0:
                     lvl = str(sk).replace("level_", "L")
                     slots_summary.append(f"{lvl}: {rem}/{tot}")
+        pact = c.get("pact_slots") if isinstance(c.get("pact_slots"), dict) else {}
+        if pact and int(pact.get("count") or 0) > 0:
+            p_tot = int(pact.get("count") or 0)
+            p_rem = int(pact.get("remaining") if pact.get("remaining") is not None else max(0, p_tot - int(pact.get("used") or 0)))
+            p_lvl = int(pact.get("level") or 1)
+            slots_summary.append(f"Pact L{p_lvl}: {p_rem}/{p_tot}")
         characters_out.append({
             "id": str(char_id),
             "name": str(c.get("name") or char_id),
@@ -2050,6 +2630,36 @@ def _extract_documents_source(gui_bridge: Any = None) -> Dict[str, Any]:
     return {"active_category": "dossiers", "documents": []}
 
 
+def _extract_project_details_source(gui_bridge: Any = None) -> Dict[str, Any]:
+    """Returns active project instructions and files/web links for Companion Project mode."""
+    psvc = getattr(gui_bridge, "project_service", None) if gui_bridge is not None else None
+    if psvc is None:
+        return {"id": "", "name": "Project", "description": "", "custom_instructions": "", "files": []}
+    eng = getattr(gui_bridge, "_engine", None) or getattr(gui_bridge, "engine", None)
+    ws_type = str(getattr(eng, "active_workspace_type", "") or "").strip().lower() if eng is not None else ""
+    ws_ctx = str(getattr(eng, "active_workspace_context_id", "") or "").strip() if eng is not None else ""
+    pdata = getattr(psvc, "data", None) or {}
+    pid = ""
+    if ws_type == "project" and ws_ctx and ws_ctx != "default":
+        pid = ws_ctx
+    else:
+        pid = str(pdata.get("active_project") or "")
+    proj = (pdata.get("projects") or {}).get(pid, {}) if pid else {}
+    files = []
+    if pid and callable(getattr(psvc, "list_files", None)):
+        try:
+            files = list(psvc.list_files(pid) or [])
+        except Exception as exc:
+            logger.debug(f"[COMPANION] project_details list_files error: {exc}")
+    return {
+        "id": pid,
+        "name": str((proj or {}).get("name") or pid or "Project"),
+        "description": str((proj or {}).get("description") or ""),
+        "custom_instructions": str((proj or {}).get("custom_instructions") or ""),
+        "files": files,
+    }
+
+
 def resolve_companion_tab_data(
     source: str,
     game_mgr: Any = None,
@@ -2066,6 +2676,8 @@ def resolve_companion_tab_data(
         return {}
     if src == "documents":
         return _extract_documents_source(gui_bridge=gui_bridge)
+    if src == "project_details":
+        return _extract_project_details_source(gui_bridge=gui_bridge)
     if src == "cargo":
         return _extract_cargo_source(
             game_mgr=game_mgr,

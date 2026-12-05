@@ -232,6 +232,17 @@ class GuiBridge:
                     self.engine.ttrpg_service = self.ttrpg_service
                 except Exception:
                     pass
+        try:
+            def _handle_ttrpg_voices_updated(payload: dict):
+                if getattr(self, "engine", None) is not None:
+                    try:
+                        self.engine._reset_context_flag = True
+                    except Exception:
+                        pass
+                self._on_engine_event("ttrpg_voices_updated", payload)
+            self.ttrpg_service.on_voices_updated = _handle_ttrpg_voices_updated
+        except Exception:
+            pass
 
 
 
@@ -900,6 +911,11 @@ class GuiBridge:
                         pass
                 if getattr(self, "_companion_server", None) is not None:
                     self._companion_server.broadcast("tabs_updated", self._build_companion_tabs_payload())
+                    gname = (prof.get("name") if isinstance(prof, dict) else "") or gid
+                    if data.get("is_running"):
+                        self._companion_server.notify_game_launched(gid, gname)
+                    else:
+                        self._companion_server.notify_game_closed(gid)
 
             if event_type in ("game_telemetry_update", "ed_plotter_update", "project_update"):
                 if getattr(self, "_companion_server", None) is not None:
@@ -2098,8 +2114,10 @@ class GuiBridge:
         dm_voice: Optional[str] = None,
         dm_accent: Optional[str] = None,
         npc_voices: Optional[list] = None,
+        dm_pace: Optional[str] = None,
+        voice_roster_enabled: Optional[bool] = None,
     ) -> dict:
-        """Persists DM and NPC voice assignments for a TTRPG campaign."""
+        """Persists DM and NPC voice assignments for a TTRPG campaign and refreshes active Cortex context."""
         try:
             if getattr(self, "ttrpg_service", None) is None:
                 return {"success": False, "error": "TTRPG service unavailable."}
@@ -2108,8 +2126,18 @@ class GuiBridge:
                 dm_voice=dm_voice,
                 dm_accent=dm_accent,
                 npc_voices=npc_voices,
+                dm_pace=dm_pace,
+                voice_roster_enabled=voice_roster_enabled,
             )
-            return {"success": res.get("status") == "success", **res}
+            ok = res.get("status") == "success"
+            if ok:
+                if getattr(self, "engine", None) is not None:
+                    try:
+                        self.engine._reset_context_flag = True
+                    except Exception:
+                        pass
+                self._on_engine_event("ttrpg_voices_updated", {**res, "source": "manual"})
+            return {"success": ok, **res}
         except Exception as exc:
             return {"success": False, "error": str(exc)}
 
@@ -9555,6 +9583,12 @@ class GuiBridge:
         if res.get("status") == "success" and sync_enabled:
             self.sync_project(project_id)
             res["project"] = self.project_service.data.get("projects", {}).get(project_id, res.get("project"))
+        if res.get("status") == "success":
+            try:
+                self._on_engine_event("project_update", {"project_id": project_id})
+                self._broadcast_companion_tabs_updated()
+            except Exception:
+                pass
         return res
 
     def sync_project(self, project_id: str) -> Dict[str, Any]:
@@ -9667,10 +9701,21 @@ class GuiBridge:
                     )
                 except Exception as e:
                     logger.debug(f"[GUI_BRIDGE] Cloud file sync warning: {e}")
+        try:
+            self._on_engine_event("project_update", {"project_id": project_id})
+            self._broadcast_companion_tabs_updated()
+        except Exception:
+            pass
         return {"status": "success", "file": meta}
 
     def delete_project_file(self, project_id: str, filename: str) -> Dict[str, Any]:
         ok = self.project_service.delete_file(project_id, filename)
+        if ok:
+            try:
+                self._on_engine_event("project_update", {"project_id": project_id})
+                self._broadcast_companion_tabs_updated()
+            except Exception:
+                pass
         return {"status": "success" if ok else "error", "deleted": ok}
 
     def open_project_file(self, project_id: str, filename: str) -> Dict[str, Any]:
@@ -9759,10 +9804,17 @@ class GuiBridge:
             return {"status": "error", "message": str(e)}
 
     def import_project_url(self, project_id: str, url: str) -> Dict[str, Any]:
-        res = self._run_async_coro(
-            self.project_service.import_url(project_id, url),
-            close_services=(self.project_service,),
-        )
+        logger.info(f"[GUI_BRIDGE] import_project_url project='{project_id}' url='{url}'")
+        try:
+            res = self._run_async_coro(
+                self.project_service.import_url(project_id, url),
+                close_services=(self.project_service,),
+                timeout=45.0,
+            )
+        except Exception as exc:
+            err_detail = str(exc).strip() or type(exc).__name__
+            logger.error(f"[GUI_BRIDGE] import_project_url failed for '{url}': {err_detail}")
+            return {"status": "error", "message": f"Failed to import URL: {err_detail}"}
         if res.get("status") == "success":
             p_data = self.project_service.data.get("projects", {}).get(project_id, {})
             if p_data.get("notebooklm", {}).get("sync_enabled"):
@@ -9782,6 +9834,11 @@ class GuiBridge:
                         )
                     except Exception as e:
                         logger.debug(f"[GUI_BRIDGE] Cloud URL sync warning: {e}")
+            try:
+                self._on_engine_event("project_update", {"project_id": project_id})
+                self._broadcast_companion_tabs_updated()
+            except Exception:
+                pass
         return res
 
     # ------------------------------------------------------------------
@@ -9876,8 +9933,10 @@ class GuiBridge:
         byoc_data: Optional[Dict[str, Any]] = None,
         module_adherence: str = "strict",
         dm_voice: str = "",
-        dm_accent: str = "default",
+        dm_accent: str = "",
         npc_voices: Optional[List[Dict[str, Any]]] = None,
+        dm_pace: str = "",
+        voice_roster_enabled: bool = True,
     ) -> Dict[str, Any]:
         res = self.ttrpg_service.create_campaign(
             title=title,
@@ -9891,6 +9950,8 @@ class GuiBridge:
             module_adherence=module_adherence,
             dm_voice=dm_voice,
             dm_accent=dm_accent,
+            dm_pace=dm_pace,
+            voice_roster_enabled=voice_roster_enabled,
             npc_voices=npc_voices,
         )
         if res.get("status") == "success":
@@ -10049,6 +10110,8 @@ class GuiBridge:
         dm_voice: Optional[str] = None,
         dm_accent: Optional[str] = None,
         npc_voices: Optional[List[Dict[str, Any]]] = None,
+        dm_pace: Optional[str] = None,
+        voice_roster_enabled: Optional[bool] = None,
     ) -> Dict[str, Any]:
         res = self.ttrpg_service.update_campaign(
             campaign_id=campaign_id,
@@ -10063,6 +10126,8 @@ class GuiBridge:
             module_adherence=module_adherence,
             dm_voice=dm_voice,
             dm_accent=dm_accent,
+            dm_pace=dm_pace,
+            voice_roster_enabled=voice_roster_enabled,
             npc_voices=npc_voices,
         )
         if res.get("status") == "success":
@@ -12080,6 +12145,7 @@ class GuiBridge:
 
         from core.companion_server import CompanionServer
         from core.companion_tunnel import CompanionTunnelManager
+        mod_mgr = self._get_module_manager()
         self._companion_server = CompanionServer(
             snapshot_provider=self._build_companion_snapshot,
             action_handler=self._handle_companion_action,
@@ -12096,6 +12162,10 @@ class GuiBridge:
             documents_list_handler=self._handle_companion_documents_list,
             document_content_handler=self._handle_companion_document_content,
             sessions_store=self._companion_vault,
+            context_provider=self._build_companion_context,
+            mode_switch_handler=self._handle_companion_mode_switch,
+            module_manager=mod_mgr,
+            read_aloud_handler=self._handle_companion_read_aloud,
         )
         self._companion_tunnel = CompanionTunnelManager()
         eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
@@ -12227,6 +12297,8 @@ class GuiBridge:
             return "ttrpg"
         if ws_type == "game" or game_mode_active:
             return "game"
+        if ws_type == "project":
+            return "project"
         return "chat"
 
     def _get_companion_tabs_for_game(self, game_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -12237,6 +12309,13 @@ class GuiBridge:
             return [
                 hud_tab,
                 {"id": "documents", "label": "Documents", "icon": "📄", "widget": "documents", "source": "documents"},
+            ]
+
+        if mode == "project":
+            return [
+                {"id": "hud", "label": "Conversation", "icon": "💬", "widget": "hud", "source": "live_hud"},
+                {"id": "project_instructions", "label": "Instructions", "icon": "📝", "widget": "project_instructions", "source": "project_details"},
+                {"id": "project_files", "label": "Files", "icon": "📂", "widget": "project_files", "source": "project_details"},
             ]
 
         if mode == "ttrpg":
@@ -12279,10 +12358,69 @@ class GuiBridge:
             )
         return tab_data
 
+    def _get_preview_companion_tabs(self, game_id: str) -> List[Dict[str, Any]]:
+        hud_tab = {"id": "hud", "label": "HUD", "icon": "🎙️", "widget": "hud", "source": "live_hud"}
+        gid = str(game_id or "").strip()
+        if not gid:
+            return [hud_tab]
+        if getattr(self, "game_mgr", None) is not None and hasattr(self.game_mgr, "get_companion_tabs"):
+            try:
+                tabs = self.game_mgr.get_companion_tabs(gid)
+                if isinstance(tabs, list) and len(tabs) > 1:
+                    return tabs
+            except Exception:
+                pass
+        try:
+            mgr = self._get_module_manager()
+            mod = mgr.get_local_module(gid) if mgr else None
+            if isinstance(mod, dict):
+                schema = mod.get("hud_schema") if isinstance(mod.get("hud_schema"), dict) else {}
+                extra = schema.get("companion_tabs") if isinstance(schema.get("companion_tabs"), list) else []
+                if extra:
+                    return [hud_tab, *extra]
+        except Exception:
+            pass
+        return [hud_tab]
+
+    def _resolve_preview_game_display_name(self, game_id: str) -> str:
+        gid = str(game_id or "").strip()
+        if not gid:
+            return ""
+        if getattr(self, "game_mgr", None) is not None and hasattr(self.game_mgr, "get_profile"):
+            prof = self.game_mgr.get_profile(gid)
+            if isinstance(prof, dict):
+                nm = str(prof.get("display_name") or prof.get("name") or prof.get("title") or "").strip()
+                if nm:
+                    return nm
+        try:
+            mgr = self._get_module_manager()
+            mod = mgr.get_local_module(gid) if mgr else None
+            if isinstance(mod, dict) and mod.get("name"):
+                return str(mod["name"]).strip()
+        except Exception:
+            pass
+        return gid.replace("_", " ").title()
+
     def _build_companion_tabs_payload(self) -> dict:
         active_game = self._build_companion_active_game()
         gid = active_game.get("game_id") or ""
         tabs = self._get_companion_tabs_for_game(gid)
+        srv = getattr(self, "_companion_server", None)
+        preview_gid = str(getattr(srv, "_preview_module_id", "") or "").strip() if srv is not None else ""
+        is_live_pc_game = (active_game.get("mode") == "game") and bool(active_game.get("is_running"))
+        if preview_gid and not is_live_pc_game:
+            gid = preview_gid
+            tabs = self._get_preview_companion_tabs(preview_gid)
+            pname = self._resolve_preview_game_display_name(preview_gid)
+            active_game = {
+                **active_game,
+                "mode": "game_preview",
+                "game_id": preview_gid,
+                "title": f"Preview: {pname}",
+                "is_running": False,
+                "preview_mode": True,
+                "tabs": [t["id"] for t in tabs if isinstance(t, dict) and t.get("id")],
+            }
         adapter_state = None
         if getattr(self, "game_mgr", None) is not None:
             adapter = getattr(self.game_mgr, "active_telemetry_adapter", None)
@@ -12329,21 +12467,21 @@ class GuiBridge:
         is_ed = False
         ui_caps: Dict[str, Any] = {}
 
-        if mode == "chat":
+        if mode in ("chat", "project"):
             eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
-            raw_ws = getattr(eng, "active_workspace_type", "general") if eng is not None else "general"
-            ws_type = raw_ws.strip().lower() if isinstance(raw_ws, str) else "general"
-            if ws_type == "project" and getattr(self, "project_service", None) is not None:
+            ws_ctx = str(getattr(eng, "active_workspace_context_id", "") or "").strip() if eng is not None else ""
+            pid = ""
+            if mode == "project" and getattr(self, "project_service", None) is not None:
                 pdata = getattr(self.project_service, "data", {}) or {}
-                pid = str(pdata.get("active_project") or "")
+                pid = ws_ctx if (ws_ctx and ws_ctx != "default") else str(pdata.get("active_project") or "")
                 proj = (pdata.get("projects") or {}).get(pid, {}) if pid else {}
-                title = str((proj or {}).get("name") or "Project Chat")
+                title = str((proj or {}).get("name") or pid or "Project")
             else:
                 title = "Soleneth Chat"
             tabs = self._get_companion_tabs_for_game("")
             return {
-                "mode": "chat",
-                "game_id": "",
+                "mode": mode,
+                "game_id": pid,
                 "title": title,
                 "is_running": False,
                 "is_elite_dangerous": False,
@@ -12641,6 +12779,23 @@ class GuiBridge:
         gid = active_game.get("game_id") or ""
         companion_tabs = self._get_companion_tabs_for_game(gid)
 
+        srv = getattr(self, "_companion_server", None)
+        preview_gid = str(getattr(srv, "_preview_module_id", "") or "").strip() if srv is not None else ""
+        is_live_pc_game = (active_game.get("mode") == "game") and bool(active_game.get("is_running"))
+        if preview_gid and not is_live_pc_game:
+            gid = preview_gid
+            companion_tabs = self._get_preview_companion_tabs(preview_gid)
+            pname = self._resolve_preview_game_display_name(preview_gid)
+            active_game = {
+                **active_game,
+                "mode": "game_preview",
+                "game_id": preview_gid,
+                "title": f"Preview: {pname}",
+                "is_running": False,
+                "preview_mode": True,
+                "tabs": [t["id"] for t in companion_tabs if isinstance(t, dict) and t.get("id")],
+            }
+
         adapter_state = None
         if getattr(self, "game_mgr", None) is not None:
             adapter = getattr(self.game_mgr, "active_telemetry_adapter", None)
@@ -12656,12 +12811,512 @@ class GuiBridge:
         return {
             "engine_status": dict(getattr(self, "_companion_last_status", {"state": "standby", "message": ""})),
             "active_game": active_game,
+            "context": self._build_companion_context(),
             "recent_transcript": transcript_list,
             "companion_tabs": companion_tabs,
             "tab_data": tab_data,
             "ui_prefs": self._get_companion_ui_prefs(),
             "timestamp": time.time(),
         }
+
+    def _get_module_manager(self):
+        mgr = getattr(self, "_module_manager", None)
+        if mgr is not None:
+            return mgr
+        from core.module_manager import ModuleManager
+
+        def _on_mods_updated(payload: dict):
+            self._on_engine_event("modules_updated", payload)
+            srv = getattr(self, "_companion_server", None)
+            if srv is not None and srv.is_running:
+                srv.broadcast("modules_updated", payload)
+
+        mgr = ModuleManager(
+            config_getter=lambda: getattr(self.config_mgr, "config", {}) if getattr(self, "config_mgr", None) else {},
+            on_modules_updated=_on_mods_updated,
+        )
+        self._module_manager = mgr
+        return mgr
+
+    def list_local_modules(self) -> dict:
+        try:
+            mods = self._get_module_manager().list_local_modules()
+            return {"ok": True, "modules": mods}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "modules": []}
+
+    def list_repo_modules(self, force_refresh: bool = False) -> dict:
+        try:
+            return self._get_module_manager().list_repo_modules(force_refresh=bool(force_refresh))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "modules": [], "offline": True}
+
+    def install_repo_module(self, module_id: str, download_url: Optional[str] = None) -> dict:
+        try:
+            return self._get_module_manager().install_repo_module(module_id, download_url=download_url)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def get_local_module_download_payload(self, module_id: str) -> dict:
+        try:
+            fpath = self._get_module_manager().get_local_module_file_path(module_id)
+            if not fpath:
+                return {"ok": False, "error": f"Module '{module_id}' not found."}
+            with open(fpath, "r", encoding="utf-8") as f:
+                content = f.read()
+            return {"ok": True, "filename": f"{module_id}.solenethmodule.json", "content": content}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def _build_companion_context(self) -> dict:
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        ws_type = str(getattr(eng, "active_workspace_type", "general") or "general").lower()
+        ws_ctx_id = str(getattr(eng, "active_workspace_context_id", "default") or "default")
+        active_game = self._build_companion_active_game() if hasattr(self, "_build_companion_active_game") else {}
+        live_running = (active_game.get("mode") == "game") and bool(active_game.get("is_running"))
+        live_gid = str(active_game.get("game_id") or "") if live_running else ""
+        live_gname = str(active_game.get("title") or active_game.get("game_name") or live_gid) if live_running else ""
+        ctx: Dict[str, Any] = {
+            "mode": "chat",
+            "context_id": ws_ctx_id,
+            "title": "General Chat",
+            "live_game_running": live_running,
+            "live_game_id": live_gid,
+            "live_game_name": live_gname,
+            "ttrpg_party": [],
+            "ttrpg_dice_actions": ["1d20", "1d12", "1d10", "1d8", "1d6", "1d4"],
+            "project_files": [],
+        }
+        if live_running:
+            ctx["mode"] = "game_live"
+            ctx["context_id"] = live_gid
+            ctx["title"] = live_gname or "Active Game"
+            return ctx
+        srv = getattr(self, "_companion_server", None)
+        preview_gid = str(getattr(srv, "_preview_module_id", "") or "").strip() if srv is not None else ""
+        if preview_gid:
+            ctx["preview_module_id"] = preview_gid
+            ctx["preview_module_name"] = self._resolve_preview_game_display_name(preview_gid)
+        if ws_type == "campaign" and getattr(self, "ttrpg_service", None) is not None:
+            cid = ws_ctx_id if ws_ctx_id != "default" else (self.ttrpg_service.manifest.get("active_campaign") or "")
+            meta = (self.ttrpg_service.manifest.get("campaigns") or {}).get(cid, {}) if cid else {}
+            ctx["mode"] = "ttrpg"
+            ctx["context_id"] = cid
+            ctx["title"] = str(meta.get("title") or cid or "TTRPG Campaign")
+            st = getattr(self.ttrpg_service, "active_state", None) or {}
+            chars = st.get("characters") if isinstance(st.get("characters"), dict) else {}
+            party = []
+            for ch in chars.values():
+                if not isinstance(ch, dict):
+                    continue
+                vitals = ch.get("vitals") if isinstance(ch.get("vitals"), dict) else {}
+                health_v = vitals.get("health") if isinstance(vitals.get("health"), dict) else {}
+                guard_v = vitals.get("guard") if isinstance(vitals.get("guard"), dict) else {}
+                raw_cur = (
+                    health_v.get("current")
+                    if health_v.get("current") is not None
+                    else (
+                        ch.get("current_health")
+                        if ch.get("current_health") is not None
+                        else (ch.get("hp_current") if ch.get("hp_current") is not None else ch.get("hp", 0))
+                    )
+                )
+                raw_max = (
+                    health_v.get("max")
+                    if health_v.get("max") is not None
+                    else (
+                        ch.get("max_health")
+                        if ch.get("max_health") is not None
+                        else (ch.get("hp_max") if ch.get("hp_max") is not None else ch.get("max_hp", raw_cur))
+                    )
+                )
+                hp_cur = int(raw_cur or 0)
+                hp_max = int(raw_max or hp_cur or 0)
+                ac_val = (
+                    ch.get("armor_class")
+                    if ch.get("armor_class") is not None
+                    else (guard_v.get("current") if guard_v.get("current") is not None else ch.get("ac", ch.get("guard", 10)))
+                )
+                party.append({"name": str(ch.get("name") or "Hero"), "hp_current": hp_cur, "hp_max": max(1, hp_max) if hp_max > 0 else max(1, hp_cur), "ac": int(ac_val or 10)})
+            ctx["ttrpg_party"] = party
+            return ctx
+        if ws_type == "project" and getattr(self, "project_service", None) is not None:
+            pid = ws_ctx_id if ws_ctx_id != "default" else (self.project_service.data.get("active_project") or "")
+            p_meta = (self.project_service.data.get("projects") or {}).get(pid, {}) if pid else {}
+            ctx["mode"] = "project"
+            ctx["context_id"] = pid
+            ctx["title"] = str(p_meta.get("name") or pid or "Project")
+            p_files = []
+            try:
+                p_files = [
+                    str(f.get("filename") or "")
+                    for f in (self.project_service.list_files(pid) or [])
+                    if isinstance(f, dict) and f.get("filename")
+                ]
+            except Exception:
+                files_map = p_meta.get("files") if isinstance(p_meta.get("files"), dict) else {}
+                p_files = sorted(files_map.keys())
+            ctx["project_files"] = p_files[:40]
+            return ctx
+        return ctx
+
+    def _handle_companion_mode_switch(self, action: str, payload: dict) -> dict:
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        if action == "list_campaigns":
+            if getattr(self, "ttrpg_service", None) is None:
+                return {"ok": True, "campaigns": [], "active_campaign": ""}
+            campaigns_map = self.ttrpg_service.manifest.get("campaigns") or {}
+            active_cid = self.ttrpg_service.manifest.get("active_campaign") or ""
+            items = [{"id": cid, "title": str(meta.get("title") or cid), "system_preset": str(meta.get("system_preset") or "dnd_5e"), "party_count": int(meta.get("party_count") or 0)} for cid, meta in campaigns_map.items() if isinstance(meta, dict)]
+            return {"ok": True, "campaigns": items, "active_campaign": active_cid}
+        if action == "list_projects":
+            if getattr(self, "project_service", None) is None:
+                return {"ok": True, "projects": [], "active_project": ""}
+            projs_map = self.project_service.data.get("projects") or {}
+            active_pid = self.project_service.data.get("active_project") or ""
+            items = []
+            for pid, meta in projs_map.items():
+                if not isinstance(meta, dict):
+                    continue
+                try:
+                    fcount = len(self.project_service.list_files(pid) or [])
+                except Exception:
+                    fcount = len(meta.get("files") or {})
+                items.append({"id": pid, "name": str(meta.get("name") or pid), "file_count": fcount})
+            return {"ok": True, "projects": items, "active_project": active_pid}
+        if action == "get_project_details":
+            if getattr(self, "project_service", None) is None:
+                return {"ok": False, "error": "Project service unavailable."}
+            pid = str(payload.get("project_id") or "").strip() or str(self.project_service.data.get("active_project") or "")
+            proj = (self.project_service.data.get("projects") or {}).get(pid) if pid else None
+            if not isinstance(proj, dict):
+                return {"ok": False, "error": "Project not found."}
+            try:
+                files = list(self.project_service.list_files(pid) or [])
+            except Exception:
+                files = []
+            return {
+                "ok": True,
+                "project": {
+                    "id": pid,
+                    "name": str(proj.get("name") or pid),
+                    "description": str(proj.get("description") or ""),
+                    "custom_instructions": str(proj.get("custom_instructions") or ""),
+                    "files": files,
+                },
+            }
+        if action == "update_project_instructions":
+            if getattr(self, "project_service", None) is None:
+                return {"ok": False, "error": "Project service unavailable."}
+            pid = str(payload.get("project_id") or "").strip() or str(self.project_service.data.get("active_project") or "")
+            instructions = str(payload.get("custom_instructions") or "")
+            res = self.update_project(pid, custom_instructions=instructions)
+            if res.get("status") != "success":
+                return {"ok": False, "error": res.get("message") or "Failed to update instructions."}
+            return {"ok": True, "project": res.get("project")}
+        if action == "import_project_url":
+            if getattr(self, "project_service", None) is None:
+                return {"ok": False, "error": "Project service unavailable."}
+            pid = str(payload.get("project_id") or "").strip() or str(self.project_service.data.get("active_project") or "")
+            url = str(payload.get("url") or "").strip()
+            if not pid or pid not in (self.project_service.data.get("projects") or {}):
+                return {"ok": False, "error": "Project not found."}
+            res = self.import_project_url(pid, url)
+            files = list(self.project_service.list_files(pid) or [])
+            return {
+                "ok": res.get("status") == "success",
+                "result": res,
+                "files": files,
+                "error": "" if res.get("status") == "success" else str(res.get("message") or "Failed to import URL."),
+            }
+        if action == "upload_project_file":
+            if getattr(self, "project_service", None) is None:
+                return {"ok": False, "error": "Project service unavailable."}
+            pid = str(payload.get("project_id") or "").strip() or str(self.project_service.data.get("active_project") or "")
+            fname = str(payload.get("filename") or "").strip()
+            b64 = str(payload.get("content_base64") or "").strip()
+            if not pid or pid not in (self.project_service.data.get("projects") or {}):
+                return {"ok": False, "error": "Project not found."}
+            res = self.upload_project_file(pid, fname, b64)
+            files = list(self.project_service.list_files(pid) or [])
+            return {
+                "ok": res.get("status") == "success",
+                "result": res,
+                "files": files,
+                "error": "" if res.get("status") == "success" else str(res.get("message") or "Failed to upload file."),
+            }
+        if action == "read_project_file":
+            if getattr(self, "project_service", None) is None:
+                return {"ok": False, "error": "Project service unavailable."}
+            pid = str(payload.get("project_id") or "").strip() or str(self.project_service.data.get("active_project") or "")
+            fname = str(payload.get("filename") or "").strip()
+            res = self.read_project_file(pid, fname)
+            if res.get("status") != "success":
+                return {"ok": False, "error": str(res.get("message") or "File not found.")}
+            return {"ok": True, "filename": fname, "content": res.get("content", "")}
+        if action == "delete_project_file":
+            if getattr(self, "project_service", None) is None:
+                return {"ok": False, "error": "Project service unavailable."}
+            pid = str(payload.get("project_id") or "").strip() or str(self.project_service.data.get("active_project") or "")
+            fname = str(payload.get("filename") or "").strip()
+            res = self.delete_project_file(pid, fname)
+            files = list(self.project_service.list_files(pid) or []) if pid else []
+            return {"ok": res.get("status") == "success", "files": files, "error": "" if res.get("status") == "success" else "Failed to delete file."}
+        if action == "set_mode":
+            req_mode = str(payload.get("mode") or "chat").strip().lower()
+            if req_mode in ("chat", "games", "documents", "game_preview"):
+                if eng is not None:
+                    if hasattr(eng, "set_active_workspace"):
+                        try:
+                            eng.set_active_workspace("general", "default")
+                        except Exception:
+                            eng.active_workspace_type = "general"
+                            eng.active_workspace_context_id = "default"
+                            eng._reset_context_flag = True
+                    else:
+                        eng.active_workspace_type = "general"
+                        eng.active_workspace_context_id = "default"
+                        eng._reset_context_flag = True
+                    if hasattr(eng, "set_ttrpg_session_active"):
+                        try:
+                            eng.set_ttrpg_session_active(False)
+                        except Exception:
+                            pass
+                self._on_engine_event("context_updated", self._build_companion_context())
+                try:
+                    self._broadcast_companion_tabs_updated()
+                except Exception:
+                    pass
+                return {"ok": True, "mode": req_mode}
+            return {"ok": True, "mode": req_mode}
+        if action == "select_campaign":
+            cid = str(payload.get("campaign_id") or "").strip()
+            if getattr(self, "ttrpg_service", None) is None or not cid:
+                return {"ok": False, "error": "Campaign not found."}
+            res = self.select_ttrpg_campaign(cid) if hasattr(self, "select_ttrpg_campaign") else {"status": "error"}
+            if hasattr(self.ttrpg_service, "load_active_campaign_state"):
+                cur_st = getattr(self.ttrpg_service, "active_state", None)
+                if not isinstance(cur_st, dict) or cur_st.get("campaign_id") != cid:
+                    try:
+                        self.ttrpg_service.manifest["active_campaign"] = cid
+                        self.ttrpg_service.load_active_campaign_state()
+                    except Exception:
+                        pass
+            if eng is not None:
+                try:
+                    if hasattr(eng, "set_active_workspace"):
+                        eng.set_active_workspace("campaign", cid)
+                    else:
+                        eng.active_workspace_type = "campaign"
+                        eng.active_workspace_context_id = cid
+                    if hasattr(eng, "set_ttrpg_session_active"):
+                        eng.set_ttrpg_session_active(True)
+                    eng._reset_context_flag = True
+                except Exception:
+                    pass
+            ctx = self._build_companion_context()
+            self._on_engine_event("context_updated", ctx)
+            return {"ok": res.get("status") != "error", "context": ctx}
+        if action == "select_project":
+            pid = str(payload.get("project_id") or "").strip()
+            if getattr(self, "project_service", None) is None or not pid:
+                return {"ok": False, "error": "Project not found."}
+            if hasattr(self, "select_project"):
+                self.select_project(pid)
+            elif hasattr(self, "set_active_project"):
+                self.set_active_project(pid)
+            else:
+                self.project_service.data["active_project"] = pid
+                if hasattr(self.project_service, "save_manifest"):
+                    self.project_service.save_manifest()
+            if eng is not None:
+                try:
+                    if hasattr(eng, "set_active_workspace"):
+                        eng.set_active_workspace("project", pid)
+                    else:
+                        eng.active_workspace_type = "project"
+                        eng.active_workspace_context_id = pid
+                    if hasattr(eng, "set_ttrpg_session_active"):
+                        eng.set_ttrpg_session_active(False)
+                    eng._reset_context_flag = True
+                except Exception:
+                    pass
+            ctx = self._build_companion_context()
+            self._on_engine_event("context_updated", ctx)
+            try:
+                self._broadcast_companion_tabs_updated()
+            except Exception:
+                pass
+            return {"ok": True, "context": ctx}
+        if action == "create_project":
+            if getattr(self, "project_service", None) is None:
+                return {"ok": False, "error": "Project service unavailable."}
+            name = str(payload.get("name") or "").strip()
+            description = str(payload.get("description") or "").strip()
+            if not name:
+                return {"ok": False, "error": "Project name is required."}
+            pid_base = re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_") or f"proj_{int(time.time())}"
+            existing_projs = self.project_service.data.get("projects") or {}
+            pid = pid_base if pid_base not in existing_projs else f"{pid_base}_{int(time.time()) % 10000}"
+            res = self.create_project(pid, name, description=description)
+            if res.get("status") != "success":
+                return {"ok": False, "error": res.get("message") or "Failed to create project."}
+            created_id = (res.get("project") or {}).get("id") or pid
+            if eng is not None:
+                try:
+                    if hasattr(eng, "set_active_workspace"):
+                        eng.set_active_workspace("project", created_id)
+                    else:
+                        eng.active_workspace_type = "project"
+                        eng.active_workspace_context_id = created_id
+                    if hasattr(eng, "set_ttrpg_session_active"):
+                        eng.set_ttrpg_session_active(False)
+                    eng._reset_context_flag = True
+                except Exception:
+                    pass
+            ctx = self._build_companion_context()
+            self._on_engine_event("context_updated", ctx)
+            self._on_engine_event("project_update", {"project_id": created_id})
+            try:
+                self._broadcast_companion_tabs_updated()
+            except Exception:
+                pass
+            return {"ok": True, "project": res.get("project"), "context": ctx}
+        if action == "list_games":
+            if getattr(self, "game_mgr", None) is None:
+                return {"ok": True, "games": []}
+            profiles = (getattr(self.game_mgr, "data", {}) or {}).get("profiles") or {}
+            running_gid = ""
+            if getattr(self.game_mgr, "game_mode_enabled", False):
+                running_gid = str((getattr(self.game_mgr, "data", {}) or {}).get("active_profile") or "")
+            items = []
+            for gid, prof in sorted(profiles.items()):
+                if not isinstance(prof, dict):
+                    continue
+                gname = str(prof.get("display_name") or prof.get("name") or prof.get("title") or gid.replace("_", " ").title()).strip()
+                items.append({
+                    "id": gid,
+                    "name": gname,
+                    "module_id": str(prof.get("module_id") or gid),
+                    "is_running": bool(running_gid == gid),
+                })
+            return {"ok": True, "games": items}
+        if action == "resolve_game":
+            gid = str(payload.get("game_id") or "").strip()
+            if getattr(self, "game_mgr", None) is None or not gid:
+                return {"ok": False}
+            profiles = (getattr(self.game_mgr, "data", {}) or {}).get("profiles") or {}
+            prof = profiles.get(gid)
+            matched_gid = gid if isinstance(prof, dict) else ""
+            if not matched_gid:
+                g_low = gid.lower()
+                g_base = g_low[:-3] if g_low.endswith("_64") else g_low
+                for cand_id, cand_prof in profiles.items():
+                    if not isinstance(cand_prof, dict):
+                        continue
+                    c_low = str(cand_id).lower()
+                    c_base = c_low[:-3] if c_low.endswith("_64") else c_low
+                    m_low = str(cand_prof.get("module_id") or "").strip().lower()
+                    m_base = m_low[:-3] if m_low.endswith("_64") else m_low
+                    if g_low in (c_low, m_low) or g_base in (c_base, m_base):
+                        matched_gid = cand_id
+                        prof = cand_prof
+                        break
+            if not matched_gid or not isinstance(prof, dict):
+                return {"ok": False}
+            gname = str(prof.get("display_name") or prof.get("name") or prof.get("title") or matched_gid.replace("_", " ").title()).strip()
+            return {"ok": True, "game": {"id": matched_gid, "name": gname, "module_id": str(prof.get("module_id") or matched_gid)}}
+        if action == "get_character_sheet":
+            cid_req = str(payload.get("char_id") or "").strip()
+            if getattr(self, "ttrpg_service", None) is None or not cid_req:
+                return {"ok": False, "error": "Character not found."}
+            st = getattr(self.ttrpg_service, "active_state", None) or {}
+            chars = st.get("characters") if isinstance(st.get("characters"), dict) else {}
+            found_key = None
+            found_char = None
+            for k, v in chars.items():
+                if not isinstance(v, dict):
+                    continue
+                if str(k) == cid_req or str(v.get("id") or "") == cid_req or str(v.get("name") or "").strip().lower() == cid_req.lower():
+                    found_key = str(k)
+                    found_char = v
+                    break
+            if not isinstance(found_char, dict):
+                return {"ok": False, "error": "Character not found."}
+            vitals = found_char.get("vitals") if isinstance(found_char.get("vitals"), dict) else {}
+            health_v = vitals.get("health") if isinstance(vitals.get("health"), dict) else {}
+            guard_v = vitals.get("guard") if isinstance(vitals.get("guard"), dict) else {}
+            raw_cur = health_v.get("current") if health_v.get("current") is not None else (found_char.get("current_health") if found_char.get("current_health") is not None else found_char.get("hp", 0))
+            raw_max = health_v.get("max") if health_v.get("max") is not None else (found_char.get("max_health") if found_char.get("max_health") is not None else found_char.get("max_hp", raw_cur))
+            cur_hp = int(raw_cur or 0)
+            max_hp = int(raw_max or cur_hp or 0)
+            ac_val = found_char.get("armor_class") if found_char.get("armor_class") is not None else (guard_v.get("current") if guard_v.get("current") is not None else found_char.get("guard", 10))
+            feats = found_char.get("features_and_traits") or found_char.get("features_traits") or found_char.get("traits_and_abilities") or []
+            sheet = {
+                "id": found_key,
+                "name": str(found_char.get("name") or found_key),
+                "player_name": str(found_char.get("player_name") or ""),
+                "species": str(found_char.get("species") or ""),
+                "archetype": str(found_char.get("archetype") or ""),
+                "class_and_level": str(found_char.get("class_and_level") or found_char.get("archetype") or ""),
+                "level": found_char.get("level") or "",
+                "background": str(found_char.get("background") or ""),
+                "ruleset": str(found_char.get("ruleset") or ""),
+                "experience_points": found_char.get("experience_points") or 0,
+                "current_health": cur_hp,
+                "max_health": max(1, max_hp) if max_hp > 0 else max(1, cur_hp),
+                "temp_hp": int(found_char.get("temp_hp") or health_v.get("temp") or 0),
+                "armor_class": int(ac_val or 10),
+                "speed": str(found_char.get("speed") or ""),
+                "initiative": str(found_char.get("initiative") or ""),
+                "prof_bonus": str(found_char.get("prof_bonus") or ""),
+                "hit_dice": found_char.get("hit_dice") or "",
+                "conditions": list(found_char.get("conditions") or []),
+                "attributes": dict(found_char.get("attributes") or {}),
+                "saving_throws": dict(found_char.get("saving_throws") or {}),
+                "skills": found_char.get("skills") or {},
+                "passives": dict(found_char.get("passives") or {}),
+                "weapons": list(found_char.get("weapons") or []),
+                "spellcasting_ability": str(found_char.get("spellcasting_ability") or ""),
+                "spell_save_dc": found_char.get("spell_save_dc") or "",
+                "spell_attack_bonus": str(found_char.get("spell_attack_bonus") or ""),
+                "spell_slots": dict(found_char.get("spell_slots") or {}),
+                "pact_slots": dict(found_char.get("pact_slots") or {}),
+                "spells": list(found_char.get("spells") or []),
+                "features_and_traits": list(feats) if isinstance(feats, list) else [str(feats)],
+                "proficiencies_armor": str(found_char.get("proficiencies_armor") or ""),
+                "proficiencies_weapons": str(found_char.get("proficiencies_weapons") or ""),
+                "proficiencies_tools": str(found_char.get("proficiencies_tools") or ""),
+                "proficiencies_languages": str(found_char.get("proficiencies_languages") or ""),
+                "resistances": found_char.get("resistances") or [],
+                "senses": found_char.get("senses") or "",
+                "currency": dict(found_char.get("currency") or {}),
+                "inventory": list(found_char.get("inventory") or found_char.get("live_inventory") or []),
+                "backstory": str(found_char.get("backstory") or ""),
+            }
+            return {"ok": True, "character": sheet}
+        return {"ok": False, "error": f"Unknown mode action: {action}"}
+
+    def _handle_companion_read_aloud(self, category: str, doc_id: str) -> dict:
+        res = self._handle_companion_document_content(category, doc_id)
+        if not isinstance(res, dict) or not res.get("success", True):
+            return {"ok": False, "error": res.get("error", "Document not found.") if isinstance(res, dict) else "Document not found."}
+        content = str(res.get("content") or res.get("text") or "").strip()
+        if not content:
+            return {"ok": False, "error": "Document has no readable text."}
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        if eng is None or not hasattr(eng, "_speak_feedback"):
+            return {"ok": False, "error": "TTS engine unavailable."}
+        excerpt = content[:3000]
+        loop = getattr(eng, "_loop", None)
+        try:
+            if loop is not None and loop.is_running():
+                asyncio.run_coroutine_threadsafe(eng._speak_feedback(excerpt), loop)
+            else:
+                asyncio.run(eng._speak_feedback(excerpt))
+            return {"ok": True, "speaking": True, "doc_id": doc_id}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def _handle_companion_documents_list(self, category: str = "dossiers", query: str = "") -> dict:
         return self.get_documents(category=category or "dossiers", query=(query or None))

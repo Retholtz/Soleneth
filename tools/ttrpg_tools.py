@@ -760,6 +760,52 @@ def register_ttrpg_tools(dispatcher, service: TTRPGService, notify_ui_callback=N
         handler=record_campaign_notes
     )
 
+    async def register_npc_voice(
+        name: str,
+        role: str = "",
+        gender_hint: str = "",
+        accent_hint: str = "",
+        aliases: Optional[List[str]] = None,
+        notes: str = "",
+    ) -> Dict[str, Any]:
+        cid = service.manifest.get("active_campaign")
+        if not cid:
+            return {"status": "error", "message": "No active campaign."}
+        res = service.auto_cast_npc(
+            campaign_id=cid,
+            name=name,
+            gender_hint=gender_hint,
+            archetype=role,
+            accent_hint=accent_hint,
+            role=role,
+            aliases=aliases,
+            notes=notes,
+            source="dm_tool",
+        )
+        return res
+
+    dispatcher.register_tool(
+        name="register_npc_voice",
+        description="Registers or casts a recurring TTRPG NPC in the campaign voice roster with an unused voice matching their gender/role and optional accent/aliases. Idempotent if the NPC or alias already exists.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Primary NPC name (e.g. 'Johan Petry', 'Barkeep')."},
+                "role": {"type": "string", "description": "NPC role or vocal archetype (e.g. 'gruff veteran ranger', 'elven illusionist')."},
+                "gender_hint": {"type": "string", "description": "Optional gender hint: 'male', 'female', or 'neutral'."},
+                "accent_hint": {"type": "string", "description": "Optional accent (e.g. 'British', 'Scottish', 'Cockney', or 'default')."},
+                "aliases": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional alternate names or titles (e.g. ['Johan', 'Johan the Ranger'])."
+                },
+                "notes": {"type": "string", "description": "Optional vocal personality or mannerism notes."}
+            },
+            "required": ["name"]
+        },
+        handler=register_npc_voice
+    )
+
     dispatcher.register_tool(
         name="get_campaign_notes",
         description="Retrieves the persistent campaign journal, latest turn recap, discovered clues, and quest state when players ask for a summary or recap.",

@@ -199,6 +199,7 @@ class TTRPGService:
         self.manifest: Dict[str, Any] = {"active_campaign": None, "campaigns": {}}
         self.active_state: Optional[Dict[str, Any]] = None
         self.client_getter = client_getter
+        self.on_voices_updated: Optional[Any] = None
 
         os.makedirs(self.data_dir, exist_ok=True)
         self.load_manifest()
@@ -452,7 +453,9 @@ class TTRPGService:
         initial_files: Optional[List[Dict[str, Any]]] = None,
         module_adherence: str = "strict",
         dm_voice: str = "",
-        dm_accent: str = "default",
+        dm_accent: str = "",
+        dm_pace: str = "",
+        voice_roster_enabled: bool = True,
         npc_voices: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         clean_title = (title or "").strip()
@@ -510,8 +513,10 @@ class TTRPGService:
             "difficulty": difficulty or "helpful",
             "linked_project_id": linked_project_id or "",
             "module_adherence": adh_val,
+            "voice_roster_enabled": bool(voice_roster_enabled),
             "dm_voice": str(dm_voice or "").strip(),
-            "dm_accent": str(dm_accent or "default").strip() or "default",
+            "dm_accent": str(dm_accent or "").strip(),
+            "dm_pace": self._normalize_campaign_pace(dm_pace, allow_empty=True),
             "npc_voices": self._sanitize_npc_voices(npc_voices),
             "party_count": 0,
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -601,6 +606,8 @@ class TTRPGService:
         module_adherence: Optional[str] = None,
         dm_voice: Optional[str] = None,
         dm_accent: Optional[str] = None,
+        dm_pace: Optional[str] = None,
+        voice_roster_enabled: Optional[bool] = None,
         npc_voices: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Updates an existing campaign's metadata in data/campaigns.json."""
@@ -654,7 +661,11 @@ class TTRPGService:
         if dm_voice is not None:
             meta["dm_voice"] = str(dm_voice).strip()
         if dm_accent is not None:
-            meta["dm_accent"] = str(dm_accent).strip() or "default"
+            meta["dm_accent"] = str(dm_accent).strip()
+        if dm_pace is not None:
+            meta["dm_pace"] = self._normalize_campaign_pace(dm_pace, allow_empty=True)
+        if voice_roster_enabled is not None:
+            meta["voice_roster_enabled"] = bool(voice_roster_enabled)
         if npc_voices is not None:
             meta["npc_voices"] = self._sanitize_npc_voices(npc_voices)
 
@@ -669,11 +680,51 @@ class TTRPGService:
             "state": self.active_state
         }
 
+    _NPC_TITLE_STOPWORDS = frozenset({
+        "the", "a", "an", "of", "sir", "lord", "lady", "captain", "chief",
+        "high", "king", "queen", "duke", "duchess", "baron", "baroness",
+        "elder", "master", "mistress", "dr", "doctor", "professor", "prof",
+        "sergeant", "commander", "general", "mayor", "warden", "brother",
+        "sister", "father", "mother", "old", "young",
+    })
+
     @staticmethod
-    def _sanitize_npc_voices(raw_list: Any) -> List[Dict[str, str]]:
+    def _normalize_campaign_pace(raw_pace: Any, allow_empty: bool = False) -> str:
+        s = str(raw_pace if raw_pace is not None else "").strip().lower()
+        if not s:
+            return "" if allow_empty else "natural"
+        mapping = {
+            "0": "relaxed", "relaxed": "relaxed", "slow": "relaxed",
+            "1": "natural", "natural": "natural", "normal": "natural", "default": "natural",
+            "2": "brisk", "brisk": "brisk", "fast": "brisk",
+            "3": "rapid", "rapid": "rapid", "very_fast": "rapid",
+        }
+        return mapping.get(s, "" if allow_empty else "natural")
+
+    @staticmethod
+    def _sanitize_aliases(raw_aliases: Any) -> List[str]:
+        if isinstance(raw_aliases, str):
+            parts = [p.strip() for p in raw_aliases.split(",")]
+        elif isinstance(raw_aliases, (list, tuple)):
+            parts = [str(p or "").strip() for p in raw_aliases]
+        else:
+            return []
+        cleaned: List[str] = []
+        seen = set()
+        for p in parts:
+            if not p:
+                continue
+            low = p.lower()
+            if low not in seen:
+                seen.add(low)
+                cleaned.append(p)
+        return cleaned
+
+    @classmethod
+    def _sanitize_npc_voices(cls, raw_list: Any) -> List[Dict[str, Any]]:
         if not isinstance(raw_list, list):
             return []
-        cleaned: List[Dict[str, str]] = []
+        cleaned: List[Dict[str, Any]] = []
         seen = set()
         for item in raw_list:
             if not isinstance(item, dict):
@@ -687,14 +738,52 @@ class TTRPGService:
                 continue
             seen.add(low)
             accent = str(item.get("accent") or "default").strip() or "default"
-            npc_id = str(item.get("id") or re.sub(r"[^a-z0-9_]+", "_", low).strip("_") or f"npc_{len(cleaned)+1}").strip()
+            pace = cls._normalize_campaign_pace(item.get("pace") or item.get("voice_pace"), allow_empty=False)
+            role = str(item.get("role") or "").strip()
+            aliases = cls._sanitize_aliases(item.get("aliases"))
+            aliases = [a for a in aliases if a.lower() != low]
+            notes = str(item.get("notes") or "").strip()
+            raw_gender = str(item.get("gender_hint") or item.get("gender") or "").strip().lower()
+            if raw_gender in ("male", "masculine", "m", "man", "boy"):
+                gender_hint = "male"
+            elif raw_gender in ("female", "feminine", "f", "woman", "girl"):
+                gender_hint = "female"
+            elif raw_gender in ("neutral", "nonbinary", "non-binary", "nb", "other"):
+                gender_hint = "neutral"
+            else:
+                gender_hint = ""
+            npc_id = str(item.get("id") or f"npc_{re.sub(r'[^a-z0-9_]+', '_', low).strip('_') or (len(cleaned) + 1)}").strip()
             cleaned.append({
                 "id": npc_id,
                 "name": name,
+                "role": role,
                 "voice": voice,
                 "accent": accent,
+                "pace": pace,
+                "aliases": aliases,
+                "notes": notes,
+                "gender_hint": gender_hint,
+                "auto_assigned": bool(item.get("auto_assigned", False)),
+                "locked": bool(item.get("locked", False)),
             })
         return cleaned
+
+    def _emit_voices_updated(
+        self,
+        campaign_id: Optional[str] = None,
+        newly_casted: Optional[List[Dict[str, Any]]] = None,
+        source: str = "manual",
+    ) -> None:
+        cb = getattr(self, "on_voices_updated", None)
+        if not callable(cb):
+            return
+        try:
+            payload = self.get_campaign_voices(campaign_id)
+            payload["newly_casted"] = list(newly_casted or [])
+            payload["source"] = source
+            cb(payload)
+        except Exception as exc:
+            logger.debug(f"[TTRPG] on_voices_updated callback error: {exc}")
 
     def get_campaign_voices(self, campaign_id: Optional[str] = None) -> Dict[str, Any]:
         cid = campaign_id or self.manifest.get("active_campaign")
@@ -702,8 +791,10 @@ class TTRPGService:
         meta = campaigns.get(cid, {}) if cid else {}
         return {
             "campaign_id": cid or "",
+            "voice_roster_enabled": bool(meta.get("voice_roster_enabled", True)),
             "dm_voice": str(meta.get("dm_voice") or "").strip(),
-            "dm_accent": str(meta.get("dm_accent") or "default").strip() or "default",
+            "dm_accent": str(meta.get("dm_accent") or "").strip(),
+            "dm_pace": self._normalize_campaign_pace(meta.get("dm_pace"), allow_empty=True),
             "npc_voices": self._sanitize_npc_voices(meta.get("npc_voices")),
         }
 
@@ -716,6 +807,8 @@ class TTRPGService:
         dm_voice: Optional[str] = None,
         dm_accent: Optional[str] = None,
         npc_voices: Optional[List[Dict[str, Any]]] = None,
+        dm_pace: Optional[str] = None,
+        voice_roster_enabled: Optional[bool] = None,
     ) -> Dict[str, Any]:
         cid = campaign_id or self.manifest.get("active_campaign")
         campaigns = self.manifest.get("campaigns", {})
@@ -725,12 +818,303 @@ class TTRPGService:
         if dm_voice is not None:
             meta["dm_voice"] = str(dm_voice).strip()
         if dm_accent is not None:
-            meta["dm_accent"] = str(dm_accent).strip() or "default"
+            meta["dm_accent"] = str(dm_accent).strip()
+        if dm_pace is not None:
+            meta["dm_pace"] = self._normalize_campaign_pace(dm_pace, allow_empty=True)
+        if voice_roster_enabled is not None:
+            meta["voice_roster_enabled"] = bool(voice_roster_enabled)
         if npc_voices is not None:
             meta["npc_voices"] = self._sanitize_npc_voices(npc_voices)
         meta["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.save_manifest()
         return {"status": "success", **self.get_campaign_voices(cid)}
+
+    @classmethod
+    def _normalize_speaker_key(cls, raw_name: str) -> str:
+        tokens = re.findall(r"[a-z0-9]+", str(raw_name or "").lower())
+        stripped = [t for t in tokens if t not in cls._NPC_TITLE_STOPWORDS]
+        return " ".join(stripped or tokens)
+
+    @classmethod
+    def _speaker_core_tokens(cls, raw_name: str) -> List[str]:
+        tokens = re.findall(r"[a-z0-9]+", str(raw_name or "").lower())
+        return [t for t in tokens if len(t) >= 2 and t not in cls._NPC_TITLE_STOPWORDS]
+
+    def resolve_campaign_npc(
+        self,
+        campaign_id: Optional[str],
+        speaker_name: str,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Resolves a speaking NPC against the campaign's npc_voices cast using:
+        1. Exact lowercase name match
+        2. Exact lowercase alias match
+        3. Normalized title/article-stripped match
+        4. Unambiguous first-name / token-subset match (e.g. 'Johan' <-> 'Johan the Ranger')
+        """
+        query = str(speaker_name or "").strip()
+        if not query:
+            return None
+        voices_cfg = self.get_campaign_voices(campaign_id)
+        npcs = voices_cfg.get("npc_voices") or []
+        if not npcs:
+            return None
+
+        q_low = query.lower()
+        for npc in npcs:
+            if str(npc.get("name") or "").strip().lower() == q_low:
+                return npc
+
+        for npc in npcs:
+            for alias in npc.get("aliases") or []:
+                if str(alias).strip().lower() == q_low:
+                    return npc
+
+        q_norm = self._normalize_speaker_key(query)
+        if q_norm:
+            for npc in npcs:
+                if self._normalize_speaker_key(npc.get("name", "")) == q_norm:
+                    return npc
+                for alias in npc.get("aliases") or []:
+                    if self._normalize_speaker_key(alias) == q_norm:
+                        return npc
+
+        q_tokens = self._speaker_core_tokens(query)
+        if q_tokens:
+            q_set = set(q_tokens)
+            q_first = q_tokens[0]
+            candidates: List[Dict[str, Any]] = []
+            for npc in npcs:
+                names_to_check = [npc.get("name", "")] + list(npc.get("aliases") or [])
+                matched = False
+                for cand_str in names_to_check:
+                    c_tokens = self._speaker_core_tokens(cand_str)
+                    if not c_tokens:
+                        continue
+                    c_set = set(c_tokens)
+                    if q_set.issubset(c_set) or c_set.issubset(q_set):
+                        matched = True
+                        break
+                    if len(q_first) >= 3 and c_tokens[0] == q_first:
+                        matched = True
+                        break
+                if matched:
+                    candidates.append(npc)
+            if len(candidates) == 1:
+                return candidates[0]
+
+        return None
+
+    def auto_cast_npc(
+        self,
+        campaign_id: Optional[str],
+        name: str,
+        gender_hint: str = "",
+        archetype: str = "",
+        accent_hint: str = "",
+        role: str = "",
+        aliases: Optional[List[str]] = None,
+        notes: str = "",
+        dm_voice_exclude: str = "",
+        source: str = "auto",
+    ) -> Dict[str, Any]:
+        """
+        Resolves an existing NPC or auto-assigns a distinct unused voice from the cached
+        voice catalog matching gender/archetype, persists it to the campaign manifest,
+        and triggers `on_voices_updated`.
+        """
+        cid = campaign_id or self.manifest.get("active_campaign")
+        campaigns = self.manifest.get("campaigns", {})
+        clean_name = str(name or "").strip()
+        if not cid or cid not in campaigns or not clean_name:
+            return {"status": "error", "message": "Invalid campaign or NPC name.", "created": False}
+
+        meta = campaigns[cid]
+        existing = self.resolve_campaign_npc(cid, clean_name)
+        if existing:
+            if not existing.get("locked"):
+                npc_list = self._sanitize_npc_voices(meta.get("npc_voices"))
+                updated = False
+                for rec in npc_list:
+                    if rec.get("id") == existing.get("id"):
+                        extra_aliases = self._sanitize_aliases(aliases)
+                        if clean_name.lower() != rec["name"].lower():
+                            extra_aliases.append(clean_name)
+                        cur_low = {rec["name"].lower()} | {a.lower() for a in rec.get("aliases") or []}
+                        for al in extra_aliases:
+                            if al.lower() not in cur_low:
+                                rec["aliases"].append(al)
+                                cur_low.add(al.lower())
+                                updated = True
+                        if role and not rec.get("role"):
+                            rec["role"] = str(role).strip()
+                            updated = True
+                        if notes and not rec.get("notes"):
+                            rec["notes"] = str(notes).strip()
+                            updated = True
+                        existing = rec
+                        break
+                if updated:
+                    meta["npc_voices"] = npc_list
+                    meta["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    self.save_manifest()
+            return {"status": "existing", "npc": existing, "created": False}
+
+        npc_list = self._sanitize_npc_voices(meta.get("npc_voices"))
+        used_counts: Dict[str, int] = {}
+        dm_v_norm = str(dm_voice_exclude or meta.get("dm_voice") or "").strip().lower()
+        if dm_v_norm:
+            used_counts[dm_v_norm] = used_counts.get(dm_v_norm, 0) + 10
+        for rec in npc_list:
+            v_low = str(rec.get("voice") or "").strip().lower()
+            if v_low:
+                used_counts[v_low] = used_counts.get(v_low, 0) + 1
+
+        g_raw = str(gender_hint or "").strip().lower()
+        if g_raw in ("male", "masculine", "m", "man", "boy"):
+            target_gender = "masculine"
+            clean_gender = "male"
+        elif g_raw in ("female", "feminine", "f", "woman", "girl"):
+            target_gender = "feminine"
+            clean_gender = "female"
+        elif g_raw in ("neutral", "nonbinary", "non-binary", "nb"):
+            target_gender = "neutral"
+            clean_gender = "neutral"
+        else:
+            target_gender = ""
+            clean_gender = ""
+
+        try:
+            from core.voice_catalog import get_cached_voices_offline
+            all_voices = get_cached_voices_offline()
+        except Exception:
+            all_voices = []
+
+        english_voices = [
+            v for v in all_voices
+            if isinstance(v, dict)
+            and (v.get("is_studio_classic") or str(v.get("language_code") or "").lower().startswith("en"))
+        ]
+        pool = english_voices or all_voices
+
+        if target_gender:
+            gender_pool = [
+                v for v in pool
+                if str(v.get("gender") or "").strip().lower() == target_gender
+            ]
+            if gender_pool:
+                pool = gender_pool
+
+        unused_pool = [
+            v for v in pool
+            if str(v.get("id") or v.get("display_name") or "").strip().lower() not in used_counts
+        ]
+        candidate_pool = unused_pool if unused_pool else pool
+
+        arch_tokens = set(re.findall(r"[a-z]+", f"{archetype} {role} {notes}".lower()))
+
+        def _score_voice(v: Dict[str, Any]) -> Tuple[int, int, int, str]:
+            vid = str(v.get("id") or v.get("display_name") or "").strip()
+            v_low = vid.lower()
+            usage_pen = used_counts.get(v_low, 0)
+            classic_bonus = 2 if v.get("is_studio_classic") else 0
+            desc_blob = " ".join([
+                str(v.get("trait") or ""),
+                str(v.get("description") or ""),
+                str(v.get("persona") or ""),
+                str(v.get("pitch") or ""),
+                " ".join(v.get("styles") or []),
+            ]).lower()
+            kw_score = 0
+            if arch_tokens:
+                for tok in arch_tokens:
+                    if len(tok) >= 4 and tok in desc_blob:
+                        kw_score += 3
+                if any(w in arch_tokens for w in ("gruff", "gravelly", "veteran", "warrior", "boss", "guard", "dwarf", "orc", "brute", "ranger", "soldier")):
+                    if any(w in desc_blob for w in ("gravelly", "deep", "firm", "mature", "low")):
+                        kw_score += 4
+                if any(w in arch_tokens for w in ("gentle", "healer", "elf", "fey", "dryad", "maiden", "kind", "soft", "mystic", "illusionist")):
+                    if any(w in desc_blob for w in ("soft", "gentle", "warm", "smooth", "breathy", "clear")):
+                        kw_score += 4
+                if any(w in arch_tokens for w in ("rogue", "thief", "bard", "scout", "trickster", "pixie", "young", "youthful")):
+                    if any(w in desc_blob for w in ("upbeat", "lively", "youthful", "bright", "casual", "breezy")):
+                        kw_score += 4
+                if any(w in arch_tokens for w in ("chief", "king", "queen", "lord", "lady", "noble", "commander", "ruler", "wizard", "scholar")):
+                    if any(w in desc_blob for w in ("firm", "mature", "informative", "knowledgeable", "even", "forward")):
+                        kw_score += 4
+            tie_hash = sum(ord(ch) for ch in (clean_name.lower() + ":" + v_low)) % 97
+            return (-usage_pen, kw_score + classic_bonus, -tie_hash, v_low)
+
+        chosen_voice = "Algenib" if clean_gender == "male" else ("Vindemiatrix" if clean_gender == "female" else "Charon")
+        if candidate_pool:
+            best = max(candidate_pool, key=_score_voice)
+            chosen_voice = str(best.get("id") or best.get("display_name") or chosen_voice).strip()
+
+        clean_accent = str(accent_hint or "default").strip() or "default"
+        clean_aliases = [a for a in self._sanitize_aliases(aliases) if a.lower() != clean_name.lower()]
+        new_npc = {
+            "id": f"npc_{re.sub(r'[^a-z0-9_]+', '_', clean_name.lower()).strip('_') or (len(npc_list) + 1)}",
+            "name": clean_name,
+            "role": str(role or archetype or "").strip(),
+            "voice": chosen_voice,
+            "accent": clean_accent,
+            "pace": "natural",
+            "aliases": clean_aliases,
+            "notes": str(notes or "").strip(),
+            "gender_hint": clean_gender,
+            "auto_assigned": True,
+            "locked": False,
+        }
+        npc_list.append(new_npc)
+        meta["npc_voices"] = self._sanitize_npc_voices(npc_list)
+        meta["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.save_manifest()
+        self._emit_voices_updated(cid, newly_casted=[new_npc], source=source)
+        logger.info(f"[TTRPG] Auto-casted NPC '{clean_name}' ({clean_gender or 'any'}) -> {chosen_voice} ({clean_accent})")
+        return {"status": "created", "npc": new_npc, "created": True}
+
+    def _seed_npcs_from_synopsis(self, campaign_id: str, synopsis_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """
+        Merges `key_npcs` extracted from a campaign PDF synopsis into the campaign's
+        `npc_voices` cast without overwriting any `locked: True` or already-cast entries.
+        """
+        if not campaign_id or not isinstance(synopsis_data, dict):
+            return []
+        key_npcs = synopsis_data.get("key_npcs")
+        if not isinstance(key_npcs, list) or not key_npcs:
+            return []
+
+        newly_casted: List[Dict[str, Any]] = []
+        for entry in key_npcs:
+            if not isinstance(entry, dict):
+                continue
+            raw_name = str(entry.get("name") or "").strip()
+            if not raw_name:
+                continue
+            names_to_cast = [raw_name]
+            if " and " in raw_name.lower() and len(raw_name.split()) <= 4:
+                parts = [p.strip() for p in re.split(r"\s+and\s+", raw_name, flags=re.IGNORECASE) if p.strip()]
+                if len(parts) == 2:
+                    names_to_cast = parts
+
+            for npc_name in names_to_cast:
+                existing = self.resolve_campaign_npc(campaign_id, npc_name)
+                if existing:
+                    continue
+                res = self.auto_cast_npc(
+                    campaign_id=campaign_id,
+                    name=npc_name,
+                    gender_hint=str(entry.get("gender") or entry.get("gender_hint") or "").strip(),
+                    archetype=str(entry.get("archetype") or "").strip(),
+                    accent_hint=str(entry.get("accent_hint") or entry.get("accent") or "").strip(),
+                    role=str(entry.get("role") or "").strip(),
+                    aliases=entry.get("aliases") if isinstance(entry.get("aliases"), list) else None,
+                    notes=str(entry.get("notes") or "").strip(),
+                    source="pdf_ingestion",
+                )
+                if res.get("created") and isinstance(res.get("npc"), dict):
+                    newly_casted.append(res["npc"])
+        return newly_casted
 
     def set_dice_mode(self, mode: str, campaign_id: Optional[str] = None) -> Dict[str, Any]:
         """Sets dice rolling mode ('physical' or 'digital') for the campaign."""
@@ -990,6 +1374,29 @@ class TTRPGService:
             os.makedirs(os.path.dirname(state_path), exist_ok=True)
             with open(state_path, "w", encoding="utf-8") as f:
                 json.dump(state_obj, f, indent=2)
+
+        # Background NPC extraction & auto-casting when a campaign/adventure PDF is uploaded
+        lower_fn = safe_name.lower()
+        is_campaign_doc = (
+            cat in ("campaign", "module")
+            or any(k in lower_fn for k in ("elfhunt", "adventure", "module", "campaign", "quest"))
+        ) and not any(k in lower_fn for k in ("basicrules", "rule", "sheet", "char"))
+        if is_campaign_doc and extracted_text:
+            def _bg_extract_npcs(target_cid: str):
+                try:
+                    self.extract_campaign_synopsis(campaign_id=target_cid, force_seed_npcs=True)
+                except Exception as bg_err:
+                    logger.debug(f"[TTRPG] Background NPC extraction error for '{target_cid}': {bg_err}")
+            try:
+                import threading
+                threading.Thread(
+                    target=_bg_extract_npcs,
+                    args=(cid,),
+                    name=f"ttrpg-pdf-npc-cast-{cid}",
+                    daemon=True,
+                ).start()
+            except Exception:
+                pass
 
         return {
             "status": "success",
@@ -3049,10 +3456,11 @@ Respond ONLY with valid JSON."""
             "journal": state.get("journal", [])
         }
 
-    def extract_campaign_synopsis(self, campaign_id: Optional[str] = None) -> Dict[str, Any]:
+    def extract_campaign_synopsis(self, campaign_id: Optional[str] = None, force_seed_npcs: bool = False) -> Dict[str, Any]:
         """
         Extracts and caches a structured narrative synopsis from the campaign adventure module
-        (setting, primary hub, key NPCs, central mission, opening hook).
+        (setting, primary hub, key NPCs, central mission, opening hook), and auto-seeds
+        discovered NPCs into the campaign voice roster without overwriting locked entries.
         """
         cid = campaign_id or self.manifest.get("active_campaign")
         if not cid:
@@ -3064,6 +3472,11 @@ Respond ONLY with valid JSON."""
 
         existing_synopsis = state.get("campaign_synopsis", {})
         if existing_synopsis and isinstance(existing_synopsis, dict) and existing_synopsis.get("setting") and existing_synopsis.get("starting_scene") and existing_synopsis.get("acts_and_scenes"):
+            if force_seed_npcs:
+                try:
+                    self._seed_npcs_from_synopsis(cid, existing_synopsis)
+                except Exception as seed_err:
+                    logger.debug(f"[TTRPG] Synopsis NPC re-seeding failed: {seed_err}")
             return existing_synopsis
 
         files_dir = self.get_campaign_files_dir(cid)
@@ -3103,7 +3516,7 @@ Extract the complete campaign structure, all acts and scenes, encounters, monste
   "setting": "<geographic setting and realm>",
   "primary_hub": "<starting settlement / base of operations>",
   "key_npcs": [
-    {{"name": "<NPC name>", "role": "<NPC role, allegiance, and stats/importance>"}}
+    {{"name": "<NPC name>", "role": "<NPC role, allegiance, and stats/importance>", "gender": "male|female|neutral", "accent_hint": "<optional accent cue or empty string>", "archetype": "<short vocal archetype, e.g. gruff veteran, soft-spoken elf, scheming noble>", "aliases": ["<alternate names or titles>"]}}
   ],
   "target_or_threat": "<antagonist or primary target of the adventure>",
   "core_mission": "<the central quest and objectives>",
@@ -3164,13 +3577,13 @@ Respond ONLY with valid JSON."""
                 "setting": "Jungles of Chult, Forgotten Realms" if "elfhunt" in module_file.lower() else "Tabletop Adventure Realm",
                 "primary_hub": "Camp Highmore (Walled trading outpost in the Chult wilderness)" if "elfhunt" in module_file.lower() else "Adventure Outpost",
                 "key_npcs": [
-                    {"name": "High Chief Highmore", "role": "Ruler of Camp Highmore, fair but besieged by plotting chieftains"},
-                    {"name": "Chief Filip", "role": "Chief of the Tribe of the Moonweavers, overseer of camp military & guards. Conspirator married to Shandra. (CR 5 Boss: AC 17 half plate, HP 157, Greataxe +7, Leap Attack, Whirlwind, Call for Help)"},
-                    {"name": "Chief Shandra", "role": "Chief of the Tribe of the Red Ravens, diplomacy & politics. Filip's secret wife and co-conspirator. Greedy, manipulative."},
-                    {"name": "Johan Petry", "role": "Retired veteran adventurer (Tribe of the Black Phoenix). Infatuated with Shandra, hired the party under false pretenses."},
-                    {"name": "Tane Here", "role": "Leader of the chaotic rogues / thieves' guild in Camp Highmore opposing Filip's tyranny"},
-                    {"name": "Imis Elvan", "role": "Wood elf illusionist who uncovered Filip & Shandra's coup and fled into the jungle. (CR 8: AC 15, HP 192, Mirror Image, Misty Step, Cone of Cold, Thunderwave)"},
-                    {"name": "Habrision and Torcassa", "role": "Wood elf scouts stationed near the camp gate who assist with tracking"}
+                    {"name": "High Chief Highmore", "role": "Ruler of Camp Highmore, fair but besieged by plotting chieftains", "gender": "male", "accent_hint": "", "archetype": "mature commanding ruler", "aliases": ["Highmore", "Chief Highmore"]},
+                    {"name": "Chief Filip", "role": "Chief of the Tribe of the Moonweavers, overseer of camp military & guards. Conspirator married to Shandra. (CR 5 Boss: AC 17 half plate, HP 157, Greataxe +7, Leap Attack, Whirlwind, Call for Help)", "gender": "male", "accent_hint": "", "archetype": "gruff military commander boss", "aliases": ["Filip", "Commander Filip"]},
+                    {"name": "Chief Shandra", "role": "Chief of the Tribe of the Red Ravens, diplomacy & politics. Filip's secret wife and co-conspirator. Greedy, manipulative.", "gender": "female", "accent_hint": "", "archetype": "smooth manipulative noble", "aliases": ["Shandra"]},
+                    {"name": "Johan Petry", "role": "Retired veteran adventurer (Tribe of the Black Phoenix). Infatuated with Shandra, hired the party under false pretenses.", "gender": "male", "accent_hint": "", "archetype": "gravelly elderly veteran ranger", "aliases": ["Johan", "Johan the Ranger", "Petry"]},
+                    {"name": "Tane Here", "role": "Leader of the chaotic rogues / thieves' guild in Camp Highmore opposing Filip's tyranny", "gender": "male", "accent_hint": "Cockney", "archetype": "lively cunning rogue", "aliases": ["Tane"]},
+                    {"name": "Imis Elvan", "role": "Wood elf illusionist who uncovered Filip & Shandra's coup and fled into the jungle. (CR 8: AC 15, HP 192, Mirror Image, Misty Step, Cone of Cold, Thunderwave)", "gender": "female", "accent_hint": "", "archetype": "gentle mystic elf illusionist", "aliases": ["Imis"]},
+                    {"name": "Habrision and Torcassa", "role": "Wood elf scouts stationed near the camp gate who assist with tracking", "gender": "neutral", "accent_hint": "", "archetype": "clear watchful elf scout", "aliases": []}
                 ] if "elfhunt" in module_file.lower() else [],
                 "target_or_threat": "Chief Filip and Chief Shandra (secret schemers framing the party); Imis Elvan (initial bounty target)",
                 "core_mission": "Investigate the theft of military secrets, track Imis Elvan through the Chultan jungle into the Feywild labyrinth, and uncover the coup plot against Camp Highmore.",
@@ -3365,6 +3778,10 @@ Respond ONLY with valid JSON."""
                 self.manifest["campaigns"][cid]["setting_overview"] = synopsis_data["synopsis"]
                 self.save_manifest()
         self.save_active_campaign_state()
+        try:
+            self._seed_npcs_from_synopsis(cid, synopsis_data)
+        except Exception as seed_err:
+            logger.debug(f"[TTRPG] Auto-seeding NPC voices from synopsis failed: {seed_err}")
         return synopsis_data
 
     def auto_summarize_session_to_journal(
@@ -3551,13 +3968,25 @@ Respond in JSON with schema:
         ]
         if meta.get("setting_overview"):
             lines.append(f"- Setting & Premise: {meta['setting_overview']}")
+        roster_enabled = bool(meta.get("voice_roster_enabled", True))
         npc_cast = self._sanitize_npc_voices(meta.get("npc_voices"))
-        if npc_cast:
-            npc_names = ", ".join(n["name"] for n in npc_cast)
+        if roster_enabled:
+            cast_lines = []
+            for n in npc_cast:
+                al_str = f" (aliases: {', '.join(n['aliases'])})" if n.get("aliases") else ""
+                role_str = f" — {n['role']}" if n.get("role") else ""
+                cast_lines.append(f"  * {n['name']}{al_str}{role_str}")
+            cast_block = (
+                "Dedicated voices are configured for these NPCs:\n" + "\n".join(cast_lines) + "\n"
+                if cast_lines
+                else "New speaking NPCs you introduce with `[NPC:<Name>]` are automatically assigned distinct voices in real time.\n"
+            )
             lines.append(
-                f"\n[MULTI-VOICE NPC NARRATION TAGS]\n"
-                f"* Dedicated voices are configured for these NPCs: {npc_names}.\n"
-                f"* When narrating as the DM, you may optionally prefix DM narration with `[DM]` and MUST prefix direct spoken dialogue by any of those named NPCs with `[NPC:<Exact Name>]` (each tag on its own segment) so the engine switches voices automatically."
+                "\n[MULTI-VOICE NPC NARRATION TAGS]\n"
+                + cast_block
+                + "* Put narrative description and speaker attribution (e.g. `Johan leans in and whispers.`) inside `[DM]` segments.\n"
+                "* MUST prefix direct spoken NPC dialogue with `[NPC:<Exact Name>]` or `[NPC:<Exact Name>|<delivery>]` (each tag on its own segment) so the engine switches voices and vocal emotion automatically.\n"
+                "* Put sustained vocal delivery/emotion cues inside the `|delivery` modifier (e.g., `[NPC:Johan|whispering]`, `[NPC:Barkeep|gruff, shouting]`, `[DM|ominous]`) and keep the spoken text strictly verbatim dialogue — NEVER put stage directions like `*whispers*` or `(shouting)` inside the spoken line."
             )
         if rule_directive:
             lines.append(f"\n[RULESET MECHANICS DIRECTIVE]\n{rule_directive}")

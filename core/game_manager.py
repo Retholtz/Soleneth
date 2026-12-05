@@ -2949,10 +2949,10 @@ class GameManager:
             lines.append(f"- [{cid}] {role_lbl}{prim} | Triggers: {trigs}{note}")
         lines.extend([
             "ROUTING RULES:",
-            "- Prefix EVERY response with `[CHAR:<id>]` indicating which character is speaking.",
+            "- Prefix EVERY response with `[CHAR:<id>]` (or `[CHAR:<id>|<delivery>]` for emotional cues like `[CHAR:tactical|urgent]`, `[CHAR:copilot|whispering]`, `[CHAR:science|excited]`) indicating which character is speaking.",
             "- If the turn starts with `[ADDRESSED_CHARACTER: <id>]`, that character MUST respond.",
             "- Otherwise pick the character whose position/triggers match the topic, or default to the `[PRIMARY]` character.",
-            "- Stay fully in that character's persona and never speak the `[CHAR:...]` tag aloud as prose.",
+            "- Stay fully in that character's persona, keep spoken text strictly verbatim (never put stage directions like `*whispers*` or `(shouting)` inside the spoken line), and never speak the `[CHAR:...]` tag aloud as prose.",
         ])
         if self.is_crew_banter_enabled(gid):
             lines.extend([

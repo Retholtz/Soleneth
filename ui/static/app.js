@@ -2858,6 +2858,16 @@ window.solenethUI = {
       } else if (typeof window.handleRoleplayStateEvent === "function") {
         window.handleRoleplayStateEvent(data);
       }
+    } else if (type === "modules_updated") {
+      window.dispatchEvent(new CustomEvent('soleneth_modules_updated', { detail: data }));
+      if (typeof window.handleDesktopModulesUpdated === "function") {
+        window.handleDesktopModulesUpdated(data);
+      }
+    } else if (type === "ttrpg_voices_updated") {
+      window.dispatchEvent(new CustomEvent('soleneth_ttrpg_voices_updated', { detail: data }));
+      if (typeof window.handleRoleplayVoicesUpdated === "function") {
+        window.handleRoleplayVoicesUpdated(data);
+      }
     } else if (type === "ttrpg_session_mode_changed") {
       if (typeof window.handleRoleplayAdventureModeChanged === "function") {
         window.handleRoleplayAdventureModeChanged(data);

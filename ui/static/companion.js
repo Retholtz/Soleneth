@@ -34,10 +34,14 @@
     inventory: 'pane-widget-inventory',
     plotter: 'pane-widget-plotter',
     projects: 'pane-widget-projects',
+    project_instructions: 'pane-widget-project-instructions',
+    project_files: 'pane-widget-project-files',
     objectives: 'pane-widget-objectives',
     ttrpg_party: 'pane-widget-ttrpg-party',
     ttrpg_inventory: 'pane-widget-ttrpg-inventory',
     ttrpg_journal: 'pane-widget-ttrpg-journal',
+    games_browser: 'pane-widget-games-browser',
+    game_preview: 'pane-widget-game-preview',
   };
 
   const state = {
@@ -46,6 +50,9 @@
     companionTabs: [UNIVERSAL_HUD_TAB],
     tabData: {},
     activeTabId: 'hud',
+    uiMode: 'chat',
+    activeProjectData: null,
+    projFileFilter: 'all',
     selectedDocCategory: 'dossiers',
     docSearch: '',
     docsList: [],
@@ -82,6 +89,11 @@
     ttsUnderrunCount: 0,
     deferredInstallPrompt: null,
     lastStatusObj: { state: 'standby', message: '' },
+    context: { mode: 'chat', context_id: 'default', title: 'General Chat', live_game_running: false, preview_mode: false },
+    moduleSource: 'local',
+    localModules: [],
+    repoModules: [],
+    previewModule: null,
   };
 
   function escapeHtml(str) {
@@ -378,6 +390,15 @@
   }, { passive: true });
 
   // Dynamic Tab Bar Rendering
+  function syncBottomTabBarVisibility() {
+    const ctxMode = String(
+      (state.context && state.context.mode) || (state.activeGame && state.activeGame.mode) || 'chat'
+    ).toLowerCase();
+    const docsVisible = isPaneActive('pane-widget-documents');
+    const hideInPlainChat = ctxMode === 'chat' && state.uiMode === 'chat' && !docsVisible;
+    document.body.classList.toggle('no-bottom-tabs', hideInPlainChat);
+  }
+
   function normalizeTabs(rawTabs) {
     const list = Array.isArray(rawTabs) ? rawTabs.filter((t) => t && t.id) : [];
     const withoutHud = list.filter((t) => t.id !== 'hud');
@@ -404,6 +425,7 @@
     nav.querySelectorAll('.nav-tab').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab-id')));
     });
+    syncBottomTabBarVisibility();
   }
 
   function getActiveTabObj() {
@@ -421,6 +443,10 @@
       renderPlotterWidget(data);
     } else if (tab.widget === 'projects') {
       renderProjectsWidget(data);
+    } else if (tab.widget === 'project_instructions') {
+      renderProjectInstructionsWidget(data || state.activeProjectData);
+    } else if (tab.widget === 'project_files') {
+      renderProjectFilesWidget(data || state.activeProjectData);
     } else if (tab.widget === 'objectives') {
       renderObjectivesWidget(data);
     } else if (tab.widget === 'ttrpg_party') {
@@ -436,6 +462,11 @@
     const found = state.companionTabs.find((t) => t.id === tabId);
     const target = found || state.companionTabs[0] || UNIVERSAL_HUD_TAB;
     state.activeTabId = target.id;
+    if (target.widget === 'documents') {
+      state.uiMode = 'documents';
+    } else if (target.widget === 'project_instructions' || target.widget === 'project_files') {
+      state.uiMode = 'project';
+    }
 
     const activePaneId = WIDGET_PANES[target.widget] || 'pane-hud';
     Object.values(WIDGET_PANES).forEach((paneId) => {
@@ -456,6 +487,7 @@
     const micFab = document.getElementById('hudMicBtn');
     if (micFab) micFab.classList.toggle('hidden', !isHud);
 
+    syncBottomTabBarVisibility();
     renderActiveTabWidget();
   }
 
@@ -1092,7 +1124,7 @@
       const conds = Array.isArray(c.conditions) ? c.conditions : [];
       const slots = Array.isArray(c.spell_slots) ? c.spell_slots : [];
       return `
-        <div class="ttrpg-char-card ${c.is_focused ? 'focused' : ''}">
+        <div class="ttrpg-char-card clickable ${c.is_focused ? 'focused' : ''}" data-char-id="${escapeHtml(c.id)}" role="button" tabindex="0">
           <div class="ttrpg-char-head">
             <div>
               <div class="ttrpg-char-name">${escapeHtml(c.name)}</div>
@@ -1110,8 +1142,264 @@
             ${slots.map((s) => `<span class="ttrpg-stat-pill">${escapeHtml(s)}</span>`).join('')}
             ${conds.map((cd) => `<span class="ttrpg-cond-pill">${escapeHtml(cd)}</span>`).join('')}
           </div>
+          <div class="ttrpg-char-tap-hint">Tap for Full Sheet ›</div>
         </div>`;
     }).join('');
+
+    listEl.querySelectorAll('.ttrpg-char-card[data-char-id]').forEach((card) => {
+      const openFn = () => {
+        const cid = card.getAttribute('data-char-id');
+        if (cid) openCharacterSheetModal(cid);
+      };
+      card.addEventListener('click', openFn);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openFn();
+        }
+      });
+    });
+  }
+
+  function formatAbilityMod(score) {
+    const n = Number(score);
+    if (!Number.isFinite(n)) return '';
+    const mod = Math.floor((n - 10) / 2);
+    return mod >= 0 ? `+${mod}` : `${mod}`;
+  }
+
+  function renderCharacterSheetContent(ch) {
+    const body = document.getElementById('charSheetBody');
+    const nameEl = document.getElementById('charSheetName');
+    const subEl = document.getElementById('charSheetSubtitle');
+    const kickerEl = document.getElementById('charSheetKicker');
+    if (!body) return;
+
+    if (kickerEl) kickerEl.textContent = (ch.ruleset || 'CHARACTER SHEET').toUpperCase().replace(/_/g, ' ');
+    if (nameEl) nameEl.textContent = ch.name || 'Character';
+    if (subEl) {
+      subEl.textContent = [ch.species, ch.class_and_level, ch.background, ch.player_name ? `Player: ${ch.player_name}` : '']
+        .filter(Boolean)
+        .join(' • ');
+    }
+
+    const sections = [];
+    // 1. Vitals & Combat Summary
+    sections.push(`
+      <div class="cs-section">
+        <div class="cs-section-title">Combat &amp; Vitals</div>
+        <div class="cs-vitals-grid">
+          <div class="cs-stat-box">
+            <div class="cs-stat-label">HP</div>
+            <div class="cs-stat-val">${Number(ch.current_health || 0)}/${Number(ch.max_health || 1)}</div>
+            ${ch.temp_hp ? `<div class="cs-stat-mod">+${Number(ch.temp_hp)} temp</div>` : ''}
+          </div>
+          <div class="cs-stat-box">
+            <div class="cs-stat-label">AC</div>
+            <div class="cs-stat-val">${Number(ch.armor_class || 10)}</div>
+          </div>
+          <div class="cs-stat-box">
+            <div class="cs-stat-label">Speed</div>
+            <div class="cs-stat-val">${escapeHtml(ch.speed || '30 ft.')}</div>
+          </div>
+          ${ch.initiative ? `<div class="cs-stat-box"><div class="cs-stat-label">Initiative</div><div class="cs-stat-val">${escapeHtml(ch.initiative)}</div></div>` : ''}
+          ${ch.prof_bonus ? `<div class="cs-stat-box"><div class="cs-stat-label">Prof Bonus</div><div class="cs-stat-val">${escapeHtml(ch.prof_bonus)}</div></div>` : ''}
+          ${ch.hit_dice ? `<div class="cs-stat-box"><div class="cs-stat-label">Hit Dice</div><div class="cs-stat-val">${escapeHtml(ch.hit_dice)}</div></div>` : ''}
+        </div>
+      </div>
+    `);
+
+    // 2. Ability Scores (prefer canonical 6 D&D abilities if present to avoid alias duplicates)
+    const attrs = (ch.attributes && typeof ch.attributes === 'object') ? ch.attributes : {};
+    const canonicalOrder = ['Strength', 'Dexterity', 'Constitution', 'Intelligence', 'Wisdom', 'Charisma'];
+    const hasCanonical = canonicalOrder.some((k) => attrs[k] != null);
+    const attrEntries = hasCanonical
+      ? canonicalOrder.filter((k) => attrs[k] != null).map((k) => [k, attrs[k]])
+      : Object.entries(attrs);
+    if (attrEntries.length) {
+      sections.push(`
+        <div class="cs-section">
+          <div class="cs-section-title">Ability Scores</div>
+          <div class="cs-attr-grid">
+            ${attrEntries.map(([k, v]) => `
+              <div class="cs-stat-box">
+                <div class="cs-stat-label">${escapeHtml(k.slice(0, 3).toUpperCase())}</div>
+                <div class="cs-stat-val">${escapeHtml(v)}</div>
+                <div class="cs-stat-mod">${escapeHtml(formatAbilityMod(v))}</div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `);
+    }
+
+    // 3. Saving Throws & Passives
+    const saves = (ch.saving_throws && typeof ch.saving_throws === 'object') ? Object.entries(ch.saving_throws) : [];
+    const passives = (ch.passives && typeof ch.passives === 'object') ? Object.entries(ch.passives) : [];
+    if (saves.length || passives.length) {
+      sections.push(`
+        <div class="cs-section">
+          <div class="cs-section-title">Saving Throws &amp; Passives</div>
+          ${saves.length ? `<div class="cs-pills" style="margin-bottom:${passives.length ? '8px' : '0'};">${saves.map(([k, v]) => `<span class="cs-pill">${escapeHtml(k.slice(0, 3).toUpperCase())} ${escapeHtml(v)}</span>`).join('')}</div>` : ''}
+          ${passives.length ? `<div class="cs-pills">${passives.map(([k, v]) => `<span class="cs-pill highlight">Passive ${escapeHtml(k)}: ${escapeHtml(v)}</span>`).join('')}</div>` : ''}
+        </div>
+      `);
+    }
+
+    // 4. Weapons & Attacks
+    const weapons = Array.isArray(ch.weapons) ? ch.weapons : [];
+    if (weapons.length) {
+      sections.push(`
+        <div class="cs-section">
+          <div class="cs-section-title">Weapons &amp; Attacks</div>
+          <div class="cs-list">
+            ${weapons.map((w) => `
+              <div class="cs-row">
+                <span class="cs-row-main">${escapeHtml(w.name || 'Attack')}</span>
+                <span class="cs-row-meta">${escapeHtml([w.atk_bonus, w.damage].filter(Boolean).join(' • '))}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `);
+    }
+
+    // 5. Spellcasting & Spells
+    const spells = Array.isArray(ch.spells) ? ch.spells : [];
+    const slotEntries = (ch.spell_slots && typeof ch.spell_slots === 'object') ? Object.entries(ch.spell_slots) : [];
+    const pact = (ch.pact_slots && typeof ch.pact_slots === 'object') ? ch.pact_slots : {};
+    if (spells.length || slotEntries.length || (pact && Number(pact.count || 0) > 0) || ch.spell_save_dc || ch.spell_attack_bonus) {
+      const slotPills = [];
+      slotEntries.forEach(([k, v]) => {
+        if (v && typeof v === 'object' && Number(v.total || v.max || 0) > 0) {
+          const tot = Number(v.total || v.max || 0);
+          const rem = v.remaining != null ? Number(v.remaining) : Math.max(0, tot - Number(v.used || 0));
+          slotPills.push(`<span class="cs-pill highlight">${escapeHtml(k.replace('level_', 'L'))}: ${rem}/${tot}</span>`);
+        }
+      });
+      if (pact && Number(pact.count || 0) > 0) {
+        const ptot = Number(pact.count || 0);
+        const prem = pact.remaining != null ? Number(pact.remaining) : Math.max(0, ptot - Number(pact.used || 0));
+        slotPills.push(`<span class="cs-pill highlight">Pact L${Number(pact.level || 1)}: ${prem}/${ptot}</span>`);
+      }
+      sections.push(`
+        <div class="cs-section">
+          <div class="cs-section-title">Spellcasting</div>
+          <div class="cs-pills" style="margin-bottom:8px;">
+            ${ch.spellcasting_ability ? `<span class="cs-pill">${escapeHtml(ch.spellcasting_ability)}</span>` : ''}
+            ${ch.spell_save_dc ? `<span class="cs-pill">Save DC ${escapeHtml(ch.spell_save_dc)}</span>` : ''}
+            ${ch.spell_attack_bonus ? `<span class="cs-pill">Atk ${escapeHtml(ch.spell_attack_bonus)}</span>` : ''}
+            ${slotPills.join('')}
+          </div>
+          ${spells.length ? `<div class="cs-list">${spells.map((sp) => {
+            const nm = typeof sp === 'string' ? sp : (sp.name || 'Spell');
+            const lvl = (sp && typeof sp === 'object' && sp.level != null) ? (Number(sp.level) === 0 ? 'Cantrip' : `L${sp.level}`) : '';
+            const meta = (sp && typeof sp === 'object') ? [lvl, sp.range, sp.damage || sp.atk_bonus].filter(Boolean).join(' • ') : '';
+            return `<div class="cs-row"><span class="cs-row-main">${escapeHtml(nm)}</span><span class="cs-row-meta">${escapeHtml(meta)}</span></div>`;
+          }).join('')}</div>` : ''}
+        </div>
+      `);
+    }
+
+    // 6. Skills
+    const skills = ch.skills;
+    const skillRows = Array.isArray(skills)
+      ? skills.map((s) => [typeof s === 'string' ? s : (s.name || ''), typeof s === 'object' ? (s.bonus || s.value || '') : ''])
+      : (skills && typeof skills === 'object' ? Object.entries(skills) : []);
+    if (skillRows.length) {
+      sections.push(`
+        <div class="cs-section">
+          <div class="cs-section-title">Skills</div>
+          <div class="cs-list">
+            ${skillRows.map(([k, v]) => `
+              <div class="cs-row">
+                <span class="cs-row-main">${escapeHtml(k)}</span>
+                <span class="cs-row-meta" style="${String(v).toLowerCase().includes('profic') || String(v).toLowerCase().includes('expert') ? 'color:#7dd3fc;' : ''}">${escapeHtml(v)}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `);
+    }
+
+    // 7. Features & Traits
+    const feats = Array.isArray(ch.features_and_traits) ? ch.features_and_traits.filter(Boolean) : [];
+    if (feats.length) {
+      sections.push(`
+        <div class="cs-section">
+          <div class="cs-section-title">Features &amp; Traits</div>
+          <div class="cs-pills">
+            ${feats.map((f) => `<span class="cs-pill">${escapeHtml(typeof f === 'string' ? f : (f.name || JSON.stringify(f)))}</span>`).join('')}
+          </div>
+        </div>
+      `);
+    }
+
+    // 8. Proficiencies, Senses & Currency
+    const profLines = [
+      ch.proficiencies_armor ? `Armor: ${ch.proficiencies_armor}` : '',
+      ch.proficiencies_weapons ? `Weapons: ${ch.proficiencies_weapons}` : '',
+      ch.proficiencies_tools ? `Tools: ${ch.proficiencies_tools}` : '',
+      ch.proficiencies_languages ? `Languages: ${ch.proficiencies_languages}` : '',
+      ch.senses ? `Senses: ${ch.senses}` : '',
+    ].filter(Boolean);
+    const curr = (ch.currency && typeof ch.currency === 'object') ? Object.entries(ch.currency).filter(([, v]) => Number(v || 0) > 0) : [];
+    if (profLines.length || curr.length) {
+      sections.push(`
+        <div class="cs-section">
+          <div class="cs-section-title">Proficiencies &amp; Coin</div>
+          ${curr.length ? `<div class="cs-pills" style="margin-bottom:6px;">${curr.map(([k, v]) => `<span class="cs-pill highlight">${Number(v)} ${escapeHtml(k.toUpperCase())}</span>`).join('')}</div>` : ''}
+          ${profLines.length ? `<div class="cs-list">${profLines.map((ln) => `<div class="cs-row"><span class="cs-row-meta" style="text-align:left;">${escapeHtml(ln)}</span></div>`).join('')}</div>` : ''}
+        </div>
+      `);
+    }
+
+    // 9. Inventory
+    const inv = Array.isArray(ch.inventory) ? ch.inventory : [];
+    if (inv.length) {
+      sections.push(`
+        <div class="cs-section">
+          <div class="cs-section-title">Equipment (${inv.length})</div>
+          <div class="cs-list">
+            ${inv.map((it) => {
+              const nm = typeof it === 'string' ? it : (it.name || it.item || 'Item');
+              const qty = (it && typeof it === 'object') ? Number(it.quantity || it.count || it.qty || 1) : 1;
+              return `<div class="cs-row"><span class="cs-row-main">${escapeHtml(nm)}</span><span class="cs-row-meta">x${qty}</span></div>`;
+            }).join('')}
+          </div>
+        </div>
+      `);
+    }
+
+    body.innerHTML = sections.join('') || '<div class="empty-state">No character sheet details recorded.</div>';
+  }
+
+  async function openCharacterSheetModal(charId) {
+    const modal = document.getElementById('charSheetModal');
+    const body = document.getElementById('charSheetBody');
+    const nameEl = document.getElementById('charSheetName');
+    const subEl = document.getElementById('charSheetSubtitle');
+    if (!modal || !body) return;
+    if (nameEl) nameEl.textContent = 'Loading…';
+    if (subEl) subEl.textContent = '';
+    body.innerHTML = '<div class="empty-state">Loading complete character sheet…</div>';
+    modal.classList.remove('hidden');
+
+    try {
+      const res = await fetch(`/api/companion/ttrpg/character/${encodeURIComponent(charId)}`, { credentials: 'same-origin' });
+      const data = await res.json();
+      if (data && data.ok && data.character) {
+        renderCharacterSheetContent(data.character);
+      } else {
+        body.innerHTML = `<div class="empty-state">${escapeHtml((data && data.error) || 'Character sheet not found.')}</div>`;
+      }
+    } catch (_) {
+      body.innerHTML = '<div class="empty-state">Network error loading character sheet.</div>';
+    }
+  }
+
+  function closeCharacterSheetModal() {
+    document.getElementById('charSheetModal')?.classList.add('hidden');
   }
 
   function renderTtrpgInventoryWidget(data) {
@@ -1250,6 +1538,7 @@
     if (!snap || typeof snap !== 'object') return;
     state.snapshot = snap;
     if (snap.ui_prefs) applyUiPrefs(snap.ui_prefs);
+    if (snap.context) applyContextUpdate(snap.context);
     renderStatus(snap.engine_status);
     renderTranscript(snap.recent_transcript);
     applyTabsPayload({
@@ -1457,6 +1746,98 @@
       applyUiPrefs(data);
     } else if (type === 'full_snapshot') {
       applySnapshot(data);
+    } else if (type === 'context_updated') {
+      applyContextUpdate(data);
+    } else if (type === 'campaign_selected' || type === 'project_selected' || type === 'mode_ack') {
+      const snap = msg.snapshot || data.snapshot;
+      const ctx = msg.context || data.context;
+      if (type === 'project_selected' && msg.ok !== false) {
+        state.uiMode = 'project';
+        state.activeTabId = 'hud';
+      }
+      if (snap) applySnapshot(snap);
+      if (ctx) applyContextUpdate(ctx);
+      syncBottomTabBarVisibility();
+    } else if (type === 'project_created') {
+      const snap = msg.snapshot || data.snapshot;
+      const ctx = msg.context || data.context;
+      const okFlag = typeof msg.ok === 'boolean' ? msg.ok : Boolean(data && data.ok);
+      const resObj = msg.result || (data && data.result) || {};
+      if (okFlag) {
+        state.uiMode = 'project';
+        state.activeTabId = 'hud';
+      }
+      if (snap) applySnapshot(snap);
+      if (ctx) applyContextUpdate(ctx);
+      syncBottomTabBarVisibility();
+      if (okFlag) {
+        loadDrawerProjects();
+        const createdName = (resObj.project && resObj.project.name) || (ctx && ctx.title) || 'Project';
+        showToast(`📁 Created & loaded ${createdName}`);
+      } else if (resObj.error) {
+        showToast(resObj.error);
+      }
+    } else if (type === 'game_launched') {
+      state.previewModule = null;
+      applyContextUpdate({
+        ...(state.context || {}),
+        mode: 'game_live',
+        live_game_running: true,
+        live_game_id: (data && data.game_id) || '',
+        live_game_name: (data && data.game_name) || '',
+        title: (data && (data.game_name || data.game_id)) || 'Active Game',
+        preview_mode: false,
+      });
+      showCompanionViewPane('pane-hud');
+      showToast(`🎮 Live HUD: ${(data && (data.game_name || data.game_id)) || 'Game Launched'}`);
+    } else if (type === 'game_closed') {
+      applyContextUpdate({
+        ...(state.context || {}),
+        mode: 'chat',
+        live_game_running: false,
+        live_game_id: '',
+        live_game_name: '',
+        title: 'General Chat',
+        preview_mode: false,
+      });
+      showCompanionViewPane('pane-hud');
+    } else if (type === 'modules_updated') {
+      if (isPaneActive('pane-widget-games-browser')) {
+        loadCompanionModules(false);
+      }
+      if (data && data.module && data.module.name) {
+        showToast(`📦 Installed ${data.module.name}`);
+      }
+    } else if (type === 'preview_ack') {
+      const snap = msg.snapshot || data.snapshot;
+      const ctx = msg.context || data.context;
+      const okFlag = typeof msg.ok === 'boolean' ? msg.ok : Boolean(data && data.ok);
+      if (snap) {
+        applySnapshot(snap);
+      }
+      if (ctx) {
+        applyContextUpdate(ctx);
+      }
+      if (okFlag && ctx && ctx.preview_mode) {
+        state.previewModule = msg.module || data.module || { id: ctx.preview_module_id, name: ctx.preview_module_name };
+        if (Array.isArray(state.companionTabs) && state.companionTabs.length > 1) {
+          switchTab(state.companionTabs[1].id);
+        } else if (!snap) {
+          showCompanionViewPane('pane-hud');
+        }
+      } else if (ctx && !ctx.preview_mode) {
+        state.previewModule = null;
+      }
+    } else if (type === 'macro_ack') {
+      if (data && data.preview_mode) {
+        showToast('Preview Mode — desktop macro not sent');
+      }
+    } else if (type === 'read_aloud_ack') {
+      if (data && data.ok) {
+        showToast('🔊 Reading document aloud…');
+      } else if (data && data.error) {
+        showToast(data.error);
+      }
     } else if (type === 'tabs_updated') {
       applyTabsPayload(data);
     } else if (type === 'status') {
@@ -1474,6 +1855,8 @@
       if (data.tab_data && typeof data.tab_data === 'object') {
         Object.assign(state.tabData, data.tab_data);
         renderActiveTabWidget();
+      } else if (type === 'project_update' && state.context && state.context.mode === 'project') {
+        loadProjectDetails(data.project_id || state.context.context_id);
       }
     } else if (type === 'ed_plotter_update') {
       const plotterTab = state.companionTabs.find((t) => t.widget === 'plotter');
@@ -1689,6 +2072,7 @@
     const installBtn = document.getElementById('installAppBtn');
     if (installBtn) {
       installBtn.addEventListener('click', async () => {
+        closeNavDrawer();
         if (state.deferredInstallPrompt) {
           const promptEvt = state.deferredInstallPrompt;
           state.deferredInstallPrompt = null;
@@ -2150,4 +2534,881 @@
     micBtn.addEventListener('pointercancel', stopRecording);
     micBtn.addEventListener('contextmenu', (e) => e.preventDefault());
   }
+
+  // =========================================================================
+  // Phase 1.5: Navigation Drawer, Remote Modes, Read Aloud & Module Browser
+  // =========================================================================
+
+  function isPaneActive(paneId) {
+    const el = document.getElementById(paneId);
+    return Boolean(el && !el.classList.contains('hidden'));
+  }
+
+  function showCompanionViewPane(targetPaneId) {
+    document.querySelectorAll('.main-content > .tab-pane').forEach((pane) => {
+      const match = pane.id === targetPaneId;
+      pane.classList.toggle('hidden', !match);
+      pane.classList.toggle('active', match);
+    });
+    const isHud = targetPaneId === 'pane-hud';
+    const micBtn = document.getElementById('hudMicBtn');
+    const ctrlBar = document.getElementById('hudControlBar');
+    if (micBtn) micBtn.classList.toggle('hidden', !isHud);
+    if (ctrlBar) ctrlBar.classList.toggle('hidden', !isHud);
+    syncBottomTabBarVisibility();
+  }
+
+  function applyContextUpdate(ctx) {
+    if (!ctx || typeof ctx !== 'object') return;
+    state.context = { ...(state.context || {}), ...ctx };
+    const pill = document.getElementById('activeContextPill');
+    const prevBanner = document.getElementById('previewModeBanner');
+    const prevBannerText = document.getElementById('previewModeBannerText');
+    const quickBar = document.getElementById('ttrpgQuickBar');
+    const quickParty = document.getElementById('ttrpgQuickParty');
+
+    const mode = String(state.context.mode || 'chat').toLowerCase();
+    if (mode === 'project') {
+      state.uiMode = 'project';
+    } else if (mode !== 'chat') {
+      state.uiMode = mode;
+    }
+    const title = String(state.context.title || 'Chat').trim();
+    if (pill) {
+      if (mode === 'game_live') {
+        pill.textContent = `🎮 ${state.context.live_game_name || title} (Live)`;
+      } else if (mode === 'game_preview') {
+        pill.textContent = `👁️ Preview: ${state.context.preview_module_name || title}`;
+      } else if (mode === 'ttrpg') {
+        pill.textContent = `🎲 ${title}`;
+      } else if (mode === 'project') {
+        pill.textContent = `📁 ${title}`;
+      } else {
+        pill.textContent = '💬 Chat';
+      }
+    }
+
+    const inPreview = mode === 'game_preview' && !state.context.live_game_running;
+    if (prevBanner) prevBanner.classList.toggle('hidden', !inPreview);
+    if (prevBannerText && inPreview) {
+      prevBannerText.textContent = `👁️ Preview Mode (Not Live) — ${state.context.preview_module_name || ''}`;
+    }
+
+    if (quickBar) {
+      const showTtrpg = mode === 'ttrpg';
+      quickBar.classList.toggle('hidden', !showTtrpg);
+      if (showTtrpg && quickParty) {
+        const party = Array.isArray(state.context.ttrpg_party) ? state.context.ttrpg_party : [];
+        quickParty.innerHTML = party.length
+          ? party.map((c) => `<span>🛡️ <strong>${escapeHtml(c.name)}</strong> ${escapeHtml(c.hp_current)}/${escapeHtml(c.hp_max)} HP</span>`).join(' · ')
+          : '<span style="color:#94a3b8;">TTRPG Campaign Active</span>';
+      }
+    }
+    syncBottomTabBarVisibility();
+  }
+
+  function sendWsJson(payload) {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify(payload));
+      return true;
+    }
+    return false;
+  }
+
+  function openNavDrawer() {
+    document.getElementById('navDrawerBackdrop')?.classList.remove('hidden');
+    document.getElementById('navDrawer')?.classList.remove('hidden');
+  }
+
+  function closeNavDrawer() {
+    document.getElementById('navDrawerBackdrop')?.classList.add('hidden');
+    document.getElementById('navDrawer')?.classList.add('hidden');
+  }
+
+  async function loadDrawerCampaigns() {
+    const listEl = document.getElementById('navDrawerCampaignsList');
+    if (!listEl) return;
+    listEl.innerHTML = '<div class="nav-drawer-empty">Loading campaigns…</div>';
+    try {
+      const res = await fetch('/api/companion/campaigns', { credentials: 'same-origin' });
+      if (!res.ok) throw new Error('Failed to fetch campaigns');
+      const data = await res.json();
+      const items = Array.isArray(data.campaigns) ? data.campaigns : [];
+      if (!items.length) {
+        listEl.innerHTML = '<div class="nav-drawer-empty">No saved campaigns yet.</div>';
+        return;
+      }
+      listEl.innerHTML = items.map((c) => `
+        <button type="button" class="nav-drawer-subitem" data-camp-id="${escapeHtml(c.id)}">
+          🎲 ${escapeHtml(c.title)}
+        </button>
+      `).join('');
+      listEl.querySelectorAll('[data-camp-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const cid = btn.getAttribute('data-camp-id');
+          sendWsJson({ type: 'select_campaign', campaign_id: cid });
+          closeNavDrawer();
+          showCompanionViewPane('pane-hud');
+          showToast(`🎲 Resuming ${btn.textContent.replace('🎲', '').trim()}…`);
+        });
+      });
+    } catch (_) {
+      listEl.innerHTML = '<div class="nav-drawer-empty">Could not load campaigns.</div>';
+    }
+  }
+
+  async function loadDrawerProjects() {
+    const listEl = document.getElementById('navDrawerProjectsList');
+    if (!listEl) return;
+    listEl.innerHTML = '<div class="nav-drawer-empty">Loading projects…</div>';
+    try {
+      const res = await fetch('/api/companion/projects', { credentials: 'same-origin' });
+      if (!res.ok) throw new Error('Failed to fetch projects');
+      const data = await res.json();
+      const items = Array.isArray(data.projects) ? data.projects : [];
+      if (!items.length) {
+        listEl.innerHTML = '<div class="nav-drawer-empty">No saved projects yet.</div>';
+        return;
+      }
+      listEl.innerHTML = items.map((p) => `
+        <button type="button" class="nav-drawer-subitem" data-proj-id="${escapeHtml(p.id)}">
+          📁 ${escapeHtml(p.name)}
+        </button>
+      `).join('');
+      listEl.querySelectorAll('[data-proj-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const pid = btn.getAttribute('data-proj-id');
+          state.uiMode = 'project';
+          state.activeTabId = 'hud';
+          state.activeProjectData = null;
+          sendWsJson({ type: 'select_project', project_id: pid });
+          closeNavDrawer();
+          showCompanionViewPane('pane-hud');
+          loadProjectDetails(pid);
+          showToast(`📁 Loaded ${btn.textContent.replace('📁', '').trim()}`);
+        });
+      });
+    } catch (_) {
+      listEl.innerHTML = '<div class="nav-drawer-empty">Could not load projects.</div>';
+    }
+  }
+
+  async function loadDrawerGames() {
+    const listEl = document.getElementById('navDrawerGamesList');
+    if (!listEl) return;
+    listEl.innerHTML = '<div class="nav-drawer-empty">Loading games…</div>';
+    try {
+      const res = await fetch('/api/companion/games', { credentials: 'same-origin' });
+      if (!res.ok) throw new Error('Failed to fetch games');
+      const data = await res.json();
+      const items = Array.isArray(data.games) ? data.games : [];
+      if (!items.length) {
+        listEl.innerHTML = '<div class="nav-drawer-empty">No linked local games yet.</div>';
+        return;
+      }
+      listEl.innerHTML = items.map((g) => `
+        <button type="button" class="nav-drawer-subitem" data-game-id="${escapeHtml(g.id)}" data-mod-id="${escapeHtml(g.module_id || g.id)}">
+          🎮 ${escapeHtml(g.name || g.id)}${g.is_running ? ' • Live' : ''}
+        </button>
+      `).join('');
+      listEl.querySelectorAll('[data-game-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const gid = btn.getAttribute('data-game-id');
+          const mid = btn.getAttribute('data-mod-id') || gid;
+          sendWsJson({ type: 'preview_game_module', module_id: gid, game_id: gid, module_hint: mid });
+          closeNavDrawer();
+          showCompanionViewPane('pane-hud');
+          showToast(`👁️ Previewing ${btn.textContent.replace('🎮', '').trim()}…`);
+        });
+      });
+    } catch (_) {
+      listEl.innerHTML = '<div class="nav-drawer-empty">Could not load local games.</div>';
+    }
+  }
+
+  // =========================================================================
+  // Workspace Project Mode: Instructions, Uploaded Files & Web Links
+  // =========================================================================
+  function getActiveCompanionProjectId() {
+    if (state.activeProjectData && state.activeProjectData.id) return String(state.activeProjectData.id);
+    if (state.context && state.context.mode === 'project' && state.context.context_id) {
+      return String(state.context.context_id);
+    }
+    if (state.activeGame && state.activeGame.mode === 'project' && state.activeGame.game_id) {
+      return String(state.activeGame.game_id);
+    }
+    return '';
+  }
+
+  function renderProjectInstructionsWidget(data) {
+    const proj = (data && typeof data === 'object') ? data : (state.activeProjectData || {});
+    if (data && typeof data === 'object' && data.id) {
+      state.activeProjectData = data;
+    }
+    const nameEl = document.getElementById('projInstName');
+    const descEl = document.getElementById('projInstDesc');
+    const ta = document.getElementById('projInstructionsTextarea');
+    if (nameEl) nameEl.textContent = proj.name ? `${proj.name} — Instructions` : 'Project Instructions';
+    if (descEl) {
+      descEl.textContent = proj.description || '';
+      descEl.classList.toggle('hidden', !proj.description);
+    }
+    if (ta && document.activeElement !== ta) {
+      ta.value = String(proj.custom_instructions || '');
+    }
+  }
+
+  function renderProjectFilesWidget(data) {
+    const proj = (data && typeof data === 'object') ? data : (state.activeProjectData || {});
+    if (data && typeof data === 'object' && data.id) {
+      state.activeProjectData = data;
+    }
+    const listEl = document.getElementById('compProjFilesList');
+    const controlsCard = document.getElementById('projFilesControlsCard');
+    const previewPanel = document.getElementById('compProjFilePreviewPanel');
+    if (controlsCard) controlsCard.classList.remove('hidden');
+    if (previewPanel) previewPanel.classList.add('hidden');
+    if (listEl) listEl.classList.remove('hidden');
+
+    document.querySelectorAll('[data-proj-file-filter]').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-proj-file-filter') === state.projFileFilter);
+    });
+    if (!listEl) return;
+
+    const allFiles = Array.isArray(proj.files) ? proj.files : [];
+    const filtered = allFiles.filter((f) => {
+      const isWeb = Boolean(f && (f.source_url || f.source_type === 'scraped_url'));
+      if (state.projFileFilter === 'links') return isWeb;
+      if (state.projFileFilter === 'files') return !isWeb;
+      return true;
+    });
+
+    if (!filtered.length) {
+      const label = state.projFileFilter === 'links'
+        ? 'No imported web links in this project yet.'
+        : (state.projFileFilter === 'files' ? 'No uploaded files in this project yet.' : 'No files or web links in this project yet.');
+      listEl.innerHTML = `<div class="empty-state">${escapeHtml(label)}</div>`;
+      return;
+    }
+
+    listEl.innerHTML = filtered.map((f) => {
+      const fname = String(f.filename || 'untitled');
+      const isWeb = Boolean(f.source_url || f.source_type === 'scraped_url');
+      const badgeCls = isWeb ? 'proj-file-badge is-link' : 'proj-file-badge';
+      const badgeLabel = isWeb
+        ? '🌐 Web Link'
+        : (f.source_type === 'google_drive' ? '☁️ Drive Sync' : (f.source_type === 'agent_artifact' ? '🤖 Artifact' : '📄 Uploaded File'));
+      const toks = Number(f.estimated_tokens || 0).toLocaleString();
+      const metaLine = isWeb
+        ? `${escapeHtml(f.source_url || '')} • ~${toks} tokens`
+        : `${escapeHtml(f.file_type || '')} • ~${toks} tokens`;
+      const openLinkHtml = isWeb && f.source_url
+        ? `<a class="btn-ghost-sm" href="${escapeHtml(f.source_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">🌐 Open ↗</a>`
+        : '';
+      return `
+        <div class="proj-file-card">
+          <div class="proj-file-top">
+            <div class="proj-file-name">${escapeHtml(fname)}</div>
+            <span class="${badgeCls}">${badgeLabel}</span>
+          </div>
+          <div class="proj-file-meta">${metaLine}</div>
+          <div class="proj-file-actions">
+            ${openLinkHtml}
+            <button type="button" class="btn-ghost-sm btn-proj-view-file" data-proj-file="${escapeHtml(fname)}" data-proj-url="${escapeHtml(f.source_url || '')}">👁️ View</button>
+            <button type="button" class="btn-ghost-sm btn-proj-del-file" data-proj-file="${escapeHtml(fname)}">🗑️</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('.btn-proj-view-file').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        openProjectFilePreview(btn.getAttribute('data-proj-file'), btn.getAttribute('data-proj-url'));
+      });
+    });
+    listEl.querySelectorAll('.btn-proj-del-file').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        deleteCompanionProjectFile(btn.getAttribute('data-proj-file'));
+      });
+    });
+  }
+
+  async function loadProjectDetails(projectId) {
+    const pid = String(projectId || getActiveCompanionProjectId() || '').trim();
+    if (!pid) return;
+    try {
+      const resp = await apiFetch(`/api/companion/projects/${encodeURIComponent(pid)}`);
+      const data = await resp.json();
+      if (resp.ok && data && data.ok && data.project) {
+        state.activeProjectData = data.project;
+        if (state.tabData) {
+          state.tabData.project_instructions = data.project;
+          state.tabData.project_files = data.project;
+        }
+        renderActiveTabWidget();
+      }
+    } catch (err) {
+      if (err.message !== 'Unauthorized') showToast('Could not load project details');
+    }
+  }
+
+  async function openProjectFilePreview(filename, sourceUrl = '') {
+    const pid = getActiveCompanionProjectId();
+    if (!pid || !filename) return;
+    try {
+      const qs = new URLSearchParams({ filename }).toString();
+      const resp = await apiFetch(`/api/companion/projects/${encodeURIComponent(pid)}/file?${qs}`);
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        showToast((data && data.error) || 'Could not open project file');
+        return;
+      }
+      const controlsCard = document.getElementById('projFilesControlsCard');
+      const listEl = document.getElementById('compProjFilesList');
+      const previewPanel = document.getElementById('compProjFilePreviewPanel');
+      const titleEl = document.getElementById('compProjPreviewTitle');
+      const bodyEl = document.getElementById('compProjPreviewBody');
+      const openUrlEl = document.getElementById('compProjPreviewOpenUrl');
+      if (titleEl) titleEl.textContent = filename;
+      if (bodyEl) {
+        bodyEl.innerHTML = `<pre style="white-space:pre-wrap; word-break:break-word; margin:0; font-family:inherit;">${escapeHtml(data.content || '')}</pre>`;
+        bodyEl.scrollTop = 0;
+      }
+      if (openUrlEl) {
+        if (sourceUrl) {
+          openUrlEl.href = sourceUrl;
+          openUrlEl.classList.remove('hidden');
+        } else {
+          openUrlEl.removeAttribute('href');
+          openUrlEl.classList.add('hidden');
+        }
+      }
+      if (controlsCard) controlsCard.classList.add('hidden');
+      if (listEl) listEl.classList.add('hidden');
+      if (previewPanel) previewPanel.classList.remove('hidden');
+    } catch (err) {
+      if (err.message !== 'Unauthorized') showToast('Could not open project file');
+    }
+  }
+
+  async function deleteCompanionProjectFile(filename) {
+    const pid = getActiveCompanionProjectId();
+    if (!pid || !filename) return;
+    try {
+      const qs = new URLSearchParams({ filename }).toString();
+      const resp = await apiFetch(`/api/companion/projects/${encodeURIComponent(pid)}/file?${qs}`, {
+        method: 'DELETE',
+      });
+      const data = await resp.json();
+      if (resp.ok && data.ok) {
+        if (state.activeProjectData) state.activeProjectData.files = Array.isArray(data.files) ? data.files : [];
+        if (state.tabData && state.tabData.project_files) state.tabData.project_files.files = state.activeProjectData.files;
+        renderProjectFilesWidget(state.activeProjectData);
+        showToast(`Deleted ${filename}`);
+      } else {
+        showToast((data && data.error) || 'Failed to delete file');
+      }
+    } catch (err) {
+      if (err.message !== 'Unauthorized') showToast('Error deleting file');
+    }
+  }
+
+  async function saveCompanionProjectInstructions() {
+    const pid = getActiveCompanionProjectId();
+    const ta = document.getElementById('projInstructionsTextarea');
+    const btn = document.getElementById('projInstructionsSaveBtn');
+    const statusEl = document.getElementById('projInstructionsStatus');
+    if (!pid || !ta) return;
+    const orig = btn ? btn.textContent : '💾 Save Instructions';
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+    if (statusEl) statusEl.textContent = 'Saving…';
+    try {
+      const resp = await apiFetch(`/api/companion/projects/${encodeURIComponent(pid)}/instructions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ custom_instructions: ta.value || '' }),
+      });
+      const data = await resp.json();
+      if (resp.ok && data.ok) {
+        if (!state.activeProjectData) state.activeProjectData = { id: pid };
+        state.activeProjectData.custom_instructions = ta.value || '';
+        if (statusEl) statusEl.textContent = 'Saved ✓';
+        showToast('Project instructions saved');
+      } else {
+        if (statusEl) statusEl.textContent = (data && data.error) || 'Save failed';
+        showToast((data && data.error) || 'Failed to save instructions');
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = 'Error saving';
+      if (err.message !== 'Unauthorized') showToast('Error saving instructions');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = orig; }
+    }
+  }
+
+  async function importCompanionProjectUrl() {
+    const pid = getActiveCompanionProjectId();
+    const input = document.getElementById('compProjUrlInput');
+    const btn = document.getElementById('compProjImportUrlBtn');
+    const statusEl = document.getElementById('compProjFilesStatus');
+    if (!pid || !input) return;
+    let url = (input.value || '').trim();
+    if (!url) {
+      if (statusEl) statusEl.textContent = 'Enter a web URL first.';
+      input.focus();
+      return;
+    }
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      url = 'https://' + url;
+    }
+    const orig = btn ? btn.textContent : '🌐 Import URL';
+    if (btn) { btn.disabled = true; btn.textContent = 'Importing…'; }
+    if (statusEl) statusEl.textContent = `Importing ${url}…`;
+    try {
+      const resp = await apiFetch(`/api/companion/projects/${encodeURIComponent(pid)}/import-url`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
+      const data = await resp.json();
+      if (resp.ok && data.ok) {
+        input.value = '';
+        if (!state.activeProjectData) state.activeProjectData = { id: pid };
+        state.activeProjectData.files = Array.isArray(data.files) ? data.files : [];
+        if (state.tabData && state.tabData.project_files) state.tabData.project_files.files = state.activeProjectData.files;
+        renderProjectFilesWidget(state.activeProjectData);
+        if (statusEl) statusEl.textContent = 'Web link imported ✓';
+        showToast('🌐 Web link imported');
+      } else {
+        const msg = (data && data.error) || 'Failed to import URL';
+        if (statusEl) statusEl.textContent = msg;
+        showToast(msg);
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = 'Error importing URL';
+      if (err.message !== 'Unauthorized') showToast('Error importing URL');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = orig; }
+    }
+  }
+
+  async function uploadCompanionProjectFiles(fileList) {
+    const pid = getActiveCompanionProjectId();
+    const statusEl = document.getElementById('compProjFilesStatus');
+    const btn = document.getElementById('compProjUploadBtn');
+    if (!pid || !fileList || !fileList.length) return;
+    const orig = btn ? btn.textContent : '⬆️ Upload File';
+    if (btn) { btn.disabled = true; btn.textContent = 'Uploading…'; }
+    try {
+      for (const file of Array.from(fileList)) {
+        if (statusEl) statusEl.textContent = `Uploading ${file.name}…`;
+        const b64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const res = String(reader.result || '');
+            resolve(res.includes(',') ? res.split(',')[1] : res);
+          };
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+        const resp = await apiFetch(`/api/companion/projects/${encodeURIComponent(pid)}/upload`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: file.name, content_base64: b64 }),
+        });
+        const data = await resp.json();
+        if (resp.ok && data.ok) {
+          if (!state.activeProjectData) state.activeProjectData = { id: pid };
+          state.activeProjectData.files = Array.isArray(data.files) ? data.files : [];
+          if (state.tabData && state.tabData.project_files) state.tabData.project_files.files = state.activeProjectData.files;
+        } else {
+          showToast((data && data.error) || `Upload failed: ${file.name}`);
+        }
+      }
+      renderProjectFilesWidget(state.activeProjectData);
+      if (statusEl) statusEl.textContent = 'Upload complete ✓';
+      showToast('📄 File uploaded');
+    } catch (err) {
+      if (statusEl) statusEl.textContent = 'Error uploading file';
+      if (err.message !== 'Unauthorized') showToast('Error uploading file');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = orig; }
+    }
+  }
+
+  function renderGamePreviewHud(mod) {
+    if (!mod) return;
+    const titleEl = document.getElementById('gamePreviewTitle');
+    const metaEl = document.getElementById('gamePreviewMeta');
+    const descEl = document.getElementById('gamePreviewDesc');
+    const tabsEl = document.getElementById('gamePreviewTabsList');
+    const macrosEl = document.getElementById('gamePreviewMacrosList');
+    const schema = mod.hud_schema || {};
+
+    if (titleEl) titleEl.textContent = mod.name || schema.display_name || mod.id;
+    if (metaEl) metaEl.textContent = `v${mod.version || '1.0.0'} • ${schema.telemetry_provider || 'none'}`;
+    if (descEl) descEl.textContent = mod.description || 'Declarative Soleneth game module HUD preview.';
+
+    if (tabsEl) {
+      const tabs = Array.isArray(schema.companion_tabs) ? schema.companion_tabs : [];
+      tabsEl.innerHTML = tabs.length
+        ? tabs.map((t) => `<div class="mod-card"><div class="mod-card-top"><span>${escapeHtml(t.icon || '📋')} <strong>${escapeHtml(t.label)}</strong></span><span class="mod-card-meta">${escapeHtml(t.widget)}</span></div></div>`).join('')
+        : '<div class="empty-state">Standard Live HUD only (no extra telemetry tabs).</div>';
+    }
+
+    if (macrosEl) {
+      const macros = Array.isArray(schema.macros) ? schema.macros : [];
+      if (!macros.length) {
+        macrosEl.innerHTML = '<div class="empty-state" style="grid-column: 1 / -1;">No declarative macro buttons defined in this module.</div>';
+      } else {
+        macrosEl.innerHTML = macros.map((m) => `
+          <button type="button" class="preview-macro-btn" data-preview-macro="${escapeHtml(m.id)}">
+            ⚡ ${escapeHtml(m.label || m.id)}
+          </button>
+        `).join('');
+        macrosEl.querySelectorAll('[data-preview-macro]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            // Preview Mode safety: NEVER emit live desktop macro execution
+            showToast('Preview Mode — desktop macro not sent');
+          });
+        });
+      }
+    }
+  }
+
+  async function loadCompanionModules(forceRefresh = false) {
+    const listEl = document.getElementById('compModulesList');
+    if (!listEl) return;
+    listEl.innerHTML = '<div class="empty-state">Loading game modules…</div>';
+    try {
+      if (state.moduleSource === 'local') {
+        const res = await fetch('/api/companion/modules/local', { credentials: 'same-origin' });
+        const data = await res.json();
+        state.localModules = Array.isArray(data.modules) ? data.modules : [];
+        if (!state.localModules.length) {
+          listEl.innerHTML = '<div class="empty-state">No installed game modules found. Switch to GitHub Repo to install one.</div>';
+          return;
+        }
+        listEl.innerHTML = state.localModules.map((m) => `
+          <div class="mod-card">
+            <div class="mod-card-top">
+              <span class="mod-card-title">🎮 ${escapeHtml(m.name)}</span>
+              <span class="mod-card-meta">v${escapeHtml(m.version || '1.0.0')}</span>
+            </div>
+            ${m.description ? `<div class="mod-card-meta">${escapeHtml(m.description)}</div>` : ''}
+            <div class="mod-card-actions">
+              <button type="button" class="btn-primary btn-preview-mod" data-mod-id="${escapeHtml(m.id)}" style="padding: 6px 12px; font-size: 0.78rem;">👁️ Preview HUD</button>
+              <a class="btn-ghost-sm" href="/api/companion/modules/${encodeURIComponent(m.id)}/download" download="${escapeHtml(m.id)}.solenethmodule.json" style="text-decoration:none; display:inline-flex; align-items:center;">⬇️ Download</a>
+            </div>
+          </div>
+        `).join('');
+        listEl.querySelectorAll('.btn-preview-mod').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const mid = btn.getAttribute('data-mod-id');
+            const modObj = state.localModules.find((x) => x.id === mid);
+            if (!sendWsJson({ type: 'preview_game_module', module_id: mid }) && modObj) {
+              state.previewModule = modObj;
+              applyContextUpdate({
+                ...(state.context || {}),
+                mode: 'game_preview',
+                preview_mode: true,
+                preview_module_id: modObj.id,
+                preview_module_name: modObj.name,
+              });
+              renderGamePreviewHud(modObj);
+              showCompanionViewPane('pane-widget-game-preview');
+            }
+          });
+        });
+      } else {
+        const res = await fetch(`/api/companion/modules/repo${forceRefresh ? '?refresh=1' : ''}`, { credentials: 'same-origin' });
+        const data = await res.json();
+        state.repoModules = Array.isArray(data.modules) ? data.modules : [];
+        if (!state.repoModules.length) {
+          const msg = data.message || data.error || 'No GitHub repository modules available right now.';
+          listEl.innerHTML = `<div class="empty-state">${escapeHtml(msg)}</div>`;
+          return;
+        }
+        listEl.innerHTML = state.repoModules.map((m) => {
+          const actionHtml = (m.installed && !m.update_available)
+            ? `<span class="mod-installed-badge">Installed ✓</span>`
+            : `<button type="button" class="btn-primary btn-install-repo-mod" data-mod-id="${escapeHtml(m.id)}" data-dl-url="${escapeHtml(m.download_url || '')}" style="padding: 6px 12px; font-size: 0.78rem;">${m.update_available ? '⬆️ Update on PC' : '📥 Install to PC'}</button>`;
+          return `
+            <div class="mod-card">
+              <div class="mod-card-top">
+                <span class="mod-card-title">🌐 ${escapeHtml(m.name)}</span>
+                <span class="mod-card-meta">v${escapeHtml(m.version || '1.0.0')} • ${escapeHtml(m.author || 'Community')}</span>
+              </div>
+              ${m.description ? `<div class="mod-card-meta">${escapeHtml(m.description)}</div>` : ''}
+              <div class="mod-card-actions">
+                ${actionHtml}
+                <a class="btn-ghost-sm" href="${escapeHtml(m.download_url || '#')}" target="_blank" rel="noopener noreferrer" download style="text-decoration:none; display:inline-flex; align-items:center;">⬇️ Download JSON</a>
+              </div>
+            </div>
+          `;
+        }).join('');
+        listEl.querySelectorAll('.btn-install-repo-mod').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const mid = btn.getAttribute('data-mod-id');
+            const dlUrl = btn.getAttribute('data-dl-url');
+            btn.disabled = true;
+            btn.textContent = 'Installing…';
+            try {
+              const resp = await fetch('/api/companion/modules/install', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ module_id: mid, download_url: dlUrl }),
+              });
+              const r = await resp.json();
+              if (r.ok) {
+                showToast(`Installed ${mid} to PC`);
+                loadCompanionModules(false);
+              } else {
+                showToast(r.error || 'Install failed');
+                btn.disabled = false;
+                btn.textContent = '📥 Install to PC';
+              }
+            } catch (_) {
+              showToast('Network error installing module');
+              btn.disabled = false;
+              btn.textContent = '📥 Install to PC';
+            }
+          });
+        });
+      }
+    } catch (_) {
+      listEl.innerHTML = '<div class="empty-state">Unable to load game modules.</div>';
+    }
+  }
+
+  // Wire Navigation Drawer, Quick Dice, Read Aloud & Module Browser Controls
+  document.getElementById('navDrawerToggleBtn')?.addEventListener('click', openNavDrawer);
+  document.getElementById('navDrawerCloseBtn')?.addEventListener('click', closeNavDrawer);
+  document.getElementById('navDrawerBackdrop')?.addEventListener('click', closeNavDrawer);
+
+  document.querySelectorAll('#navDrawer [data-nav-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const navMode = btn.getAttribute('data-nav-mode');
+      if (navMode === 'chat') {
+        state.uiMode = 'chat';
+        state.activeTabId = 'hud';
+        sendWsJson({ type: 'set_mode', mode: 'chat' });
+        closeNavDrawer();
+        showCompanionViewPane('pane-hud');
+        syncBottomTabBarVisibility();
+      } else if (navMode === 'ttrpg') {
+        const sub = document.getElementById('navDrawerCampaignsList');
+        if (sub) {
+          const opening = sub.classList.contains('hidden');
+          sub.classList.toggle('hidden', !opening);
+          if (opening) loadDrawerCampaigns();
+        }
+      } else if (navMode === 'projects') {
+        const sub = document.getElementById('navDrawerProjectsPanel');
+        if (sub) {
+          const opening = sub.classList.contains('hidden');
+          sub.classList.toggle('hidden', !opening);
+          if (opening) loadDrawerProjects();
+        }
+      } else if (navMode === 'documents') {
+        const sub = document.getElementById('navDrawerDocumentsPanel');
+        if (sub) {
+          const opening = sub.classList.contains('hidden');
+          sub.classList.toggle('hidden', !opening);
+        }
+      } else if (navMode === 'games') {
+        const sub = document.getElementById('navDrawerGamesPanel');
+        if (sub) {
+          const opening = sub.classList.contains('hidden');
+          sub.classList.toggle('hidden', !opening);
+          if (opening) loadDrawerGames();
+        }
+      }
+    });
+  });
+
+  document.querySelectorAll('#navDrawerDocumentsPanel [data-drawer-doc-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const cat = btn.getAttribute('data-drawer-doc-cat') || 'dossiers';
+      state.uiMode = 'documents';
+      state.activeTabId = 'documents';
+      if (state.context && (state.context.mode === 'ttrpg' || state.context.mode === 'project')) {
+        sendWsJson({ type: 'set_mode', mode: 'documents' });
+      }
+      closeNavDrawer();
+      showCompanionViewPane('pane-widget-documents');
+      syncBottomTabBarVisibility();
+      loadDocumentsCategory(cat, state.docSearch || '');
+    });
+  });
+
+  document.getElementById('navDrawerBrowseGamesBtn')?.addEventListener('click', () => {
+    if (state.context && (state.context.mode === 'ttrpg' || state.context.mode === 'project')) {
+      sendWsJson({ type: 'set_mode', mode: 'games' });
+    }
+    closeNavDrawer();
+    state.moduleSource = 'local';
+    document.getElementById('compModToggleLocal')?.classList.add('active');
+    document.getElementById('compModToggleRepo')?.classList.remove('active');
+    showCompanionViewPane('pane-widget-games-browser');
+    loadCompanionModules(false);
+  });
+
+  document.getElementById('charSheetCloseBtn')?.addEventListener('click', closeCharacterSheetModal);
+  document.getElementById('charSheetModal')?.addEventListener('click', (e) => {
+    if (e.target && e.target.id === 'charSheetModal') closeCharacterSheetModal();
+  });
+
+  document.getElementById('previewBackToGamesBtn')?.addEventListener('click', () => {
+    sendWsJson({ type: 'exit_game_preview' });
+    state.previewModule = null;
+    showCompanionViewPane('pane-hud');
+  });
+
+  document.getElementById('compModToggleLocal')?.addEventListener('click', () => {
+    state.moduleSource = 'local';
+    document.getElementById('compModToggleLocal')?.classList.add('active');
+    document.getElementById('compModToggleRepo')?.classList.remove('active');
+    loadCompanionModules(false);
+  });
+
+  document.getElementById('compModToggleRepo')?.addEventListener('click', () => {
+    state.moduleSource = 'repo';
+    document.getElementById('compModToggleRepo')?.classList.add('active');
+    document.getElementById('compModToggleLocal')?.classList.remove('active');
+    loadCompanionModules(false);
+  });
+
+  document.getElementById('compModRefreshBtn')?.addEventListener('click', () => {
+    loadCompanionModules(state.moduleSource === 'repo');
+  });
+
+  document.getElementById('docPreviewReadAloudBtn')?.addEventListener('click', () => {
+    if (!state.previewDoc || !state.previewDoc.filename) return;
+    if (!sendWsJson({
+      type: 'read_document_aloud',
+      doc_id: state.previewDoc.filename,
+      category: state.previewDoc.category || state.selectedDocCategory || 'dossiers',
+    })) {
+      showToast('Reconnect to read aloud');
+    }
+  });
+
+  document.querySelectorAll('#ttrpgQuickDice [data-roll]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const expr = btn.getAttribute('data-roll');
+      if (expr) {
+        sendWsJson({ type: 'text_command', text: `Roll ${expr}` });
+        showToast(`🎲 Rolling ${expr}…`);
+      }
+    });
+  });
+
+  // + New Project Modal Controls (Remote Project Creation)
+  function openNewProjectModal() {
+    closeNavDrawer();
+    const modal = document.getElementById('newProjectModal');
+    const nameEl = document.getElementById('newProjectNameInput');
+    const descEl = document.getElementById('newProjectDescInput');
+    if (nameEl) nameEl.value = '';
+    if (descEl) descEl.value = '';
+    modal?.classList.remove('hidden');
+    if (nameEl) nameEl.focus();
+  }
+
+  function closeNewProjectModal() {
+    document.getElementById('newProjectModal')?.classList.add('hidden');
+  }
+
+  document.getElementById('navDrawerNewProjectBtn')?.addEventListener('click', openNewProjectModal);
+  document.getElementById('newProjectCancelBtn')?.addEventListener('click', closeNewProjectModal);
+  document.getElementById('newProjectModal')?.addEventListener('click', (e) => {
+    if (e.target && e.target.id === 'newProjectModal') closeNewProjectModal();
+  });
+
+  document.getElementById('newProjectForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const nameEl = document.getElementById('newProjectNameInput');
+    const descEl = document.getElementById('newProjectDescInput');
+    const submitBtn = document.getElementById('newProjectCreateBtn');
+    const name = (nameEl?.value || '').trim();
+    const description = (descEl?.value || '').trim();
+    if (!name) {
+      if (nameEl) nameEl.focus();
+      return;
+    }
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Creating…';
+    }
+    try {
+      const resp = await fetch('/api/companion/projects/create', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, description }),
+      });
+      const r = await resp.json();
+      if (r && r.ok) {
+        closeNewProjectModal();
+        state.uiMode = 'project';
+        state.activeTabId = 'hud';
+        if (r.context) applyContextUpdate(r.context);
+        loadDrawerProjects();
+        showCompanionViewPane('pane-hud');
+        sendWsJson({ type: 'request_snapshot' });
+        syncBottomTabBarVisibility();
+        showToast(`📁 Created & loaded ${name}`);
+      } else {
+        showToast((r && r.error) || 'Failed to create project');
+      }
+    } catch (_) {
+      if (sendWsJson({ type: 'create_project', name, description })) {
+        closeNewProjectModal();
+        state.uiMode = 'project';
+        state.activeTabId = 'hud';
+        showCompanionViewPane('pane-hud');
+        syncBottomTabBarVisibility();
+      } else {
+        showToast('Network error creating project');
+      }
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Create & Load';
+      }
+    }
+  });
+
+  // Companion Project Mode Controls (Instructions, File Upload & Web Links)
+  document.getElementById('projInstructionsSaveBtn')?.addEventListener('click', saveCompanionProjectInstructions);
+  document.getElementById('compProjImportUrlBtn')?.addEventListener('click', importCompanionProjectUrl);
+  document.getElementById('compProjUrlInput')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      importCompanionProjectUrl();
+    }
+  });
+  document.getElementById('compProjUploadBtn')?.addEventListener('click', () => {
+    document.getElementById('compProjUploadInput')?.click();
+  });
+  document.getElementById('compProjUploadInput')?.addEventListener('change', (e) => {
+    if (e.target.files && e.target.files.length > 0) {
+      uploadCompanionProjectFiles(e.target.files);
+      e.target.value = '';
+    }
+  });
+  document.getElementById('compProjFilesRefreshBtn')?.addEventListener('click', () => {
+    loadProjectDetails();
+  });
+  document.querySelectorAll('[data-proj-file-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.projFileFilter = btn.getAttribute('data-proj-file-filter') || 'all';
+      renderProjectFilesWidget(state.activeProjectData);
+    });
+  });
+  document.getElementById('compProjPreviewBackBtn')?.addEventListener('click', () => {
+    renderProjectFilesWidget(state.activeProjectData);
+  });
 })();

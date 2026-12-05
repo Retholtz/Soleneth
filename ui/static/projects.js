@@ -8,6 +8,20 @@ let currentProjectsData = { active_project: null, projects: {} };
 let activeProjectId = null;
 window.activeProjectId = null;
 let instructionsSaveTimer = null;
+let _projectsEventsBound = false;
+
+function setImportUrlStatus(msg, kind = '') {
+    const statusEl = document.getElementById('import-url-status');
+    if (!statusEl) return;
+    const text = String(msg || '').trim();
+    if (!text) {
+        statusEl.textContent = '';
+        statusEl.className = 'url-import-status hidden';
+        return;
+    }
+    statusEl.textContent = text;
+    statusEl.className = 'url-import-status' + (kind === 'error' ? ' is-error' : (kind === 'success' ? ' is-success' : ''));
+}
 
 function setActiveProjectId(pid) {
     activeProjectId = pid || null;
@@ -24,6 +38,7 @@ function escapeProjHtml(str) {
 }
 
 async function loadProjectsUI() {
+    initProjectsEvents();
     try {
         if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.get_projects_data) {
             return;
@@ -412,10 +427,20 @@ async function handleImportProjectUrl() {
     if (!urlInput) return;
 
     let url = urlInput.value.trim();
-    if (!url) return;
+    if (!url) {
+        urlInput.focus();
+        setImportUrlStatus('Paste or type a web URL (e.g. https://...) first.', 'error');
+        return;
+    }
 
     if (!activeProjectId) {
+        setImportUrlStatus('Please create or select a project first.', 'error');
         alert("Please create or select a project first.");
+        return;
+    }
+
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.import_project_url) {
+        setImportUrlStatus('Desktop bridge not ready yet. Please retry.', 'error');
         return;
     }
 
@@ -428,18 +453,25 @@ async function handleImportProjectUrl() {
         importBtn.disabled = true;
         importBtn.textContent = 'Scraping...';
     }
+    setImportUrlStatus(`Importing web page (${url})…`);
 
     try {
         const res = await window.pywebview.api.import_project_url(activeProjectId, url);
         if (res && res.status === 'success') {
             urlInput.value = '';
+            const fname = (res.file && res.file.filename) || (res.metadata && res.metadata.filename) || 'web page';
+            setImportUrlStatus(`Imported ${fname}`, 'success');
             await refreshProjectFilesList();
         } else {
-            alert((res && res.message) || "Failed to import URL.");
+            const errMsg = (res && res.message) || "Failed to import URL.";
+            setImportUrlStatus(errMsg, 'error');
+            alert(errMsg);
         }
     } catch (e) {
         console.error("Failed importing project URL:", e);
-        alert("Error importing URL: " + e);
+        const errMsg = "Error importing URL: " + e;
+        setImportUrlStatus(errMsg, 'error');
+        alert(errMsg);
     } finally {
         if (importBtn) {
             importBtn.disabled = false;
@@ -604,6 +636,8 @@ async function handleDeleteActiveProject() {
 }
 
 function initProjectsEvents() {
+    if (_projectsEventsBound) return;
+    _projectsEventsBound = true;
     const addBtn = document.getElementById('add-project-btn');
     if (addBtn) addBtn.onclick = openAddProjectModal;
 
@@ -874,9 +908,13 @@ function initProjectChatUI() {
     }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+if (document.readyState !== 'loading') {
     initProjectsEvents();
-});
+} else {
+    document.addEventListener('DOMContentLoaded', () => {
+        initProjectsEvents();
+    });
+}
 
 window.addEventListener('pywebviewready', () => {
     loadProjectsUI();

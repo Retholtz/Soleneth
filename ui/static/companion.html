@@ -12,7 +12,7 @@
   <link rel="manifest" href="/companion/manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="/companion/icon-192.png" />
   <link rel="apple-touch-icon" sizes="192x192" href="/companion/icon-192.png" />
-  <link rel="stylesheet" href="/companion/companion.css?v=2" />
+  <link rel="stylesheet" href="/companion/companion.css?v=7" />
 </head>
 <body>
   <!-- PIN & 2FA Authentication Modal -->
@@ -43,8 +43,10 @@
   <!-- Top Status Bar -->
   <header class="top-bar">
     <div class="top-left">
+      <button id="navDrawerToggleBtn" type="button" class="nav-hamburger-btn" aria-label="Open Navigation Menu" title="Switch Mode">☰</button>
       <span id="connDot" class="conn-dot reconnecting" aria-hidden="true"></span>
-      <span id="connLabel" class="conn-label">Connecting</span>
+      <span id="activeContextPill" class="context-pill" title="Active Workspace Context">💬 Chat</span>
+      <span id="connLabel" class="conn-label hidden">Connecting</span>
     </div>
     <div id="hudStateBadge" class="hud-state-badge" role="status" aria-live="polite">
       <span id="hudStateDot" class="hud-state-dot" aria-hidden="true"></span>
@@ -52,23 +54,110 @@
     </div>
     <div class="top-actions">
       <button id="stopSpeechBtn" type="button" class="stop-speech-btn hidden" title="Stop Soleneth Speaking" aria-label="Stop Speaking">⏹️</button>
-      <button id="installAppBtn" type="button" class="install-app-btn hidden" title="Install App / Add Shortcut with Icon">
-        <span>📲</span>
-        <span id="installAppText">Install</span>
-      </button>
-      <button id="audioRouteBtn" type="button" class="audio-route-btn" aria-pressed="false" title="Toggle Phone Audio">
-        <span id="audioRouteIcon">🔇</span>
-        <span id="audioRouteText">PC Audio</span>
-      </button>
-      <button id="wakeLockBtn" type="button" class="wake-btn" aria-pressed="false" title="Keep Screen Awake">
-        <span id="wakeIcon">☀️</span>
-        <span id="wakeText">Awake: Off</span>
-      </button>
     </div>
   </header>
 
+  <!-- Slide-Out Navigation Drawer -->
+  <div id="navDrawerBackdrop" class="nav-drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="navDrawer" class="nav-drawer hidden" role="navigation" aria-label="Companion Mode Navigation">
+    <div class="nav-drawer-header">
+      <span class="nav-drawer-title">SOLENETH DECK</span>
+      <button id="navDrawerCloseBtn" type="button" class="btn-ghost-sm" aria-label="Close Menu">✕</button>
+    </div>
+    <div class="nav-drawer-list">
+      <button type="button" class="nav-drawer-item" data-nav-mode="chat">
+        <span>💬 Chat</span>
+        <span class="nav-drawer-sub">General Assistant</span>
+      </button>
+
+      <div class="nav-drawer-group">
+        <button type="button" class="nav-drawer-item" id="navDrawerDocumentsBtn" data-nav-mode="documents">
+          <span>📄 Documents</span>
+          <span class="nav-drawer-chevron">▾</span>
+        </button>
+        <div id="navDrawerDocumentsPanel" class="nav-drawer-sublist hidden">
+          <button type="button" class="nav-drawer-subitem" data-drawer-doc-cat="dossiers">📋 Dossier</button>
+          <button type="button" class="nav-drawer-subitem" data-drawer-doc-cat="docx">📝 Docs</button>
+          <button type="button" class="nav-drawer-subitem" data-drawer-doc-cat="pptx">📊 PPTX</button>
+          <button type="button" class="nav-drawer-subitem" data-drawer-doc-cat="xlsx">📈 XLSX</button>
+        </div>
+      </div>
+
+      <div class="nav-drawer-group">
+        <button type="button" class="nav-drawer-item" id="navDrawerProjectsBtn" data-nav-mode="projects">
+          <span>📁 Projects</span>
+          <span class="nav-drawer-chevron">▾</span>
+        </button>
+        <div id="navDrawerProjectsPanel" class="nav-drawer-sublist hidden">
+          <button type="button" id="navDrawerNewProjectBtn" class="nav-drawer-new-btn">+ New Project</button>
+          <div id="navDrawerProjectsList" class="nav-drawer-projects-items">
+            <div class="nav-drawer-empty">Loading projects…</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="nav-drawer-group">
+        <button type="button" class="nav-drawer-item" id="navDrawerGamesBtn" data-nav-mode="games">
+          <span>🎮 Games</span>
+          <span class="nav-drawer-chevron">▾</span>
+        </button>
+        <div id="navDrawerGamesPanel" class="nav-drawer-sublist hidden">
+          <button type="button" id="navDrawerBrowseGamesBtn" class="nav-drawer-new-btn">🌐 Browse Available Games</button>
+          <div id="navDrawerGamesList" class="nav-drawer-projects-items">
+            <div class="nav-drawer-empty">Loading games…</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="nav-drawer-group">
+        <button type="button" class="nav-drawer-item" id="navDrawerTtrpgBtn" data-nav-mode="ttrpg">
+          <span>🎲 TTRPG</span>
+          <span class="nav-drawer-chevron">▾</span>
+        </button>
+        <div id="navDrawerCampaignsList" class="nav-drawer-sublist hidden">
+          <div class="nav-drawer-empty">Loading campaigns…</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="nav-drawer-footer">
+      <div class="nav-drawer-footer-row">
+        <button id="audioRouteBtn" type="button" class="audio-route-btn" aria-pressed="false" title="Toggle Phone Audio">
+          <span id="audioRouteIcon">🔇</span>
+          <span id="audioRouteText">PC Audio</span>
+        </button>
+        <button id="wakeLockBtn" type="button" class="wake-btn" aria-pressed="false" title="Keep Screen Awake">
+          <span id="wakeIcon">☀️</span>
+          <span id="wakeText">Awake: Off</span>
+        </button>
+      </div>
+      <button id="installAppBtn" type="button" class="install-app-btn" title="Install App / Add Shortcut with Icon">
+        <span>📲</span>
+        <span id="installAppText">Add Shortcut</span>
+      </button>
+    </div>
+  </aside>
+
   <!-- Main Scrollable Viewport -->
   <main class="main-content">
+    <!-- Preview Mode Safety Banner -->
+    <div id="previewModeBanner" class="preview-mode-banner hidden" role="status">
+      <span id="previewModeBannerText">👁️ Preview Mode (Not Live)</span>
+      <button id="previewBackToGamesBtn" type="button" class="btn-ghost-sm">✕ Exit Preview</button>
+    </div>
+
+    <!-- Compact TTRPG Quick Bar (Party + Quick Dice) -->
+    <div id="ttrpgQuickBar" class="ttrpg-quick-bar hidden">
+      <div id="ttrpgQuickParty" class="ttrpg-quick-party"></div>
+      <div id="ttrpgQuickDice" class="ttrpg-quick-dice">
+        <button type="button" class="dice-chip-btn" data-roll="1d20">d20</button>
+        <button type="button" class="dice-chip-btn" data-roll="1d12">d12</button>
+        <button type="button" class="dice-chip-btn" data-roll="1d10">d10</button>
+        <button type="button" class="dice-chip-btn" data-roll="1d8">d8</button>
+        <button type="button" class="dice-chip-btn" data-roll="1d6">d6</button>
+        <button type="button" class="dice-chip-btn" data-roll="1d4">d4</button>
+      </div>
+    </div>
     <!-- UNIVERSAL WIDGET: HUD -->
     <section id="pane-hud" class="tab-pane active" aria-label="Live HUD">
       <div class="speech-card">
@@ -115,6 +204,7 @@
         <div class="doc-preview-toolbar">
           <button id="docPreviewBackBtn" type="button" class="btn-ghost-sm">← Back</button>
           <div id="docPreviewTitle" class="doc-preview-title">Document</div>
+          <button id="docPreviewReadAloudBtn" type="button" class="btn-secondary doc-sync-btn" title="Read document aloud via Soleneth TTS">🔊 Read Aloud</button>
           <button id="docPreviewSyncBtn" type="button" class="btn-secondary doc-sync-btn">☁️ Sync to Drive</button>
           <a id="docPreviewDriveLink" class="btn-primary doc-drive-link hidden" target="_blank" rel="noopener noreferrer">Open in Drive</a>
         </div>
@@ -168,6 +258,58 @@
       </div>
     </section>
 
+    <!-- WIDGET: WORKSPACE PROJECT INSTRUCTIONS -->
+    <section id="pane-widget-project-instructions" class="tab-pane hidden" aria-label="Project Instructions">
+      <div class="card">
+        <div class="proj-header-top">
+          <span id="projInstName" class="card-title">Project Instructions</span>
+        </div>
+        <p id="projInstDesc" class="hint-text"></p>
+      </div>
+      <div class="card">
+        <label class="speech-kicker" for="projInstructionsTextarea" style="display:block; margin-bottom:8px;">PROJECT INSTRUCTIONS / CONTEXT PROMPT</label>
+        <textarea id="projInstructionsTextarea" class="proj-instructions-textarea" rows="8" placeholder="Provide system instructions, goals, and focus areas for Soleneth when working in this project…"></textarea>
+        <div class="proj-instructions-footer">
+          <span id="projInstructionsStatus" class="hint-text"></span>
+          <button id="projInstructionsSaveBtn" type="button" class="btn-primary">💾 Save Instructions</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- WIDGET: WORKSPACE PROJECT FILES & WEB LINKS -->
+    <section id="pane-widget-project-files" class="tab-pane hidden" aria-label="Project Files">
+      <div id="projFilesControlsCard" class="card">
+        <div class="proj-url-row">
+          <input id="compProjUrlInput" type="url" class="search-input" placeholder="https://example.com/article" autocomplete="off" />
+          <button id="compProjImportUrlBtn" type="button" class="btn-primary">🌐 Import URL</button>
+        </div>
+        <div class="proj-upload-row">
+          <input id="compProjUploadInput" type="file" multiple class="hidden" />
+          <button id="compProjUploadBtn" type="button" class="btn-secondary">⬆️ Upload File</button>
+          <button id="compProjFilesRefreshBtn" type="button" class="btn-ghost-sm">↻ Refresh</button>
+        </div>
+        <div class="proj-filter-pills" role="tablist" aria-label="Filter Project Files">
+          <button type="button" class="proj-filter-pill active" data-proj-file-filter="all">All</button>
+          <button type="button" class="proj-filter-pill" data-proj-file-filter="files">Uploaded Files</button>
+          <button type="button" class="proj-filter-pill" data-proj-file-filter="links">Web Links</button>
+        </div>
+        <div id="compProjFilesStatus" class="hint-text"></div>
+      </div>
+
+      <div id="compProjFilesList" class="item-list">
+        <div class="empty-state">No files or web links in this project yet.</div>
+      </div>
+
+      <div id="compProjFilePreviewPanel" class="doc-preview-panel hidden">
+        <div class="doc-preview-toolbar">
+          <button id="compProjPreviewBackBtn" type="button" class="btn-ghost-sm">← Back</button>
+          <div id="compProjPreviewTitle" class="doc-preview-title">File</div>
+          <a id="compProjPreviewOpenUrl" class="btn-primary doc-drive-link hidden" target="_blank" rel="noopener noreferrer">🌐 Open Link ↗</a>
+        </div>
+        <div id="compProjPreviewBody" class="doc-preview-body"></div>
+      </div>
+    </section>
+
     <!-- WIDGET: OBJECTIVES (Current Quest / Scratchpad) -->
     <section id="pane-widget-objectives" class="tab-pane hidden" aria-label="Objectives">
       <div id="objectivesContainer" class="objectives-container">
@@ -210,6 +352,40 @@
         </div>
       </div>
     </section>
+    <!-- WIDGET: GAMES MODULE BROWSER (Local | GitHub Repo) -->
+    <section id="pane-widget-games-browser" class="tab-pane hidden" aria-label="Games Module Browser">
+      <div class="card">
+        <div class="games-browser-header">
+          <div class="segmented-toggle" role="tablist" aria-label="Module Source">
+            <button type="button" id="compModToggleLocal" class="seg-btn active" data-mod-src="local">Installed (Local)</button>
+            <button type="button" id="compModToggleRepo" class="seg-btn" data-mod-src="repo">GitHub Repo</button>
+          </div>
+          <button type="button" id="compModRefreshBtn" class="btn-ghost-sm" title="Refresh modules">↻ Refresh</button>
+        </div>
+      </div>
+      <div id="compModulesList" class="item-list">
+        <div class="empty-state">Loading game modules…</div>
+      </div>
+    </section>
+
+    <!-- WIDGET: GAME MODULE HUD PREVIEW (Read-Only / Safe) -->
+    <section id="pane-widget-game-preview" class="tab-pane hidden" aria-label="Game Module Preview">
+      <div class="card">
+        <div class="capacity-row">
+          <span id="gamePreviewTitle" class="card-title">Game HUD Preview</span>
+          <span id="gamePreviewMeta" class="capacity-text"></span>
+        </div>
+        <p id="gamePreviewDesc" class="live-speech-text muted" style="font-size: 0.85rem; margin-top: 6px;"></p>
+      </div>
+      <div class="section-header">
+        <span>HUD Companion Tabs</span>
+      </div>
+      <div id="gamePreviewTabsList" class="item-list"></div>
+      <div class="section-header" style="margin-top: 12px;">
+        <span>Macro Action Buttons (Preview Only)</span>
+      </div>
+      <div id="gamePreviewMacrosList" class="preview-macros-grid"></div>
+    </section>
   </main>
 
   <!-- Bigger Floating Hold-to-Talk Mic Button Above Input Bar (HUD Tab) -->
@@ -250,7 +426,53 @@
     </div>
   </div>
 
+  <!-- New Project Modal -->
+  <div id="newProjectModal" class="pin-modal hidden" role="dialog" aria-modal="true" aria-labelledby="newProjectModalTitle">
+    <div class="pin-card install-help-card">
+      <div class="pin-logo" style="text-align:left;">REMOTE PROJECT</div>
+      <h2 id="newProjectModalTitle" class="install-help-title" style="margin: 2px 0 12px;">Create New Project</h2>
+      <form id="newProjectForm" class="pin-form" autocomplete="off">
+        <input
+          id="newProjectNameInput"
+          type="text"
+          class="search-input"
+          placeholder="Project name (e.g., Soleneth Docs)"
+          maxlength="80"
+          required
+        />
+        <input
+          id="newProjectDescInput"
+          type="text"
+          class="search-input"
+          placeholder="Optional description..."
+          maxlength="240"
+        />
+        <div class="install-help-actions" style="margin-top: 8px;">
+          <button id="newProjectCancelBtn" type="button" class="btn-ghost-sm">Cancel</button>
+          <button id="newProjectCreateBtn" type="submit" class="btn-primary">Create &amp; Load</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Complete TTRPG Character Sheet Modal -->
+  <div id="charSheetModal" class="pin-modal hidden" role="dialog" aria-modal="true" aria-labelledby="charSheetName">
+    <div class="pin-card char-sheet-card">
+      <div class="char-sheet-header">
+        <div>
+          <div id="charSheetKicker" class="pin-logo" style="text-align:left;">CHARACTER SHEET</div>
+          <h2 id="charSheetName" class="char-sheet-title">Character</h2>
+          <div id="charSheetSubtitle" class="char-sheet-sub"></div>
+        </div>
+        <button id="charSheetCloseBtn" type="button" class="btn-ghost-sm" aria-label="Close Character Sheet">✕</button>
+      </div>
+      <div id="charSheetBody" class="char-sheet-body">
+        <div class="empty-state">Loading character sheet…</div>
+      </div>
+    </div>
+  </div>
+
   <div id="toastBanner" class="toast hidden" role="status"></div>
-  <script src="/companion/companion.js?v=3"></script>
+  <script src="/companion/companion.js?v=7"></script>
 </body>
 </html>

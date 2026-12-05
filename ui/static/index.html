@@ -219,6 +219,9 @@
                 <button type="button" class="game-subtab-btn" data-game-subtab="vr" role="tab" aria-selected="false">
                   🥽 VR HUD
                 </button>
+                <button type="button" class="game-subtab-btn" data-game-subtab="modules" role="tab" aria-selected="false">
+                  📦 Modules
+                </button>
               </div>
 
               <!-- ========================================================= -->
@@ -967,6 +970,29 @@
               <!-- ========================================================= -->
               <!-- SUB-TAB 7: PER-GAME VR HUD & CONTEXT PRESETS              -->
               <!-- ========================================================= -->
+              <!-- SUB-TAB: GAME MODULES BROWSER (Installed Local | GitHub Repo) -->
+              <div id="game-subtab-modules" class="game-subtab-pane hidden">
+                <section class="game-card">
+                  <div class="game-card-header card-header-flex" style="margin-bottom: 12px; flex-wrap: wrap; gap: 10px;">
+                    <div>
+                      <h3>📦 GAME MODULES (.solenethmodule.json)</h3>
+                      <p class="subtitle field-hint">Browse installed local game modules or install &amp; update community modules from the GitHub Repository.</p>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                      <div style="display: inline-flex; background: rgba(15, 23, 42, 0.85); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 2px;">
+                        <button type="button" id="btn-desktop-mod-local" class="btn-primary-sm" style="padding: 5px 12px; font-size: 0.78rem;">Installed (Local)</button>
+                        <button type="button" id="btn-desktop-mod-repo" class="btn-secondary-sm" style="padding: 5px 12px; font-size: 0.78rem;">GitHub Repo</button>
+                      </div>
+                      <button type="button" id="btn-desktop-mod-refresh" class="btn-secondary-sm" style="padding: 5px 10px;">↻ Refresh</button>
+                    </div>
+                  </div>
+                  <div id="desktop-modules-status" class="field-hint" style="margin-bottom: 8px;"></div>
+                  <div id="desktop-modules-list" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px;">
+                    <div class="plotter-empty-cell">Select Modules tab to load game modules.</div>
+                  </div>
+                </section>
+              </div>
+
               <div id="game-subtab-vr" class="game-subtab-pane hidden">
                 <section class="game-card">
                   <div class="game-card-header" style="margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
@@ -1222,6 +1248,7 @@
                     <input type="url" id="import-url-input" class="modal-input" placeholder="https://docs.example.com/api-reference">
                     <button type="button" id="import-url-btn" class="cyber-btn btn-primary-sm">Import Web URL</button>
                   </div>
+                  <div id="import-url-status" class="url-import-status hidden" role="status"></div>
                 </div>
 
                 <!-- File Table -->
@@ -5151,7 +5178,8 @@
           <div class="modal-field" style="margin-bottom: 0;">
             <label for="select-rp-camp-dm-accent" class="modal-label">DM Accent</label>
             <select id="select-rp-camp-dm-accent" class="modal-input">
-              <option value="default" selected>Voice Default (Native)</option>
+              <option value="" selected>Inherit Global Settings</option>
+              <option value="default">Voice Default (Native)</option>
               <option value="British">British (Received Pronunciation / BBC English)</option>
               <option value="Cockney">British (Cockney / East London)</option>
               <option value="Scottish">Scottish</option>
@@ -7148,8 +7176,6 @@
             <option value="Wizard">Wizard</option>
           </select>
           <select id="select-comp-spell-level" class="modal-input comp-select">
-            <option value="">All Levels</option>
-            <option value="0">Cantrip (0)</option>
             <option value="1">1st Level</option>
             <option value="2">2nd Level</option>
             <option value="3">3rd Level</option>
@@ -7801,62 +7827,146 @@
   </div>
 
   <div id="modal-ttrpg-voices" class="modal-overlay hidden" style="z-index: 100120;">
-    <div class="modal-card" style="max-width: 640px; width: 95%; max-height: 86vh; display: flex; flex-direction: column;">
+    <div class="modal-card" style="max-width: 860px; width: 96%; max-height: 86vh; display: flex; flex-direction: column;">
+      <div class="modal-header" style="gap: 12px; flex-wrap: wrap;">
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <span style="font-size: 1.2rem;">🎙️</span>
+          <div>
+            <h3 style="margin: 0; font-size: 1rem; color: var(--text-main);">Campaign Voice Cast (DM &amp; NPCs)</h3>
+            <div class="plotter-summary-pill" id="ttrpg-voice-cast-summary" style="margin-top: 4px; display: inline-block;">1 Voice • DM: Global</div>
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px; margin-left: auto;">
+          <label class="game-multi-char-label" for="chk-ttrpg-voice-roster-enabled" title="When enabled, DM and NPC lines switch voices automatically. When off, all TTRPG speech uses live Global Settings.">
+            <input type="checkbox" id="chk-ttrpg-voice-roster-enabled" checked />
+            <span>Enable Roster</span>
+          </label>
+          <button type="button" id="btn-add-ttrpg-npc-voice" class="btn-secondary-sm" style="padding: 5px 10px;">+ Add NPC</button>
+          <button type="button" class="modal-close-btn" id="btn-close-ttrpg-voices" title="Close">✕</button>
+        </div>
+      </div>
+      <div class="modal-body" style="overflow-y: auto; flex: 1; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;">
+        <div id="ttrpg-voice-roster-off-banner" class="hidden" style="padding: 8px 12px; border-radius: 6px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #fcd34d; font-size: 0.78rem;">
+          Global Mode active — all DM narration and NPC dialogue currently uses live Global Settings. Enable Roster to activate multi-voice switching.
+        </div>
+        <div class="plotter-meta-strip" style="margin: 0;">
+          <span>DM Narrator dynamically inherits live Global Settings unless overridden. New speaking NPCs are auto-casted mid-turn and from uploaded campaign PDFs.</span>
+        </div>
+        <table class="game-table plotter-table" id="table-ttrpg-voice-roster" style="width: 100%;">
+          <thead>
+            <tr>
+              <th style="width: 22%;">Character</th>
+              <th style="width: 16%;">Role</th>
+              <th style="width: 24%;">Voice &amp; Accent</th>
+              <th>Aliases / Notes</th>
+              <th style="width: 120px; text-align: right;">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-ttrpg-voice-roster">
+            <tr><td colspan="5" class="plotter-empty-cell">Loading campaign voice cast...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px;">
+        <button type="button" id="btn-cancel-ttrpg-voices" class="btn-secondary-sm" style="padding: 7px 14px;">Close</button>
+        <button type="button" id="btn-save-ttrpg-voices" class="btn-primary-sm" style="padding: 7px 16px;">Save Voice Cast</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add / Edit TTRPG NPC or DM Voice Persona (Mirrors #modal-roster-character) -->
+  <div id="modal-ttrpg-npc-editor" class="modal-overlay hidden" style="z-index: 100125;">
+    <div class="modal-card" style="max-width: 600px; width: 94%;">
       <div class="modal-header">
         <div style="display: flex; align-items: center; gap: 8px;">
           <span style="font-size: 1.2rem;">🎙️</span>
-          <h3 style="margin: 0; font-size: 1rem; color: var(--text-main);">Campaign Voice Cast (DM &amp; NPCs)</h3>
+          <h3 id="modal-ttrpg-npc-title" style="margin: 0; font-size: 1rem; color: var(--text-main);">Add NPC Voice</h3>
         </div>
-        <button type="button" class="modal-close-btn" id="btn-close-ttrpg-voices" title="Close">✕</button>
+        <button type="button" class="modal-close-btn" id="btn-close-ttrpg-npc-modal" title="Close">✕</button>
       </div>
-      <div class="modal-body" style="overflow-y: auto; flex: 1; padding: 16px; display: flex; flex-direction: column; gap: 14px;">
+      <div class="modal-body">
+        <input type="hidden" id="input-ttrpg-npc-edit-mode" value="npc" />
+        <input type="hidden" id="input-ttrpg-npc-edit-idx" value="-1" />
+        <input type="hidden" id="input-ttrpg-npc-id" value="" />
+
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-          <div class="modal-field" style="margin-bottom: 0;">
-            <label class="modal-label">DM Narrator Voice</label>
-            <input type="hidden" id="input-ttrpg-dm-voice" value="" />
-            <div class="selected-voice-card selected-voice-card-compact">
-              <div class="selected-voice-info">
-                <div class="selected-voice-name" id="ttrpg-dm-voice-name">Use Settings Voice</div>
-                <div class="selected-voice-sub" id="ttrpg-dm-voice-sub">Inherits global AI Output Voice</div>
-              </div>
-              <div class="selected-voice-actions">
-                <button type="button" id="btn-ttrpg-dm-play" class="vl-play-btn" title="Preview DM voice">▶</button>
-                <button type="button" id="btn-ttrpg-dm-browse" class="btn-secondary-sm" style="padding: 5px 9px;">Browse</button>
-              </div>
-            </div>
+          <div class="modal-field">
+            <label for="input-ttrpg-npc-name" class="modal-label">Name <span style="color: #ef4444;">*</span></label>
+            <input type="text" id="input-ttrpg-npc-name" class="modal-input" placeholder="e.g., Johan Petry" autocomplete="off" />
           </div>
-          <div class="modal-field" style="margin-bottom: 0;">
-            <label for="select-ttrpg-dm-accent" class="modal-label">DM Accent</label>
-            <select id="select-ttrpg-dm-accent" class="modal-input">
-              <option value="default" selected>Voice Default (Native)</option>
-              <option value="British">British (Received Pronunciation / BBC English)</option>
-              <option value="Cockney">British (Cockney / East London)</option>
-              <option value="Scottish">Scottish</option>
-              <option value="Irish">Irish</option>
-              <option value="Australian">Australian</option>
-              <option value="American Southern">American (Southern / Texan)</option>
-              <option value="American New York">American (New York)</option>
-              <option value="French">French Accent</option>
-              <option value="German">German Accent</option>
-              <option value="Italian">Italian Accent</option>
-              <option value="Spanish">Spanish Accent</option>
-              <option value="Indian">Indian Accent</option>
-              <option value="Japanese">Japanese Accent</option>
-            </select>
+          <div class="modal-field">
+            <label for="input-ttrpg-npc-role" class="modal-label">Role / Archetype</label>
+            <input type="text" id="input-ttrpg-npc-role" class="modal-input" placeholder="e.g., Ranger / Guide" autocomplete="off" />
           </div>
         </div>
 
-        <div style="border-top: 1px solid var(--border-subtle); padding-top: 12px;">
-          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
-            <span class="modal-label" style="margin: 0;">NPC Voice Cast (Auto-switches mid-turn)</span>
-            <button type="button" id="btn-add-ttrpg-npc-voice" class="btn-secondary-sm" style="padding: 5px 10px;">+ Add NPC Voice</button>
+        <label class="game-multi-char-label hidden" id="lbl-ttrpg-dm-inherit-global" for="chk-ttrpg-dm-inherit-global" style="margin: 2px 0 10px 0;">
+          <input type="checkbox" id="chk-ttrpg-dm-inherit-global" />
+          <span>Inherit Global Settings (Voice, Accent, Pace) dynamically</span>
+        </label>
+
+        <div id="ttrpg-npc-voice-controls-wrap">
+          <div class="modal-field" style="margin-top: 4px;">
+            <label for="btn-ttrpg-npc-browse-voice" class="modal-label">TTS Voice</label>
+            <input type="hidden" id="input-ttrpg-npc-voice" value="Algenib" />
+            <div class="selected-voice-card selected-voice-card-compact" id="ttrpg-npc-voice-card">
+              <div class="selected-voice-info">
+                <div class="selected-voice-name" id="ttrpg-npc-voice-display-name">Algenib</div>
+                <div class="selected-voice-sub" id="ttrpg-npc-voice-subtitle">Gemini 4 Live voice</div>
+              </div>
+              <div class="selected-voice-actions">
+                <button type="button" id="btn-ttrpg-npc-test-voice" class="vl-play-btn" title="Preview selected voice and accent">▶</button>
+                <button type="button" id="btn-ttrpg-npc-browse-voice" class="btn-secondary-sm" style="white-space: nowrap; padding: 5px 10px;">Browse Library</button>
+              </div>
+            </div>
           </div>
-          <div id="ttrpg-npc-voices-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
+
+          <div class="modal-field">
+            <label for="select-ttrpg-npc-accent" class="modal-label">Accent</label>
+            <select id="select-ttrpg-npc-accent" class="modal-input"></select>
+          </div>
+
+          <div class="modal-field hidden" id="ttrpg-npc-custom-accent-row">
+            <label for="input-ttrpg-npc-custom-accent" class="modal-label">Custom Accent</label>
+            <input type="text" id="input-ttrpg-npc-custom-accent" class="modal-input" placeholder="e.g., Welsh, Cajun, South African, Transatlantic..." autocomplete="off" />
+          </div>
+
+          <div class="modal-field" id="ttrpgNpcPaceGroup">
+            <div class="slider-header" style="margin-bottom: 4px;">
+              <label for="input-ttrpg-npc-pace" class="modal-label" style="margin-bottom: 0;">Voice Pace</label>
+              <div class="vl-speed-header-right">
+                <span class="slider-val" id="ttrpgNpcPaceVal" title="Click to reset to Natural" style="cursor: pointer;">Natural</span>
+                <button type="button" id="btn-reset-ttrpg-npc-pace" class="vl-speed-reset-btn" title="Reset voice pace to Natural">Reset</button>
+              </div>
+            </div>
+            <input type="range" id="input-ttrpg-npc-pace" min="0" max="3" step="1" value="1" class="hud-slider" aria-label="NPC Voice Pace" style="width: 100%;" />
+            <div class="slider-ticks slider-ticks-pace">
+              <span data-ttrpg-pace-stop="0" style="cursor: pointer;">Relaxed</span>
+              <span data-ttrpg-pace-stop="1" class="slider-tick-natural" style="cursor: pointer;">Natural</span>
+              <span data-ttrpg-pace-stop="2" class="slider-tick-brisk" style="cursor: pointer;">Brisk</span>
+              <span data-ttrpg-pace-stop="3" style="cursor: pointer;">Rapid</span>
+            </div>
+          </div>
         </div>
+
+        <div class="modal-field" id="ttrpg-npc-aliases-field">
+          <label for="input-ttrpg-npc-aliases" class="modal-label">Aliases / Triggers (comma-separated, optional)</label>
+          <input type="text" id="input-ttrpg-npc-aliases" class="modal-input" placeholder="e.g., Johan the Ranger, Petry" autocomplete="off" />
+        </div>
+
+        <div class="modal-field" id="ttrpg-npc-notes-field">
+          <label for="textarea-ttrpg-npc-notes" class="modal-label">Personality / Notes</label>
+          <textarea id="textarea-ttrpg-npc-notes" class="modal-input" rows="3" style="resize: vertical;" placeholder="Cautious woodsman, speaks in hushed tones..."></textarea>
+        </div>
+
+        <label class="game-multi-char-label" id="lbl-ttrpg-npc-locked" for="chk-ttrpg-npc-locked" style="margin-top: 6px;">
+          <input type="checkbox" id="chk-ttrpg-npc-locked" />
+          <span>🔒 Lock Voice Assignment (prevents auto-casting from modifying this NPC)</span>
+        </label>
       </div>
-      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px;">
-        <button type="button" id="btn-cancel-ttrpg-voices" class="btn-secondary-sm" style="padding: 7px 14px;">Cancel</button>
-        <button type="button" id="btn-save-ttrpg-voices" class="btn-primary-sm" style="padding: 7px 16px;">Save Voice Cast</button>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-ttrpg-npc" class="btn-secondary-sm" style="padding: 7px 16px;">Cancel</button>
+        <button type="button" id="btn-save-ttrpg-npc" class="btn-primary-sm" style="padding: 7px 18px;">Save Voice</button>
       </div>
     </div>
   </div>
@@ -8071,7 +8181,7 @@
   <script src="settings.js?v=p16"></script>
   <script src="games_tab.js?v=p16"></script>
   <script src="programs_tab.js?v=p11"></script>
-  <script src="projects.js?v=p11"></script>
+  <script src="projects.js?v=p12"></script>
   <script src="edit_character_modal.js?v=p11"></script>
   <script src="roleplay.js?v=p15"></script>
   <script src="main.js?v=p11"></script>
