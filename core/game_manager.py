@@ -27,6 +27,43 @@ GAMES_DIR = user_data_path("data", "games")
 GAMES_STATE_FILE = "active_state.json"
 GAMES_PROFILES_PATH = user_data_path("data", "games_profiles.json")
 
+GAME_MEMORY_MAX_STORED = 500
+GAME_MEMORY_VALID_CATEGORIES = (
+    "allegiance",
+    "npc",
+    "preference",
+    "playstyle",
+    "rivalry",
+    "lore",
+    "asset",
+    "poi",
+    "general",
+)
+GAME_MEMORY_CORE_CATEGORIES = frozenset(
+    {"allegiance", "npc", "preference", "playstyle", "rivalry", "lore"}
+)
+_GAME_MEMORY_STOPWORDS = frozenset(
+    {
+        "user", "the", "and", "for", "with", "that", "this", "has", "are",
+        "was", "from", "into", "their", "they", "have", "been", "currently",
+    }
+)
+
+
+def _memory_tokens(text: str) -> set:
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]{2,}|[0-9]+", str(text or "").lower())
+        if tok not in _GAME_MEMORY_STOPWORDS
+    }
+
+
+def _memory_jaccard(tokens_a: set, tokens_b: set) -> float:
+    if not tokens_a or not tokens_b:
+        return 0.0
+    union = tokens_a | tokens_b
+    return (len(tokens_a & tokens_b) / len(union)) if union else 0.0
+
 
 def _get_paired_executables(proc_name: str) -> List[str]:
     """
@@ -1923,18 +1960,24 @@ class GameManager:
             if poi_lines:
                 parts.append("REMEMBERED POIs & ASSETS (route to parent system/region):\n" + "\n".join(poi_lines))
 
-        # 4b. Per-Game Cross-Session Memory & Player Preferences (Allegiances, Rivalries, Playstyle, NPCs)
-        game_memories = profile.get("game_memories") if self.get_game_memory_enabled(active_id) else None
-        if isinstance(game_memories, list) and game_memories:
+        # 4b. Per-Game Cross-Session Memory & Player Preferences (Bounded core + telemetry-matched context)
+        if self.get_game_memory_enabled(active_id):
+            selected_mems, total_mems = self.select_game_memories_for_prompt(active_id)
             mem_lines = []
-            for m in game_memories[-20:]:
+            for m in selected_mems:
                 if isinstance(m, dict) and str(m.get("fact") or "").strip():
                     cat = str(m.get("category") or "preference").upper()
                     mem_lines.append(f"- [{cat}] {str(m['fact']).strip()}")
             if mem_lines:
+                footer = (
+                    f"\n(Showing {len(mem_lines)} of {total_mems} stored game memories; call `recall_game_memory(query)` for older ships, assets, or locations.)"
+                    if total_mems > len(mem_lines)
+                    else ""
+                )
                 parts.append(
                     "GAME MEMORY & PLAYER PREFERENCES (CROSS-SESSION BASELINE — remember & honor these in-character):\n"
                     + "\n".join(mem_lines)
+                    + footer
                 )
 
         # 4c. Automatic Local Player Profile Baseline (~50-80 tokens; full collections queried via query_player_profile)
@@ -2301,16 +2344,20 @@ class GameManager:
         fact: str,
         category: str = "preference",
         source: str = "user",
+        pinned: Optional[bool] = None,
+        ephemeral: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        """Adds a deduplicated per-game cross-session memory fact to `game_id`."""
+        """Adds a deduplicated per-game cross-session memory fact to `game_id` (cap 500, pin/manual protected)."""
         clean_fact = str(fact or "").strip()
         if not clean_fact:
             return {"success": False, "error": "Memory fact cannot be empty."}
-        valid_cats = ("allegiance", "npc", "preference", "playstyle", "rivalry", "lore", "asset", "general")
         norm_cat = str(category or "preference").strip().lower()
-        if norm_cat not in valid_cats:
+        if norm_cat not in GAME_MEMORY_VALID_CATEGORIES:
             norm_cat = "general"
         norm_src = str(source or "user").strip().lower()
+        is_pinned = bool(pinned) if pinned is not None else False
+        is_ephemeral = (norm_cat == "poi") if ephemeral is None else bool(ephemeral)
+
         with self._lock:
             profile = self.get_profile(game_id)
             if not profile:
@@ -2319,22 +2366,378 @@ class GameManager:
             if not isinstance(mems, list):
                 mems = []
                 profile["game_memories"] = mems
+
             norm_key = clean_fact.lower()
+            incoming_tokens = _memory_tokens(clean_fact)
             for existing in mems:
-                if isinstance(existing, dict) and str(existing.get("fact") or "").strip().lower() == norm_key:
+                if not isinstance(existing, dict):
+                    continue
+                ex_fact = str(existing.get("fact") or "").strip()
+                if ex_fact.lower() == norm_key:
                     return {"success": True, "duplicate": True, "memory": existing, "total": len(mems)}
+                if str(existing.get("category") or "general").strip().lower() == norm_cat:
+                    ex_tokens = _memory_tokens(ex_fact)
+                    if len(incoming_tokens) >= 3 and len(ex_tokens) >= 3 and _memory_jaccard(incoming_tokens, ex_tokens) >= 0.80:
+                        ex_protected = bool(existing.get("pinned")) or str(existing.get("source") or "").lower() == "user"
+                        if not ex_protected and len(clean_fact) > len(ex_fact):
+                            existing["fact"] = clean_fact[:280]
+                            existing["timestamp"] = time.time()
+                            self._save_profiles(self.data, target_game_id=game_id)
+                            return {"success": True, "duplicate": True, "updated": True, "memory": existing, "total": len(mems)}
+                        return {"success": True, "duplicate": True, "memory": existing, "total": len(mems)}
+
             entry = {
                 "id": f"gm_{int(time.time() * 1000)}_{len(mems)}",
                 "category": norm_cat,
                 "fact": clean_fact[:280],
                 "source": norm_src,
+                "pinned": is_pinned,
+                "ephemeral": is_ephemeral,
                 "timestamp": time.time(),
             }
             mems.append(entry)
-            if len(mems) > 40:
-                profile["game_memories"] = mems[-40:]
+
+            # Enforce 500-entry cap without blindly evicting manual or pinned memories
+            while len(mems) > GAME_MEMORY_MAX_STORED:
+                evict_idx = None
+                for idx, item in enumerate(mems):
+                    if isinstance(item, dict) and not item.get("pinned") and str(item.get("source") or "").lower() != "user" and item.get("ephemeral"):
+                        evict_idx = idx
+                        break
+                if evict_idx is None:
+                    for idx, item in enumerate(mems):
+                        if isinstance(item, dict) and not item.get("pinned") and str(item.get("source") or "").lower() != "user":
+                            evict_idx = idx
+                            break
+                if evict_idx is None:
+                    evict_idx = 0
+                mems.pop(evict_idx)
+
+            profile["game_memories"] = mems
             self._save_profiles(self.data, target_game_id=game_id)
-            return {"success": True, "duplicate": False, "memory": entry, "total": len(profile["game_memories"])}
+            return {"success": True, "duplicate": False, "memory": entry, "total": len(mems)}
+
+    def toggle_game_memory_pin(
+        self,
+        game_id: str,
+        memory_id: str,
+        pinned: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Toggles or sets the `pinned` flag on a single per-game memory entry."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            mems = profile.get("game_memories") or []
+            for m in mems:
+                if isinstance(m, dict) and str(m.get("id")) == str(memory_id):
+                    m["pinned"] = (not bool(m.get("pinned"))) if pinned is None else bool(pinned)
+                    self._save_profiles(self.data, target_game_id=game_id)
+                    return {"success": True, "memory": m}
+            return {"success": False, "error": f"Memory '{memory_id}' not found."}
+
+    def search_game_memories(
+        self,
+        game_id: str,
+        query: str = "",
+        category: str = "",
+        limit: int = 15,
+    ) -> Dict[str, Any]:
+        """Searches stored per-game memories by query tokens, substring, and optional category."""
+        mems = self.get_game_memories(game_id)
+        norm_cat = str(category or "").strip().lower()
+        clean_q = str(query or "").strip().lower()
+        q_tokens = _memory_tokens(clean_q)
+        max_n = max(1, min(50, int(limit or 15)))
+
+        filtered = [
+            m for m in mems
+            if isinstance(m, dict) and str(m.get("fact") or "").strip()
+            and (not norm_cat or str(m.get("category") or "general").strip().lower() == norm_cat)
+        ]
+
+        if not clean_q:
+            ordered = sorted(
+                filtered,
+                key=lambda x: (1 if x.get("pinned") else 0, float(x.get("timestamp") or 0.0)),
+                reverse=True,
+            )
+            return {"status": "success", "total_stored": len(mems), "matches": ordered[:max_n]}
+
+        scored: List[Tuple[float, Dict[str, Any]]] = []
+        for m in filtered:
+            fact = str(m.get("fact") or "").strip()
+            low_fact = fact.lower()
+            m_tokens = _memory_tokens(fact)
+            overlap = len(q_tokens & m_tokens)
+            substr_bonus = 3.0 if clean_q in low_fact else 0.0
+            score = overlap * 2.0 + substr_bonus
+            if score > 0:
+                if m.get("pinned"):
+                    score += 0.5
+                scored.append((score, m))
+
+        scored.sort(key=lambda pair: (pair[0], float(pair[1].get("timestamp") or 0.0)), reverse=True)
+        return {
+            "status": "success",
+            "total_stored": len(mems),
+            "matches": [m for _, m in scored[:max_n]],
+        }
+
+    def select_game_memories_for_prompt(
+        self,
+        game_id: str,
+        max_core: int = 25,
+        max_contextual: int = 8,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """
+        Selects a bounded, high-signal subset of stored game memories for prompt injection:
+        - Tier A (up to `max_core`): Pinned & manual entries first, then newest core-category entries, then newest remaining.
+        - Tier B (up to `max_contextual`): Entries whose tokens overlap with live telemetry state (ship, system, station, etc.).
+        """
+        mems = [m for m in self.get_game_memories(game_id) if isinstance(m, dict) and str(m.get("fact") or "").strip()]
+        total = len(mems)
+        if not mems:
+            return [], 0
+
+        selected: List[Dict[str, Any]] = []
+        selected_ids = set()
+
+        def _add_item(item: Dict[str, Any]) -> None:
+            key = str(item.get("id") or item.get("fact") or "")
+            if key not in selected_ids:
+                selected_ids.add(key)
+                selected.append(item)
+
+        # Tier A: Pinned -> Manual -> Core categories (newest first) -> remaining newest
+        pinned_items = [m for m in mems if m.get("pinned")]
+        manual_items = [m for m in mems if not m.get("pinned") and str(m.get("source") or "").lower() == "user"]
+        core_items = [
+            m for m in reversed(mems)
+            if not m.get("pinned")
+            and str(m.get("source") or "").lower() != "user"
+            and str(m.get("category") or "general").strip().lower() in GAME_MEMORY_CORE_CATEGORIES
+        ]
+        other_items = [
+            m for m in reversed(mems)
+            if not m.get("pinned")
+            and str(m.get("source") or "").lower() != "user"
+            and str(m.get("category") or "general").strip().lower() not in GAME_MEMORY_CORE_CATEGORIES
+        ]
+
+        for group in (pinned_items, manual_items, core_items, other_items):
+            for item in group:
+                if len(selected) >= max_core:
+                    break
+                _add_item(item)
+            if len(selected) >= max_core:
+                break
+
+        # Tier B: Telemetry-contextual recall from remaining stored memories
+        tel_tokens: set = set()
+        try:
+            adapter = getattr(self, "telemetry_adapter", None)
+            state = adapter.get_state() if adapter is not None and hasattr(adapter, "get_state") else {}
+            if isinstance(state, dict) and state:
+                tel_chunks: List[str] = []
+                for k in ("location", "system", "star_system", "station", "ship", "ship_name", "ship_type", "body"):
+                    val = state.get(k)
+                    if isinstance(val, str) and val.strip():
+                        tel_chunks.append(val.strip())
+                loc_obj = state.get("location")
+                if isinstance(loc_obj, dict):
+                    tel_chunks.extend(str(v) for v in loc_obj.values() if isinstance(v, str) and v.strip())
+                flags = state.get("state_flags") or {}
+                if isinstance(flags, dict):
+                    for k in ("ship_name", "ship_type", "system", "station", "crew_name"):
+                        val = flags.get(k)
+                        if isinstance(val, str) and val.strip():
+                            tel_chunks.append(val.strip())
+                for proj in (state.get("construction_sites") or []):
+                    if isinstance(proj, dict):
+                        tel_chunks.extend(
+                            str(proj.get(pk) or "")
+                            for pk in ("name", "station", "system")
+                            if proj.get(pk)
+                        )
+                tel_tokens = _memory_tokens(" ".join(tel_chunks))
+        except Exception:
+            tel_tokens = set()
+
+        if tel_tokens and max_contextual > 0:
+            contextual_scored: List[Tuple[int, float, Dict[str, Any]]] = []
+            for item in mems:
+                key = str(item.get("id") or item.get("fact") or "")
+                if key in selected_ids:
+                    continue
+                overlap = len(tel_tokens & _memory_tokens(str(item.get("fact") or "")))
+                if overlap > 0:
+                    contextual_scored.append((overlap, float(item.get("timestamp") or 0.0), item))
+            contextual_scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+            for _, _, item in contextual_scored[:max_contextual]:
+                _add_item(item)
+
+        return selected, total
+
+    def consolidate_game_memories(
+        self,
+        game_id: str,
+        genai_client=None,
+        model_endpoint: str = "",
+    ) -> Dict[str, Any]:
+        """
+        Self-cleaning consolidation for per-game memories:
+        1. Deterministic pass: deduplicates exact and high-overlap (>=0.78 Jaccard) auto memories.
+        2. Optional LLM semantic pass: merges entity duplicates (e.g. multiple ship notes),
+           prunes completed/obsolete transient items, classifies temporary locations as `poi`,
+           and guarantees all `pinned` / `user` memories are preserved.
+        """
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            raw_mems = [dict(m) for m in (profile.get("game_memories") or []) if isinstance(m, dict) and str(m.get("fact") or "").strip()]
+
+        before_cnt = len(raw_mems)
+        if before_cnt == 0:
+            return {"success": True, "before": 0, "after": 0, "removed": 0, "used_llm": False, "memories": []}
+
+        # Layer 1: Deterministic exact & high-overlap dedupe (newest/longest kept; protected entries never dropped)
+        deduped: List[Dict[str, Any]] = []
+        for candidate in reversed(raw_mems):
+            cand_fact = str(candidate.get("fact") or "").strip()
+            cand_cat = str(candidate.get("category") or "general").strip().lower()
+            cand_tokens = _memory_tokens(cand_fact)
+            cand_protected = bool(candidate.get("pinned")) or str(candidate.get("source") or "").lower() == "user"
+            merged = False
+            for idx, kept in enumerate(deduped):
+                kept_fact = str(kept.get("fact") or "").strip()
+                kept_cat = str(kept.get("category") or "general").strip().lower()
+                kept_protected = bool(kept.get("pinned")) or str(kept.get("source") or "").lower() == "user"
+                if kept_fact.lower() == cand_fact.lower():
+                    if cand_protected and not kept_protected:
+                        deduped[idx] = candidate
+                    merged = True
+                    break
+                if not cand_protected and not kept_protected and cand_cat == kept_cat:
+                    kept_tokens = _memory_tokens(kept_fact)
+                    if len(cand_tokens) >= 3 and len(kept_tokens) >= 3 and _memory_jaccard(cand_tokens, kept_tokens) >= 0.78:
+                        if len(cand_fact) > len(kept_fact):
+                            deduped[idx] = candidate
+                        merged = True
+                        break
+            if not merged:
+                deduped.append(candidate)
+        deduped.reverse()
+
+        used_llm = False
+        final_mems = deduped
+        protected_entries = [
+            m for m in deduped
+            if bool(m.get("pinned")) or str(m.get("source") or "").lower() == "user"
+        ]
+
+        # Layer 2: Optional LLM semantic consolidation
+        if genai_client is not None and len(deduped) >= 3:
+            try:
+                from google.genai import types
+                from core.model_discovery import resolve_model_profile
+
+                resolved_model = resolve_model_profile(
+                    model_endpoint or "gemini-4-hydrogen",
+                    default_model="gemini-4-hydrogen",
+                )[0]
+                lines = []
+                for idx, m in enumerate(deduped):
+                    cat = str(m.get("category") or "general").lower()
+                    src = "MANUAL" if str(m.get("source") or "").lower() == "user" else "AUTO"
+                    pin_tag = " PINNED" if m.get("pinned") else ""
+                    lines.append(f"{idx}. [{cat}] ({src}{pin_tag}) {str(m.get('fact') or '').strip()}")
+                mem_block = "\n".join(lines)
+                prompt = (
+                    f"Consolidate and clean the following saved game memories for '{profile.get('display_name') or game_id}'.\n"
+                    "Rules:\n"
+                    "1. Merge overlapping/duplicate AUTO memories about the same entity (e.g. multiple notes about the same ship, carrier, NPC, or faction) into ONE crisp, complete fact (<= 260 chars).\n"
+                    "2. Remove completed or obsolete transient AUTO items (e.g. finished construction projects, old point/cargo totals that are no longer relevant).\n"
+                    "3. Preserve ALL MANUAL and PINNED facts faithfully.\n"
+                    "4. Allowed categories: allegiance, npc, preference, playstyle, rivalry, lore, asset, poi, general. Use 'poi' with ephemeral=true for temporary operational locations (active construction sites, temporary waypoints).\n\n"
+                    'Return strictly valid JSON: {"consolidated": [{"category": "...", "fact": "...", "ephemeral": false, "pinned": false, "source": "reflexion|user"}]}\n\n'
+                    f"Memories:\n{mem_block}"
+                )
+                cfg_kwargs: Dict[str, Any] = {
+                    "response_mime_type": "application/json",
+                    "temperature": 0.1,
+                }
+                from core.api_telemetry import api_feature_context
+                with api_feature_context("script_gen_optimizer", "game_memory_consolidate"):
+                    resp = genai_client.models.generate_content(
+                        model=resolved_model,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(**cfg_kwargs),
+                    )
+                raw_txt = (resp.text or "").strip() if resp and hasattr(resp, "text") else ""
+                if raw_txt:
+                    parsed = json.loads(raw_txt)
+                    cand_list = parsed.get("consolidated") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else None)
+                    if isinstance(cand_list, list) and cand_list:
+                        cleaned: List[Dict[str, Any]] = []
+                        seen_facts = set()
+                        now_ts = time.time()
+                        for i, item in enumerate(cand_list):
+                            if not isinstance(item, dict):
+                                continue
+                            f_txt = str(item.get("fact") or "").strip()[:280]
+                            if not f_txt or f_txt.lower() in seen_facts:
+                                continue
+                            seen_facts.add(f_txt.lower())
+                            c_cat = str(item.get("category") or "general").strip().lower()
+                            if c_cat not in GAME_MEMORY_VALID_CATEGORIES:
+                                c_cat = "general"
+                            c_src = str(item.get("source") or "reflexion").strip().lower()
+                            if c_src not in ("user", "reflexion"):
+                                c_src = "reflexion"
+                            cleaned.append({
+                                "id": f"gm_{int(now_ts * 1000)}_{i}",
+                                "category": c_cat,
+                                "fact": f_txt,
+                                "source": c_src,
+                                "pinned": bool(item.get("pinned", False)),
+                                "ephemeral": bool(item.get("ephemeral", c_cat == "poi")),
+                                "timestamp": now_ts,
+                            })
+                        # Guarantee no manual or pinned memory was dropped by the LLM
+                        for prot in protected_entries:
+                            p_fact = str(prot.get("fact") or "").strip()
+                            p_tok = _memory_tokens(p_fact)
+                            present = any(
+                                str(c.get("fact") or "").strip().lower() == p_fact.lower()
+                                or (len(p_tok) >= 3 and _memory_jaccard(p_tok, _memory_tokens(str(c.get("fact") or ""))) >= 0.70)
+                                for c in cleaned
+                            )
+                            if not present:
+                                cleaned.append(prot)
+                        if cleaned:
+                            final_mems = cleaned[:GAME_MEMORY_MAX_STORED]
+                            used_llm = True
+            except Exception as exc:
+                print(f"[WARN] [GAME_MGR] LLM game memory consolidation skipped for '{game_id}': {exc}")
+
+        with self._lock:
+            prof_live = self.get_profile(game_id)
+            if not prof_live:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            prof_live["game_memories"] = final_mems
+            self._save_profiles(self.data, target_game_id=game_id)
+
+        after_cnt = len(final_mems)
+        return {
+            "success": True,
+            "before": before_cnt,
+            "after": after_cnt,
+            "removed": max(0, before_cnt - after_cnt),
+            "used_llm": used_llm,
+            "memories": final_mems,
+        }
 
     def delete_game_memory(self, game_id: str, memory_id: str) -> Dict[str, Any]:
         """Deletes a single per-game memory entry by id."""
@@ -3699,14 +4102,14 @@ class GameManager:
         from core.local_profile_index import get_local_profile_index
         return get_local_profile_index().get_lean_baseline(game_id, cfg)
 
-    def query_local_player_profile(self, game_id: str, category: str = "overview", query: str = "") -> Dict[str, Any]:
+    def query_local_player_profile(self, game_id: str, category: str = "overview", query: str = "", max_results: int = 40) -> Dict[str, Any]:
         """Queries the full untruncated local profile index (fleet, materials, engineers, loadout, etc.)."""
         profile = self.get_profile(game_id)
         cfg = self._get_module_local_profile_cfg(game_id, profile=profile)
         if not cfg:
             return {"status": "unavailable", "message": "This game module does not declare a local profile index."}
         from core.local_profile_index import get_local_profile_index
-        return get_local_profile_index().query_profile(game_id, cfg, category=category, query=query)
+        return get_local_profile_index().query_profile(game_id, cfg, category=category, query=query, max_results=max_results)
 
     # --- Companion Chit-Chat Settings (100% Game-Agnostic) ---
 
@@ -3805,6 +4208,51 @@ class GameManager:
             "chat_player": bool(chat_player),
             "chat_translate": bool(chat_translate),
         }
+
+    def set_chitchat_paused(self, game_id: str, paused: bool) -> Dict[str, Any]:
+        """
+        Pauses ('off') or resumes (restores previous non-off frequency, defaulting to 'occasional')
+        Companion Chit-Chat for `game_id` without clobbering any other chitchat preferences.
+        """
+        gid = str(game_id or self.data.get("active_profile") or "").strip()
+        profile = self.get_profile(gid) if gid else None
+        if not isinstance(profile, dict):
+            return {"success": False, "error": f"Game profile '{gid}' not found."}
+
+        cur_settings = self.get_chitchat_settings(gid)
+        cur_freq = cur_settings.get("frequency", "off")
+
+        if paused:
+            if cur_freq != "off":
+                profile["chitchat_previous_frequency"] = cur_freq
+            target_freq = "off"
+        else:
+            prev_freq = str(profile.get("chitchat_previous_frequency") or "").strip().lower()
+            target_freq = prev_freq if prev_freq in ("rare", "occasional", "chatty") else (
+                cur_freq if cur_freq in ("rare", "occasional", "chatty") else "occasional"
+            )
+
+        res = self.set_chitchat_settings(
+            gid,
+            frequency=target_freq,
+            screen_peek=cur_settings["screen_peek"],
+            allow_profanity=cur_settings["allow_profanity"],
+            emotive_voice=cur_settings["emotive_voice"],
+            topic_jokes=cur_settings["topic_jokes"],
+            topic_facts=cur_settings["topic_facts"],
+            topic_relevant=cur_settings["topic_relevant"],
+            chat_local=cur_settings["chat_local"],
+            chat_system=cur_settings["chat_system"],
+            chat_npc=cur_settings["chat_npc"],
+            chat_squadron=cur_settings["chat_squadron"],
+            chat_player=cur_settings["chat_player"],
+            chat_translate=cur_settings["chat_translate"],
+            ship_scan=cur_settings["ship_scan"],
+        )
+        res["paused"] = bool(paused)
+        res["game_id"] = gid
+        res["previous_frequency"] = profile.get("chitchat_previous_frequency", "")
+        return res
 
     def record_chitchat_history(self, game_id: str, entry: str, max_entries: int = 250) -> None:
         """Persists up to 250 recent Chit-Chat joke/fact/topic entries so Soleneth avoids repeating itself across sessions."""

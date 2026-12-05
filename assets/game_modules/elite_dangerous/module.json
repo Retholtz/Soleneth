@@ -2,6 +2,10 @@
   "schema_version": 1,
   "module_id": "elite_dangerous",
   "display_name": "Elite Dangerous",
+  "version": "1.0.0",
+  "author": "Soleneth",
+  "panel_label": "Bridge",
+  "description": "Live journal and status telemetry, XML keybind scanner, Spansh/Inara/EDSM intel, voice macros, GalNet news, VR presets, and Companion Deck tabs for Elite Dangerous.",
   "game_ids": [
     "elite_dangerous",
     "elite_dangerous_64"
@@ -169,7 +173,7 @@
           "LoadGame": "[ACTIVE SHIP] {Ship_Localised|Ship} \"{ShipName}\" ({ShipIdent})"
         },
         "list_fields": ["ShipsHere", "ShipsRemote"],
-        "item_template": "{ShipType_Localised|ShipType} \"{Name}\" — Location: {StarSystem|StationName}"
+        "item_template": "{ShipType_Localised|ShipType} \"{Name}\" — Location: {StarSystem} ({StationName})"
       },
       "engineers": {
         "aliases": ["engineer", "engineering"],
@@ -607,6 +611,8 @@
     "USSDrop",
     "ReceiveText",
     "LaunchSRV",
+    "LaunchFighter",
+    "FighterDestroyed",
     "CarrierJumpRequest",
     "CarrierJump",
     "Disembark"
@@ -2673,7 +2679,65 @@
           "credits": "Credits",
           "ship_type": "Ship",
           "ship_name": "ShipName"
-        }
+        },
+        "derived_rules": [
+          {
+            "source_state": "ship_type",
+            "target_state": "ship_display_name",
+            "fallback_to_source": true,
+            "value_map": {
+              "adder": "Adder",
+              "anaconda": "Anaconda",
+              "asp": "Asp Explorer",
+              "asp_scout": "Asp Scout",
+              "belugaliner": "Beluga Liner",
+              "caspian": "Caspian Explorer",
+              "challenger": "Alliance Challenger",
+              "chieftain": "Alliance Chieftain",
+              "cobra_mkiii": "Cobra Mark III",
+              "cobramkiii": "Cobra Mark III",
+              "cobramkiv": "Cobra Mark IV",
+              "cobramkv": "Cobra Mark V",
+              "corsair": "Corsair",
+              "crusader": "Alliance Crusader",
+              "cutter": "Imperial Cutter",
+              "diamondback": "Diamondback Scout",
+              "diamondbackxl": "Diamondback Explorer",
+              "dolphin": "Dolphin",
+              "eagle": "Eagle",
+              "empire_courier": "Imperial Courier",
+              "empire_eagle": "Imperial Eagle",
+              "empire_trader": "Imperial Clipper",
+              "federation_corvette": "Federal Corvette",
+              "federation_dropship": "Federal Dropship",
+              "federation_dropship_mkii": "Federal Assault Ship",
+              "federation_gunship": "Federal Gunship",
+              "ferdelance": "Fer-de-Lance",
+              "hauler": "Hauler",
+              "independant_trader": "Keelback",
+              "krait_light": "Krait Phantom",
+              "krait_mkii": "Krait Mark II",
+              "mamba": "Mamba",
+              "mandalay": "Mandalay",
+              "orca": "Orca",
+              "panther_clipper": "Panther Clipper",
+              "pantherlx": "Panther Clipper",
+              "panthermkii": "Panther Clipper",
+              "python": "Python",
+              "python_nx": "Python Mark II",
+              "sidewinder": "Sidewinder",
+              "type6": "Type-6 Transporter",
+              "type6_military": "Keelback",
+              "type7": "Type-7 Transporter",
+              "type8": "Type-8 Transporter",
+              "type9": "Type-9 Heavy",
+              "type9_military": "Type-10 Defender",
+              "viper": "Viper Mark III",
+              "viper_mkiv": "Viper Mark IV",
+              "vulture": "Vulture"
+            }
+          }
+        ]
       },
       {
         "events": [
@@ -2903,8 +2967,88 @@
                 "value": "S"
               }
             ]
+          },
+          {
+            "source_state": "ship_type",
+            "target_state": "ship_display_name",
+            "fallback_to_source": true,
+            "value_map": {
+              "adder": "Adder",
+              "anaconda": "Anaconda",
+              "asp": "Asp Explorer",
+              "asp_scout": "Asp Scout",
+              "belugaliner": "Beluga Liner",
+              "caspian": "Caspian Explorer",
+              "challenger": "Alliance Challenger",
+              "chieftain": "Alliance Chieftain",
+              "cobra_mkiii": "Cobra Mark III",
+              "cobramkiii": "Cobra Mark III",
+              "cobramkiv": "Cobra Mark IV",
+              "cobramkv": "Cobra Mark V",
+              "corsair": "Corsair",
+              "crusader": "Alliance Crusader",
+              "cutter": "Imperial Cutter",
+              "diamondback": "Diamondback Scout",
+              "diamondbackxl": "Diamondback Explorer",
+              "dolphin": "Dolphin",
+              "eagle": "Eagle",
+              "empire_courier": "Imperial Courier",
+              "empire_eagle": "Imperial Eagle",
+              "empire_trader": "Imperial Clipper",
+              "federation_corvette": "Federal Corvette",
+              "federation_dropship": "Federal Dropship",
+              "federation_dropship_mkii": "Federal Assault Ship",
+              "federation_gunship": "Federal Gunship",
+              "ferdelance": "Fer-de-Lance",
+              "hauler": "Hauler",
+              "independant_trader": "Keelback",
+              "krait_light": "Krait Phantom",
+              "krait_mkii": "Krait Mark II",
+              "mamba": "Mamba",
+              "mandalay": "Mandalay",
+              "orca": "Orca",
+              "panther_clipper": "Panther Clipper",
+              "pantherlx": "Panther Clipper",
+              "panthermkii": "Panther Clipper",
+              "python": "Python",
+              "python_nx": "Python Mark II",
+              "sidewinder": "Sidewinder",
+              "type6": "Type-6 Transporter",
+              "type6_military": "Keelback",
+              "type7": "Type-7 Transporter",
+              "type8": "Type-8 Transporter",
+              "type9": "Type-9 Heavy",
+              "type9_military": "Type-10 Defender",
+              "viper": "Viper Mark III",
+              "viper_mkiv": "Viper Mark IV",
+              "vulture": "Vulture"
+            }
           }
         ]
+      },
+      {
+        "events": [
+          "LaunchFighter"
+        ],
+        "constants": {
+          "slf_deployed": true
+        },
+        "set_state": {
+          "slf_player_controlled": {
+            "path": "PlayerControlled",
+            "default": false
+          }
+        }
+      },
+      {
+        "events": [
+          "FighterDestroyed",
+          "DockFighter"
+        ],
+        "constants": {
+          "slf_deployed": false,
+          "slf_player_controlled": false
+        }
       },
       {
         "events": [
@@ -3381,8 +3525,146 @@
     "heat sink": "heatsink"
   },
   "companion_tabs": [
+    { "id": "controls", "label": "Controls", "icon": "🎛️", "widget": "controls", "source": "quick_controls" },
     { "id": "inventory", "label": "Inventory", "icon": "📦", "widget": "inventory", "source": "cargo" },
     { "id": "plotter", "label": "Route Planner", "icon": "🗺️", "widget": "plotter", "source": "ed_plotter" },
     { "id": "projects", "label": "Construction", "icon": "🏗️", "widget": "projects", "source": "construction_sites" }
+  ],
+  "companion_quick_controls": [
+    {
+      "id": "night_vision",
+      "section": "Ship State",
+      "label": "Night Vision",
+      "active_label": "Night Vision: ON",
+      "phrase": "toggle night vision",
+      "state_flag": "night_vision",
+      "icon": "👁️"
+    },
+    {
+      "id": "ship_lights",
+      "section": "Ship State",
+      "label": "Ship Lights",
+      "active_label": "Ship Lights: ON",
+      "phrase": "toggle ship lights",
+      "state_flag": "lights_on",
+      "icon": "💡"
+    },
+    {
+      "id": "landing_gear",
+      "section": "Ship State",
+      "label": "Deploy Landing Gear",
+      "active_label": "Retract Landing Gear",
+      "phrase": "deploy landing gear",
+      "active_phrase": "retract landing gear",
+      "state_flag": "landing_gear_down",
+      "icon": "🛞"
+    },
+    {
+      "id": "cargo_scoop",
+      "section": "Ship State",
+      "label": "Cargo Scoop",
+      "active_label": "Cargo Scoop: OPEN",
+      "phrase": "toggle cargo scoop",
+      "state_flag": "cargo_scoop_open",
+      "icon": "📥"
+    },
+    {
+      "id": "fsd_drive",
+      "section": "Navigation",
+      "label": "Enable FSD Drive",
+      "active_label": "FSD Charging",
+      "phrase": "frame shift drive",
+      "state_flag": "fsd_charging",
+      "icon": "🚀"
+    },
+    {
+      "id": "supercruise",
+      "section": "Navigation",
+      "label": "Supercruise",
+      "active_label": "In Supercruise",
+      "phrase": "enter supercruise",
+      "state_flag": "supercruise",
+      "icon": "✨"
+    },
+    {
+      "id": "galaxy_map",
+      "section": "Navigation",
+      "label": "Galaxy Map",
+      "phrase": "open galaxy map",
+      "icon": "🌌"
+    },
+    {
+      "id": "system_map",
+      "section": "Navigation",
+      "label": "System Map",
+      "phrase": "open system map",
+      "icon": "🪐"
+    },
+    {
+      "id": "request_docking",
+      "section": "Navigation",
+      "label": "Request Docking",
+      "phrase": "request docking",
+      "icon": "📡"
+    },
+    {
+      "id": "plot_next_jump",
+      "section": "Navigation",
+      "label": "Plot Next Jump",
+      "phrase": "plot next jump",
+      "icon": "🧭"
+    },
+    {
+      "id": "hardpoints",
+      "section": "Combat / Heat",
+      "label": "Deploy Hardpoints",
+      "active_label": "Retract Hardpoints",
+      "phrase": "deploy hardpoints",
+      "active_phrase": "retract hardpoints",
+      "state_flag": "hardpoints_deployed",
+      "icon": "🔫",
+      "warn": true
+    },
+    {
+      "id": "flight_assist",
+      "section": "Combat / Heat",
+      "label": "Flight Assist",
+      "active_label": "Flight Assist: OFF",
+      "phrase": "toggle flight assist",
+      "state_flag": "flight_assist_off",
+      "icon": "🧭",
+      "warn": true
+    },
+    {
+      "id": "silent_running",
+      "section": "Combat / Heat",
+      "label": "Silent Running",
+      "active_label": "Silent Running: ON",
+      "phrase": "silent running",
+      "state_flag": "silent_running",
+      "icon": "🫥",
+      "warn": true
+    },
+    {
+      "id": "shield_cell",
+      "section": "Combat / Heat",
+      "label": "Use Shield Cell",
+      "phrase": "use shield cell",
+      "icon": "🔋"
+    },
+    {
+      "id": "heatsink",
+      "section": "Combat / Heat",
+      "label": "Deploy Heatsink",
+      "phrase": "deploy heat sink",
+      "icon": "❄️"
+    },
+    {
+      "id": "chaff",
+      "section": "Combat / Heat",
+      "label": "Deploy Chaff",
+      "phrase": "fire chaff",
+      "icon": "🎆"
+    }
   ]
 }

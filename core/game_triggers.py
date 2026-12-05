@@ -9,11 +9,15 @@ core/game_triggers.py - 100% Game-Agnostic Event Triggers (When/If -> Then) & Co
 """
 
 import asyncio
+import json
+import os
 import queue
 import random
 import re
+import tempfile
 import threading
 import time
+import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.logger import get_logger
@@ -702,6 +706,25 @@ class GameTriggerEngine:
         return {"status": "error", "message": f"Unsupported trigger action_type: '{action_type}'."}
 
 
+def roll_banter_speaker_count(enabled_crew_count: int) -> int:
+    """
+    Rolls the target number of crew speakers for a Crew Banter turn:
+    - ~3% chance of 3+ speakers (when >= 3 enabled crew exist)
+    - ~32% chance of 2 speakers (when >= 2 enabled crew exist)
+    - ~65% chance of 1 solo speaker
+    """
+    if enabled_crew_count <= 1:
+        return 1
+    r = random.random()
+    if r < 0.03 and enabled_crew_count >= 3:
+        if enabled_crew_count >= 4 and random.random() < 0.25:
+            return 4
+        return 3
+    if r < 0.35:
+        return 2
+    return 1
+
+
 class CompanionChitChatManager:
     """
     100% game-agnostic proactive companion banter engine.
@@ -747,9 +770,13 @@ class CompanionChitChatManager:
         "strange anomalies, landmarks, or historical exploration parallels",
     ]
 
-    def __init__(self, game_manager: Any, engine: Any = None):
+    def __init__(self, game_manager: Any, engine: Any = None, scan_log_dir: Optional[str] = None):
         self.game_manager = game_manager
         self.engine = engine
+        self._scan_log_dir = scan_log_dir or tempfile.gettempdir()
+        self._session_scan_token: str = uuid.uuid4().hex[:12]
+        self._slf_destroyed_map: Dict[str, bool] = {}
+        self._last_slf_notice_ts: Dict[str, float] = {}
         self._last_chitchat_ts: float = 0.0
         self._last_chat_relay_ts: float = 0.0
         self._last_peek_ts: float = 0.0
@@ -1288,29 +1315,108 @@ class CompanionChitChatManager:
                         for m in enabled_crew
                     )
                     if hasattr(gm, "is_crew_banter_enabled") and gm.is_crew_banter_enabled(game_id):
-                        roster_banter_part = (
-                            f"\nCREW BANTER ACTIVE ({crew_summary}): "
-                            "Prefix each speaker's line with `[CHAR:<id>]`. When the topic naturally invites a quick cross-station reaction "
-                            "(e.g. Navigation callout -> First Officer quips; lore/ship tech -> Science/Engineering adds a follow-up; "
-                            "politics/security/threats -> Tactical weighs in), have a second crew member chime in with 1 short follow-up sentence on a new `[CHAR:<id2>]` line (max 2 speakers). "
-                            "When responding to each other, occasionally address or reference the other crew member by their configured Name."
-                        )
+                        target_speakers = roll_banter_speaker_count(len(enabled_crew))
+                        if target_speakers == 1:
+                            roster_banter_part = (
+                                f"\nCHARACTER ROSTER ({crew_summary}): "
+                                "SINGLE SPEAKER ONLY — prefix your response with ONE `[CHAR:<id>]` tag for the most relevant crew member "
+                                "and do NOT add a reply or follow-up line from another crew member."
+                            )
+                        elif target_speakers == 2:
+                            roster_banter_part = (
+                                f"\nCREW BANTER ACTIVE (2 SPEAKERS — {crew_summary}): "
+                                "Prefix each speaker's line with `[CHAR:<id>]`. Have one crew member make the initial remark "
+                                "and a second crew member chime in with 1 short follow-up sentence on a new `[CHAR:<id2>]` line (max 2 speakers). "
+                                "When responding to each other, occasionally address or reference the other crew member by their configured Name."
+                            )
+                        else:
+                            roster_banter_part = (
+                                f"\nCREW BANTER ACTIVE ({target_speakers}-SPEAKER BRIDGE ENSEMBLE — {crew_summary}): "
+                                f"Prefix each speaker's line with `[CHAR:<id>]`. Emit a rare, lively {target_speakers}-speaker bridge exchange "
+                                f"({target_speakers} separate `[CHAR:<id>]` lines, 1 brief punchy sentence each) where crew members riff off each other "
+                                "and occasionally address each other by their configured Name."
+                            )
                     else:
-                        roster_banter_part = f"\nCHARACTER ROSTER ({crew_summary}): Prefix your line with `[CHAR:<id>]` for the speaking crew member."
+                        roster_banter_part = (
+                            f"\nCHARACTER ROSTER ({crew_summary}): "
+                            "SINGLE SPEAKER ONLY — prefix your line with `[CHAR:<id>]` for the speaking crew member."
+                        )
         except Exception:
             pass
+        st_chk = dict(state_snapshot or {})
+        if not st_chk and self.game_manager and getattr(self.game_manager, "active_telemetry_adapter", None):
+            try:
+                st_chk = self.game_manager.active_telemetry_adapter.get_state() or {}
+            except Exception:
+                st_chk = {}
+        loading_guard = (
+            " GAME IS CURRENTLY LOADING / AT MAIN MENU: Keep banter fun and general, "
+            "and DO NOT comment on ship status, shields, hull, fuel, or cockpit systems until the player is loaded in-game."
+            if st_chk.get("in_menu_or_loading")
+            else ""
+        )
         return (
             f"[COMPANION CHIT-CHAT] Game: {game_scope_lbl} (stay strictly in-universe). "
             f"Make a spontaneous, natural 1-2 sentence in-character co-pilot remark{addr} "
             f"fitting the moment. Context: {context_note}.{screen_part}{emotive_part}{angle_part}"
-            f"{profanity_rule}{recent_avoid} Sound like a real human wingman/co-pilot, NOT an AI assistant.{roster_banter_part}"
+            f"{profanity_rule}{recent_avoid}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant.{roster_banter_part}"
         )
+
+    def _get_session_scan_id(self, game_id: str) -> str:
+        """
+        Derives a session key for the temporary scanned-NPC log so it resets automatically
+        on each new game session/journal file while surviving mid-session Soleneth restarts.
+        """
+        adapter = getattr(self.game_manager, "active_telemetry_adapter", None) if self.game_manager else None
+        cur_file = getattr(adapter, "_current_file", None) if adapter is not None else None
+        if isinstance(cur_file, str) and cur_file.strip():
+            return os.path.basename(cur_file.strip())
+        return f"mem:{game_id}:{self._session_scan_token}"
+
+    def _get_scan_log_path(self, game_id: str) -> str:
+        safe_gid = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(game_id or "default")).strip("_") or "default"
+        return os.path.join(self._scan_log_dir, f"soleneth_scanned_npcs_{safe_gid}.json")
+
+    def _load_session_scan_log(self, game_id: str) -> Dict[str, Any]:
+        session_id = self._get_session_scan_id(game_id)
+        path = self._get_scan_log_path(game_id)
+        default_doc: Dict[str, Any] = {
+            "session_id": session_id,
+            "scanned_targets": {},
+            "own_crew_nod_done": False,
+        }
+        try:
+            if os.path.isfile(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict) and data.get("session_id") == session_id:
+                    targets = data.get("scanned_targets")
+                    return {
+                        "session_id": session_id,
+                        "scanned_targets": dict(targets) if isinstance(targets, dict) else {},
+                        "own_crew_nod_done": bool(data.get("own_crew_nod_done", False)),
+                    }
+        except Exception as e:
+            logger.debug("[CHITCHAT] Failed loading session scan log: %s", e)
+        return default_doc
+
+    def _save_session_scan_log(self, game_id: str, data: Dict[str, Any]) -> None:
+        path = self._get_scan_log_path(game_id)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp_path = f"{path}.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp_path, path)
+        except Exception as e:
+            logger.debug("[CHITCHAT] Failed saving session scan log: %s", e)
 
     def _enrich_event_context(
         self,
         event_type: str,
         raw_event: Optional[Dict[str, Any]],
         state_snapshot: Optional[Dict[str, Any]],
+        slf_redeployed_after_loss: bool = False,
     ) -> str:
         ev = raw_event or {}
         st = state_snapshot or {}
@@ -1340,6 +1446,20 @@ class CompanionChitChatManager:
                 bits.append(f"Hull integrity dropped to {hp}%")
             except Exception:
                 pass
+        if str(event_type).lower() == "fighterdestroyed":
+            bits.append(
+                "Our deployed Ship-Launched Fighter (SLF) was just destroyed! "
+                "(Note: our hired NPC pilot flies via telepresence from the mothership so she is unharmed — react to losing the fighter bay asset)"
+            )
+        if str(event_type).lower() == "launchfighter" and not ev.get("PlayerControlled", False):
+            crew_n = str(st.get("crew_name") or "").strip()
+            crew_part = f" ({crew_n})" if crew_n else ""
+            if slf_redeployed_after_loss:
+                bits.append(
+                    f"Our hired NPC fighter pilot{crew_part} just redeployed in a fresh SLF after the previous fighter was destroyed — acknowledge her getting back into the fight"
+                )
+            else:
+                bits.append(f"Our hired NPC fighter pilot{crew_part} just launched in our Ship-Launched Fighter")
         if ev.get("Message_Localised") and ev.get("From"):
             bits.append(f"Incoming hail from {ev.get('From')}: {str(ev.get('Message_Localised'))[:90]}")
         return ", ".join(bits)
@@ -1518,6 +1638,16 @@ class CompanionChitChatManager:
                         st = {}
                 c_items = st.get("cargo_items") or st.get("cargo_manifest")
                 c_count = st.get("cargo_count") if st.get("cargo_count") is not None else st.get("cargo_used")
+                c_cap = st.get("cargo_capacity")
+                if c_cap is None and self.game_manager and getattr(self.game_manager, "active_telemetry_adapter", None):
+                    try:
+                        c_cap = (self.game_manager.active_telemetry_adapter.get_state() or {}).get("cargo_capacity")
+                    except Exception:
+                        c_cap = None
+                try:
+                    cap_part = f" / {int(c_cap)}t capacity" if c_cap is not None and int(c_cap) > 0 else ""
+                except (TypeError, ValueError):
+                    cap_part = ""
                 if isinstance(c_items, list) and c_items:
                     top_items = ", ".join(
                         f"{it.get('name', '?')} x{it.get('count', 0)}"
@@ -1525,15 +1655,15 @@ class CompanionChitChatManager:
                         if isinstance(it, dict) and int(it.get("count") or 0) > 0
                     )
                     if top_items:
-                        cargo_note = f" Live cargo manifest ({c_count or 'loaded'}t): {top_items}."
+                        cargo_note = f" Live cargo manifest ({c_count or 'loaded'}t{cap_part}): {top_items}."
                 elif isinstance(c_items, dict) and c_items:
                     top_items = ", ".join(f"{k} x{v}" for k, v in list(c_items.items())[:6])
-                    cargo_note = f" Live cargo manifest ({c_count or 'loaded'}t): {top_items}."
+                    cargo_note = f" Live cargo manifest ({c_count or 'loaded'}t{cap_part}): {top_items}."
                 elif c_count is not None:
                     cargo_note = (
-                        f" Live cargo hold: {int(c_count)}t onboard."
+                        f" Live cargo hold: {int(c_count)}t onboard{cap_part}."
                         if int(c_count) > 0
-                        else " Live cargo hold: completely empty (0t)."
+                        else f" Live cargo hold: completely empty (0t{cap_part})."
                     )
                 chat_prompt = (
                     f"[IN-GAME CHAT RELAY — NPC CHATTER] "
@@ -1541,7 +1671,7 @@ class CompanionChitChatManager:
                     f"Do NOT read their message verbatim! Instead, react with a quick, witty 1-sentence in-character "
                     f"co-pilot comment or eye-roll riffing on what they said (e.g. mocking a cruise liner bragging about "
                     f"being in the top 1%, or reacting casually to station traffic). "
-                    f"STRICT ACCURACY: If you mention cargo or ship state, it MUST match the Live cargo manifest above (NEVER say the hold is empty if cargo is onboard)."
+                    f"STRICT ACCURACY: If you mention cargo, tonnage, or ship state, use ONLY the exact numbers in the Live cargo manifest/hold above (NEVER invent a cargo capacity or tonnage, and NEVER say the hold is empty if cargo is onboard)."
                 )
             else:
                 chat_prompt = (
@@ -1582,28 +1712,11 @@ class CompanionChitChatManager:
 
             pilot = str(ev_dict.get("PilotName_Localised") or ev_dict.get("PilotName") or "").strip()
             ship = str(ev_dict.get("Ship_Localised") or ev_dict.get("Ship") or "").strip()
+            raw_ship_code = str(ev_dict.get("Ship") or "").strip().lower()
             if not pilot and not ship:
                 return False
             if pilot.startswith("$") and ev_dict.get("PilotName_Localised"):
                 pilot = str(ev_dict.get("PilotName_Localised")).strip()
-
-            now = time.time()
-            target_key = f"{pilot.lower()}|{ship.lower()}"
-            with self._lock:
-                last_scan_ts = getattr(self, "_last_ship_scan_ts", 0.0)
-                if (now - last_scan_ts) < 25.0:
-                    return False
-                seen_targets = getattr(self, "_recent_scanned_targets", None)
-                if seen_targets is None:
-                    seen_targets = {}
-                    self._recent_scanned_targets = seen_targets
-                if (now - seen_targets.get(target_key, 0.0)) < 600.0:
-                    return False
-                seen_targets[target_key] = now
-                if len(seen_targets) > 100:
-                    for k_old in sorted(seen_targets, key=seen_targets.get)[:35]:
-                        seen_targets.pop(k_old, None)
-                self._last_ship_scan_ts = now
 
             is_player = pilot.upper().startswith("CMDR ")
             rank = str(ev_dict.get("PilotRank") or "").strip()
@@ -1614,12 +1727,25 @@ class CompanionChitChatManager:
             shield = ev_dict.get("ShieldHealth")
             hull = ev_dict.get("HullHealth")
 
+            # Merge live adapter state when state_snapshot omits crew_name / slf_deployed
+            merged_state = dict(state_snapshot or {})
+            adapter = getattr(self.game_manager, "active_telemetry_adapter", None) if self.game_manager else None
+            if adapter is not None and hasattr(adapter, "get_state") and (not merged_state.get("crew_name") or "slf_deployed" not in merged_state):
+                try:
+                    ad_st = adapter.get_state() or {}
+                    for k_fb in ("crew_name", "slf_deployed", "slf_player_controlled"):
+                        if k_fb not in merged_state or not merged_state.get(k_fb):
+                            if k_fb in ad_st:
+                                merged_state[k_fb] = ad_st[k_fb]
+                except Exception:
+                    pass
+
             is_own_crew = False
             if pilot and not is_player:
                 try:
                     from core.game_macro_runner import _extract_profile_npc_names
                     prof_obj = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else {}
-                    known_npcs = _extract_profile_npc_names(prof_obj or {}, state_snapshot or {})
+                    known_npcs = _extract_profile_npc_names(prof_obj or {}, merged_state)
                     pilot_low = pilot.lower()
                     pilot_tokens = {t.strip(".,!?;:\"'()") for t in pilot_low.split() if len(t.strip(".,!?;:\"'()")) >= 3}
                     for npc_tok in known_npcs:
@@ -1631,6 +1757,40 @@ class CompanionChitChatManager:
                             break
                 except Exception:
                     pass
+
+            # Heuristic fallback: if our NPC SLF is deployed and we target a Clean allied SLF with no bounty
+            if not is_own_crew and not is_player and merged_state.get("slf_deployed") and not merged_state.get("slf_player_controlled"):
+                slf_tokens = ("empire_fighter", "federation_fighter", "independent_fighter", "gdn_hybrid_fighter", "gu-97", "f63 condor", "taipan", "trident", "javelin", "lance")
+                ship_chk = f"{raw_ship_code} {ship.lower()}"
+                if any(tok in ship_chk for tok in slf_tokens) and (not legal or legal.lower() == "clean") and not bounty:
+                    is_own_crew = True
+
+            now = time.time()
+            # Normalize by pilot name (fallback to ship) so cycling back onto "Bob Jones" never repeats this session
+            norm_pilot = re.sub(r"\s+", " ", pilot.lower()).strip() if pilot else ""
+            target_key = norm_pilot or f"ship:{ship.lower()}"
+
+            with self._lock:
+                scan_log = self._load_session_scan_log(game_id)
+                scanned_targets = scan_log["scanned_targets"]
+
+                if is_own_crew:
+                    # Single friendly nod per session for our own SLF pilot; silent on all repeat scans
+                    if scan_log.get("own_crew_nod_done"):
+                        return False
+                    scan_log["own_crew_nod_done"] = True
+                    scanned_targets[target_key] = now
+                    self._save_session_scan_log(game_id, scan_log)
+                    self._last_ship_scan_ts = now
+                else:
+                    if target_key in scanned_targets:
+                        return False
+                    last_scan_ts = getattr(self, "_last_ship_scan_ts", 0.0)
+                    if (now - last_scan_ts) < 25.0:
+                        return False
+                    scanned_targets[target_key] = now
+                    self._save_session_scan_log(game_id, scan_log)
+                    self._last_ship_scan_ts = now
 
             facts = []
             if pilot:
@@ -1668,7 +1828,7 @@ class CompanionChitChatManager:
                 scan_prompt = (
                     f"[IN-GAME TARGET SCAN] "
                     f"Sensors just scanned our OWN deployed hired NPC fighter pilot: {', '.join(facts)}. "
-                    f"Acknowledge briefly in 1 natural sentence as our friendly crewmate/SLF wingman (e.g., checking her shields/hull or giving her a quick nod—NEVER treat her as an unknown contact or enemy)."
+                    f"Give her ONE brief, friendly 1-sentence nod as our friendly crewmate/SLF wingman (e.g., checking her shields/hull or wishing her good hunting — NEVER treat her as an unknown contact or enemy)."
                 )
             else:
                 scan_prompt = (
@@ -1680,8 +1840,41 @@ class CompanionChitChatManager:
                 )
             return self._dispatch_or_defer_chat_prompt(game_id, scan_prompt, ttl_sec=15.0)
 
-        if not self._can_chitchat_now(game_id, settings):
-            return False
+        # Dedicated SLF Destroyed & Post-Loss Redeployment Awareness
+        is_slf_destroyed_ev = (ev_low == "fighterdestroyed")
+        is_npc_slf_launch_ev = (ev_low == "launchfighter" and not bool(ev_dict.get("PlayerControlled", False)))
+        slf_redeployed_after_loss = False
+        is_priority_slf_event = False
+
+        if is_slf_destroyed_ev:
+            with self._lock:
+                self._slf_destroyed_map[game_id] = True
+                last_slf_ts = self._last_slf_notice_ts.get(f"{game_id}:destroyed", 0.0)
+                if (time.time() - last_slf_ts) >= 5.0:
+                    self._last_slf_notice_ts[f"{game_id}:destroyed"] = time.time()
+                    is_priority_slf_event = True
+        elif is_npc_slf_launch_ev:
+            with self._lock:
+                if self._slf_destroyed_map.get(game_id):
+                    self._slf_destroyed_map[game_id] = False
+                    slf_redeployed_after_loss = True
+                    last_redep_ts = self._last_slf_notice_ts.get(f"{game_id}:redeploy", 0.0)
+                    if (time.time() - last_redep_ts) >= 5.0:
+                        self._last_slf_notice_ts[f"{game_id}:redeploy"] = time.time()
+                        is_priority_slf_event = True
+
+        if is_priority_slf_event:
+            if (
+                not self.engine
+                or not getattr(self.engine, "is_running", False)
+                or not getattr(self.game_manager, "game_mode_enabled", False)
+                or not _is_game_process_actively_running(self.game_manager, game_id)
+                or self._is_suppressed_by_companion(game_id)
+            ):
+                return False
+        else:
+            if not self._can_chitchat_now(game_id, settings):
+                return False
 
         # Check module's declarative chitchat_events list (if defined)
         allowed_events = None
@@ -1692,11 +1885,11 @@ class CompanionChitChatManager:
                 allowed_events = {str(e).lower() for e in mod["chitchat_events"]}
         except Exception:
             pass
-        if allowed_events is not None and str(event_type).lower() not in allowed_events:
+        if not is_priority_slf_event and allowed_events is not None and str(event_type).lower() not in allowed_events:
             return False
 
         cfg = self.FREQUENCY_PROFILES[settings["frequency"]]
-        if random.random() > cfg["event_prob"]:
+        if not is_priority_slf_event and random.random() > cfg["event_prob"]:
             return False
 
         ev_low_banter = str(event_type or "").lower()
@@ -1728,7 +1921,12 @@ class CompanionChitChatManager:
                 news_item = self._fetch_game_news_item(game_id)
                 if not news_item:
                     angle, theme_seed = self._pick_idle_banter_angle(settings, game_id="", allow_scenic=False)
-            ctx_note = self._enrich_event_context(event_type, raw_event, state_snapshot)
+            ctx_note = self._enrich_event_context(
+                event_type,
+                raw_event,
+                state_snapshot,
+                slf_redeployed_after_loss=slf_redeployed_after_loss,
+            )
             # Only run Screen Peek on scenic / urgent moments (skip on Jokes, Facts & News so stars don't hijack the topic!)
             want_peek = bool(settings["screen_peek"]) and (is_combat_or_urgent_ev or angle == "scenic_observation")
             peek = self._describe_screen_peek(game_id) if want_peek else {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
@@ -1749,7 +1947,10 @@ class CompanionChitChatManager:
                 peek_mood=peek.get("mood", "calm"),
                 news_item=news_item,
             )
-            _dispatch_engine_proactive_prompt(self.engine, prompt)
+            if is_priority_slf_event:
+                self._dispatch_or_defer_chat_prompt(game_id, prompt, ttl_sec=15.0)
+            else:
+                _dispatch_engine_proactive_prompt(self.engine, prompt)
 
         threading.Thread(target=_run_bg, daemon=True, name="ChitChatEventWorker").start()
         return True

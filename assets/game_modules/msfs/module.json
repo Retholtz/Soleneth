@@ -2,6 +2,9 @@
   "schema_version": 1,
   "module_id": "msfs",
   "display_name": "Microsoft Flight Simulator",
+  "version": "1.0.0",
+  "author": "Soleneth",
+  "description": "Localhost HTTP flight telemetry (altitude, speed, heading, fuel alerts) and SkyVector/SimBrief companion resources for Microsoft Flight Simulator.",
   "game_ids": [
     "msfs",
     "msfs_2020",

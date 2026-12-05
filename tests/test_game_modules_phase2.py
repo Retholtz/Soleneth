@@ -189,6 +189,28 @@ class TestModuleImportExportAndAutoBuild(unittest.TestCase):
             self.assertEqual(mgr.get_profile("apex_legends")["universe_name"], "Outlands")
             mgr.close()
 
+    def test_validate_game_module_preserves_elite_dangerous_metadata_and_vr_presets(self):
+        from core.game_modules import validate_game_module
+
+        ed_path = Path(__file__).resolve().parent.parent / "assets" / "game_modules" / "elite_dangerous" / "module.json"
+        raw = json.loads(ed_path.read_text(encoding="utf-8"))
+        ok, sanitized, msg = validate_game_module(raw)
+
+        self.assertTrue(ok, msg)
+        self.assertIsInstance(sanitized, dict)
+        self.assertEqual(sanitized.get("version"), "1.0.0")
+        self.assertEqual(sanitized.get("author"), "Soleneth")
+        self.assertTrue(sanitized.get("description"))
+        vr_presets = sanitized.get("default_vr_presets")
+        self.assertIsInstance(vr_presets, dict)
+        self.assertEqual(set(vr_presets.keys()), {"Combat", "Exploration", "Docked", "On Foot"})
+        self.assertIsInstance(sanitized.get("profile_toggles"), list)
+        self.assertTrue(len(sanitized["profile_toggles"]) > 0)
+        self.assertIsInstance(sanitized.get("default_character_roster"), list)
+        self.assertTrue(len(sanitized["default_character_roster"]) > 0)
+        self.assertIsInstance(sanitized.get("local_profile"), dict)
+        self.assertIsInstance(sanitized.get("chat_channels"), dict)
+
 
 class TestSpotterOnlyAntiCheatGuardrail(unittest.TestCase):
     def test_spotter_only_blocks_synthetic_inputs_and_routes_nav_to_spotter(self):

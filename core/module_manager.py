@@ -19,23 +19,28 @@ import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.game_modules import (
+    CUSTOM_PANEL_MAX_BYTES,
     _load_module_entry,
     _normalize_id,
+    get_game_companion_panel,
+    get_game_custom_panel,
     get_game_modules_dirs,
     get_user_modules_dir,
     load_all_game_modules,
     sanitize_companion_tabs,
 )
 from core.logger import get_logger
+from core.paths import user_data_path
 
 logger = get_logger("ModuleManager")
 
 DEFAULT_MODULE_REPO_INDEX_URL = (
-    "https://raw.githubusercontent.com/soleneth-ai/soleneth-modules/main/index.json"
+    "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/index.json"
 )
 ALLOWED_REPO_HOSTS = frozenset({"raw.githubusercontent.com", "github.com"})
 REPO_CACHE_TTL_SECONDS = 600.0  # 10 minutes
 MAX_MODULE_BYTES = 2 * 1024 * 1024  # 2 MB
+MAX_PANEL_BYTES = CUSTOM_PANEL_MAX_BYTES  # 1 MB
 
 
 def is_trusted_repo_url(url: str) -> bool:
@@ -129,16 +134,19 @@ class ModuleManager:
         user_modules_dir: Optional[str] = None,
         on_modules_updated: Optional[Callable[[Dict[str, Any]], None]] = None,
         http_fetcher: Optional[Callable[[str, float], bytes]] = None,
+        cache_path: Optional[str] = None,
     ):
         self._config_getter = config_getter
         self._extra_dirs = list(extra_dirs or [])
         self._user_modules_dir = user_modules_dir
         self._on_modules_updated = on_modules_updated
         self._http_fetcher = http_fetcher or self._default_http_fetch
+        self._cache_path = cache_path
         self._lock = threading.RLock()
         self._repo_cache: Optional[List[Dict[str, Any]]] = None
         self._repo_cache_ts: float = 0.0
         self._repo_cache_url: str = ""
+        self._bg_refresh_inflight: bool = False
 
     def get_repo_index_url(self) -> str:
         if callable(self._config_getter):
@@ -161,12 +169,74 @@ class ModuleManager:
             return self._user_modules_dir
         return get_user_modules_dir()
 
-    def _discover_raw_local_modules(self) -> Dict[str, Dict[str, Any]]:
+    def _get_cache_path(self) -> str:
+        if self._cache_path:
+            return self._cache_path
+        return user_data_path("data", "module_repo_cache.json")
+
+    def _load_disk_cache(self, url: str) -> Optional[Tuple[List[Dict[str, Any]], float]]:
+        cache_file = self._get_cache_path()
+        if not cache_file or not os.path.isfile(cache_file):
+            return None
+        try:
+            with open(cache_file, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            if not isinstance(payload, dict):
+                return None
+            cached_url = str(payload.get("repo_url") or "").strip()
+            if cached_url and url and cached_url != url:
+                return None
+            raw_mods = payload.get("modules")
+            if not isinstance(raw_mods, list):
+                return None
+            entries = [dict(m) for m in raw_mods if isinstance(m, dict) and m.get("id") and m.get("download_url")]
+            fetched_at = float(payload.get("fetched_at") or 0.0)
+            return entries, fetched_at
+        except Exception as exc:
+            logger.debug(f"[MODULES] Disk cache read failed ({cache_file}): {exc}")
+            return None
+
+    def _save_disk_cache(self, url: str, entries: List[Dict[str, Any]], fetched_at: float) -> None:
+        cache_file = self._get_cache_path()
+        if not cache_file:
+            return
+        try:
+            parent = os.path.dirname(os.path.abspath(cache_file))
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            tmp_path = f"{cache_file}.{os.getpid()}.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "repo_url": url,
+                        "fetched_at": fetched_at,
+                        "modules": entries,
+                    },
+                    f,
+                    indent=2,
+                )
+            os.replace(tmp_path, cache_file)
+        except Exception as exc:
+            logger.debug(f"[MODULES] Disk cache write failed ({cache_file}): {exc}")
+
+    def _is_path_in_user_dir(self, fpath: str, user_dir: str) -> bool:
+        try:
+            abs_f = os.path.abspath(fpath)
+            abs_u = os.path.abspath(user_dir)
+            return os.path.commonpath([abs_f, abs_u]) == abs_u
+        except Exception:
+            return False
+
+    def _discover_local_modules_with_origins(self) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, bool]]]:
         """
         Loads all local `.solenethmodule.json`, `<game>/module.json`, and read-only
-        legacy `.aethermodule.json` files. Deduplicates by canonical `module_id`.
+        legacy `.aethermodule.json` files. Deduplicates by canonical `module_id` and
+        tracks whether each module has a bundled default and/or a user override.
         """
         by_id: Dict[str, Dict[str, Any]] = {}
+        origins: Dict[str, Dict[str, bool]] = {}
+        user_dir = self._get_target_user_dir()
+
         search_dirs = list(get_game_modules_dirs())
         for d in self._extra_dirs:
             norm = os.path.normpath(d)
@@ -176,6 +246,14 @@ class ModuleManager:
             norm_u = os.path.normpath(self._user_modules_dir)
             if norm_u not in search_dirs:
                 search_dirs.append(norm_u)
+
+        def _record(mid: str, data: Dict[str, Any], fpath: str) -> None:
+            by_id[mid] = data
+            orig = origins.setdefault(mid, {"is_bundled": False, "has_user_override": False})
+            if self._is_path_in_user_dir(fpath, user_dir):
+                orig["has_user_override"] = True
+            else:
+                orig["is_bundled"] = True
 
         for mod_dir in search_dirs:
             # 1. Read-only fallback for legacy *.aethermodule.json (lowest precedence)
@@ -187,7 +265,7 @@ class ModuleManager:
                         mid = _normalize_id(mid.replace(".aethermodule", ""))
                         if mid:
                             data["module_id"] = mid
-                            by_id[mid] = data
+                            _record(mid, data, fpath)
                 except Exception as exc:
                     logger.debug(f"[MODULES] Failed loading legacy module '{fpath}': {exc}")
 
@@ -197,7 +275,7 @@ class ModuleManager:
                     entry = _load_module_entry(fpath, mod_dir)
                     if entry:
                         mid, data = entry
-                        by_id[mid] = data
+                        _record(mid, data, fpath)
                 except Exception as exc:
                     logger.debug(f"[MODULES] Failed loading module '{fpath}': {exc}")
 
@@ -217,10 +295,19 @@ class ModuleManager:
                             entry = _load_module_entry(mf_path, sub_path)
                             if entry:
                                 mid, data = entry
-                                by_id[mid] = data
+                                _record(mid, data, mf_path)
                         except Exception as exc:
                             logger.debug(f"[MODULES] Failed loading folder module '{mf_path}': {exc}")
                         break
+
+        for mid, orig in origins.items():
+            if os.path.isfile(os.path.join(user_dir, f"{mid}.solenethmodule.json")):
+                orig["has_user_override"] = True
+
+        return by_id, origins
+
+    def _discover_raw_local_modules(self) -> Dict[str, Dict[str, Any]]:
+        by_id, _ = self._discover_local_modules_with_origins()
         return by_id
 
     def list_local_modules(self) -> List[Dict[str, Any]]:
@@ -259,10 +346,61 @@ class ModuleManager:
                 raise ValueError("Payload exceeds 2 MB safety limit.")
             return data
 
+    def _enrich_repo_entry(
+        self,
+        item: Dict[str, Any],
+        local_by_id: Dict[str, Dict[str, Any]],
+        origins: Dict[str, Dict[str, bool]],
+    ) -> Dict[str, Any]:
+        local = local_by_id.get(item["id"])
+        orig = origins.get(item["id"], {})
+        item_copy = dict(item)
+        installed_ver = local["version"] if local else None
+        item_copy["installed"] = local is not None
+        item_copy["installed_version"] = installed_ver
+        item_copy["local_version"] = installed_ver or ""
+        item_copy["update_available"] = bool(local and is_newer_version(item_copy["version"], installed_ver))
+        item_copy["is_bundled"] = bool(orig.get("is_bundled", False))
+        item_copy["has_user_override"] = bool(orig.get("has_user_override", False))
+        item_copy["has_panel"] = bool(item.get("has_panel", False))
+        item_copy["panel_label"] = str(item.get("panel_label") or "").strip()[:24] or "Dashboard"
+        item_copy["panel_url"] = str(item.get("panel_url") or "").strip() or None
+        item_copy["has_companion_panel"] = bool(item.get("has_companion_panel", False))
+        item_copy["companion_panel_label"] = (
+            str(item.get("companion_panel_label") or item.get("panel_label") or "").strip()[:24] or "Deck"
+        )
+        item_copy["companion_panel_url"] = str(item.get("companion_panel_url") or "").strip() or None
+
+        panel_extra_dirs = list(self._extra_dirs)
+        if self._user_modules_dir:
+            panel_extra_dirs.append(self._user_modules_dir)
+        try:
+            local_panel = get_game_custom_panel(item["id"], extra_dirs=panel_extra_dirs or None)
+            item_copy["local_has_panel"] = bool(local_panel.get("has_panel"))
+        except Exception:
+            item_copy["local_has_panel"] = False
+        try:
+            local_comp = get_game_companion_panel(
+                item["id"],
+                extra_dirs=panel_extra_dirs or None,
+                include_html=False,
+            )
+            item_copy["local_has_companion_panel"] = bool(local_comp.get("has_panel"))
+        except Exception:
+            item_copy["local_has_companion_panel"] = False
+        return item_copy
+
+    def _get_local_summary_and_origins(self) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, bool]]]:
+        with self._lock:
+            raw_map, origins = self._discover_local_modules_with_origins()
+            local_by_id = {mid: _module_dict_to_summary(mid, data) for mid, data in raw_map.items()}
+            return local_by_id, origins
+
     def list_repo_modules(self, force_refresh: bool = False) -> Dict[str, Any]:
         """
-        Fetches and caches (10-min TTL) the configured GitHub Repo `index.json`.
-        Annotates each entry with `installed` and `update_available` compared to local modules.
+        Fetches and caches (10-min TTL + persistent disk cache) the configured GitHub Repo `index.json`.
+        Falls back to disk cache if offline or timed out, and annotates each entry with
+        `installed`, `installed_version`, `update_available`, `is_bundled`, and `has_user_override`.
         """
         url = self.get_repo_index_url()
         if not url:
@@ -270,6 +408,9 @@ class ModuleManager:
                 "ok": True,
                 "modules": [],
                 "offline": True,
+                "from_cache": False,
+                "last_synced": None,
+                "update_count": 0,
                 "message": "GitHub module repository URL is not configured.",
             }
         if not is_trusted_repo_url(url):
@@ -277,26 +418,45 @@ class ModuleManager:
                 "ok": False,
                 "modules": [],
                 "offline": True,
+                "from_cache": False,
+                "last_synced": None,
+                "update_count": 0,
                 "error": "Configured module_repo_index_url is not on a trusted GitHub host.",
             }
 
         now = time.time()
-        with self._lock:
-            cached = (
-                self._repo_cache
-                if (
-                    not force_refresh
-                    and self._repo_cache is not None
-                    and self._repo_cache_url == url
-                    and (now - self._repo_cache_ts) < REPO_CACHE_TTL_SECONDS
-                )
-                else None
-            )
+        entries: Optional[List[Dict[str, Any]]] = None
+        from_cache = False
+        offline = False
+        stale_cache = False
+        last_synced: Optional[float] = None
+        message = ""
 
-        entries: List[Dict[str, Any]]
-        if cached is not None:
-            entries = [dict(e) for e in cached]
-        else:
+        with self._lock:
+            if (
+                not force_refresh
+                and self._repo_cache is not None
+                and self._repo_cache_url == url
+                and (now - self._repo_cache_ts) < REPO_CACHE_TTL_SECONDS
+            ):
+                entries = [dict(e) for e in self._repo_cache]
+                from_cache = True
+                last_synced = self._repo_cache_ts
+
+        if entries is None and not force_refresh:
+            disk = self._load_disk_cache(url)
+            if disk is not None:
+                disk_entries, disk_ts = disk
+                if (now - disk_ts) < REPO_CACHE_TTL_SECONDS:
+                    entries = disk_entries
+                    from_cache = True
+                    last_synced = disk_ts
+                    with self._lock:
+                        self._repo_cache = [dict(e) for e in disk_entries]
+                        self._repo_cache_ts = disk_ts
+                        self._repo_cache_url = url
+
+        if entries is None:
             try:
                 raw_bytes = self._http_fetcher(url, 10.0)
                 parsed = json.loads(raw_bytes.decode("utf-8"))
@@ -311,6 +471,14 @@ class ModuleManager:
                     dl_url = str(item.get("download_url") or item.get("url") or "").strip()
                     if not mid or not dl_url:
                         continue
+                    raw_panel_url = str(item.get("panel_url") or "").strip() or None
+                    has_panel = bool(item.get("has_panel", False))
+                    panel_label = str(item.get("panel_label") or "").strip()[:24] or "Dashboard"
+                    raw_comp_url = str(item.get("companion_panel_url") or "").strip() or None
+                    has_comp_panel = bool(item.get("has_companion_panel", False))
+                    comp_panel_label = (
+                        str(item.get("companion_panel_label") or item.get("panel_label") or "").strip()[:24] or "Deck"
+                    )
                     entries.append({
                         "id": mid,
                         "name": str(item.get("name") or item.get("display_name") or mid.replace("_", " ").title()).strip(),
@@ -318,38 +486,179 @@ class ModuleManager:
                         "description": str(item.get("description") or "").strip(),
                         "author": str(item.get("author") or "Community").strip(),
                         "process_names": list(item.get("process_names") or []),
+                        "game_ids": list(item.get("game_ids") or []),
                         "download_url": dl_url,
+                        "has_panel": has_panel,
+                        "panel_label": panel_label,
+                        "panel_url": raw_panel_url,
+                        "has_companion_panel": has_comp_panel,
+                        "companion_panel_label": comp_panel_label,
+                        "companion_panel_url": raw_comp_url,
                     })
                 with self._lock:
                     self._repo_cache = [dict(e) for e in entries]
                     self._repo_cache_ts = now
                     self._repo_cache_url = url
+                self._save_disk_cache(url, entries, now)
+                last_synced = now
             except Exception as exc:
                 logger.debug(f"[MODULES] Repo fetch unavailable ({url}): {exc}")
-                return {
-                    "ok": True,
-                    "modules": [],
-                    "offline": True,
-                    "message": "GitHub module repository is currently unreachable or not yet published.",
-                    "repo_url": url,
-                }
+                offline = True
+                fallback_entries: Optional[List[Dict[str, Any]]] = None
+                fallback_ts: Optional[float] = None
+                with self._lock:
+                    if self._repo_cache is not None and self._repo_cache_url == url:
+                        fallback_entries = [dict(e) for e in self._repo_cache]
+                        fallback_ts = self._repo_cache_ts
+                if fallback_entries is None:
+                    disk = self._load_disk_cache(url)
+                    if disk is not None:
+                        fallback_entries, fallback_ts = disk
+                        with self._lock:
+                            self._repo_cache = [dict(e) for e in fallback_entries]
+                            self._repo_cache_ts = fallback_ts
+                            self._repo_cache_url = url
+                if fallback_entries is not None:
+                    entries = fallback_entries
+                    from_cache = True
+                    stale_cache = True
+                    last_synced = fallback_ts
+                    message = "Offline — showing cached GitHub module catalog."
+                else:
+                    return {
+                        "ok": True,
+                        "modules": [],
+                        "offline": True,
+                        "from_cache": False,
+                        "last_synced": None,
+                        "update_count": 0,
+                        "message": "GitHub module repository is currently unreachable and no local cache is available.",
+                        "repo_url": url,
+                    }
 
-        local_by_id = {m["id"]: m for m in self.list_local_modules()}
-        enriched: List[Dict[str, Any]] = []
-        for item in entries:
-            local = local_by_id.get(item["id"])
-            item_copy = dict(item)
-            item_copy["installed"] = local is not None
-            item_copy["local_version"] = local["version"] if local else ""
-            item_copy["update_available"] = bool(local and is_newer_version(item_copy["version"], local["version"]))
-            enriched.append(item_copy)
+        local_by_id, origins = self._get_local_summary_and_origins()
+        enriched = [self._enrich_repo_entry(item, local_by_id, origins) for item in entries]
+        update_count = sum(1 for item in enriched if item.get("update_available"))
 
-        return {
+        result: Dict[str, Any] = {
             "ok": True,
             "modules": enriched,
-            "offline": False,
+            "offline": offline,
+            "from_cache": from_cache,
+            "last_synced": last_synced,
+            "update_count": update_count,
             "repo_url": url,
         }
+        if stale_cache:
+            result["stale_cache"] = True
+        if message:
+            result["message"] = message
+        return result
+
+    def _trigger_background_cache_refresh(self) -> None:
+        with self._lock:
+            if self._bg_refresh_inflight:
+                return
+            self._bg_refresh_inflight = True
+
+        def _worker() -> None:
+            try:
+                self.list_repo_modules(force_refresh=False)
+            except Exception as exc:
+                logger.debug(f"[MODULES] Background repo cache refresh failed: {exc}")
+            finally:
+                with self._lock:
+                    self._bg_refresh_inflight = False
+
+        threading.Thread(target=_worker, daemon=True, name="ModuleRepoCacheRefresh").start()
+
+    def match_repo_module(self, name: str = "", exe_name: str = "") -> Optional[Dict[str, Any]]:
+        """
+        Matches a game name or executable against the cached GitHub module index
+        without blocking on network requests. Triggers a background refresh if cache is empty/stale.
+        Priority 1: Exact case-insensitive executable basename match against `process_names`.
+        Priority 2: Case-insensitive normalized match against `id`, `game_ids`, or `name`.
+        """
+        clean_exe = os.path.basename(str(exe_name or "").strip().replace("\\", "/")).lower()
+        raw_name = str(name or "").strip()
+        norm_name = _normalize_id(raw_name)
+        if not clean_exe and len(norm_name) < 2:
+            return None
+
+        url = self.get_repo_index_url()
+        if not url or not is_trusted_repo_url(url):
+            return None
+
+        now = time.time()
+        entries: Optional[List[Dict[str, Any]]] = None
+        is_stale = False
+
+        with self._lock:
+            if self._repo_cache is not None and self._repo_cache_url == url:
+                entries = [dict(e) for e in self._repo_cache]
+                is_stale = (now - self._repo_cache_ts) >= REPO_CACHE_TTL_SECONDS
+
+        if entries is None:
+            disk = self._load_disk_cache(url)
+            if disk is not None:
+                disk_entries, disk_ts = disk
+                entries = disk_entries
+                is_stale = (now - disk_ts) >= REPO_CACHE_TTL_SECONDS
+                with self._lock:
+                    self._repo_cache = [dict(e) for e in disk_entries]
+                    self._repo_cache_ts = disk_ts
+                    self._repo_cache_url = url
+
+        if entries is None:
+            self._trigger_background_cache_refresh()
+            return None
+
+        if is_stale:
+            self._trigger_background_cache_refresh()
+
+        matched: Optional[Dict[str, Any]] = None
+
+        # Priority 1: Exact case-insensitive match against process_names
+        if clean_exe:
+            for item in entries:
+                procs = {
+                    os.path.basename(str(p).strip().replace("\\", "/")).lower()
+                    for p in (item.get("process_names") or [])
+                    if str(p).strip()
+                }
+                if clean_exe in procs:
+                    matched = item
+                    break
+
+        # Priority 2: Normalized match against id, game_ids, or name
+        if matched is None and len(norm_name) >= 2:
+            for item in entries:
+                item_id = _normalize_id(item.get("id") or "")
+                item_name_norm = _normalize_id(item.get("name") or "")
+                aliases = {_normalize_id(str(a)) for a in (item.get("game_ids") or []) if str(a).strip()}
+                if norm_name == item_id or norm_name == item_name_norm or norm_name in aliases:
+                    matched = item
+                    break
+
+        if matched is None and len(norm_name) >= 3:
+            low_name = raw_name.lower()
+            for item in entries:
+                item_id = _normalize_id(item.get("id") or "")
+                item_name = str(item.get("name") or "")
+                item_name_norm = _normalize_id(item_name)
+                if (
+                    norm_name in item_id
+                    or norm_name in item_name_norm
+                    or (low_name and low_name in item_name.lower())
+                ):
+                    matched = item
+                    break
+
+        if matched is None:
+            return None
+
+        local_by_id, origins = self._get_local_summary_and_origins()
+        return self._enrich_repo_entry(matched, local_by_id, origins)
 
     @staticmethod
     def validate_module_payload(raw_bytes: bytes) -> Dict[str, Any]:
@@ -373,25 +682,108 @@ class ModuleManager:
         data["module_id"] = mod_id
         return data
 
+    def _validate_and_fetch_panel(self, panel_url: str) -> str:
+        """Downloads and validates a custom `panel.html` (HTTPS GitHub only, UTF-8, <= 1 MB)."""
+        clean_url = str(panel_url or "").strip()
+        if not is_trusted_repo_url(clean_url):
+            raise ValueError("Untrusted panel download host. Only HTTPS GitHub URLs are allowed.")
+        raw_bytes = self._http_fetcher(clean_url, 15.0)
+        if not raw_bytes:
+            raise ValueError("Empty custom panel HTML payload.")
+        if len(raw_bytes) > MAX_PANEL_BYTES:
+            raise ValueError("Custom panel HTML exceeds 1 MB safety limit.")
+        try:
+            return raw_bytes.decode("utf-8")
+        except Exception as exc:
+            raise ValueError(f"Custom panel HTML must be valid UTF-8 text: {exc}") from exc
+
+    def _find_cached_repo_entry(self, clean_id: str) -> Optional[Dict[str, Any]]:
+        url = self.get_repo_index_url()
+        with self._lock:
+            if self._repo_cache is not None and (not url or self._repo_cache_url == url):
+                for item in self._repo_cache:
+                    if item.get("id") == clean_id:
+                        return dict(item)
+        if url:
+            disk = self._load_disk_cache(url)
+            if disk is not None:
+                for item in disk[0]:
+                    if item.get("id") == clean_id:
+                        return dict(item)
+        return None
+
+    def _remove_user_subdir_file(self, user_dir: str, mod_id: str, filename: str) -> bool:
+        """Deletes a single file in `data/game_modules/<mod_id>/` and prunes the folder if empty."""
+        abs_user = os.path.abspath(user_dir)
+        mod_subdir = os.path.abspath(os.path.join(abs_user, mod_id))
+        if os.path.dirname(mod_subdir) != abs_user:
+            return False
+        fpath = os.path.join(mod_subdir, filename)
+        removed = False
+        if os.path.isfile(fpath):
+            try:
+                os.remove(fpath)
+                removed = True
+            except OSError as exc:
+                logger.debug(f"[MODULES] Failed removing '{fpath}': {exc}")
+        if os.path.isdir(mod_subdir):
+            try:
+                if not os.listdir(mod_subdir):
+                    os.rmdir(mod_subdir)
+            except OSError:
+                pass
+        return removed
+
+    def _remove_user_panel_files(self, user_dir: str, mod_id: str) -> bool:
+        """Deletes `panel.html` and `companion.html` in `data/game_modules/<mod_id>/` and prunes empty dir."""
+        rem_panel = self._remove_user_subdir_file(user_dir, mod_id, "panel.html")
+        rem_comp = self._remove_user_subdir_file(user_dir, mod_id, "companion.html")
+        return rem_panel or rem_comp
+
+    @staticmethod
+    def _write_user_subdir_html(user_dir: str, mod_id: str, filename: str, html_text: str) -> None:
+        abs_user = os.path.abspath(user_dir)
+        panel_dir = os.path.abspath(os.path.join(abs_user, mod_id))
+        if os.path.dirname(panel_dir) != abs_user:
+            raise ValueError("Unsafe panel directory path.")
+        os.makedirs(panel_dir, exist_ok=True)
+        dest_path = os.path.join(panel_dir, filename)
+        tmp_path = dest_path + ".tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as pf:
+                pf.write(html_text)
+            os.replace(tmp_path, dest_path)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
+
     def install_repo_module(
         self,
         module_id: str,
         download_url: Optional[str] = None,
+        panel_url: Optional[str] = None,
+        companion_panel_url: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Downloads, validates, and installs a `.solenethmodule.json` from the configured
-        GitHub repository into the local user modules directory, reloads the registry,
-        and notifies listeners (`modules_updated`).
+        Downloads, validates, and installs a `.solenethmodule.json` (plus optional `panel.html`
+        and `companion.html`) from the configured GitHub repository into `data/game_modules/`,
+        reloads the registry, and broadcasts `modules_updated`.
         """
         clean_id = _normalize_id(module_id)
         if not clean_id:
             return {"ok": False, "error": "Invalid module_id."}
 
+        repo_entry = self._find_cached_repo_entry(clean_id)
         target_url = str(download_url or "").strip()
         if not target_url:
             repo_res = self.list_repo_modules(force_refresh=False)
             for item in repo_res.get("modules") or []:
                 if item.get("id") == clean_id:
+                    repo_entry = dict(item)
                     target_url = str(item.get("download_url") or "").strip()
                     break
 
@@ -409,6 +801,33 @@ class ModuleManager:
             data = self.validate_module_payload(raw_bytes)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+        # Check optional panel & companion sync before committing files so untrusted/oversized payloads reject cleanly
+        explicit_panel_url = str(panel_url or "").strip()
+        repo_has_panel = bool(repo_entry and repo_entry.get("has_panel"))
+        repo_panel_url = str((repo_entry or {}).get("panel_url") or "").strip()
+        resolved_panel_url = explicit_panel_url or (repo_panel_url if repo_has_panel else "")
+        should_install_panel = bool(explicit_panel_url or (repo_has_panel and repo_panel_url))
+
+        explicit_comp_url = str(companion_panel_url or "").strip()
+        repo_has_comp = bool(repo_entry and repo_entry.get("has_companion_panel"))
+        repo_comp_url = str((repo_entry or {}).get("companion_panel_url") or "").strip()
+        resolved_comp_url = explicit_comp_url or (repo_comp_url if repo_has_comp else "")
+        should_install_comp = bool(explicit_comp_url or (repo_has_comp and repo_comp_url))
+
+        panel_html: Optional[str] = None
+        if should_install_panel:
+            try:
+                panel_html = self._validate_and_fetch_panel(resolved_panel_url)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        companion_html: Optional[str] = None
+        if should_install_comp:
+            try:
+                companion_html = self._validate_and_fetch_panel(resolved_comp_url)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
 
         final_id = _normalize_id(data.get("module_id") or clean_id) or clean_id
         data["module_id"] = final_id
@@ -428,6 +847,26 @@ class ModuleManager:
                 pass
             return {"ok": False, "error": f"Failed writing module file: {exc}"}
 
+        panel_installed = False
+        if panel_html is not None:
+            try:
+                self._write_user_subdir_html(user_dir, final_id, "panel.html", panel_html)
+                panel_installed = True
+            except Exception as exc:
+                return {"ok": False, "error": f"Failed writing custom panel HTML: {exc}"}
+        else:
+            self._remove_user_subdir_file(user_dir, final_id, "panel.html")
+
+        companion_installed = False
+        if companion_html is not None:
+            try:
+                self._write_user_subdir_html(user_dir, final_id, "companion.html", companion_html)
+                companion_installed = True
+            except Exception as exc:
+                return {"ok": False, "error": f"Failed writing companion panel HTML: {exc}"}
+        else:
+            self._remove_user_subdir_file(user_dir, final_id, "companion.html")
+
         # Reload registry
         try:
             load_all_game_modules(extra_dirs=[user_dir])
@@ -438,6 +877,8 @@ class ModuleManager:
         payload = {
             "module_id": final_id,
             "module": installed_summary,
+            "panel_installed": panel_installed,
+            "companion_panel_installed": companion_installed,
             "local_modules": self.list_local_modules(),
         }
         if callable(self._on_modules_updated):
@@ -446,5 +887,80 @@ class ModuleManager:
             except Exception as cb_err:
                 logger.debug(f"[MODULES] on_modules_updated callback error: {cb_err}")
 
-        logger.info(f"[MODULES] Installed module '{final_id}' to {target_path}")
-        return {"ok": True, "module": installed_summary, "file_path": target_path}
+        logger.info(
+            f"[MODULES] Installed module '{final_id}' to {target_path} "
+            f"(panel_installed={panel_installed}, companion_panel_installed={companion_installed})"
+        )
+        return {
+            "ok": True,
+            "module": installed_summary,
+            "file_path": target_path,
+            "panel_installed": panel_installed,
+            "companion_panel_installed": companion_installed,
+        }
+
+    def uninstall_user_module(self, module_id: str) -> Dict[str, Any]:
+        """
+        Safely removes only the user-installed override file in `data/game_modules/<module_id>.solenethmodule.json`
+        and any downloaded `panel.html` / `companion.html`, never touching bundled `assets/game_modules/`
+        or personal profiles in `data/games/`.
+        """
+        clean_id = _normalize_id(module_id)
+        if not clean_id:
+            return {"ok": False, "error": "Invalid module_id."}
+
+        user_dir = os.path.abspath(self._get_target_user_dir())
+        target_path = os.path.abspath(os.path.join(user_dir, f"{clean_id}.solenethmodule.json"))
+        if os.path.dirname(target_path) != user_dir:
+            return {"ok": False, "error": "Unsafe module path."}
+
+        has_json = os.path.isfile(target_path)
+        has_panel = os.path.isfile(os.path.join(user_dir, clean_id, "panel.html"))
+        has_companion = os.path.isfile(os.path.join(user_dir, clean_id, "companion.html"))
+
+        if not has_json and not has_panel and not has_companion:
+            return {"ok": False, "error": f"No user-installed override found for '{clean_id}'."}
+
+        if has_json:
+            try:
+                os.remove(target_path)
+            except Exception as exc:
+                return {"ok": False, "error": f"Failed removing module override: {exc}"}
+
+        panel_removed = self._remove_user_subdir_file(user_dir, clean_id, "panel.html")
+        companion_removed = self._remove_user_subdir_file(user_dir, clean_id, "companion.html")
+
+        try:
+            load_all_game_modules(extra_dirs=[user_dir])
+        except Exception:
+            pass
+
+        fallback = self.get_local_module(clean_id)
+        payload = {
+            "module_id": clean_id,
+            "removed": True,
+            "panel_removed": panel_removed,
+            "companion_panel_removed": companion_removed,
+            "reverted_to_bundled": fallback is not None,
+            "module": fallback,
+            "local_modules": self.list_local_modules(),
+        }
+        if callable(self._on_modules_updated):
+            try:
+                self._on_modules_updated(payload)
+            except Exception as cb_err:
+                logger.debug(f"[MODULES] on_modules_updated callback error: {cb_err}")
+
+        logger.info(
+            f"[MODULES] Uninstalled user override '{clean_id}' ({target_path}, "
+            f"panel_removed={panel_removed}, companion_panel_removed={companion_removed})"
+        )
+        return {
+            "ok": True,
+            "module_id": clean_id,
+            "removed_path": target_path,
+            "panel_removed": panel_removed,
+            "companion_panel_removed": companion_removed,
+            "reverted_to_bundled": fallback is not None,
+            "module": fallback,
+        }

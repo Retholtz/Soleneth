@@ -12,7 +12,7 @@
   <link rel="manifest" href="/companion/manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="/companion/icon-192.png" />
   <link rel="apple-touch-icon" sizes="192x192" href="/companion/icon-192.png" />
-  <link rel="stylesheet" href="/companion/companion.css?v=7" />
+  <link rel="stylesheet" href="/companion/companion.css?v=14" />
 </head>
 <body>
   <!-- PIN & 2FA Authentication Modal -->
@@ -212,6 +212,19 @@
       </div>
     </section>
 
+    <!-- WIDGET: CUSTOM MODULE PANEL -->
+    <section id="pane-widget-custom-panel" class="tab-pane hidden custom-panel-pane" aria-label="Game Deck">
+      <div id="customPanelFrameHost" class="custom-panel-frame-host"></div>
+    </section>
+
+    <!-- WIDGET: QUICK BRIDGE CONTROLS -->
+    <section id="pane-widget-controls" class="tab-pane hidden" aria-label="Quick Controls">
+      <div id="controlsChitChatCard" class="card controls-chitchat-card"></div>
+      <div id="controlsGrid" class="controls-sections-wrap">
+        <div class="empty-state">No quick controls configured for this game.</div>
+      </div>
+    </section>
+
     <!-- WIDGET: INVENTORY -->
     <section id="pane-widget-inventory" class="tab-pane hidden" aria-label="Inventory">
       <div class="card">
@@ -235,9 +248,9 @@
     <!-- WIDGET: PLOTTER -->
     <section id="pane-widget-plotter" class="tab-pane hidden" aria-label="Route Planning">
       <div class="route-pills" role="tablist">
-        <button type="button" class="route-pill active" data-route="neutron">Neutron</button>
-        <button type="button" class="route-pill" data-route="cargo">Cargo Vector</button>
-        <button type="button" class="route-pill" data-route="xeno">Xeno-Survey</button>
+        <button type="button" class="route-pill active" data-route="neutron">Route 1</button>
+        <button type="button" class="route-pill" data-route="cargo">Route 2</button>
+        <button type="button" class="route-pill" data-route="xeno">Route 3</button>
       </div>
 
       <div id="routeNextHopCard" class="next-hop-card">
@@ -473,6 +486,6 @@
   </div>
 
   <div id="toastBanner" class="toast hidden" role="status"></div>
-  <script src="/companion/companion.js?v=7"></script>
+  <script src="/companion/companion.js?v=14"></script>
 </body>
 </html>

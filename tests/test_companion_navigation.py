@@ -377,7 +377,7 @@ class TestCompanionNavigationPhase15(unittest.TestCase):
             # 2. Rejects malformed JSON even from trusted GitHub host
             bad_json = mod_mgr.install_repo_module(
                 "malformed_mod",
-                download_url="https://raw.githubusercontent.com/soleneth-ai/soleneth-modules/main/malformed.solenethmodule.json",
+                download_url="https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/malformed.solenethmodule.json",
             )
             self.assertFalse(bad_json["ok"])
             self.assertIn("Malformed JSON", bad_json["error"])
@@ -385,7 +385,7 @@ class TestCompanionNavigationPhase15(unittest.TestCase):
             # 3. Accepts valid solenethmodule.json from trusted GitHub host, writes locally, broadcasts modules_updated
             good = mod_mgr.install_repo_module(
                 "star_citizen",
-                download_url="https://raw.githubusercontent.com/soleneth-ai/soleneth-modules/main/star_citizen.solenethmodule.json",
+                download_url="https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/star_citizen.solenethmodule.json",
             )
             self.assertTrue(good["ok"])
             self.assertTrue(os.path.isfile(good["file_path"]))

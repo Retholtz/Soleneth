@@ -1218,6 +1218,38 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         return game_manager.query_local_player_profile(active_id, category=category, query=query)
 
     @dispatcher.register(
+        name="recall_game_memory",
+        description=(
+            "Search stored cross-session game memories (up to 500 entries) for older ships, "
+            "temporary locations/POIs, NPCs, rivalries, or preferences not in the immediate prompt baseline."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Keywords to search (e.g., ship name, system, faction, construction site). Leave empty for pinned/recent."
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Optional category filter: allegiance, npc, preference, playstyle, rivalry, lore, asset, poi, general."
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum matches to return (1-50, default 15)."
+                }
+            }
+        }
+    )
+    def recall_game_memory(query: str = "", category: str = "", limit: int = 15) -> dict:
+        if not game_manager or not hasattr(game_manager, "search_game_memories"):
+            return {"status": "error", "message": "Game memory search unavailable."}
+        active_id = game_manager.data.get("active_profile", "")
+        if not active_id:
+            return {"status": "error", "message": "No active game profile selected."}
+        return game_manager.search_game_memories(active_id, query=query, category=category, limit=limit)
+
+    @dispatcher.register(
         name="assist_game_navigation",
         description="Autonomous closed-loop vision navigation. Iteratively reads on-screen HUD prompts, zooms, pans, visually identifies target landmark or quest objective, and verifies waypoint marker placement.",
         parameters={

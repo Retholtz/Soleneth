@@ -626,6 +626,10 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
             status_fields = self._tel_cfg.get("status_fields") or {}
 
             with self._lock:
+                prev_flags = dict(self.flags)
+                prev_loading = self.state.get("in_menu_or_loading")
+                seen_bitmask_fields = 0
+                nonzero_bitmask = False
                 if isinstance(bitmasks, dict):
                     for field_name, flag_map in bitmasks.items():
                         if field_name not in data or not isinstance(flag_map, dict):
@@ -634,12 +638,21 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                             raw_bits = int(data.get(field_name) or 0)
                         except (TypeError, ValueError):
                             continue
+                        seen_bitmask_fields += 1
+                        if raw_bits != 0:
+                            nonzero_bitmask = True
                         for flag_name, mask in flag_map.items():
                             self.flags[str(flag_name)] = bool(raw_bits & int(mask))
 
+                in_menu_or_loading = bool(seen_bitmask_fields > 0 and not nonzero_bitmask)
+                self.state["in_menu_or_loading"] = in_menu_or_loading
+
                 for fname in flag_to_state:
                     if fname in self.flags:
-                        self.state[fname] = self.flags[fname]
+                        if in_menu_or_loading and fname == "shields_up":
+                            self.state["shields_up"] = None
+                        else:
+                            self.state[fname] = self.flags[fname]
 
                 if isinstance(status_fields, dict):
                     for state_key, spec in status_fields.items():
@@ -734,6 +747,11 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                             triggered_thresholds.append(
                                 (on_true, {"event": on_true, "flag": fname, "value": True}, dict(self.state))
                             )
+
+                if (self.flags != prev_flags) or (in_menu_or_loading != prev_loading):
+                    triggered_thresholds.append(
+                        ("StatusFlagsChanged", {"event": "StatusFlagsChanged", "flags": dict(self.flags)}, dict(self.state))
+                    )
 
             on_event_cb = getattr(self, "on_event", None)
             if callable(on_event_cb):
@@ -1023,6 +1041,50 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                         except Exception:
                             continue
 
+            # Rehydrate active NPC crew name (e.g. CrewAssign / CrewHire) from recent logs if not yet populated
+            if not self.state.get("crew_name"):
+                crew_events = set()
+                crew_field_specs: Dict[str, Any] = {}
+                for h in (self._tel_cfg.get("event_handlers") or []):
+                    if not isinstance(h, dict):
+                        continue
+                    set_st = h.get("set_state") or {}
+                    if "crew_name" in set_st:
+                        for evn in (h.get("events") or []):
+                            crew_events.add(str(evn))
+                            crew_field_specs[str(evn)] = set_st["crew_name"]
+                if crew_events:
+                    all_paths = self._get_sorted_journal_paths()
+                    for prev_path in reversed(all_paths[-20:]):
+                        found_crew = None
+                        try:
+                            with open(prev_path, "r", encoding="utf-8", errors="replace") as pf:
+                                for pln in pf:
+                                    s = pln.strip()
+                                    if not s or not s.startswith("{"):
+                                        continue
+                                    if not any(en in s for en in crew_events):
+                                        continue
+                                    try:
+                                        pev = json.loads(s)
+                                    except Exception:
+                                        continue
+                                    if not isinstance(pev, dict):
+                                        continue
+                                    ev_t = str(pev.get(self._event_field) or "")
+                                    if ev_t in crew_events:
+                                        spec = crew_field_specs.get(ev_t)
+                                        path_arg = spec.get("path") if isinstance(spec, dict) else spec
+                                        val = _extract_path(pev, path_arg)
+                                        if val is not None and str(val).strip():
+                                            found_crew = str(val).strip()
+                        except Exception:
+                            continue
+                        if found_crew:
+                            with self._lock:
+                                self.state["crew_name"] = found_crew
+                            break
+
             # Notify callbacks with rehydrated active projects & tracked POIs so notes/POIs stay synced on startup
             if callable(self.on_project_update):
                 with self._lock:
@@ -1051,16 +1113,27 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
             target_field = str(rule.get("target_state") or "").strip()
             if not src_field or not target_field:
                 continue
-            raw_val = str(self.state.get(src_field) or "").strip().lower()
-            matched_out = rule.get("default")
-            for case in (rule.get("cases") or []):
-                if not isinstance(case, dict):
-                    continue
-                exact = [str(x).lower() for x in (case.get("in") or [])]
-                substrs = [str(x).lower() for x in (case.get("contains_any") or [])]
-                if (raw_val and raw_val in exact) or (raw_val and any(tok in raw_val for tok in substrs)):
-                    matched_out = case.get("value")
-                    break
+            orig_val = self.state.get(src_field)
+            raw_val = str(orig_val or "").strip().lower()
+            matched_out = None
+            value_map = rule.get("value_map")
+            if isinstance(value_map, dict) and raw_val:
+                for mk, mv in value_map.items():
+                    if str(mk).strip().lower() == raw_val:
+                        matched_out = mv
+                        break
+            if matched_out is None:
+                matched_out = rule.get("default")
+                for case in (rule.get("cases") or []):
+                    if not isinstance(case, dict):
+                        continue
+                    exact = [str(x).lower() for x in (case.get("in") or [])]
+                    substrs = [str(x).lower() for x in (case.get("contains_any") or [])]
+                    if (raw_val and raw_val in exact) or (raw_val and any(tok in raw_val for tok in substrs)):
+                        matched_out = case.get("value")
+                        break
+            if matched_out is None and rule.get("fallback_to_source") and orig_val:
+                matched_out = orig_val
             self.state[target_field] = matched_out
             if rule.get("bool_equals_state") and isinstance(rule["bool_equals_state"], dict):
                 for b_key, expected in rule["bool_equals_state"].items():
@@ -1285,22 +1358,32 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
             if ctrl_parts:
                 lines.append("- System Control: " + " | ".join(ctrl_parts))
 
-            # Vehicle / character status
-            if st.get("ship_name") or st.get("ship_type"):
+            # Vehicle / character status (suppress ship-system status while at Main Menu / Loading Screen)
+            is_loading = bool(st.get("in_menu_or_loading"))
+            if is_loading:
+                ship_lbl = st.get("ship_display_name") or st.get("ship_type") or ""
+                ship_part = f" ({ship_lbl})" if ship_lbl else ""
+                lines.append(
+                    f"- Game State: Main Menu / Loading Screen{ship_part} — banter is welcome, "
+                    "but DO NOT comment on ship status, shields, hull, fuel, or ship systems while loading."
+                )
+            elif st.get("ship_name") or st.get("ship_type"):
                 hull_val = st.get("hull_health")
                 hull_str = f" | Hull: {int(float(hull_val) * 100)}%" if isinstance(hull_val, (int, float)) else ""
+                shields_val = st.get("shields_up")
                 shields_str = (
-                    f" | Shields: {'ONLINE' if st.get('shields_up', True) else 'OFFLINE'}"
-                    if "shields_up" in st
+                    f" | Shields: {'ONLINE' if shields_val else 'OFFLINE'}"
+                    if shields_val is not None
                     else ""
                 )
                 jump_val = st.get("max_jump_range")
                 jump_str = f" | Max Jump: {round(float(jump_val), 1)} LY" if isinstance(jump_val, (int, float)) and jump_val > 0 else ""
-                lines.append(f"- Vessel: {st.get('ship_name', 'Unknown')} ({st.get('ship_type', 'Unknown')}){hull_str}{shields_str}{jump_str}")
+                ship_disp = st.get("ship_display_name") or st.get("ship_type", "Unknown")
+                lines.append(f"- Vessel: {st.get('ship_name', 'Unknown')} ({ship_disp}){hull_str}{shields_str}{jump_str}")
 
             # Compact active toggle flags summary (from declared summary_flags or key flags)
             summary_flag_labels = (self._tel_cfg.get("summary_config") or {}).get("flag_labels") or {}
-            if isinstance(summary_flag_labels, dict) and summary_flag_labels:
+            if not is_loading and isinstance(summary_flag_labels, dict) and summary_flag_labels:
                 flag_parts = []
                 for fkey, label_pair in summary_flag_labels.items():
                     if isinstance(label_pair, dict):

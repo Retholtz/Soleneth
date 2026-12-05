@@ -1,0 +1,1001 @@
+import json
+import random
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from core.companion_server import ALLOWED_ACTIONS, resolve_companion_tab_data
+from core.game_engine import GameEngine
+from core.game_manager import GameManager
+from core.game_modules import get_module_for_game, sanitize_companion_tabs
+from core.game_triggers import CompanionChitChatManager, roll_banter_speaker_count
+from core.gui_bridge import GuiBridge
+from core.telemetry.declarative import DeclarativeFileTelemetryAdapter
+
+
+class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
+    def test_panel_html_pips_and_ship_titles(self):
+        panel_path = Path("assets/game_modules/elite_dangerous/panel.html")
+        html = panel_path.read_text(encoding="utf-8")
+        # Full-pip (0..4) to half-pip (0..8) conversion
+        self.assertIn("(Number(pipsVal) || 0) * 2", html)
+        # Formal ship titles
+        self.assertIn("krait_mkii: 'Krait Mark II'", html)
+        self.assertIn("panthermkii: 'Panther Clipper'", html)
+        self.assertIn("formatShipType(t.ship_type, t.ship_display_name)", html)
+        # All Quick Bridge Controls present in desktop panel.html
+        for expected_phrase in (
+            "frame shift drive",
+            "enter supercruise",
+            "toggle flight assist",
+            "deploy heat sink",
+            "fire chaff",
+            "toggle ship lights",
+            "open galaxy map",
+            "open system map",
+            "silent running",
+            "plot next jump",
+            "use shield cell",
+        ):
+            self.assertIn(f'data-phrase="{expected_phrase}"', html)
+        for expected_sec in ("Ship State", "Navigation", "Combat / Heat"):
+            self.assertIn(expected_sec, html)
+        # Ship State order: Night Vision -> Ship Lights -> Landing Gear -> Cargo Scoop
+        nv_idx = html.index('id="btnNightVision"')
+        lights_idx = html.index('id="btnLights"')
+        gear_idx = html.index('id="btnGear"')
+        scoop_idx = html.index('id="btnScoop"')
+        self.assertTrue(nv_idx < lights_idx < gear_idx < scoop_idx)
+
+    def test_declarative_ship_display_name_and_crew_rehydration(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tdir = Path(tmpdir)
+            # Older journal holds CrewAssign
+            old_j = tdir / "Journal.2026-12-01T100000.01.log"
+            old_j.write_text(
+                json.dumps({"event": "CrewAssign", "Name": "Ailany Stark", "Role": "Active"}) + "\n",
+                encoding="utf-8",
+            )
+            # Current journal has Loadout with krait_mkii, no CrewAssign
+            cur_j = tdir / "Journal.2026-12-05T110000.01.log"
+            cur_j.write_text(
+                json.dumps({"event": "Loadout", "Ship": "krait_mkii", "ShipName": "Shadowslayer"}) + "\n",
+                encoding="utf-8",
+            )
+            # Ensure mtime order puts cur_j last
+            import os
+            os.utime(old_j, (1000, 1000))
+            os.utime(cur_j, (2000, 2000))
+
+            mod = get_module_for_game("elite_dangerous")
+            prof = {
+                "display_name": "Elite Dangerous",
+                "module_id": "elite_dangerous",
+                "telemetry": dict(mod["telemetry"], dir=str(tdir)),
+            }
+            adapter = DeclarativeFileTelemetryAdapter("elite_dangerous_64", profile=prof, journal_dir=str(tdir))
+            adapter._current_file = str(cur_j)
+            adapter._file_handle = open(cur_j, "r", encoding="utf-8")
+            try:
+                adapter._rehydrate_initial_state()
+                st = adapter.get_state()
+                self.assertEqual(st.get("ship_display_name"), "Krait Mark II")
+                self.assertEqual(st.get("crew_name"), "Ailany Stark")
+
+                # Switch to Panther Clipper via LoadGame
+                adapter._parse_event_line(
+                    json.dumps({"event": "LoadGame", "Ship": "panthermkii", "ShipName": "Big Haul"})
+                )
+                self.assertEqual(adapter.get_state().get("ship_display_name"), "Panther Clipper")
+
+                # Unknown ship falls back to source string
+                adapter._parse_event_line(
+                    json.dumps({"event": "Loadout", "Ship": "experimental_hull_x", "ShipName": "Proto"})
+                )
+                self.assertEqual(adapter.get_state().get("ship_display_name"), "experimental_hull_x")
+            finally:
+                adapter._file_handle.close()
+
+    def test_roll_banter_speaker_count_distribution_and_prompt(self):
+        with patch("core.game_triggers.random.random", side_effect=[0.01, 0.50, 0.20, 0.50]):
+            self.assertEqual(roll_banter_speaker_count(4), 3)
+            self.assertEqual(roll_banter_speaker_count(4), 2)
+            self.assertEqual(roll_banter_speaker_count(4), 1)
+
+        # Statistical sanity over 5000 trials (~3% >=3, ~32% ==2, ~65% ==1)
+        rng = random.Random(42)
+        with patch("core.game_triggers.random.random", side_effect=rng.random):
+            counts = [roll_banter_speaker_count(4) for _ in range(5000)]
+        c1 = sum(1 for c in counts if c == 1)
+        c2 = sum(1 for c in counts if c == 2)
+        c3p = sum(1 for c in counts if c >= 3)
+        self.assertTrue(0.60 <= c1 / 5000 <= 0.70, f"solo ratio out of range: {c1/5000}")
+        self.assertTrue(0.27 <= c2 / 5000 <= 0.37, f"duo ratio out of range: {c2/5000}")
+        self.assertTrue(0.01 <= c3p / 5000 <= 0.05, f"ensemble ratio out of range: {c3p/5000}")
+
+        # Verify _build_chitchat_prompt reflects solo vs duo vs 3+
+        gm = MagicMock()
+        gm.get_callsign.return_value = "Commander"
+        gm.get_profile.return_value = {"display_name": "Elite Dangerous", "chitchat_history": []}
+        gm.is_character_roster_enabled.return_value = True
+        gm.is_crew_banter_enabled.return_value = True
+        gm.get_character_roster.return_value = [
+            {"id": "first_officer", "name": "Seraphina", "position": "First Officer", "enabled": True},
+            {"id": "navigation", "name": "Fenrir", "position": "Navigation", "enabled": True},
+            {"id": "tactical", "name": "Worf", "position": "Tactical", "enabled": True},
+            {"id": "science", "name": "Data", "position": "Science", "enabled": True},
+        ]
+        mgr = CompanionChitChatManager(gm, engine=None)
+        mgr.stop()
+        settings = {
+            "frequency": "chatty",
+            "allow_profanity": False,
+            "emotive_voice": False,
+            "topic_relevant": True,
+        }
+        with patch("core.game_triggers.roll_banter_speaker_count", return_value=1):
+            p1 = mgr._build_chitchat_prompt("elite_dangerous_64", "Event=FSDJump", settings)
+            self.assertIn("SINGLE SPEAKER ONLY", p1)
+        with patch("core.game_triggers.roll_banter_speaker_count", return_value=2):
+            p2 = mgr._build_chitchat_prompt("elite_dangerous_64", "Event=FSDJump", settings)
+            self.assertIn("2 SPEAKERS", p2)
+        with patch("core.game_triggers.roll_banter_speaker_count", return_value=3):
+            p3 = mgr._build_chitchat_prompt("elite_dangerous_64", "Event=FSDJump", settings)
+            self.assertIn("3-SPEAKER BRIDGE ENSEMBLE", p3)
+
+    def test_voice_command_kill_and_resume_chitchat(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prof_path = Path(tmpdir) / "games.json"
+            prof_path.write_text(
+                json.dumps(
+                    {
+                        "active_profile": "elite_dangerous_64",
+                        "game_mode_enabled": True,
+                        "profiles": {
+                            "elite_dangerous_64": {
+                                "display_name": "Elite Dangerous",
+                                "chitchat_frequency": "chatty",
+                                "chitchat_screen_peek": True,
+                                "chitchat_ship_scan": True,
+                                "keybinds": {},
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ge = GameEngine(profiles_path=str(prof_path))
+            ge.chitchat_manager.stop()
+            try:
+                res_off = ge.intercept_voice_turn("Kill Chit Chat")
+                self.assertTrue(res_off.handled)
+                self.assertEqual(res_off.action_type, "chitchat_toggle")
+                self.assertTrue(res_off.skip_llm)
+                st_off = ge.manager.get_chitchat_settings("elite_dangerous_64")
+                self.assertEqual(st_off["frequency"], "off")
+                self.assertTrue(st_off["screen_peek"])
+                self.assertTrue(st_off["ship_scan"])
+
+                res_on = ge.intercept_voice_turn("Resume Chit Chat")
+                self.assertTrue(res_on.handled)
+                self.assertEqual(res_on.action_type, "chitchat_toggle")
+                st_on = ge.manager.get_chitchat_settings("elite_dangerous_64")
+                self.assertEqual(st_on["frequency"], "chatty")
+
+                # Also test variant "Enough Chatter"
+                res_enough = ge.intercept_voice_turn("Enough chatter")
+                self.assertTrue(res_enough.handled)
+                self.assertEqual(ge.manager.get_chitchat_settings("elite_dangerous_64")["frequency"], "off")
+            finally:
+                ge.stop()
+
+    def test_scanned_npc_session_temp_log_and_slf_single_nod_plus_redeploy(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            gm = MagicMock()
+            gm.game_mode_enabled = True
+            gm.is_game_running.return_value = True
+            gm.should_suppress_alerts.return_value = False
+            gm.get_profile.return_value = {
+                "display_name": "Elite Dangerous",
+                "process_name": "EliteDangerous64.exe",
+                "chitchat_frequency": "chatty",
+                "chitchat_ship_scan": True,
+            }
+            adapter = MagicMock()
+            adapter._current_file = str(Path(tmpdir) / "Journal.2026-12-05T110000.01.log")
+            adapter.get_state.return_value = {"crew_name": "Ailany Stark", "slf_deployed": True, "slf_player_controlled": False}
+            gm.active_telemetry_adapter = adapter
+
+            eng = MagicMock()
+            eng.is_running = True
+            eng.is_speaking = False
+            eng._is_speaking = False
+            eng.is_user_speaking = False
+            eng._user_speaking = False
+            eng.is_tool_executing = False
+            eng._get_tts_playback_lock.return_value.locked.return_value = False
+
+            mgr = CompanionChitChatManager(gm, engine=eng, scan_log_dir=tmpdir)
+            mgr.stop()
+
+            with patch("core.game_triggers._dispatch_engine_proactive_prompt", return_value=True) as mock_disp:
+                # 1. Scan Bob Jones -> comments once
+                ok1 = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "ShipTargeted",
+                    {"TargetLocked": True, "ScanStage": 3, "PilotName": "Bob Jones", "Ship": "cobra_mkiii"},
+                    {"crew_name": "Ailany Stark"},
+                )
+                self.assertTrue(ok1)
+                self.assertEqual(mock_disp.call_count, 1)
+
+                # Reset anti-burst timer and re-scan Bob Jones -> blocked by session temp log!
+                mgr._last_ship_scan_ts = 0.0
+                ok2 = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "ShipTargeted",
+                    {"TargetLocked": True, "ScanStage": 3, "PilotName": "Bob Jones", "Ship": "cobra_mkiii"},
+                    {"crew_name": "Ailany Stark"},
+                )
+                self.assertFalse(ok2)
+                self.assertEqual(mock_disp.call_count, 1)
+
+                # 2. Scan own SLF pilot -> 1 friendly nod, then silent on repeat!
+                ok_slf1 = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "ShipTargeted",
+                    {"TargetLocked": True, "ScanStage": 3, "PilotName": "Ailany Stark", "Ship": "empire_fighter", "LegalStatus": "Clean"},
+                    {"crew_name": "Ailany Stark", "slf_deployed": True},
+                )
+                self.assertTrue(ok_slf1)
+                self.assertIn("OWN deployed hired NPC fighter pilot", mock_disp.call_args[0][1])
+
+                mgr._last_ship_scan_ts = 0.0
+                ok_slf2 = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "ShipTargeted",
+                    {"TargetLocked": True, "ScanStage": 3, "PilotName": "Ailany Stark", "Ship": "empire_fighter", "LegalStatus": "Clean"},
+                    {"crew_name": "Ailany Stark", "slf_deployed": True},
+                )
+                self.assertFalse(ok_slf2)
+
+                # 3. Switch to a new journal file -> new session allows Bob Jones again
+                adapter._current_file = str(Path(tmpdir) / "Journal.2026-12-06T090000.01.log")
+                mgr._last_ship_scan_ts = 0.0
+                ok3 = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "ShipTargeted",
+                    {"TargetLocked": True, "ScanStage": 3, "PilotName": "Bob Jones", "Ship": "cobra_mkiii"},
+                    {"crew_name": "Ailany Stark"},
+                )
+                self.assertTrue(ok3)
+
+            # 4. FighterDestroyed + LaunchFighter (post-loss redeploy) triggers priority awareness
+            with patch("core.game_triggers.random.random", return_value=0.99), \
+                 patch.object(mgr, "_dispatch_or_defer_chat_prompt", return_value=True) as mock_defer:
+                destroyed_ok = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "FighterDestroyed",
+                    {"event": "FighterDestroyed"},
+                    {"crew_name": "Ailany Stark"},
+                )
+                self.assertTrue(destroyed_ok)
+                # Wait briefly for background ChitChatEventWorker
+                deadline = time.time() + 2.0
+                while mock_defer.call_count < 1 and time.time() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(mock_defer.call_count, 1)
+                self.assertIn("destroyed", mock_defer.call_args[0][1].lower())
+
+                redeploy_ok = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "LaunchFighter",
+                    {"event": "LaunchFighter", "PlayerControlled": False},
+                    {"crew_name": "Ailany Stark"},
+                )
+                self.assertTrue(redeploy_ok)
+                deadline = time.time() + 2.0
+                while mock_defer.call_count < 2 and time.time() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(mock_defer.call_count, 2)
+                self.assertIn("redeployed", mock_defer.call_args[0][1].lower())
+
+    def test_panel_trigger_bind_focuses_game_window_first(self):
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge.game_mgr = MagicMock()
+        bridge.game_mgr.data = {"active_profile": "elite_dangerous_64"}
+        bridge.game_mgr.get_input_mode.return_value = "autonomous"
+        bridge.game_mgr.get_profile.return_value = {
+            "display_name": "Elite Dangerous",
+            "process_name": "EliteDangerous64.exe",
+        }
+        bridge.game_mgr.trigger_action.return_value = {"status": "executed", "ack": "Landing gear deployed."}
+
+        with patch("tools.os_controls.focus_window", return_value={"status": "success", "focused": True}) as mock_focus, \
+             patch("core.gui_bridge.time.sleep"):
+            res = bridge.panel_trigger_bind("elite_dangerous_64", "deploy landing gear")
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["focused"])
+        mock_focus.assert_called_once_with("EliteDangerous64.exe", auto_launch=False)
+        bridge.game_mgr.trigger_action.assert_called_once_with("deploy landing gear", vision_client=None)
+
+    def test_companion_controls_widget_actions_and_scrollable_footer(self):
+        self.assertIn("trigger_bind", ALLOWED_ACTIONS)
+        self.assertIn("toggle_chitchat", ALLOWED_ACTIONS)
+
+        mod = get_module_for_game("elite_dangerous")
+        sanitized = sanitize_companion_tabs(mod.get("companion_tabs"))
+        self.assertTrue(any(t["widget"] == "controls" and t["source"] == "quick_controls" for t in sanitized))
+
+        q_list = mod.get("companion_quick_controls") or []
+        q_ids = {c["id"] for c in q_list}
+        self.assertTrue(
+            {
+                "night_vision", "ship_lights", "landing_gear", "cargo_scoop",
+                "fsd_drive", "supercruise", "galaxy_map", "system_map", "request_docking", "plot_next_jump",
+                "hardpoints", "flight_assist", "silent_running", "shield_cell", "heatsink", "chaff",
+            }.issubset(q_ids)
+        )
+        ship_state_ids = [c["id"] for c in q_list if c.get("section") == "Ship State"]
+        self.assertEqual(ship_state_ids, ["night_vision", "ship_lights", "landing_gear", "cargo_scoop"])
+        sections = [c.get("section") for c in q_list]
+        self.assertIn("Ship State", sections)
+        self.assertIn("Navigation", sections)
+        self.assertIn("Combat / Heat", sections)
+
+        # Verify quick_controls resolver reflects live flags and chitchat status
+        gm = MagicMock()
+        gm.data = {"active_profile": "elite_dangerous_64"}
+        gm.get_profile.return_value = {
+            "display_name": "Elite Dangerous",
+            "module_id": "elite_dangerous",
+            "chitchat_frequency": "chatty",
+        }
+        gm.get_chitchat_settings.return_value = {"frequency": "chatty"}
+        adapter = MagicMock()
+        adapter.get_state.return_value = {}
+        adapter.get_state_flags.return_value = {"landing_gear_down": True, "hardpoints_deployed": False}
+        gm.active_telemetry_adapter = adapter
+
+        resolved = resolve_companion_tab_data("quick_controls", game_mgr=gm, game_id="elite_dangerous_64")
+        gear_btn = next(c for c in resolved["controls"] if c["id"] == "landing_gear")
+        self.assertTrue(gear_btn["active"])
+        self.assertEqual(gear_btn["label"], "Retract Landing Gear")
+        self.assertEqual(gear_btn["phrase"], "retract landing gear")
+        self.assertFalse(resolved["chitchat"]["paused"])
+
+        # Verify _handle_companion_action for trigger_bind and toggle_chitchat
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge.game_mgr = gm
+        bridge._on_engine_event = MagicMock()
+        bridge._companion_server = None
+        bridge.panel_trigger_bind = MagicMock(return_value={"ok": True, "focused": True, "result": {"status": "executed", "ack": "Gear deployed"}})
+        gm.set_chitchat_paused.return_value = {"success": True, "paused": True, "frequency": "off"}
+
+        r_bind = bridge._handle_companion_action("trigger_bind", {"phrase": "deploy landing gear", "game_id": "elite_dangerous_64"})
+        self.assertTrue(r_bind["ok"])
+        self.assertEqual(r_bind["message"], "Gear deployed")
+
+        r_cc = bridge._handle_companion_action("toggle_chitchat", {"paused": True, "game_id": "elite_dangerous_64"})
+        self.assertTrue(r_cc["ok"])
+        self.assertEqual(r_cc["frequency"], "off")
+
+        # Verify CSS scrollable footer rules & Companion UI cache-busting version
+        css = Path("ui/static/companion.css").read_text(encoding="utf-8")
+        self.assertIn("overflow-x: auto", css)
+        self.assertIn("min-width: 74px", css)
+        from core.companion_server import COMPANION_UI_VERSION
+        comp_js = Path("ui/static/companion.js").read_text(encoding="utf-8")
+        self.assertIn(f"CLIENT_UI_VERSION = {COMPANION_UI_VERSION}", comp_js)
+
+    def test_loading_screen_suppresses_shields_offline_and_emits_flag_changes(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tp = Path(tmpdir)
+            status_path = tp / "Status.json"
+            status_path.write_text(json.dumps({"Flags": 0}), encoding="utf-8")
+            mod = get_module_for_game("elite_dangerous")
+            prof = {"display_name": "Elite Dangerous", "telemetry": dict(mod["telemetry"], dir=tmpdir)}
+            adp = DeclarativeFileTelemetryAdapter("elite_dangerous_64", profile=prof, journal_dir=tmpdir)
+            adp._parse_event_line(json.dumps({"event": "Loadout", "Ship": "krait_mkii", "ShipName": "Shadowslayer"}))
+
+            events = []
+            adp.on_event = lambda ev_t, raw_e, st_s: events.append((ev_t, dict(raw_e), dict(st_s)))
+
+            # Poll Flags=0 (Main Menu / Loading) -> shields_up stays None, in_menu_or_loading True
+            adp._poll_status_file()
+            st_loading = adp.get_state()
+            self.assertTrue(st_loading["in_menu_or_loading"])
+            self.assertIsNone(st_loading.get("shields_up"))
+            ctx_loading = adp.get_summary_prompt_context()
+            self.assertIn("Main Menu / Loading Screen", ctx_loading)
+            self.assertNotIn("Shields: OFFLINE", ctx_loading)
+
+            # Now ship loads with Night Vision + Shields Up -> emits StatusFlagsChanged
+            status_path.write_text(json.dumps({"Flags": 8 | 268435456}), encoding="utf-8")
+            adp._poll_status_file()
+            st_live = adp.get_state()
+            self.assertFalse(st_live["in_menu_or_loading"])
+            self.assertTrue(st_live["shields_up"])
+            self.assertTrue(any(ev_t == "StatusFlagsChanged" and raw_e["flags"].get("night_vision") for ev_t, raw_e, _ in events))
+
+        # ChitChat prompt includes explicit loading-screen ship-status suppression
+        gm = MagicMock()
+        gm.get_callsign.return_value = "Commander"
+        gm.get_profile.return_value = {"display_name": "Elite Dangerous", "chitchat_history": []}
+        gm.is_character_roster_enabled.return_value = False
+        mgr = CompanionChitChatManager(gm, engine=None)
+        mgr.stop()
+        prompt = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Idle banter",
+            {"frequency": "chatty"},
+            state_snapshot={"in_menu_or_loading": True},
+        )
+        self.assertIn("DO NOT comment on ship status", prompt)
+
+    def test_npc_chat_relay_includes_exact_cargo_capacity(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            gm = MagicMock()
+            gm.game_mode_enabled = True
+            gm.is_game_running.return_value = True
+            gm.should_suppress_alerts.return_value = False
+            gm.get_profile.return_value = {
+                "display_name": "Elite Dangerous",
+                "process_name": "EliteDangerous64.exe",
+                "chitchat_frequency": "chatty",
+                "chitchat_chat_npc": True,
+            }
+            eng = MagicMock()
+            eng.is_running = True
+            eng.is_speaking = False
+            eng._is_speaking = False
+            eng.is_user_speaking = False
+            eng._user_speaking = False
+            eng.is_tool_executing = False
+            eng._get_tts_playback_lock.return_value.locked.return_value = False
+
+            mgr = CompanionChitChatManager(gm, engine=eng, scan_log_dir=tmpdir)
+            mgr.stop()
+            with patch.object(mgr, "_dispatch_or_defer_chat_prompt", return_value=True) as mock_disp:
+                ok = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "ReceiveText",
+                    {"Channel": "npc", "From": "Pirate", "Message": "Drop your cargo!"},
+                    {"cargo_count": 0, "cargo_capacity": 24},
+                )
+            self.assertTrue(ok)
+            sent_prompt = mock_disp.call_args[0][1]
+            self.assertIn("0t / 24t capacity", sent_prompt)
+            self.assertIn("NEVER invent a cargo capacity", sent_prompt)
+
+    def test_plot_next_jump_quick_control(self):
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge.game_mgr = MagicMock()
+        bridge.game_mgr.data = {"active_profile": "elite_dangerous_64"}
+        bridge.game_mgr.get_input_mode.return_value = "autonomous"
+        bridge.game_mgr.get_profile.return_value = {
+            "display_name": "Elite Dangerous",
+            "module_id": "elite_dangerous",
+            "process_name": "EliteDangerous64.exe",
+            "keybinds": {},
+        }
+        bridge.game_mgr.active_telemetry_adapter = None
+        bridge._sync_ed_plotter_state_from_adapter = MagicMock()
+        bridge._focus_active_game_window = MagicMock(return_value=True)
+
+        # 1. No active route -> returns ok=False with helpful message
+        bridge.game_mgr.ed_plotter.copy_next_hop.return_value = {"success": False, "error": "No active route selected."}
+        res_empty = bridge.panel_trigger_bind("elite_dangerous_64", "plot next jump")
+        self.assertFalse(res_empty["ok"])
+        self.assertIn("No active route", res_empty["result"]["message"])
+
+        # 2. Active hop -> focuses ED and calls UniversalGameNavigator.search_and_route_destination
+        bridge.game_mgr.ed_plotter.copy_next_hop.return_value = {"success": True, "system": "Jackson's Lighthouse"}
+        with patch("core.game_nav.UniversalGameNavigator") as mock_nav_cls:
+            mock_nav = mock_nav_cls.return_value
+            mock_nav.search_and_route_destination.return_value = {"status": "verified_done", "message": "Plotted."}
+            res_ok = bridge.ed_plotter_plot_next_hop(async_run=False)
+        self.assertTrue(res_ok["ok"])
+        self.assertEqual(res_ok["system"], "Jackson's Lighthouse")
+        bridge._focus_active_game_window.assert_called_once_with("elite_dangerous_64")
+        mock_nav.search_and_route_destination.assert_called_once_with(destination_name="Jackson's Lighthouse")
+
+    def test_panel_switch_tab_voice_commands(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prof_path = Path(tmpdir) / "games.json"
+            prof_path.write_text(
+                json.dumps(
+                    {
+                        "active_profile": "elite_dangerous_64",
+                        "game_mode_enabled": True,
+                        "profiles": {
+                            "elite_dangerous_64": {
+                                "display_name": "Elite Dangerous",
+                                "keybinds": {},
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            mock_eng = MagicMock()
+            mock_on_notify = MagicMock()
+            ge = GameEngine(profiles_path=str(prof_path), engine=mock_eng, on_notify=mock_on_notify)
+            ge.chitchat_manager.stop()
+            ge.set_game_mode(True, user_explicit=True)
+            try:
+                for phrase, expected_tab in (
+                    ("System Panel", "system"),
+                    ("open ship panel", "ship"),
+                    ("switch to engineering panel", "engineering"),
+                    ("construction tab", "construction"),
+                    ("bridge panel", "bridge"),
+                ):
+                    mock_eng.notify.reset_mock()
+                    mock_on_notify.reset_mock()
+                    res = ge.intercept_voice_turn(phrase)
+                    self.assertTrue(res.handled, f"Expected handled for '{phrase}'")
+                    self.assertEqual(res.action_type, "panel_switch_tab")
+                    self.assertEqual(res.details["tab"], expected_tab)
+                    mock_eng.notify.assert_called_once_with(
+                        "panel_switch_tab",
+                        {"game_id": "elite_dangerous_64", "tab": expected_tab},
+                    )
+                    mock_on_notify.assert_not_called()
+            finally:
+                ge.stop()
+
+    def test_desktop_panel_html_icarus_tabs_and_badges(self):
+        panel_path = Path("assets/game_modules/elite_dangerous/panel.html")
+        html = panel_path.read_text(encoding="utf-8")
+        for expected in (
+            "Night Vision",
+            "Landing Gear",
+            "Cargo Scoop",
+            "deck-state-pill",
+            "● ON",
+            "○ OFF",
+            'data-tab="bridge"',
+            'data-tab="ship"',
+            'data-tab="system"',
+            'data-tab="engineering"',
+            'data-tab="construction"',
+            "soleneth:switch_panel_tab",
+            "formatLoadoutEntry",
+            "formatLoadoutSlot",
+            "formatLoadoutItem",
+            "formatFleetEntry",
+            "Multi-Cannon",
+            "Bi-Weave Shield Generator",
+        ):
+            self.assertIn(expected, html)
+
+    def test_stored_fleet_inherits_parent_location_for_ships_here(self):
+        from core.local_profile_index import LocalProfileIndex
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            journal = Path(tmpdir) / "Journal.2026-12-05T140000.01.log"
+            journal.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "timestamp": "2026-12-05T14:00:00Z",
+                                "event": "LoadGame",
+                                "Commander": "TestCMDR",
+                                "Ship": "krait_mkii",
+                                "Ship_Localised": "Krait Mk II",
+                                "ShipName": "Shadowslayer",
+                                "ShipIdent": "R-1075",
+                                "Credits": 1000000,
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "timestamp": "2026-12-05T14:01:00Z",
+                                "event": "StoredShips",
+                                "StarSystem": "Col 285 Sector SJ-Q d5-68",
+                                "StationName": "T9J-44F",
+                                "ShipsHere": [
+                                    {"ShipID": 90, "ShipType": "lakonminer", "ShipType_Localised": "Type-11 Prospector"},
+                                ],
+                                "ShipsRemote": [
+                                    {"ShipID": 48, "ShipType": "Python", "Name": "ROBIGO RACER", "StarSystem": "Robigo"},
+                                    {"ShipID": 55, "ShipType": "Mandalay", "Name": "NOMAD", "InTransit": True},
+                                ],
+                            }
+                        ),
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            mod = get_module_for_game("elite_dangerous")
+            lp_cfg = dict(mod["local_profile"])
+            lp_cfg["paths"] = [str(journal)]
+            idx = LocalProfileIndex()
+            res = idx.query_profile("elite_dangerous", lp_cfg, category="fleet")
+            self.assertEqual(res["status"], "success")
+            txt = res["results"]
+            self.assertIn("Type-11 Prospector — Location: Col 285 Sector SJ-Q d5-68 (T9J-44F)", txt)
+            self.assertIn('Python "ROBIGO RACER" — Location: Robigo', txt)
+            self.assertIn('Mandalay "NOMAD" — Location: In Transit', txt)
+
+    def test_panel_html_system_explorer_and_route_plotter_tabs(self):
+        html = Path("assets/game_modules/elite_dangerous/panel.html").read_text(encoding="utf-8")
+        for expected in (
+            'data-tab="system"',
+            'data-tab="route"',
+            'id="pane-system"',
+            'id="pane-route"',
+            'id="sysInspectorPane"',
+            'id="sysTreeList"',
+            "renderSystemTab",
+            "renderRouteTab",
+            "route: 'route'",
+            "plotter: 'route'",
+            "skip_plotter_hop",
+            "clear_plotter_route",
+            "soleneth:action_result",
+        ):
+            self.assertIn(expected, html)
+
+    def test_ed_system_intel_merges_edsm_and_journal_scans(self):
+        from core.ed_system_intel import EDSystemIntelManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            journal = Path(tmpdir) / "Journal.2026-12-05T150000.01.log"
+            journal.write_text(
+                "\n".join(
+                    [
+                        json.dumps({
+                            "event": "Location",
+                            "StarSystem": "Maia",
+                            "SystemAllegiance": "Independent",
+                            "SystemSecurity_Localised": "Medium Security",
+                        }),
+                        json.dumps({
+                            "event": "Scan",
+                            "StarSystem": "Maia",
+                            "BodyName": "Maia A 3 a",
+                            "PlanetClass": "Rocky body",
+                            "DistanceFromArrivalLS": 1137.4,
+                            "Landable": True,
+                            "SurfaceGravity": 4.903325,
+                            "SurfaceTemperature": 931.2,
+                            "Radius": 3692000.0,
+                            "Materials": [{"Name": "iron", "Percent": 19.24}],
+                        }),
+                        json.dumps({
+                            "event": "FSSBodySignals",
+                            "BodyName": "Maia A 3 a",
+                            "Signals": [
+                                {"Type": "$SAA_SignalType_Biological;", "Type_Localised": "Biological", "Count": 2},
+                                {"Type": "$SAA_SignalType_Geological;", "Type_Localised": "Geological", "Count": 1},
+                            ],
+                        }),
+                        json.dumps({
+                            "event": "ScanOrganic",
+                            "StarSystem": "Maia",
+                            "BodyName": "Maia A 3 a",
+                            "Genus_Localised": "Bacterium",
+                            "Species_Localised": "Bacterium Aurasus",
+                        }),
+                        json.dumps({
+                            "event": "Docked",
+                            "StarSystem": "Maia",
+                            "StationName": "Obsidian Orbital",
+                            "StationType": "Orbis",
+                            "BodyName": "Maia A 2 a",
+                            "DistFromStarLS": 631.0,
+                            "StationServices": ["Dock", "Market", "Outfitting"],
+                        }),
+                        json.dumps({
+                            "event": "ApproachSettlement",
+                            "StarSystem": "Maia",
+                            "Name": "Palin Research Centre",
+                            "BodyName": "Maia A 3 a",
+                        }),
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            def fake_edsm(endpoint: str, system_name: str, timeout_sec: float = 5.0):
+                self.assertEqual(system_name, "Maia")
+                if endpoint == "system":
+                    return {
+                        "name": "Maia",
+                        "coords": {"x": -81.78, "y": -149.43, "z": -343.37},
+                        "information": {
+                            "allegiance": "Independent",
+                            "government": "Cooperative",
+                            "economy": "Industrial",
+                            "security": "Medium",
+                            "population": 139152,
+                            "faction": "Hagglebeard's Heroes",
+                        },
+                    }
+                if endpoint == "bodies":
+                    return {
+                        "name": "Maia",
+                        "bodies": [
+                            {"name": "Maia A", "type": "Star", "subType": "B (Blue-White) Star", "distanceToArrival": 0},
+                            {"name": "Maia A 3 a", "type": "Planet", "subType": "Rocky body", "distanceToArrival": 1137, "isLandable": True},
+                        ],
+                    }
+                if endpoint == "stations":
+                    return {
+                        "name": "Maia",
+                        "stations": [
+                            {"name": "Obsidian Orbital", "type": "Orbis Starport", "body": {"name": "Maia A 2 a"}, "distanceToArrival": 631, "services": ["Market", "Shipyard"]},
+                            {"name": "Darnielle's Progress", "type": "Planetary Outpost", "body": {"name": "Maia A 2 a"}, "distanceToArrival": 631, "services": ["Market"]},
+                        ],
+                    }
+                return {}
+
+            mgr = EDSystemIntelManager(edsm_fetcher=fake_edsm, journal_paths=[str(journal)])
+            intel = mgr.build_system_intel_sync("Maia", fetch_edsm=True)
+            self.assertEqual(intel["star_system"], "Maia")
+            self.assertIn("EDSM", intel["source"])
+            self.assertIn("Journal", intel["source"])
+            self.assertEqual(intel["system_info"]["population"], 139152)
+            body_by_name = {b["name"]: b for b in intel["bodies"]}
+            self.assertIn("Maia A", body_by_name)
+            self.assertIn("Maia A 3 a", body_by_name)
+            b3a = body_by_name["Maia A 3 a"]
+            self.assertEqual(b3a["bio_signals"], 2)
+            self.assertEqual(b3a["geo_signals"], 1)
+            self.assertTrue(any("Bacterium" in sp for sp in b3a["bio_species"]))
+            st_names = {s["name"] for s in intel["stations"]}
+            self.assertIn("Obsidian Orbital", st_names)
+            self.assertIn("Palin Research Centre", st_names)
+            self.assertIn("Darnielle's Progress", st_names)
+
+    def test_panel_action_skip_and_clear_plotter(self):
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge.game_mgr = MagicMock()
+        bridge.game_mgr.ed_plotter.skip_hop.return_value = {"success": True, "current_hop_index": 2}
+        bridge.game_mgr.ed_plotter.clear_route.return_value = {"success": True}
+        bridge.game_mgr.ed_plotter.get_snapshot.return_value = {"active_route_type": "neutron", "routes": {}}
+        bridge._sync_ed_plotter_state_from_adapter = MagicMock()
+        bridge._broadcast_companion_plotter = MagicMock()
+
+        res_skip = bridge.panel_companion_action("skip_plotter_hop", {"route_type": "neutron"})
+        self.assertTrue(res_skip["ok"])
+        bridge.game_mgr.ed_plotter.skip_hop.assert_called_once_with("neutron")
+        self.assertIsInstance(res_skip.get("plotter"), dict)
+
+        res_clear = bridge.panel_companion_action("clear_plotter_route", {"route_type": "neutron"})
+        self.assertTrue(res_clear["ok"])
+        bridge.game_mgr.ed_plotter.clear_route.assert_called_once_with("neutron")
+        self.assertIsInstance(res_clear.get("plotter"), dict)
+
+    def test_ed_system_intel_merges_spansh_eddn_and_survives_edsm_partial_failure(self):
+        from core.ed_system_intel import EDSystemIntelManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            journal = Path(tmpdir) / "Journal.2026-12-05T151000.01.log"
+            journal.write_text(
+                "\n".join(
+                    [
+                        json.dumps({
+                            "event": "Location",
+                            "StarSystem": "HIP 74989",
+                            "SystemAddress": 1183364256490,
+                        }),
+                        json.dumps({
+                            "event": "FSSSignalDiscovered",
+                            "StarSystem": "HIP 74989",
+                            "SystemAddress": 1183364256490,
+                            "SignalName": "Wyatt Platform",
+                            "SignalType": "Outpost",
+                            "IsStation": True,
+                        }),
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            def fake_edsm(endpoint: str, system_name: str, timeout_sec: float = 5.0):
+                if endpoint == "system":
+                    raise RuntimeError("HTTP 404")
+                if endpoint == "bodies":
+                    return {"name": "HIP 74989", "bodies": [{"name": "HIP 74989", "type": "Star", "subType": "G Star"}]}
+                return {"name": "HIP 74989", "stations": []}
+
+            def fake_spansh(id64: int, timeout_sec: float = 6.0):
+                self.assertEqual(id64, 1183364256490)
+                return {
+                    "system": {
+                        "name": "HIP 74989",
+                        "id64": 1183364256490,
+                        "allegiance": "Alliance",
+                        "government": "Corporate",
+                        "primaryEconomy": "Extraction",
+                        "secondaryEconomy": "Military",
+                        "security": "Low",
+                        "population": 2394568,
+                        "controllingPower": "Nakato Kaine",
+                        "powerState": "Exploited",
+                        "bodyCount": 5,
+                        "bodies": [
+                            {"name": "HIP 74989", "type": "Star", "subType": "G (White-Yellow) Star"},
+                            {
+                                "name": "HIP 74989 1 a",
+                                "type": "Planet",
+                                "subType": "Icy body",
+                                "distanceToArrival": 1757,
+                                "signals": {
+                                    "signals": {"$SAA_SignalType_Biological;": 3},
+                                    "genuses": ["Bacterium", "Stratum"],
+                                },
+                                "stations": [
+                                    {
+                                        "name": "Zillig Reach",
+                                        "type": "Coriolis Starport",
+                                        "distanceToArrival": 9.2,
+                                        "landingPads": {"large": 7, "medium": 14, "small": 11},
+                                        "services": ["Market", "Refuel"],
+                                    }
+                                ],
+                            },
+                        ],
+                        "stations": [
+                            {
+                                "name": "Great Point",
+                                "type": "Outpost",
+                                "distanceToArrival": 3075.7,
+                                "landingPads": {"large": 0, "medium": 1, "small": 2},
+                            }
+                        ],
+                    }
+                }
+
+            mgr = EDSystemIntelManager(edsm_fetcher=fake_edsm, journal_paths=[str(journal)], spansh_fetcher=fake_spansh)
+            intel = mgr.build_system_intel_sync("HIP 74989", fetch_edsm=True)
+            self.assertIn("Spansh (EDDN)", intel["source"])
+            self.assertIn("EDSM", intel["source"])
+            self.assertIn("Journal", intel["source"])
+            self.assertEqual(intel["system_info"].get("controlling_power"), "Nakato Kaine")
+            self.assertEqual(intel["system_info"].get("power_state"), "Exploited")
+            body_by_name = {b["name"]: b for b in intel["bodies"]}
+            self.assertEqual(body_by_name["HIP 74989 1 a"]["bio_signals"], 3)
+            self.assertEqual(body_by_name["HIP 74989 1 a"]["bio_species"], ["Bacterium", "Stratum"])
+            st_by_name = {s["name"]: s for s in intel["stations"]}
+            self.assertEqual(st_by_name["Zillig Reach"]["max_pad"], "L")
+            self.assertEqual(st_by_name["Zillig Reach"]["body_name"], "HIP 74989 1 a")
+            self.assertEqual(st_by_name["Great Point"]["max_pad"], "M")
+            self.assertIn("Wyatt Platform", st_by_name)
+            html = Path("assets/game_modules/elite_dangerous/panel.html").read_text(encoding="utf-8")
+            self.assertIn("['Powerplay', powerTxt]", html)
+
+    def test_local_profile_materials_uncapped_includes_encoded(self):
+        from core.local_profile_index import LocalProfileIndex
+
+        raw_mats = [{"Name": f"raw_mat_{i}", "Count": i + 1} for i in range(25)]
+        mfg_mats = [{"Name": f"mfg_mat_{i}", "Count": i + 1} for i in range(30)]
+        enc_mats = [{"Name": "anomalousfsdtelemetry", "Name_Localised": "Anomalous FSD Telemetry", "Count": 18}]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            journal = Path(tmpdir) / "Journal.2026-12-05T152000.01.log"
+            journal.write_text(
+                json.dumps({
+                    "event": "Materials",
+                    "Raw": raw_mats,
+                    "Manufactured": mfg_mats,
+                    "Encoded": enc_mats,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            mod = get_module_for_game("elite_dangerous")
+            lp_cfg = dict(mod["local_profile"])
+            lp_cfg["paths"] = [str(journal)]
+            idx = LocalProfileIndex()
+            res_default = idx.query_profile("elite_dangerous", lp_cfg, category="materials")
+            self.assertNotIn("[Encoded]", res_default["results"])
+            res_uncapped = idx.query_profile("elite_dangerous", lp_cfg, category="materials", max_results=500)
+            self.assertIn("[Encoded] Anomalous FSD Telemetry: 18", res_uncapped["results"])
+
+    def test_panel_html_materials_grade_filters_and_title_case(self):
+        html = Path("assets/game_modules/elite_dangerous/panel.html").read_text(encoding="utf-8")
+        for expected in (
+            'data-mat-grade="all"',
+            'data-mat-grade="1"',
+            'data-mat-grade="2"',
+            'data-mat-grade="3"',
+            'data-mat-grade="4"',
+            'data-mat-grade="5"',
+            "ED_MATERIAL_GRADES",
+            "titleCaseMaterialName",
+            "parseMaterialLine",
+        ):
+            self.assertIn(expected, html)
+
+    def test_ed_material_traders_spansh_classification_and_cache(self):
+        from core.ed_system_intel import EDSystemIntelManager
+
+        def fake_traders(ref_sys: str, timeout_sec: float = 6.0):
+            self.assertEqual(ref_sys, "HIP 74989")
+            return {
+                "results": [
+                    {
+                        "name": "Herodotus Dock",
+                        "system_name": "32 Mu Serpentis",
+                        "type": "Coriolis Starport",
+                        "primary_economy": "High Tech",
+                        "secondary_economy": "Refinery",
+                        "has_large_pad": True,
+                        "distance": 23.06,
+                        "distance_to_arrival": 1452,
+                    },
+                    {
+                        "name": "Robinson Dock",
+                        "system_name": "HR 5791",
+                        "type": "Outpost",
+                        "primary_economy": "Industrial",
+                        "has_large_pad": False,
+                        "distance": 23.22,
+                        "distance_to_arrival": 1155,
+                    },
+                    {
+                        "name": "Zillig Reach",
+                        "system_name": "HIP 74989",
+                        "type": "Coriolis Starport",
+                        "primary_economy": "Extraction",
+                        "has_large_pad": True,
+                        "distance": 0.0,
+                        "distance_to_arrival": 9,
+                    },
+                ]
+            }
+
+        mgr = EDSystemIntelManager(traders_fetcher=fake_traders)
+        res = mgr.build_material_traders_sync("HIP 74989")
+        self.assertEqual(res["reference_system"], "HIP 74989")
+        self.assertEqual(res["source"], "Spansh (EDDN)")
+        traders = res["traders"]
+        self.assertEqual([t["name"] for t in traders], ["Zillig Reach", "Herodotus Dock", "Robinson Dock"])
+        self.assertEqual(traders[0]["trader_type"], "Raw")
+        self.assertEqual(traders[1]["trader_type"], "Encoded")
+        self.assertEqual(traders[2]["trader_type"], "Manufactured")
+        self.assertEqual(traders[0]["max_pad"], "L")
+        self.assertEqual(traders[2]["max_pad"], "M")
+
+    def test_panel_html_engineers_and_materials_tabs(self):
+        html = Path("assets/game_modules/elite_dangerous/panel.html").read_text(encoding="utf-8")
+        for expected in (
+            'data-tab="engineering"',
+            'data-tab="materials"',
+            'id="pane-engineering"',
+            'id="pane-materials"',
+            "ED_ENGINEERS_CATALOG",
+            "renderEngineersTab",
+            "renderMaterialsTab",
+            'id="matTraderList"',
+            "data-trader-type",
+            'data-eng-scope="ship"',
+            'data-eng-scope="suit"',
+        ):
+            self.assertIn(expected, html)
+
+    def test_companion_html_scaled_controls_and_system_tab(self):
+        html = Path("assets/game_modules/elite_dangerous/companion.html").read_text(encoding="utf-8")
+        for expected in (
+            'data-subtab="system"',
+            'id="pane-system"',
+            "renderSystemPane",
+            "clamp(",
+            "rows-3",
+        ):
+            self.assertIn(expected, html)
+        cargo_pos = html.index('data-subtab="cargo"')
+        sys_pos = html.index('data-subtab="system"')
+        route_pos = html.index('data-subtab="route"')
+        self.assertTrue(cargo_pos < sys_pos < route_pos)
+
+
+if __name__ == "__main__":
+    unittest.main()

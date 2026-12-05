@@ -232,15 +232,29 @@ class LocalProfileIndex:
             list_fields = col_cfg.get("list_fields") or []
             if list_fields:
                 tmpl = str(col_cfg.get("item_template") or "{Name}").strip()
+                parent_scalars = {
+                    pk: pv
+                    for pk, pv in rec.items()
+                    if pk not in ("timestamp", "event")
+                    and isinstance(pv, (str, int, float, bool))
+                    and str(pv).strip()
+                }
                 for lf in list_fields:
                     arr = rec.get(lf)
                     if not isinstance(arr, list):
                         continue
+                    is_remote_group = "remote" in str(lf).lower()
                     for item in arr:
                         if not isinstance(item, dict):
                             continue
                         enriched = dict(item)
                         enriched.setdefault("_group", lf)
+                        if enriched.get("InTransit"):
+                            enriched.setdefault("StarSystem", "In Transit")
+                        elif not is_remote_group:
+                            for pk, pv in parent_scalars.items():
+                                if pk not in enriched or enriched[pk] in (None, ""):
+                                    enriched[pk] = pv
                         # Flatten nested Engineering dict if present (e.g. Loadout modules)
                         eng = item.get("Engineering")
                         if isinstance(eng, dict):
@@ -276,6 +290,7 @@ class LocalProfileIndex:
         cfg: Optional[Dict[str, Any]],
         category: str = "overview",
         query: str = "",
+        max_results: int = 40,
     ) -> Dict[str, Any]:
         """
         Queries the player's full untruncated local profile index by category and optional filter query.
@@ -340,8 +355,8 @@ class LocalProfileIndex:
                 "message": f"No entries matched '{query}' in {matched_cat or cat_clean} ({total_items} total indexed).",
             }
 
-        # Return up to 40 matching entries (full untruncated detail for filtered queries)
-        capped = matched_lines[:40]
+        limit = max(1, int(max_results or 40))
+        capped = matched_lines[:limit]
         extra = f"\n...and {len(matched_lines) - len(capped)} more matching entries." if len(matched_lines) > len(capped) else ""
         return {
             "status": "success",

@@ -1,6 +1,19 @@
 (() => {
   'use strict';
 
+  const CLIENT_UI_VERSION = 15;
+
+  const COMPANION_PANEL_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; connect-src \'none\';">';
+  const COMPANION_ACTION_WINDOW_MS = 2000;
+  const COMPANION_ACTION_MAX_BURST = 5;
+  const ALLOWED_CUSTOM_PANEL_ACTIONS = new Set([
+    'trigger_bind',
+    'toggle_chitchat',
+    'set_active_plotter_route',
+    'copy_next_system',
+    'refresh_snapshot',
+  ]);
+
   const HUD_STATE_META = {
     standby: { label: 'Standby', colorKey: 'standby' },
     listening: { label: 'Listening', colorKey: 'listening' },
@@ -30,6 +43,8 @@
 
   const WIDGET_PANES = {
     hud: 'pane-hud',
+    custom_panel: 'pane-widget-custom-panel',
+    controls: 'pane-widget-controls',
     documents: 'pane-widget-documents',
     inventory: 'pane-widget-inventory',
     plotter: 'pane-widget-plotter',
@@ -94,6 +109,16 @@
     localModules: [],
     repoModules: [],
     previewModule: null,
+    expandedProjectIds: new Set(),
+    companionPanel: { has_panel: false, game_id: '', panel_label: 'Bridge' },
+    gameTelemetry: {},
+    gameFlags: {},
+    gameStatus: 'standby',
+    mountedCompanionIframe: null,
+    mountedCompanionGameId: '',
+    companionPanelLoadSeq: 0,
+    pendingCompanionSwitchTab: '',
+    companionPanelActionTimestamps: [],
   };
 
   function escapeHtml(str) {
@@ -435,7 +460,9 @@
   function renderActiveTabWidget() {
     const tab = getActiveTabObj();
     const data = state.tabData[tab.id];
-    if (tab.widget === 'documents') {
+    if (tab.widget === 'controls') {
+      renderControlsWidget(data);
+    } else if (tab.widget === 'documents') {
       renderDocumentsWidget(data);
     } else if (tab.widget === 'inventory') {
       renderInventoryWidget(data);
@@ -482,14 +509,230 @@
     });
 
     const isHud = target.widget === 'hud';
+    const isCustomPanel = target.widget === 'custom_panel';
+    document.body.classList.toggle('custom-panel-active', isCustomPanel);
     const hudBar = document.getElementById('hudControlBar');
     if (hudBar) hudBar.classList.toggle('hidden', !isHud);
     const micFab = document.getElementById('hudMicBtn');
     if (micFab) micFab.classList.toggle('hidden', !isHud);
 
     syncBottomTabBarVisibility();
+    if (isCustomPanel && state.companionPanel?.has_panel && state.companionPanel?.game_id) {
+      if (!state.mountedCompanionIframe || state.mountedCompanionGameId !== state.companionPanel.game_id) {
+        mountCompanionCustomPanel(state.companionPanel.game_id);
+      } else {
+        pushCompanionPanelState();
+      }
+    }
     renderActiveTabWidget();
   }
+
+  function injectCompanionPanelCsp(html) {
+    const raw = String(html || '');
+    const headMatch = /<head(?:\s[^>]*)?>/i.exec(raw);
+    if (headMatch) {
+      const idx = headMatch.index + headMatch[0].length;
+      return raw.slice(0, idx) + '\n' + COMPANION_PANEL_CSP_META + raw.slice(idx);
+    }
+    return COMPANION_PANEL_CSP_META + '\n' + raw;
+  }
+
+  function unmountCompanionCustomPanel() {
+    state.companionPanelActionTimestamps = [];
+    if (state.mountedCompanionIframe) {
+      try { state.mountedCompanionIframe.srcdoc = ''; } catch (_) {}
+      try { state.mountedCompanionIframe.remove(); } catch (_) {}
+      state.mountedCompanionIframe = null;
+    }
+    state.mountedCompanionGameId = '';
+    const host = document.getElementById('customPanelFrameHost');
+    if (host) host.innerHTML = '';
+    document.body.classList.remove('custom-panel-active');
+  }
+
+  function pushCompanionPanelState() {
+    const iframe = state.mountedCompanionIframe;
+    if (!iframe || !iframe.contentWindow) return;
+    try {
+      iframe.contentWindow.postMessage({
+        type: 'soleneth:state',
+        game_id: state.companionPanel?.game_id || state.activeGame?.game_id || '',
+        active_game: state.activeGame || {},
+        tab_data: state.tabData || {},
+        telemetry: state.gameTelemetry || {},
+        flags: state.gameFlags || {},
+        status: state.gameStatus || 'standby',
+      }, '*');
+    } catch (_) {}
+  }
+
+  function postCompanionSwitchTab(tabId) {
+    const clean = String(tabId || '').trim().toLowerCase();
+    if (!clean) return;
+    if (state.companionPanel?.has_panel) {
+      const customTab = state.companionTabs.find((t) => t.widget === 'custom_panel');
+      if (customTab && state.activeTabId !== customTab.id) {
+        switchTab(customTab.id);
+      }
+      if (state.mountedCompanionIframe && state.mountedCompanionIframe.contentWindow) {
+        try {
+          state.mountedCompanionIframe.contentWindow.postMessage({
+            type: 'soleneth:switch_panel_tab',
+            tab: clean,
+          }, '*');
+          state.pendingCompanionSwitchTab = '';
+          return;
+        } catch (_) {}
+      }
+      state.pendingCompanionSwitchTab = clean;
+      return;
+    }
+    // Generic fallback: switch native companion tab matching alias
+    const aliases = {
+      controls: 'controls',
+      bridge: 'controls',
+      cargo: 'inventory',
+      inventory: 'inventory',
+      route: 'plotter',
+      plotter: 'plotter',
+      system: 'plotter',
+      construction: 'projects',
+      projects: 'projects',
+      hud: 'hud',
+    };
+    const targetId = aliases[clean] || clean;
+    if (state.companionTabs.some((t) => t.id === targetId)) {
+      switchTab(targetId);
+    }
+  }
+
+  async function mountCompanionCustomPanel(gameId, forceReload = false) {
+    const gid = String(gameId || '').trim();
+    if (!gid) {
+      unmountCompanionCustomPanel();
+      return;
+    }
+    if (!forceReload && state.mountedCompanionIframe && state.mountedCompanionGameId === gid) {
+      pushCompanionPanelState();
+      return;
+    }
+    const seq = ++state.companionPanelLoadSeq;
+    try {
+      const cacheBust = forceReload ? `?_t=${Date.now()}` : '';
+      const resp = await fetch(`/api/companion/game-panel/${encodeURIComponent(gid)}${cacheBust}`, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (!resp.ok || seq !== state.companionPanelLoadSeq) return;
+      const data = await resp.json();
+      if (seq !== state.companionPanelLoadSeq) return;
+      if (!data || !data.has_panel || !data.html) {
+        unmountCompanionCustomPanel();
+        return;
+      }
+      unmountCompanionCustomPanel();
+      const host = document.getElementById('customPanelFrameHost');
+      if (!host) return;
+      const iframe = document.createElement('iframe');
+      iframe.className = 'custom-panel-iframe';
+      iframe.setAttribute('sandbox', 'allow-scripts');
+      iframe.referrerPolicy = 'no-referrer';
+      iframe.addEventListener('load', () => {
+        if (state.mountedCompanionIframe !== iframe) return;
+        pushCompanionPanelState();
+        if (state.pendingCompanionSwitchTab) {
+          postCompanionSwitchTab(state.pendingCompanionSwitchTab);
+        }
+      });
+      iframe.srcdoc = injectCompanionPanelCsp(data.html);
+      host.appendChild(iframe);
+      state.mountedCompanionIframe = iframe;
+      state.mountedCompanionGameId = gid;
+      const activeTab = getActiveTabObj();
+      document.body.classList.toggle('custom-panel-active', activeTab.widget === 'custom_panel');
+    } catch (_) {}
+  }
+
+  window.addEventListener('message', async (event) => {
+    const iframe = state.mountedCompanionIframe;
+    if (!iframe || !iframe.contentWindow || event.source !== iframe.contentWindow) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+    const msgType = String(msg.type || '').trim();
+
+    if (msgType === 'soleneth:toast') {
+      const txt = String(msg.text || '').trim().slice(0, 140);
+      if (txt) showToast(txt);
+      return;
+    }
+
+    if (msgType === 'soleneth:action') {
+      const action = String(msg.action || '').trim();
+      const requestId = msg.request_id || null;
+      if (!ALLOWED_CUSTOM_PANEL_ACTIONS.has(action)) {
+        try {
+          if (state.mountedCompanionIframe && state.mountedCompanionIframe.contentWindow) {
+            state.mountedCompanionIframe.contentWindow.postMessage({
+              type: 'soleneth:action_result',
+              request_id: requestId,
+              action,
+              result: { ok: false, status: 'rejected', message: `Action '${action}' is not allowed.` },
+            }, '*');
+          }
+        } catch (_) {}
+        return;
+      }
+
+      const now = Date.now();
+      state.companionPanelActionTimestamps = state.companionPanelActionTimestamps.filter(
+        (ts) => (now - ts) < COMPANION_ACTION_WINDOW_MS
+      );
+      if (state.companionPanelActionTimestamps.length >= COMPANION_ACTION_MAX_BURST) {
+        try {
+          if (state.mountedCompanionIframe && state.mountedCompanionIframe.contentWindow) {
+            state.mountedCompanionIframe.contentWindow.postMessage({
+              type: 'soleneth:action_result',
+              request_id: requestId,
+              action,
+              result: { ok: false, status: 'rate_limited', message: 'Rate limit exceeded (max 5 actions per 2s).' },
+            }, '*');
+          }
+        } catch (_) {}
+        return;
+      }
+      state.companionPanelActionTimestamps.push(now);
+
+      const payload = (msg.payload && typeof msg.payload === 'object') ? { ...msg.payload } : {};
+      if (state.activeGame && state.activeGame.preview_mode) {
+        payload.preview_mode = true;
+      }
+      const res = await postAction(action, payload);
+      if (res && res.snapshot) {
+        applySnapshot(res.snapshot);
+      } else if (action === 'set_active_plotter_route' && res && res.ok) {
+        if (res.route_type) state.selectedRouteType = res.route_type;
+        const plotterTab = state.companionTabs.find((t) => t.widget === 'plotter');
+        if (plotterTab) {
+          state.tabData[plotterTab.id] = { ...(state.tabData[plotterTab.id] || {}), active_route_type: res.route_type || payload.route_type };
+        }
+        pushCompanionPanelState();
+      } else if (action === 'copy_next_system' && res && res.ok) {
+        showToast(res.system ? `Copied ${res.system}` : 'Copied next waypoint');
+      } else if (res && res.error) {
+        showToast(res.error);
+      }
+      try {
+        if (state.mountedCompanionIframe && state.mountedCompanionIframe.contentWindow) {
+          state.mountedCompanionIframe.contentWindow.postMessage({
+            type: 'soleneth:action_result',
+            request_id: requestId,
+            action,
+            result: res,
+          }, '*');
+        }
+      } catch (_) {}
+    }
+  });
 
   // Renderers
   function applyUiPrefs(prefs) {
@@ -837,6 +1080,146 @@
     }
   }
 
+  function renderControlsWidget(ctrlData) {
+    const ccCard = document.getElementById('controlsChitChatCard');
+    const gridEl = document.getElementById('controlsGrid');
+    const d = ctrlData && typeof ctrlData === 'object' ? ctrlData : {};
+    const cc = d.chitchat && typeof d.chitchat === 'object' ? d.chitchat : { frequency: 'off', paused: true };
+    const isPaused = Boolean(cc.paused || String(cc.frequency || 'off').toLowerCase() === 'off');
+    const freqLabel = isPaused ? 'MUTED' : String(cc.frequency || 'occasional').toUpperCase();
+    const targetGameId = d.game_id || (state.activeGame && state.activeGame.game_id) || '';
+
+    if (ccCard) {
+      ccCard.innerHTML = `
+        <div class="controls-chitchat-row">
+          <div>
+            <div class="card-title">Crew Chit-Chat</div>
+            <div class="hint-text" style="margin-top:2px;">Status: <strong>${escapeHtml(freqLabel)}</strong></div>
+          </div>
+          <button
+            type="button"
+            id="compChitChatToggleBtn"
+            class="chitchat-toggle-btn ${isPaused ? 'is-muted' : 'is-active'}"
+          >
+            ${isPaused ? '🔊 Resume Chit-Chat' : '🔇 Kill Chit-Chat'}
+          </button>
+        </div>`;
+      const ccBtn = document.getElementById('compChitChatToggleBtn');
+      if (ccBtn) {
+        ccBtn.addEventListener('click', async () => {
+          if (state.context && state.context.preview_mode) {
+            showToast('Preview Mode — crew setting not changed');
+            return;
+          }
+          ccBtn.disabled = true;
+          try {
+            const res = await postAction('toggle_chitchat', {
+              paused: !isPaused,
+              game_id: targetGameId,
+            });
+            if (res && res.ok) {
+              const nextPaused = Boolean(res.paused);
+              const nextFreq = String(res.frequency || (nextPaused ? 'off' : 'occasional')).toLowerCase();
+              const ctrlTab = state.companionTabs.find((t) => t.widget === 'controls');
+              if (ctrlTab) {
+                const curTab = state.tabData[ctrlTab.id] || {};
+                curTab.chitchat = { ...cc, frequency: nextFreq, paused: nextPaused };
+                state.tabData[ctrlTab.id] = curTab;
+              }
+              renderControlsWidget(ctrlTab ? state.tabData[ctrlTab.id] : d);
+              showToast(nextPaused ? '🔇 Crew Chit-Chat muted' : `💬 Chit-Chat resumed (${nextFreq})`);
+            } else {
+              showToast((res && res.error) || 'Failed to toggle Chit-Chat');
+            }
+          } catch (err) {
+            if (err && err.message !== 'Unauthorized') showToast('Failed to toggle Chit-Chat');
+          } finally {
+            if (ccBtn.isConnected) ccBtn.disabled = false;
+          }
+        });
+      }
+    }
+
+    if (!gridEl) return;
+    const controls = Array.isArray(d.controls) ? d.controls : [];
+    if (!controls.length) {
+      gridEl.innerHTML = '<div class="empty-state">No quick controls configured for this game.</div>';
+      return;
+    }
+
+    const sectionOrder = [];
+    const grouped = new Map();
+    controls.forEach((c) => {
+      const secName = String(c.section || 'Controls').trim() || 'Controls';
+      if (!grouped.has(secName)) {
+        grouped.set(secName, []);
+        sectionOrder.push(secName);
+      }
+      grouped.get(secName).push(c);
+    });
+
+    const renderBtn = (c) => {
+      const hasFlag = Boolean(c.state_flag);
+      const cls = [
+        'control-deck-btn',
+        c.warn ? 'warn' : '',
+        c.active ? 'active-toggle' : '',
+      ].filter(Boolean).join(' ');
+      const stateBadge = hasFlag
+        ? `<span class="control-state-pill ${c.active ? 'on' : 'off'}">${c.active ? '● ON' : '○ OFF'}</span>`
+        : '';
+      return `
+        <button
+          type="button"
+          class="${cls}"
+          data-bind-phrase="${escapeHtml(c.phrase || '')}"
+          aria-pressed="${c.active ? 'true' : 'false'}"
+        >
+          <span class="control-deck-main">
+            <span class="control-deck-icon">${escapeHtml(c.icon || '⚡')}</span>
+            <span class="control-deck-label">${escapeHtml(c.label || c.id)}</span>
+          </span>
+          ${stateBadge}
+        </button>`;
+    };
+
+    gridEl.innerHTML = sectionOrder
+      .map((secName) => `
+        <div class="controls-section">
+          <div class="controls-section-title">${escapeHtml(secName)}</div>
+          <div class="controls-grid">
+            ${grouped.get(secName).map(renderBtn).join('')}
+          </div>
+        </div>`)
+      .join('');
+
+    gridEl.querySelectorAll('.control-deck-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const phrase = btn.getAttribute('data-bind-phrase') || '';
+        if (!phrase) return;
+        if (state.context && state.context.preview_mode) {
+          showToast('Preview Mode — desktop command not sent');
+          return;
+        }
+        btn.classList.add('is-firing');
+        setTimeout(() => btn.classList.remove('is-firing'), 220);
+        try {
+          const res = await postAction('trigger_bind', {
+            phrase,
+            game_id: targetGameId,
+          });
+          if (res && res.ok) {
+            showToast(res.message || `Sent: ${phrase}`);
+          } else {
+            showToast((res && (res.message || res.error)) || `Bind failed: ${phrase}`);
+          }
+        } catch (err) {
+          if (err && err.message !== 'Unauthorized') showToast(`Failed: ${phrase}`);
+        }
+      });
+    });
+  }
+
   function renderInventoryWidget(inv) {
     const titleEl = document.getElementById('invTitle');
     const capEl = document.getElementById('invCapacityText');
@@ -985,16 +1368,28 @@
   function renderProjectsWidget(projData) {
     const listEl = document.getElementById('constructionList');
     if (!listEl) return;
-    const projects = Array.isArray(projData) ? projData : (projData && Array.isArray(projData.projects) ? projData.projects : []);
+    const rawProjects = Array.isArray(projData) ? projData : (projData && Array.isArray(projData.projects) ? projData.projects : []);
+    const projects = rawProjects.filter((proj) => {
+      if (!proj || typeof proj !== 'object') return false;
+      if (proj.complete || proj.failed) return false;
+      const totReq = Number(proj.total_required || 0);
+      const remTot = Number(proj.remaining_total || 0);
+      if (totReq > 0 && remTot <= 0) return false;
+      return true;
+    });
     if (projects.length === 0) {
       listEl.innerHTML = '<div class="empty-state">No active construction projects detected.</div>';
       return;
     }
 
     listEl.innerHTML = projects
-      .map((proj) => {
+      .map((proj, idx) => {
+        const pid = String(proj.id || `proj_${idx + 1}`);
+        const num = Number(proj.site_number || (idx + 1));
         const pct = Number(proj.progress_pct || 0).toFixed(1);
-        const siteTitle = proj.site_number ? `${proj.label || 'Construction Site'} #${proj.site_number}` : (proj.label || 'Construction Site');
+        const projName = String(proj.name || '').trim();
+        const siteTitle = projName ? `Project #${num} — ${projName}` : `Project #${num}`;
+        const isOpen = projects.length === 1 || state.expandedProjectIds.has(pid);
         const resources = Array.isArray(proj.resources) ? [...proj.resources] : [];
         resources.sort((a, b) => {
           const aDone = Number(a.remaining || 0) <= 0 ? 1 : 0;
@@ -1016,21 +1411,35 @@
           .join('');
 
         return `
-          <div class="project-card">
-            <div class="project-head">
-              <div>
-                <div class="project-title">${escapeHtml(siteTitle)}: ${escapeHtml(proj.name || '')}</div>
+          <details class="project-card project-accordion" data-project-id="${escapeHtml(pid)}" ${isOpen ? 'open' : ''}>
+            <summary class="project-head project-accordion-summary">
+              <div class="project-summary-main">
+                <div class="project-title">${escapeHtml(siteTitle)}</div>
                 <div class="project-sub">${escapeHtml(proj.system || '')} • ${Number(proj.remaining_total || 0)} t remaining</div>
               </div>
-              <span class="project-pct">${pct}%</span>
+              <div class="project-summary-right">
+                <span class="project-pct">${pct}%</span>
+                <span class="project-chevron" aria-hidden="true">▾</span>
+              </div>
+            </summary>
+            <div class="project-accordion-body">
+              <div class="progress-track">
+                <div class="progress-fill" style="width:${Math.min(100, Number(proj.progress_pct || 0))}%"></div>
+              </div>
+              <div class="commodity-table">${rowsHtml}</div>
             </div>
-            <div class="progress-track">
-              <div class="progress-fill" style="width:${Math.min(100, Number(proj.progress_pct || 0))}%"></div>
-            </div>
-            <div class="commodity-table">${rowsHtml}</div>
-          </div>`;
+          </details>`;
       })
       .join('');
+
+    listEl.querySelectorAll('.project-accordion').forEach((det) => {
+      det.addEventListener('toggle', () => {
+        const pid = det.getAttribute('data-project-id');
+        if (!pid) return;
+        if (det.open) state.expandedProjectIds.add(pid);
+        else state.expandedProjectIds.delete(pid);
+      });
+    });
   }
 
   function renderObjectivesWidget(objData) {
@@ -1516,11 +1925,45 @@
       state.activeGame = payload.active_game;
       renderActiveGameHeader(state.activeGame);
     }
-    state.companionTabs = normalizeTabs(payload.companion_tabs);
+    if (payload.game_telemetry && typeof payload.game_telemetry === 'object') {
+      state.gameTelemetry = payload.game_telemetry;
+    }
+    if (payload.game_flags && typeof payload.game_flags === 'object') {
+      state.gameFlags = payload.game_flags;
+    }
+    if (payload.game_status) {
+      state.gameStatus = String(payload.game_status);
+    }
+    const prevCustomActive = Boolean(state.companionPanel && state.companionPanel.has_panel);
+    const panelMeta = payload.companion_panel && typeof payload.companion_panel === 'object'
+      ? payload.companion_panel
+      : { has_panel: false, game_id: '', panel_label: 'Bridge' };
+    state.companionPanel = panelMeta;
+
+    const rawNormalizedTabs = normalizeTabs(payload.companion_tabs);
     state.tabData = payload.tab_data && typeof payload.tab_data === 'object' ? { ...payload.tab_data } : {};
 
+    if (panelMeta.has_panel && panelMeta.game_id) {
+      const hudTab = rawNormalizedTabs.find((t) => t.id === 'hud') || UNIVERSAL_HUD_TAB;
+      const customDeckTab = {
+        id: 'custom_deck',
+        label: String(panelMeta.panel_label || 'Bridge'),
+        icon: '🚀',
+        widget: 'custom_panel',
+        source: 'custom_panel',
+      };
+      state.companionTabs = [hudTab, customDeckTab];
+      if (!prevCustomActive && state.activeTabId === 'hud') {
+        // Keep HUD or restore valid selection cleanly
+      }
+      mountCompanionCustomPanel(panelMeta.game_id);
+    } else {
+      unmountCompanionCustomPanel();
+      state.companionTabs = rawNormalizedTabs;
+    }
+
     // Check active plotter route selection if plotter tab is present
-    const plotterTab = state.companionTabs.find((t) => t.widget === 'plotter');
+    const plotterTab = rawNormalizedTabs.find((t) => t.widget === 'plotter');
     if (plotterTab && state.tabData[plotterTab.id] && state.tabData[plotterTab.id].active_route_type) {
       state.selectedRouteType = state.tabData[plotterTab.id].active_route_type;
     }
@@ -1532,10 +1975,22 @@
 
     renderTabBar();
     switchTab(state.activeTabId);
+    pushCompanionPanelState();
   }
 
   function applySnapshot(snap) {
     if (!snap || typeof snap !== 'object') return;
+    const srvUiVer = Number(snap.ui_version || 0);
+    if (srvUiVer > CLIENT_UI_VERSION) {
+      const reloadKey = `soleneth_reloaded_v${srvUiVer}`;
+      try {
+        if (!sessionStorage.getItem(reloadKey)) {
+          sessionStorage.setItem(reloadKey, '1');
+          window.location.reload();
+          return;
+        }
+      } catch (_) {}
+    }
     state.snapshot = snap;
     if (snap.ui_prefs) applyUiPrefs(snap.ui_prefs);
     if (snap.context) applyContextUpdate(snap.context);
@@ -1544,7 +1999,11 @@
     applyTabsPayload({
       active_game: snap.active_game,
       companion_tabs: snap.companion_tabs,
+      companion_panel: snap.companion_panel,
       tab_data: snap.tab_data,
+      game_telemetry: snap.game_telemetry,
+      game_flags: snap.game_flags,
+      game_status: snap.game_status,
     });
     const docsTab = state.companionTabs.find((t) => t.widget === 'documents');
     if (docsTab && state.tabData[docsTab.id] && Array.isArray(state.tabData[docsTab.id].documents)) {
@@ -1805,7 +2264,24 @@
       if (isPaneActive('pane-widget-games-browser')) {
         loadCompanionModules(false);
       }
-      if (data && data.module && data.module.name) {
+      const updatedModId = String((data && (data.module_id || (data.module && data.module.id))) || '').trim().toLowerCase();
+      const curGameId = String((state.companionPanel && state.companionPanel.game_id) || (state.activeGame && state.activeGame.game_id) || '').trim().toLowerCase();
+      const curMountedId = String(state.mountedCompanionGameId || '').trim().toLowerCase();
+      const matchesActive = !updatedModId || updatedModId === curMountedId || (curGameId && (curGameId === updatedModId || curGameId.startsWith(updatedModId + '_')));
+      if (matchesActive && curGameId && (state.activeGame?.mode === 'game' || state.activeGame?.mode === 'game_preview')) {
+        postAction('refresh_snapshot', {}).then((res) => {
+          if (res && res.snapshot) applySnapshot(res.snapshot);
+          const nextGid = (state.companionPanel && state.companionPanel.has_panel && state.companionPanel.game_id) || '';
+          if (nextGid) {
+            mountCompanionCustomPanel(nextGid, true);
+          }
+        }).catch(() => {
+          mountCompanionCustomPanel(curGameId, true);
+        });
+      }
+      if (data && data.removed) {
+        showToast(data.reverted_to_bundled ? `↩️ Reverted ${data.module_id || 'module'} to bundled` : `🗑️ Removed ${data.module_id || 'module'}`);
+      } else if (data && data.module && data.module.name) {
         showToast(`📦 Installed ${data.module.name}`);
       }
     } else if (type === 'preview_ack') {
@@ -1840,6 +2316,10 @@
       }
     } else if (type === 'tabs_updated') {
       applyTabsPayload(data);
+    } else if (type === 'panel_switch_tab') {
+      if (data && data.tab) {
+        postCompanionSwitchTab(data.tab);
+      }
     } else if (type === 'status') {
       state.isAiSpeaking = String((data && data.state) || '').toLowerCase() === 'speaking';
       updateStopButtonUi();
@@ -1852,20 +2332,29 @@
       state.snapshot.recent_transcript = list;
       renderTranscript(list);
     } else if (type === 'game_telemetry_update' || type === 'project_update') {
+      if (data.game_telemetry && typeof data.game_telemetry === 'object') {
+        state.gameTelemetry = data.game_telemetry;
+      }
+      if (data.game_flags && typeof data.game_flags === 'object') {
+        state.gameFlags = data.game_flags;
+      }
+      if (data.game_status) {
+        state.gameStatus = String(data.game_status);
+      }
       if (data.tab_data && typeof data.tab_data === 'object') {
         Object.assign(state.tabData, data.tab_data);
         renderActiveTabWidget();
       } else if (type === 'project_update' && state.context && state.context.mode === 'project') {
         loadProjectDetails(data.project_id || state.context.context_id);
       }
+      pushCompanionPanelState();
     } else if (type === 'ed_plotter_update') {
-      const plotterTab = state.companionTabs.find((t) => t.widget === 'plotter');
-      if (plotterTab) {
-        state.tabData[plotterTab.id] = data;
-        if (getActiveTabObj().id === plotterTab.id) {
-          renderPlotterWidget(data);
-        }
+      const plotterTab = state.companionTabs.find((t) => t.widget === 'plotter') || { id: 'plotter' };
+      state.tabData[plotterTab.id] = data;
+      if (getActiveTabObj().id === plotterTab.id) {
+        renderPlotterWidget(data);
       }
+      pushCompanionPanelState();
     } else if (type === 'ttrpg_update') {
       if (data.tab_data && typeof data.tab_data === 'object') {
         Object.assign(state.tabData, data.tab_data);
@@ -3132,7 +3621,11 @@
         listEl.innerHTML = state.repoModules.map((m) => {
           const actionHtml = (m.installed && !m.update_available)
             ? `<span class="mod-installed-badge">Installed ✓</span>`
-            : `<button type="button" class="btn-primary btn-install-repo-mod" data-mod-id="${escapeHtml(m.id)}" data-dl-url="${escapeHtml(m.download_url || '')}" style="padding: 6px 12px; font-size: 0.78rem;">${m.update_available ? '⬆️ Update on PC' : '📥 Install to PC'}</button>`;
+            : `<button type="button" class="btn-primary btn-install-repo-mod" data-mod-id="${escapeHtml(m.id)}" data-dl-url="${escapeHtml(m.download_url || '')}" data-panel-url="${escapeHtml(m.panel_url || '')}" data-companion-panel-url="${escapeHtml(m.companion_panel_url || '')}" style="padding: 6px 12px; font-size: 0.78rem;">${m.update_available ? '⬆️ Update on PC' : '📥 Install to PC'}</button>`;
+          const badges = [
+            (m.has_panel || m.local_has_panel) ? `<span class="badge-muted">🧩 ${escapeHtml(m.panel_label || 'Bridge')} Panel</span>` : '',
+            (m.has_companion_panel || m.local_has_companion_panel) ? `<span class="badge-muted">📱 ${escapeHtml(m.companion_panel_label || m.panel_label || 'Deck')} (Phone)</span>` : '',
+          ].filter(Boolean).join(' ');
           return `
             <div class="mod-card">
               <div class="mod-card-top">
@@ -3140,6 +3633,7 @@
                 <span class="mod-card-meta">v${escapeHtml(m.version || '1.0.0')} • ${escapeHtml(m.author || 'Community')}</span>
               </div>
               ${m.description ? `<div class="mod-card-meta">${escapeHtml(m.description)}</div>` : ''}
+              ${badges ? `<div class="mod-card-meta" style="display:flex;gap:6px;flex-wrap:wrap;">${badges}</div>` : ''}
               <div class="mod-card-actions">
                 ${actionHtml}
                 <a class="btn-ghost-sm" href="${escapeHtml(m.download_url || '#')}" target="_blank" rel="noopener noreferrer" download style="text-decoration:none; display:inline-flex; align-items:center;">⬇️ Download JSON</a>
@@ -3151,6 +3645,8 @@
           btn.addEventListener('click', async () => {
             const mid = btn.getAttribute('data-mod-id');
             const dlUrl = btn.getAttribute('data-dl-url');
+            const panelUrl = btn.getAttribute('data-panel-url') || null;
+            const companionPanelUrl = btn.getAttribute('data-companion-panel-url') || null;
             btn.disabled = true;
             btn.textContent = 'Installing…';
             try {
@@ -3158,7 +3654,12 @@
                 method: 'POST',
                 credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ module_id: mid, download_url: dlUrl }),
+                body: JSON.stringify({
+                  module_id: mid,
+                  download_url: dlUrl,
+                  panel_url: panelUrl,
+                  companion_panel_url: companionPanelUrl,
+                }),
               });
               const r = await resp.json();
               if (r.ok) {

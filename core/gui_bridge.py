@@ -917,7 +917,7 @@ class GuiBridge:
                     else:
                         self._companion_server.notify_game_closed(gid)
 
-            if event_type in ("game_telemetry_update", "ed_plotter_update", "project_update"):
+            if event_type in ("game_telemetry_update", "ed_plotter_update", "project_update", "panel_switch_tab"):
                 if getattr(self, "_companion_server", None) is not None:
                     self._companion_server.broadcast(event_type, data if isinstance(data, dict) else {})
 
@@ -4921,6 +4921,28 @@ class GuiBridge:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    def toggle_game_memory_pin(self, game_id: str, memory_id: str) -> dict:
+        """Toggles pinned protection on a single per-game memory entry."""
+        try:
+            return self.game_mgr.toggle_game_memory_pin(game_id, memory_id)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def consolidate_game_memories(self, game_id: str) -> dict:
+        """Runs deterministic + LLM consolidation on per-game memories for `game_id`."""
+        try:
+            eng = getattr(self, "engine", None) or getattr(self, "_engine", None)
+            client = getattr(eng, "genai_client", None)
+            cfg = getattr(self.config_mgr, "config", {}) if getattr(self, "config_mgr", None) else {}
+            model = cfg.get("tier2_moderate_model") or "gemini-4-hydrogen"
+            return self.game_mgr.consolidate_game_memories(
+                game_id,
+                genai_client=client,
+                model_endpoint=model,
+            )
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     def delete_document(self, category: str, filename: str) -> dict:
         """Deletes a saved document strictly inside data/<category>/."""
         try:
@@ -6860,6 +6882,108 @@ class GuiBridge:
 
 
 
+    def _get_cached_panel_local_profile(self, game_id: str) -> dict:
+        """Returns cached read-only loadout/materials/engineers/fleet lists for Desktop Panel tabs (15s TTL)."""
+        gid = str(game_id or "").strip()
+        if not gid or not getattr(self, "game_mgr", None):
+            return {}
+        if not hasattr(self.game_mgr, "query_local_player_profile"):
+            return {}
+        cache = getattr(self, "_panel_lp_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._panel_lp_cache = cache
+        now = time.monotonic()
+        cached = cache.get(gid)
+        if isinstance(cached, dict) and (now - float(cached.get("ts") or 0.0)) < 15.0:
+            return cached.get("data") or {}
+
+        out: Dict[str, List[str]] = {}
+        for cat in ("loadout", "materials", "engineers", "fleet"):
+            try:
+                qres = self.game_mgr.query_local_player_profile(gid, category=cat, max_results=500)
+                if isinstance(qres, dict) and qres.get("status") == "success":
+                    lines = []
+                    for line in str(qres.get("results") or "").splitlines():
+                        clean = line.strip()
+                        if not clean or clean.startswith("...and "):
+                            continue
+                        if clean.startswith("- "):
+                            clean = clean[2:].strip()
+                        if clean:
+                            lines.append(clean)
+                    out[cat] = lines
+            except Exception:
+                pass
+        cache[gid] = {"ts": now, "data": out}
+        return out
+
+    def _resolve_last_known_ed_system(self) -> str:
+        cache = getattr(self, "_last_known_ed_sys_cache", None)
+        now = time.monotonic()
+        if isinstance(cache, dict) and (now - float(cache.get("ts") or 0.0)) < 30.0:
+            return str(cache.get("system") or "")
+        sys_name = ""
+        try:
+            import glob as _glob
+            jglob = os.path.expandvars(r"%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous\Journal.*.log")
+            files = sorted(_glob.glob(jglob), reverse=True)[:5]
+            for fp in files:
+                try:
+                    with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                        for line in reversed(f.readlines()):
+                            if '"StarSystem"' in line and ('"Location"' in line or '"FSDJump"' in line or '"CarrierJump"' in line):
+                                try:
+                                    ev = json.loads(line)
+                                    if ev.get("event") in ("Location", "FSDJump", "CarrierJump") and ev.get("StarSystem"):
+                                        sys_name = str(ev["StarSystem"]).strip()
+                                        break
+                                except Exception:
+                                    pass
+                except OSError:
+                    continue
+                if sys_name:
+                    break
+        except Exception:
+            pass
+        self._last_known_ed_sys_cache = {"ts": now, "system": sys_name}
+        return sys_name
+
+    def _enrich_panel_telemetry(self, res: dict, active_id: str) -> dict:
+        if not active_id:
+            return res
+        try:
+            from core.companion_server import _extract_construction_sites_source
+            proj_data = _extract_construction_sites_source(self.game_mgr, active_id, adapter_state=res)
+            res["construction_projects"] = proj_data.get("projects", [])
+        except Exception:
+            res.setdefault("construction_projects", [])
+        try:
+            plotter_snap = self._get_sanitized_plotter_snapshot() if hasattr(self, "_get_sanitized_plotter_snapshot") else None
+            if plotter_snap is not None:
+                res["plotter"] = plotter_snap
+        except Exception:
+            pass
+        try:
+            from core.ed_plotter import is_elite_dangerous_game
+            prof = self.game_mgr.get_profile(active_id) if getattr(self, "game_mgr", None) else None
+            if is_elite_dangerous_game(active_id, prof):
+                star_sys = str(res.get("star_system") or "").strip()
+                if not star_sys or star_sys.lower() in ("unknown", "—", "none"):
+                    star_sys = self._resolve_last_known_ed_system()
+                if star_sys:
+                    from core.ed_system_intel import get_ed_system_intel_manager
+                    intel_mgr = get_ed_system_intel_manager()
+                    res["system_intel"] = intel_mgr.get_system_intel_nonblocking(
+                        star_sys,
+                        adapter_state=res,
+                    )
+                    res["material_traders"] = intel_mgr.get_material_traders_nonblocking(star_sys)
+        except Exception:
+            pass
+        res["local_profile_panels"] = self._get_cached_panel_local_profile(active_id)
+        return res
+
     def get_game_telemetry(self) -> dict:
 
         """Returns live in-game telemetry snapshot for the active profile."""
@@ -6878,11 +7002,11 @@ class GuiBridge:
             res["copilot_entries"] = copilot_entries
             res["pois"] = merged_pois
 
-            return res
+            return self._enrich_panel_telemetry(res, active_id)
 
         profile = self.game_mgr.get_profile(active_id)
 
-        return {
+        res = {
 
             "game": profile.get("display_name") if profile else active_id,
 
@@ -6902,6 +7026,7 @@ class GuiBridge:
             "pois": merged_pois,
 
         }
+        return self._enrich_panel_telemetry(res, active_id)
 
 
 
@@ -12190,7 +12315,7 @@ class GuiBridge:
                     tab_updates: Dict[str, Any] = {}
                     for t in tabs:
                         src = t.get("source")
-                        if src in ("cargo", "construction_sites", "active_quests_and_scratchpad"):
+                        if src in ("cargo", "construction_sites", "active_quests_and_scratchpad", "quick_controls"):
                             tab_updates[t["id"]] = resolve_companion_tab_data(
                                 src,
                                 game_mgr=self.game_mgr,
@@ -12199,10 +12324,14 @@ class GuiBridge:
                                 adapter_state=state_snapshot,
                             )
                     if tab_updates:
+                        san = self._sanitize_companion_telemetry(state_snapshot)
                         srv.broadcast("game_telemetry_update", {
                             "game_id": game_id,
                             "event_type": event_type,
                             "tab_data": tab_updates,
+                            "game_telemetry": san["telemetry"],
+                            "game_flags": san["flags"],
+                            "game_status": san["status"],
                         })
                     if "ed_plotter" in sources:
                         try:
@@ -12401,6 +12530,43 @@ class GuiBridge:
             pass
         return gid.replace("_", " ").title()
 
+    _COMPANION_FORBIDDEN_TEL_RE = re.compile(
+        r"(key|token|secret|password|auth|path|copilot_log|copilot_entries|scratchpad|pois)",
+        re.IGNORECASE,
+    )
+
+    def _sanitize_companion_telemetry(self, state_snapshot: Optional[dict]) -> dict:
+        src = state_snapshot if isinstance(state_snapshot, dict) else {}
+        clean_tel: Dict[str, Any] = {}
+        for k, val in src.items():
+            if self._COMPANION_FORBIDDEN_TEL_RE.search(str(k)) or callable(val):
+                continue
+            clean_tel[k] = val
+        raw_flags = src.get("state_flags") if isinstance(src.get("state_flags"), dict) else (
+            src.get("flags") if isinstance(src.get("flags"), dict) else {}
+        )
+        return {
+            "telemetry": clean_tel,
+            "flags": dict(raw_flags),
+            "status": "live" if bool(clean_tel.get("active")) else "standby",
+        }
+
+    def _get_companion_panel_meta(self, game_id: str, mode: str = "game") -> dict:
+        gid = str(game_id or "").strip()
+        if not gid or mode not in ("game", "game_preview"):
+            return {"has_panel": False, "game_id": "", "panel_label": "Bridge"}
+        prof = self.game_mgr.get_profile(gid) if (getattr(self, "game_mgr", None) and hasattr(self.game_mgr, "get_profile")) else None
+        try:
+            from core.game_modules import get_game_companion_panel
+            info = get_game_companion_panel(gid, profile=prof, include_html=False)
+            return {
+                "has_panel": bool(info.get("has_panel")),
+                "game_id": gid,
+                "panel_label": str(info.get("panel_label") or "Bridge"),
+            }
+        except Exception:
+            return {"has_panel": False, "game_id": gid, "panel_label": "Bridge"}
+
     def _build_companion_tabs_payload(self) -> dict:
         active_game = self._build_companion_active_game()
         gid = active_game.get("game_id") or ""
@@ -12429,11 +12595,37 @@ class GuiBridge:
                     adapter_state = adapter.get_state()
                 except Exception:
                     adapter_state = None
+        san = self._sanitize_companion_telemetry(adapter_state) if active_game.get("mode") in ("game", "game_preview") else {"telemetry": {}, "flags": {}, "status": "standby"}
+        self._attach_companion_ed_system_intel(san, active_game, gid, adapter_state)
         return {
             "active_game": active_game,
             "companion_tabs": tabs,
+            "companion_panel": self._get_companion_panel_meta(gid, mode=str(active_game.get("mode") or "")),
             "tab_data": self._build_companion_tab_data(tabs, gid, adapter_state=adapter_state),
+            "game_telemetry": san["telemetry"],
+            "game_flags": san["flags"],
+            "game_status": san["status"],
         }
+
+    def _attach_companion_ed_system_intel(self, san: dict, active_game: dict, gid: str, adapter_state) -> None:
+        if active_game.get("mode") not in ("game", "game_preview") or not gid:
+            return
+        try:
+            from core.ed_plotter import is_elite_dangerous_game
+            prof = self.game_mgr.get_profile(gid) if getattr(self, "game_mgr", None) else None
+            if is_elite_dangerous_game(gid, prof):
+                tele_d = san.get("telemetry") if isinstance(san.get("telemetry"), dict) else {}
+                star_sys = str(tele_d.get("star_system") or "").strip()
+                if not star_sys or star_sys.lower() in ("unknown", "—", "none"):
+                    star_sys = self._resolve_last_known_ed_system()
+                if star_sys:
+                    from core.ed_system_intel import get_ed_system_intel_manager
+                    tele_d["system_intel"] = get_ed_system_intel_manager().get_system_intel_nonblocking(
+                        star_sys,
+                        adapter_state=adapter_state if isinstance(adapter_state, dict) else tele_d,
+                    )
+        except Exception:
+            pass
 
     def _broadcast_companion_tabs_updated(self) -> None:
         srv = getattr(self, "_companion_server", None)
@@ -12807,14 +12999,22 @@ class GuiBridge:
 
         transcript_list = list(getattr(self, "_companion_recent_transcript", []))[-15:]
         tab_data = self._build_companion_tab_data(companion_tabs, gid, adapter_state=adapter_state)
+        san = self._sanitize_companion_telemetry(adapter_state) if active_game.get("mode") in ("game", "game_preview") else {"telemetry": {}, "flags": {}, "status": "standby"}
+        self._attach_companion_ed_system_intel(san, active_game, gid, adapter_state)
 
+        from core.companion_server import COMPANION_UI_VERSION
         return {
+            "ui_version": COMPANION_UI_VERSION,
             "engine_status": dict(getattr(self, "_companion_last_status", {"state": "standby", "message": ""})),
             "active_game": active_game,
             "context": self._build_companion_context(),
             "recent_transcript": transcript_list,
             "companion_tabs": companion_tabs,
+            "companion_panel": self._get_companion_panel_meta(gid, mode=str(active_game.get("mode") or "")),
             "tab_data": tab_data,
+            "game_telemetry": san["telemetry"],
+            "game_flags": san["flags"],
+            "game_status": san["status"],
             "ui_prefs": self._get_companion_ui_prefs(),
             "timestamp": time.time(),
         }
@@ -12851,9 +13051,77 @@ class GuiBridge:
         except Exception as exc:
             return {"ok": False, "error": str(exc), "modules": [], "offline": True}
 
-    def install_repo_module(self, module_id: str, download_url: Optional[str] = None) -> dict:
+    def match_repo_module(self, name: str = "", exe_name: str = "") -> Optional[dict]:
         try:
-            return self._get_module_manager().install_repo_module(module_id, download_url=download_url)
+            return self._get_module_manager().match_repo_module(name=name, exe_name=exe_name)
+        except Exception as exc:
+            logger.debug(f"[MODULES] match_repo_module error: {exc}")
+            return None
+
+    def ensure_game_profile_for_module(self, module_id: str, activate: bool = True) -> dict:
+        if not getattr(self, "game_mgr", None):
+            return {"ok": False, "error": "GameManager unavailable."}
+        clean_id = str(module_id or "").strip().lower()
+        if not clean_id:
+            return {"ok": False, "error": "Missing module_id."}
+        profiles = (self.game_mgr.data or {}).get("profiles") or {}
+        matched_gid = ""
+        for gid, prof in profiles.items():
+            if not isinstance(prof, dict):
+                continue
+            pmod = str(prof.get("module_id") or "").strip().lower()
+            if gid.lower() == clean_id or pmod == clean_id or gid.lower().startswith(clean_id + "_"):
+                matched_gid = gid
+                break
+        if not matched_gid:
+            mod = self._get_module_manager().get_local_module(clean_id) or {}
+            disp = str(mod.get("name") or clean_id.replace("_", " ").title()).strip()
+            procs = mod.get("process_names") or []
+            proc = str(procs[0]).strip() if procs else ""
+            try:
+                created = self.game_mgr.add_game(display_name=disp, process_name=proc)
+                if isinstance(created, dict):
+                    matched_gid = str(created.get("game_id") or created.get("id") or "").strip()
+                elif isinstance(created, str):
+                    matched_gid = created.strip()
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+        if matched_gid and activate and hasattr(self.game_mgr, "set_active_profile"):
+            try:
+                self.game_mgr.set_active_profile(matched_gid)
+            except Exception:
+                pass
+        return {"ok": bool(matched_gid), "game_id": matched_gid}
+
+    def install_repo_module(
+        self,
+        module_id: str,
+        download_url: Optional[str] = None,
+        ensure_profile: Any = False,
+        panel_url: Optional[str] = None,
+        companion_panel_url: Optional[str] = None,
+    ) -> dict:
+        try:
+            if isinstance(ensure_profile, str) and not panel_url:
+                panel_url = ensure_profile
+                ensure_profile = False
+            res = self._get_module_manager().install_repo_module(
+                module_id,
+                download_url=download_url,
+                panel_url=panel_url,
+                companion_panel_url=companion_panel_url,
+            )
+            if isinstance(res, dict) and res.get("ok") and bool(ensure_profile):
+                ens = self.ensure_game_profile_for_module(module_id, activate=True)
+                if ens.get("game_id"):
+                    res["game_id"] = ens["game_id"]
+            return res
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def uninstall_user_module(self, module_id: str) -> dict:
+        try:
+            return self._get_module_manager().uninstall_user_module(module_id)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -12867,6 +13135,235 @@ class GuiBridge:
             return {"ok": True, "filename": f"{module_id}.solenethmodule.json", "content": content}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+    def get_game_custom_panel(self, game_id: str) -> dict:
+        """Returns {"has_panel", "panel_label", "html"} for `game_id` (<= 1 MB)."""
+        try:
+            from core.game_modules import get_game_custom_panel
+            prof = self.game_mgr.get_profile(game_id) if getattr(self, "game_mgr", None) else None
+            info = get_game_custom_panel(game_id, profile=prof)
+            return {
+                "has_panel": bool(info.get("has_panel")),
+                "panel_label": str(info.get("panel_label") or "Dashboard"),
+                "html": info.get("html"),
+            }
+        except Exception as exc:
+            logger.debug(f"[PANEL] get_game_custom_panel error for '{game_id}': {exc}")
+            return {"has_panel": False, "panel_label": "Dashboard", "html": None}
+
+    def _focus_active_game_window(self, game_id: str) -> bool:
+        """Attempts to bring the active game's window to the foreground before sending DirectInput binds."""
+        if not getattr(self, "game_mgr", None):
+            return False
+        prof = self.game_mgr.get_profile(game_id) or {}
+        candidates: List[str] = []
+        for raw_c in [
+            prof.get("process_name"),
+            prof.get("executable"),
+            *(prof.get("executables") or []),
+            prof.get("display_name"),
+        ]:
+            s = str(raw_c or "").strip()
+            if s and s not in candidates:
+                candidates.append(s)
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=prof) or {}
+            for raw_c in (mod.get("executables") or []):
+                s = str(raw_c or "").strip()
+                if s and s not in candidates:
+                    candidates.append(s)
+        except Exception:
+            pass
+
+        if not candidates:
+            return False
+        try:
+            import tools.os_controls as os_controls
+            for cand in candidates:
+                res = os_controls.focus_window(cand, auto_launch=False)
+                if isinstance(res, dict) and res.get("status") in ("success", "warning"):
+                    time.sleep(0.15)
+                    return True
+        except Exception as exc:
+            logger.debug(f"[PANEL] Window focus attempt failed for '{game_id}': {exc}")
+        return False
+
+    def ed_plotter_plot_next_hop(self, route_type: str = "", async_run: bool = True) -> dict:
+        """
+        Reads the next uncompleted hop from the active ED Plotter route, focuses Elite Dangerous,
+        and opens the Galaxy Map to plot the jump automatically.
+        """
+        if not getattr(self, "game_mgr", None) or not getattr(self.game_mgr, "ed_plotter", None):
+            return {"ok": False, "success": False, "status": "error", "message": "Elite Plotter unavailable."}
+        active_id = str(self.game_mgr.data.get("active_profile") or "").strip()
+        if active_id and hasattr(self.game_mgr, "get_input_mode"):
+            if self.game_mgr.get_input_mode(active_id) == "spotter_only":
+                return {"ok": False, "success": False, "status": "blocked", "message": "Blocked by Spotter-Only input safety mode."}
+
+        self._sync_ed_plotter_state_from_adapter()
+        hop_res = self.game_mgr.ed_plotter.copy_next_hop(route_type or None)
+        sys_name = str(hop_res.get("system") or "").strip() if isinstance(hop_res, dict) else ""
+        if not sys_name:
+            err_msg = (hop_res.get("error") if isinstance(hop_res, dict) else None) or "No active route loaded in Plotter."
+            return {"ok": False, "success": False, "status": "no_route", "message": err_msg}
+
+        prof = self.game_mgr.get_profile(active_id) if active_id else None
+        merged_map_controls: Dict[str, Any] = {}
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(active_id, profile=prof) if active_id else None
+            if isinstance(mod, dict) and isinstance(mod.get("map_controls"), dict):
+                merged_map_controls.update(mod["map_controls"])
+        except Exception:
+            pass
+        if isinstance(prof, dict) and isinstance(prof.get("map_controls"), dict):
+            merged_map_controls.update(prof["map_controls"])
+
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        client = (
+            getattr(eng, "genai_client", None)
+            or getattr(eng, "client", None)
+            or getattr(self.game_mgr, "vision_client", None)
+        ) if eng else getattr(self.game_mgr, "vision_client", None)
+        model_endpoint = "gemini-3.8-flash"
+        if eng and hasattr(eng, "_get_tier2_game_model"):
+            try:
+                model_endpoint = eng._get_tier2_game_model() or model_endpoint
+            except Exception:
+                pass
+        tel_adapter = getattr(self.game_mgr, "active_telemetry_adapter", None) or getattr(self.game_mgr, "ed_watcher", None)
+
+        from core.game_nav import UniversalGameNavigator
+        nav = UniversalGameNavigator(
+            client=client,
+            model_endpoint=model_endpoint,
+            target_process=(prof or {}).get("process_name") or (prof or {}).get("display_name") or "EliteDangerous64.exe",
+            map_controls=merged_map_controls or None,
+            game_name=(prof or {}).get("display_name") or active_id or "Elite Dangerous",
+            keybinds=(prof or {}).get("keybinds") or {},
+            telemetry_adapter=tel_adapter,
+        )
+
+        def _do_plot():
+            try:
+                self._focus_active_game_window(active_id)
+                res = nav.search_and_route_destination(destination_name=sys_name)
+                logger.info("[PLOTTER] Plot Next Jump '%s' -> %s", sys_name, res.get("status") if isinstance(res, dict) else res)
+                return res
+            except Exception as exc:
+                logger.warning("[PLOTTER] Plot Next Jump '%s' failed: %s", sys_name, exc)
+                return {"status": "error", "message": str(exc)}
+
+        if async_run:
+            threading.Thread(target=_do_plot, daemon=True, name="PlotNextJump").start()
+            return {
+                "ok": True,
+                "success": True,
+                "status": "executed",
+                "system": sys_name,
+                "ack": f"Plotting next jump to {sys_name}.",
+                "message": f"Plotting next jump to {sys_name}...",
+            }
+
+        plot_res = _do_plot()
+        ok_flag = isinstance(plot_res, dict) and plot_res.get("status") in ("success", "verified_done", "routed")
+        return {
+            "ok": ok_flag,
+            "success": ok_flag,
+            "status": (plot_res.get("status") if isinstance(plot_res, dict) else "error") or "executed",
+            "system": sys_name,
+            "ack": f"Plotted next jump to {sys_name}.",
+            "message": (plot_res.get("message") if isinstance(plot_res, dict) else None) or f"Plotting next jump to {sys_name}.",
+        }
+
+    def panel_trigger_bind(self, game_id: str, phrase: str) -> dict:
+        """Whitelisted action for sandboxed panels: focuses game window and triggers a bound keybind/macro."""
+        clean_phrase = str(phrase or "").strip()[:120]
+        if not clean_phrase:
+            return {"ok": False, "error": "Empty bind phrase."}
+        if not getattr(self, "game_mgr", None):
+            return {"ok": False, "error": "GameManager unavailable."}
+        try:
+            active_id = str(game_id or self.game_mgr.data.get("active_profile") or "").strip()
+            if active_id and hasattr(self.game_mgr, "get_input_mode"):
+                if self.game_mgr.get_input_mode(active_id) == "spotter_only":
+                    return {"ok": False, "error": "Blocked by Spotter-Only input safety mode."}
+            if clean_phrase.lower() in ("plot next jump", "plot next hop"):
+                plot_res = self.ed_plotter_plot_next_hop()
+                return {
+                    "ok": bool(plot_res.get("ok")),
+                    "focused": True,
+                    "result": plot_res,
+                    "error": None if plot_res.get("ok") else plot_res.get("message"),
+                }
+            focused = self._focus_active_game_window(active_id) if active_id else False
+            eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+            vis_client = getattr(eng, "genai_client", None) if eng else None
+            res = self.game_mgr.trigger_action(clean_phrase, vision_client=vis_client)
+            status = res.get("status") if isinstance(res, dict) else "unknown"
+            logger.info(
+                "[PANEL] Triggered bind '%s' for '%s' (focused=%s) -> status=%s",
+                clean_phrase,
+                active_id,
+                focused,
+                status,
+            )
+            return {"ok": True, "focused": focused, "result": res}
+        except Exception as exc:
+            logger.warning("[PANEL] panel_trigger_bind failed for '%s': %s", clean_phrase, exc)
+            return {"ok": False, "error": str(exc)}
+
+    def panel_speak_tts(self, text: str) -> dict:
+        """Whitelisted action for sandboxed panels: speaks short text via TTS (max 240 chars)."""
+        clean_text = str(text or "").strip()[:240]
+        if not clean_text:
+            return {"ok": False, "error": "Empty speech text."}
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        if not eng or not hasattr(eng, "speak_tts"):
+            return {"ok": False, "error": "TTS engine unavailable."}
+        try:
+            loop = getattr(eng, "_loop", None)
+            if loop and loop.is_running():
+                import asyncio
+                asyncio.run_coroutine_threadsafe(eng.speak_tts(clean_text), loop)
+                return {"ok": True}
+            return {"ok": False, "error": "Engine event loop is not running."}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def panel_send_chat(self, text: str) -> dict:
+        """Whitelisted action for sandboxed panels: sends a prompt to Soleneth chat (max 500 chars)."""
+        clean_text = str(text or "").strip()[:500]
+        if not clean_text:
+            return {"ok": False, "error": "Empty chat text."}
+        try:
+            return self.send_chat_message(clean_text)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def panel_companion_action(self, action: str, payload: Optional[dict] = None) -> dict:
+        """Unified allowlisted action bridge for sandboxed Desktop panels (`soleneth:action`)."""
+        act = str(action or "").strip()
+        pl = payload if isinstance(payload, dict) else {}
+        if act == "speak":
+            res = self.panel_speak_tts(str(pl.get("text") or ""))
+            ok = bool(res.get("ok"))
+            return {"ok": ok, "status": "executed" if ok else "error", "message": res.get("error") or "Speaking.", **res}
+        if act == "send_chat":
+            res = self.panel_send_chat(str(pl.get("text") or ""))
+            ok = bool(res.get("ok", res.get("success", True))) if isinstance(res, dict) else True
+            msg = (res.get("error") if isinstance(res, dict) else "") or "Sent."
+            return {"ok": ok, "status": "executed" if ok else "error", "message": msg, **(res if isinstance(res, dict) else {})}
+        if act in ("trigger_bind", "toggle_chitchat", "set_active_plotter_route", "copy_next_system", "skip_plotter_hop", "clear_plotter_route", "refresh_snapshot"):
+            res = self._handle_companion_action(act, pl)
+            if isinstance(res, dict):
+                ok = bool(res.get("ok"))
+                res.setdefault("status", "executed" if ok else "error")
+                res.setdefault("message", res.get("error") or ("OK" if ok else "Action failed."))
+                return res
+            return {"ok": True, "status": "executed", "message": "OK"}
+        return {"ok": False, "status": "rejected", "message": f"Action '{act}' is not allowed."}
 
     def _build_companion_context(self) -> dict:
         eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
@@ -13182,6 +13679,20 @@ class GuiBridge:
             except Exception:
                 pass
             return {"ok": True, "project": res.get("project"), "context": ctx}
+        if action == "get_game_companion_panel":
+            gid = str(payload.get("game_id") or "").strip()
+            if not gid:
+                return {"ok": False, "has_panel": False, "error": "Missing game_id"}
+            prof = self.game_mgr.get_profile(gid) if getattr(self, "game_mgr", None) is not None else None
+            from core.game_modules import get_game_companion_panel
+            info = get_game_companion_panel(gid, profile=prof, include_html=True)
+            return {
+                "ok": True,
+                "game_id": gid,
+                "has_panel": bool(info.get("has_panel")),
+                "panel_label": str(info.get("panel_label") or "Bridge"),
+                "html": info.get("html"),
+            }
         if action == "list_games":
             if getattr(self, "game_mgr", None) is None:
                 return {"ok": True, "games": []}
@@ -13351,6 +13862,18 @@ class GuiBridge:
                 res = self.ed_plotter_copy_next_hop(route_type)
             return {"ok": bool(res.get("success")), **res}
 
+        if action == "skip_plotter_hop":
+            route_type = str(payload.get("route_type") or "").strip().lower()
+            res = self.ed_plotter_skip_hop(route_type)
+            plotter_snap = self._get_sanitized_plotter_snapshot() if hasattr(self, "_get_sanitized_plotter_snapshot") else None
+            return {"ok": bool(res.get("success")), "plotter": plotter_snap, **res}
+
+        if action == "clear_plotter_route":
+            route_type = str(payload.get("route_type") or "").strip().lower()
+            res = self.ed_plotter_clear_route(route_type)
+            plotter_snap = self._get_sanitized_plotter_snapshot() if hasattr(self, "_get_sanitized_plotter_snapshot") else None
+            return {"ok": bool(res.get("success")), "plotter": plotter_snap, **res}
+
         if action == "trigger_macro":
             macro_id = str(payload.get("macro_id") or "").strip()
             if not macro_id:
@@ -13362,6 +13885,54 @@ class GuiBridge:
                 return {"ok": False, "error": f"Macro '{macro_id}' is not available for the active game."}
             res = self.test_game_macro(macro_id)
             return {"ok": bool(res.get("success", True)), **(res if isinstance(res, dict) else {})}
+
+        if action == "trigger_bind":
+            phrase = str(payload.get("phrase") or "").strip()[:120]
+            if not phrase:
+                return {"ok": False, "error": "Missing bind phrase."}
+            if not getattr(self, "game_mgr", None):
+                return {"ok": False, "error": "GameManager unavailable."}
+            gid = str(payload.get("game_id") or self.game_mgr.data.get("active_profile") or "").strip()
+            res = self.panel_trigger_bind(gid, phrase)
+            inner = res.get("result") if isinstance(res.get("result"), dict) else {}
+            status = str(inner.get("status") or ("executed" if res.get("ok") else "error")).lower()
+            ok = bool(res.get("ok")) and status in ("executed", "condition_skipped")
+            msg = inner.get("ack") or inner.get("message") or res.get("error") or f"Triggered '{phrase}'."
+            return {"ok": ok, "status": status, "message": msg, "focused": res.get("focused", False), "result": inner}
+
+        if action == "toggle_chitchat":
+            if not getattr(self, "game_mgr", None) or not hasattr(self.game_mgr, "set_chitchat_paused"):
+                return {"ok": False, "error": "GameManager unavailable."}
+            gid = str(payload.get("game_id") or self.game_mgr.data.get("active_profile") or "").strip()
+            if not gid:
+                return {"ok": False, "error": "No active game profile."}
+            cur = self.game_mgr.get_chitchat_settings(gid)
+            paused = payload.get("paused")
+            if paused is None:
+                paused = (cur.get("frequency", "off") != "off")
+            res = self.game_mgr.set_chitchat_paused(gid, paused=bool(paused))
+            if res.get("success"):
+                self._on_engine_event("chitchat_settings_updated", res)
+                srv = getattr(self, "_companion_server", None)
+                if srv is not None and srv.is_running:
+                    try:
+                        from core.companion_server import resolve_companion_tab_data
+                        tabs = self._get_companion_tabs_for_game(gid)
+                        tab_updates = {
+                            t["id"]: resolve_companion_tab_data(
+                                "quick_controls",
+                                game_mgr=self.game_mgr,
+                                gui_bridge=self,
+                                game_id=gid,
+                            )
+                            for t in tabs
+                            if isinstance(t, dict) and t.get("source") == "quick_controls"
+                        }
+                        if tab_updates:
+                            srv.broadcast("game_telemetry_update", {"game_id": gid, "tab_data": tab_updates})
+                    except Exception:
+                        pass
+            return {"ok": bool(res.get("success")), **res}
 
         return {"ok": False, "error": f"Unsupported action: {action}"}
 

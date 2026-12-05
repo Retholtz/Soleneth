@@ -32,7 +32,7 @@ function isEliteDangerousProfile(gameId, profile = null, uiCaps = null) {
 window.isEliteDangerousProfile = isEliteDangerousProfile;
 
 function switchGameSubtab(tabKey) {
-    const valid = ['settings', 'intel', 'plotter', 'controls', 'memory', 'lexicon', 'vr', 'modules'];
+    const valid = ['settings', 'intel', 'plotter', 'controls', 'memory', 'lexicon', 'vr'];
     const isED = activeGameId ? isEliteDangerousProfile(activeGameId) : false;
     let target = valid.includes(tabKey) ? tabKey : 'settings';
     if (target === 'plotter' && !isED) {
@@ -60,9 +60,7 @@ function switchGameSubtab(tabKey) {
     if (target === 'vr' && activeGameId) {
         refreshGameVrTab(activeGameId);
     }
-    if (target === 'modules') {
-        loadDesktopModulesBrowser(false);
-    }
+    updateGamesAccordionToolbarVisibility(target);
 }
 window.switchGameSubtab = switchGameSubtab;
 
@@ -229,41 +227,174 @@ async function refreshGameMemories(gameId) {
     }
 }
 
+const GAME_MEMORY_CATEGORIES = [
+    { key: 'allegiance', label: 'Allegiance', icon: '🏴' },
+    { key: 'npc', label: 'NPC / Crew', icon: '👤' },
+    { key: 'preference', label: 'Preference', icon: '⭐' },
+    { key: 'playstyle', label: 'Playstyle', icon: '🎮' },
+    { key: 'rivalry', label: 'Rivalry', icon: '⚔️' },
+    { key: 'lore', label: 'Lore / Stance', icon: '📜' },
+    { key: 'asset', label: 'Ship / Asset', icon: '🚀' },
+    { key: 'poi', label: 'POI / Temp Location', icon: '📍' },
+    { key: 'general', label: 'General', icon: '📝' },
+];
+const GAME_MEMORY_CAT_ACCORDION_KEY = 'soleneth_memory_cat_accordion_v1';
+
+function _readMemoryCatAccordionState() {
+    try {
+        const raw = localStorage.getItem(GAME_MEMORY_CAT_ACCORDION_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+        return {};
+    }
+}
+
+function _writeMemoryCatAccordionState(state) {
+    try {
+        localStorage.setItem(GAME_MEMORY_CAT_ACCORDION_KEY, JSON.stringify(state || {}));
+    } catch (_) {
+        // Ignore storage errors
+    }
+}
+
 function renderGameMemoriesList(memories) {
     const listEl = document.getElementById('game-memories-list');
+    const countPill = document.getElementById('game-memory-count-pill');
+    const filterInput = document.getElementById('input-filter-game-memories');
     if (!listEl) return;
     const items = Array.isArray(memories) ? memories : [];
+    if (countPill) {
+        countPill.textContent = `${items.length} / 500`;
+    }
     if (!items.length) {
         listEl.innerHTML = `<div style="color: var(--text-muted); font-size: 0.84rem; padding: 12px; border: 1px dashed rgba(255,255,255,0.12); border-radius: 6px; text-align: center;">No game-specific memories saved yet. Add allegiances or preferences above, or let Soleneth archive them automatically at the end of game sessions.</div>`;
         return;
     }
+
+    const q = (filterInput?.value || '').trim().toLowerCase();
+    const filtered = q
+        ? items.filter((m) => {
+            const cat = String(m.category || 'general').toLowerCase();
+            const fact = String(m.fact || '').toLowerCase();
+            return fact.includes(q) || cat.includes(q);
+        })
+        : items;
+
+    if (!filtered.length) {
+        listEl.innerHTML = `<div style="color: var(--text-muted); font-size: 0.84rem; padding: 12px; border: 1px dashed rgba(255,255,255,0.12); border-radius: 6px; text-align: center;">No memories match your filter.</div>`;
+        return;
+    }
+
+    const byCat = {};
+    filtered.slice().reverse().forEach((m) => {
+        const rawCat = String(m.category || 'general').trim().toLowerCase();
+        const cat = GAME_MEMORY_CATEGORIES.some((c) => c.key === rawCat) ? rawCat : 'general';
+        if (!byCat[cat]) byCat[cat] = [];
+        byCat[cat].push(m);
+    });
+
+    const catState = _readMemoryCatAccordionState();
     listEl.innerHTML = '';
-    items.slice().reverse().forEach(m => {
-        const row = document.createElement('div');
-        row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:6px;';
-        const cat = String(m.category || 'preference').toUpperCase();
-        const srcBadge = m.source === 'reflexion' ? 'AUTO' : 'MANUAL';
-        const left = document.createElement('div');
-        left.style.cssText = 'display:flex; align-items:center; gap:8px; flex:1; min-width:0; flex-wrap:wrap;';
-        left.innerHTML = `
-            <span class="badge-status badge-info" style="font-size:0.68rem; padding:2px 6px;">${escapeGameHtml(cat)}</span>
-            <span style="font-size:0.66rem; opacity:0.6; letter-spacing:0.04em;">${srcBadge}</span>
-            <span style="font-size:0.85rem; color:var(--text-primary); word-break:break-word;">${escapeGameHtml(m.fact || '')}</span>
+
+    GAME_MEMORY_CATEGORIES.forEach((catMeta) => {
+        const catItems = byCat[catMeta.key];
+        if (!catItems || !catItems.length) return;
+
+        // Sort pinned first within each category
+        catItems.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+
+        const sec = document.createElement('div');
+        const isOpen = q
+            ? true
+            : (Object.prototype.hasOwnProperty.call(catState, catMeta.key) ? Boolean(catState[catMeta.key]) : true);
+        sec.className = `memory-category-accordion${isOpen ? '' : ' collapsed'}`;
+        sec.dataset.memoryCategory = catMeta.key;
+
+        const header = document.createElement('div');
+        header.className = 'memory-category-header';
+        header.setAttribute('role', 'button');
+        header.setAttribute('tabindex', '0');
+        header.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        header.innerHTML = `
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <span class="memory-category-chevron" aria-hidden="true">▾</span>
+                <span style="font-size: 0.82rem; font-weight: 700; letter-spacing: 0.04em; color: #cbd5e1; text-transform: uppercase;">${catMeta.icon} ${escapeGameHtml(catMeta.label)}</span>
+                <span class="badge-count">${catItems.length}</span>
+            </div>
         `;
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'btn-danger-sm';
-        delBtn.style.cssText = 'padding:2px 8px; font-size:0.74rem; flex-shrink:0;';
-        delBtn.textContent = '✕';
-        delBtn.title = 'Delete memory';
-        delBtn.onclick = async () => {
-            if (!activeGameId || !window.pywebview?.api?.delete_game_memory) return;
-            await window.pywebview.api.delete_game_memory(activeGameId, m.id);
-            await refreshGameMemories(activeGameId);
+
+        const body = document.createElement('div');
+        body.className = 'memory-category-body';
+
+        const toggleCat = () => {
+            const nextOpen = sec.classList.contains('collapsed');
+            sec.classList.toggle('collapsed', !nextOpen);
+            header.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+            const st = _readMemoryCatAccordionState();
+            st[catMeta.key] = nextOpen;
+            _writeMemoryCatAccordionState(st);
         };
-        row.appendChild(left);
-        row.appendChild(delBtn);
-        listEl.appendChild(row);
+        header.addEventListener('click', toggleCat);
+        header.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggleCat();
+            }
+        });
+
+        catItems.forEach((m) => {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:6px;';
+            const srcBadge = m.source === 'reflexion' ? 'AUTO' : 'MANUAL';
+            const ephBadge = m.ephemeral
+                ? `<span style="font-size:0.64rem; padding:1px 5px; border-radius:4px; background:rgba(245,158,11,0.16); color:#fbbf24;">TEMP</span>`
+                : '';
+
+            const left = document.createElement('div');
+            left.style.cssText = 'display:flex; align-items:center; gap:8px; flex:1; min-width:0; flex-wrap:wrap;';
+            left.innerHTML = `
+                <span style="font-size:0.66rem; opacity:0.65; letter-spacing:0.04em;">${srcBadge}</span>
+                ${ephBadge}
+                <span style="font-size:0.84rem; color:var(--text-primary); word-break:break-word;">${escapeGameHtml(m.fact || '')}</span>
+            `;
+
+            const actions = document.createElement('div');
+            actions.style.cssText = 'display:flex; align-items:center; gap:6px; flex-shrink:0;';
+
+            const pinBtn = document.createElement('button');
+            pinBtn.type = 'button';
+            pinBtn.className = `btn-pin-memory${m.pinned ? ' pinned' : ''}`;
+            pinBtn.textContent = '📌';
+            pinBtn.title = m.pinned ? 'Unpin (pinned memories are always loaded & protected from pruning)' : 'Pin memory (always load at session start & protect from pruning)';
+            pinBtn.onclick = async () => {
+                if (!activeGameId || !window.pywebview?.api?.toggle_game_memory_pin) return;
+                await window.pywebview.api.toggle_game_memory_pin(activeGameId, m.id);
+                await refreshGameMemories(activeGameId);
+            };
+
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn-danger-sm';
+            delBtn.style.cssText = 'padding:2px 8px; font-size:0.74rem; flex-shrink:0;';
+            delBtn.textContent = '✕';
+            delBtn.title = 'Delete memory';
+            delBtn.onclick = async () => {
+                if (!activeGameId || !window.pywebview?.api?.delete_game_memory) return;
+                await window.pywebview.api.delete_game_memory(activeGameId, m.id);
+                await refreshGameMemories(activeGameId);
+            };
+
+            actions.appendChild(pinBtn);
+            actions.appendChild(delBtn);
+            row.appendChild(left);
+            row.appendChild(actions);
+            body.appendChild(row);
+        });
+
+        sec.appendChild(header);
+        sec.appendChild(body);
+        listEl.appendChild(sec);
     });
 }
 
@@ -273,8 +404,43 @@ function wireGameMemoriesControls() {
     const addBtn = document.getElementById('btn-add-game-memory');
     const factInput = document.getElementById('input-game-memory-fact');
     const catSelect = document.getElementById('select-game-memory-category');
+    const filterInput = document.getElementById('input-filter-game-memories');
+    const consolidateBtn = document.getElementById('btn-consolidate-game-memories');
     const clearBtn = document.getElementById('btn-clear-game-memories');
     const enabledChk = document.getElementById('chk-game-memory-enabled');
+
+    if (filterInput) {
+        filterInput.addEventListener('input', () => {
+            const mems = currentGamesData?.profiles?.[activeGameId]?.game_memories || [];
+            renderGameMemoriesList(mems);
+        });
+    }
+
+    if (consolidateBtn) {
+        consolidateBtn.addEventListener('click', async () => {
+            if (!activeGameId || !window.pywebview?.api?.consolidate_game_memories) return;
+            const origText = consolidateBtn.textContent;
+            consolidateBtn.disabled = true;
+            consolidateBtn.textContent = 'Cleaning…';
+            try {
+                const res = await window.pywebview.api.consolidate_game_memories(activeGameId);
+                await refreshGameMemories(activeGameId);
+                if (res && res.success && window.solenethUI?.showToast) {
+                    const removed = Number(res.removed || 0);
+                    window.solenethUI.showToast(
+                        removed > 0
+                            ? `Consolidated memories: ${res.before} → ${res.after} (${removed} merged/pruned)`
+                            : `Memories already clean (${res.after} entries)`
+                    );
+                }
+            } catch (err) {
+                console.error('consolidate_game_memories error:', err);
+            } finally {
+                consolidateBtn.disabled = false;
+                consolidateBtn.textContent = origText;
+            }
+        });
+    }
 
     // Wire explicit Edit & Save buttons on Player Goals & Checklists
     const spEditBtn = document.getElementById('btn-edit-game-scratchpad');
@@ -547,6 +713,7 @@ async function loadGamesUI() {
         renderGamesSidebar();
         renderActiveGameDetail();
         startTelemetryPolling();
+        refreshRepoUpdateBadge(false);
     } catch (err) {
         console.error("Failed loading games subsystem:", err);
     }
@@ -636,6 +803,7 @@ function renderActiveGameDetail() {
     closeRenameGameInline();
     const titleEl = document.getElementById('game-active-title');
     if (titleEl) titleEl.textContent = profile.display_name || activeGameId;
+    refreshCustomPanelForActiveGame(activeGameId);
 
     const uiCapsEarly = (currentGamesData?.ui_capabilities || {})[activeGameId] || {};
     const isEDEarly = isEliteDangerousProfile(activeGameId, profile, uiCapsEarly);
@@ -949,17 +1117,7 @@ function renderActiveGameDetail() {
             scanText.textContent = `${targetScanCap.icon || '🎯'} ${targetScanCap.label || 'Target Scan'}`;
         }
     }
-    const customPanelSlot = document.getElementById('game-custom-panel-slot');
-    if (customPanelSlot) {
-        const rawHtml = (uiCaps.custom_panel_html || '').trim();
-        if (rawHtml) {
-            customPanelSlot.innerHTML = rawHtml;
-            customPanelSlot.style.display = 'block';
-        } else {
-            customPanelSlot.innerHTML = '';
-            customPanelSlot.style.display = 'none';
-        }
-    }
+    // Custom panel is rendered exclusively inside the sandboxed <iframe> host (#game-sandboxed-panel-container)
 
     // Event Triggers (When / If -> Then) Table
     refreshGameTriggersTable(activeGameId);
@@ -2063,6 +2221,7 @@ function openAddGameModal() {
     }
     if (procInput) procInput.value = '';
     if (procPanel) procPanel.classList.add('hidden');
+    resetAddGameRepoMatch();
     modal.classList.remove('hidden');
     if (nameInput) nameInput.focus();
 }
@@ -2070,6 +2229,7 @@ function openAddGameModal() {
 function closeAddGameModal() {
     const modal = document.getElementById('modal-add-game');
     if (modal) modal.classList.add('hidden');
+    resetAddGameRepoMatch();
 }
 
 async function handleBrowseGameExe() {
@@ -2197,6 +2357,7 @@ function selectRunningProcess(exeName, windowTitle = '') {
     }
     const panel = document.getElementById('panel-running-processes');
     if (panel) panel.classList.add('hidden');
+    scheduleAddGameRepoLookup();
 }
 
 function handleFilterRunningProcesses(e) {
@@ -2843,14 +3004,36 @@ function initGamesTabEvents() {
         if (e.target.id === 'modal-edit-poi') closePoiModal();
     });
 
-    // Add Game buttons
+    // Game View Mode toggle (<Module Label> | Settings)
+    document.getElementById('btn-game-view-panel')?.addEventListener('click', () => setGameViewMode('panel'));
+    document.getElementById('btn-game-view-settings')?.addEventListener('click', () => setGameViewMode('settings'));
+
+    // Add Game buttons & Community Repo Modules modal buttons
     document.getElementById('btn-add-game')?.addEventListener('click', openAddGameModal);
     document.getElementById('btn-add-game-empty')?.addEventListener('click', openAddGameModal);
+    document.getElementById('btn-open-repo-modules')?.addEventListener('click', openRepoModulesModal);
+    document.getElementById('btn-open-repo-modules-empty')?.addEventListener('click', openRepoModulesModal);
+    document.getElementById('btn-close-repo-modules-modal')?.addEventListener('click', closeRepoModulesModal);
+    document.getElementById('btn-close-repo-modules-footer')?.addEventListener('click', closeRepoModulesModal);
+    document.getElementById('btn-repo-modules-refresh')?.addEventListener('click', () => loadRepoModulesModal(true));
+    document.getElementById('input-repo-modules-search')?.addEventListener('input', (e) => {
+        repoModalSearch = (e.target?.value || '').trim();
+        renderRepoModulesModal();
+    });
+    document.querySelectorAll('#repo-modules-filter-pills .repo-filter-pill').forEach((pill) => {
+        pill.addEventListener('click', () => {
+            repoModalFilter = pill.dataset.repoFilter || 'all';
+            document.querySelectorAll('#repo-modules-filter-pills .repo-filter-pill').forEach((p) => {
+                p.classList.toggle('active', p === pill);
+            });
+            renderRepoModulesModal();
+        });
+    });
 
     // Optional Local Game STT Downloader (above Linked Games)
     wireLocalGameSttDownloader();
 
-    // Modal Add Game actions
+    // Modal Add Game actions + debounced Community Repo lookup hook
     document.getElementById('btn-close-add-game-modal')?.addEventListener('click', closeAddGameModal);
     document.getElementById('btn-cancel-add-game')?.addEventListener('click', closeAddGameModal);
     document.getElementById('btn-confirm-add-game')?.addEventListener('click', handleConfirmAddGame);
@@ -2859,6 +3042,12 @@ function initGamesTabEvents() {
     document.getElementById('btn-refresh-running-procs')?.addEventListener('click', loadRunningProcesses);
     document.getElementById('btn-open-taskmgr')?.addEventListener('click', handleOpenTaskManager);
     document.getElementById('input-filter-running-proc')?.addEventListener('input', handleFilterRunningProcesses);
+    document.getElementById('input-add-game-name')?.addEventListener('input', scheduleAddGameRepoLookup);
+    document.getElementById('input-add-game-name')?.addEventListener('change', scheduleAddGameRepoLookup);
+    document.getElementById('input-add-game-proc')?.addEventListener('input', scheduleAddGameRepoLookup);
+    document.getElementById('input-add-game-proc')?.addEventListener('change', scheduleAddGameRepoLookup);
+    document.getElementById('btn-add-game-use-repo-module')?.addEventListener('click', handleUseAddGameRepoModule);
+    document.getElementById('btn-add-game-ignore-repo-match')?.addEventListener('click', handleIgnoreAddGameRepoMatch);
 
     // Modal Add Keybind actions
     document.getElementById('btn-add-keybind')?.addEventListener('click', openAddKeybindModal);
@@ -2929,17 +3118,20 @@ function initGamesTabEvents() {
         });
     };
     wireModalBackdropClose('modal-add-game', closeAddGameModal);
+    wireModalBackdropClose('modal-repo-modules', closeRepoModulesModal);
     wireModalBackdropClose('modal-add-keybind', closeAddKeybindModal);
     wireModalBackdropClose('modal-edit-macro', closeMacroModal);
     wireModalBackdropClose('modal-roster-character', closeRosterCharModal);
 
-    // Character Roster accordion & controls
+    // Character Roster accordion & Games section accordions
     initCharacterRosterEvents();
+    initGameSectionAccordions();
 
     // Close modals on Escape key
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
             closeAddGameModal();
+            closeRepoModulesModal();
             closeAddKeybindModal();
             closeMacroModal();
             closePoiModal();
@@ -3276,6 +3468,7 @@ function startTelemetryPolling() {
                     updateTelemetryHUD(telemetry);
                 }
                 if (telemetry) {
+                    pushSanitizedPanelTelemetry(telemetry);
                     if (telemetry.copilot_entries) {
                         const profile = currentGamesData?.profiles?.[activeGameId];
                         if (profile) profile.copilot_log = telemetry.copilot_entries;
@@ -5069,149 +5262,986 @@ if (document.readyState === 'loading') {
 }
 
 
-// =========================================================================
-// Phase 1.5: Desktop Games Tab Local | GitHub Repo Module Browser
-// =========================================================================
-let desktopModuleSource = 'local';
-
-function updateDesktopModuleSourceButtons() {
-    const localBtn = document.getElementById('btn-desktop-mod-local');
-    const repoBtn = document.getElementById('btn-desktop-mod-repo');
-    if (localBtn && repoBtn) {
-        localBtn.className = desktopModuleSource === 'local' ? 'btn-primary-sm' : 'btn-secondary-sm';
-        repoBtn.className = desktopModuleSource === 'repo' ? 'btn-primary-sm' : 'btn-secondary-sm';
-    }
-}
-
-async function triggerLocalModuleJsonDownload(moduleId) {
-    if (!window.pywebview?.api?.get_local_module_download_payload) return;
-    try {
-        const res = await window.pywebview.api.get_local_module_download_payload(moduleId);
-        if (!res || !res.ok) return;
-        const blob = new Blob([res.content || '{}'], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = res.filename || `${moduleId}.solenethmodule.json`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (err) {
-        console.error('triggerLocalModuleJsonDownload error:', err);
-    }
-}
-
-async function loadDesktopModulesBrowser(forceRefresh = false) {
-    const listEl = document.getElementById('desktop-modules-list');
-    const statusEl = document.getElementById('desktop-modules-status');
-    if (!listEl) return;
-    updateDesktopModuleSourceButtons();
-    listEl.innerHTML = '<div class="plotter-empty-cell">Loading modules…</div>';
-    if (statusEl) statusEl.textContent = '';
-
-    try {
-        if (desktopModuleSource === 'local') {
-            if (!window.pywebview?.api?.list_local_modules) {
-                listEl.innerHTML = '<div class="plotter-empty-cell">Local module API unavailable.</div>';
-                return;
-            }
-            const res = await window.pywebview.api.list_local_modules();
-            const mods = Array.isArray(res?.modules) ? res.modules : [];
-            if (statusEl) statusEl.textContent = `${mods.length} installed module${mods.length === 1 ? '' : 's'} detected.`;
-            if (!mods.length) {
-                listEl.innerHTML = '<div class="plotter-empty-cell">No local .solenethmodule.json files found.</div>';
-                return;
-            }
-            listEl.innerHTML = mods.map((m) => `
-                <div class="game-card" style="margin: 0; padding: 12px; display: flex; flex-direction: column; gap: 6px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-                        <strong>🎮 ${escapeGameHtml(m.name || m.id)}</strong>
-                        <span class="field-hint">v${escapeGameHtml(m.version || '1.0.0')}</span>
-                    </div>
-                    <div class="field-hint">${escapeGameHtml(m.description || 'Installed Soleneth game module.')}</div>
-                    <div style="display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap;">
-                        <button type="button" class="btn-secondary-sm btn-desk-dl-mod" data-mod-id="${escapeGameHtml(m.id)}">⬇️ Download .solenethmodule.json</button>
-                    </div>
-                </div>
-            `).join('');
-            listEl.querySelectorAll('.btn-desk-dl-mod').forEach((btn) => {
-                btn.addEventListener('click', () => triggerLocalModuleJsonDownload(btn.dataset.modId));
-            });
-        } else {
-            if (!window.pywebview?.api?.list_repo_modules) {
-                listEl.innerHTML = '<div class="plotter-empty-cell">GitHub repository API unavailable.</div>';
-                return;
-            }
-            const res = await window.pywebview.api.list_repo_modules(Boolean(forceRefresh));
-            const mods = Array.isArray(res?.modules) ? res.modules : [];
-            if (!mods.length) {
-                const msg = res?.message || res?.error || 'No modules available from the configured GitHub repository.';
-                listEl.innerHTML = `<div class="plotter-empty-cell">${escapeGameHtml(msg)}</div>`;
-                return;
-            }
-            if (statusEl) statusEl.textContent = `${mods.length} module${mods.length === 1 ? '' : 's'} available in GitHub Repo.`;
-            listEl.innerHTML = mods.map((m) => {
-                const actionBtn = (m.installed && !m.update_available)
-                    ? `<span class="badge-status badge-online" style="font-size: 0.72rem;">Installed ✓</span>`
-                    : `<button type="button" class="btn-primary-sm btn-desk-install-mod" data-mod-id="${escapeGameHtml(m.id)}" data-dl-url="${escapeGameHtml(m.download_url || '')}">${m.update_available ? '⬆️ Update' : '📥 Install'}</button>`;
-                return `
-                    <div class="game-card" style="margin: 0; padding: 12px; display: flex; flex-direction: column; gap: 6px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-                            <strong>🌐 ${escapeGameHtml(m.name || m.id)}</strong>
-                            <span class="field-hint">v${escapeGameHtml(m.version || '1.0.0')} • ${escapeGameHtml(m.author || 'Community')}</span>
-                        </div>
-                        <div class="field-hint">${escapeGameHtml(m.description || '')}</div>
-                        <div style="display: flex; gap: 8px; margin-top: 6px; align-items: center; flex-wrap: wrap;">
-                            ${actionBtn}
-                            <a class="btn-secondary-sm" href="${escapeGameHtml(m.download_url || '#')}" target="_blank" rel="noopener noreferrer" download style="text-decoration: none;">⬇️ Download</a>
-                        </div>
-                    </div>
-                `;
-            }).join('');
-            listEl.querySelectorAll('.btn-desk-install-mod').forEach((btn) => {
-                btn.addEventListener('click', async () => {
-                    const mid = btn.dataset.modId;
-                    const dlUrl = btn.dataset.dlUrl || null;
-                    btn.disabled = true;
-                    btn.textContent = 'Installing…';
-                    try {
-                        const r = await window.pywebview.api.install_repo_module(mid, dlUrl);
-                        if (r && r.ok) {
-                            loadDesktopModulesBrowser(false);
-                        } else {
-                            btn.disabled = false;
-                            btn.textContent = '📥 Install';
-                            if (statusEl) statusEl.textContent = r?.error || 'Install failed.';
-                        }
-                    } catch (err) {
-                        btn.disabled = false;
-                        btn.textContent = '📥 Install';
-                        console.error('install_repo_module error:', err);
-                    }
-                });
-            });
-        }
-    } catch (err) {
-        console.error('loadDesktopModulesBrowser error:', err);
-        listEl.innerHTML = '<div class="plotter-empty-cell">Error loading game modules.</div>';
-    }
-}
-
-document.getElementById('btn-desktop-mod-local')?.addEventListener('click', () => {
-    desktopModuleSource = 'local';
-    loadDesktopModulesBrowser(false);
-});
-document.getElementById('btn-desktop-mod-repo')?.addEventListener('click', () => {
-    desktopModuleSource = 'repo';
-    loadDesktopModulesBrowser(false);
-});
-document.getElementById('btn-desktop-mod-refresh')?.addEventListener('click', () => {
-    loadDesktopModulesBrowser(desktopModuleSource === 'repo');
-});
-
 window.handleDesktopModulesUpdated = function () {
-    if (activeGameSubtab === 'modules') {
-        loadDesktopModulesBrowser(false);
+    refreshRepoUpdateBadge(false);
+    const repoModal = document.getElementById('modal-repo-modules');
+    if (repoModal && !repoModal.classList.contains('hidden')) {
+        loadRepoModulesModal(false);
     }
 };
+
+// =========================================================================
+// Community Modules Popup Modal (#modal-repo-modules) & Add-Game Repo Hook
+// =========================================================================
+
+let repoModalModules = [];
+let repoModalFilter = 'all';
+let repoModalSearch = '';
+let repoModalMeta = { offline: false, from_cache: false, last_synced: null, message: '', error: '' };
+
+let addGameRepoMatch = null;
+let addGameRepoMatchIgnored = false;
+let addGameRepoDebounceTimer = null;
+let addGameRepoLookupSeq = 0;
+
+function formatLastSyncedTimestamp(ts) {
+    if (!ts) return '';
+    const d = new Date(Number(ts) * 1000);
+    if (Number.isNaN(d.getTime())) return '';
+    return `Synced ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+async function refreshRepoUpdateBadge(forceRefresh = false) {
+    const badge = document.getElementById('badge-repo-updates');
+    if (!badge || !window.pywebview?.api?.list_repo_modules) return;
+    try {
+        const res = await window.pywebview.api.list_repo_modules(Boolean(forceRefresh));
+        const mods = Array.isArray(res?.modules) ? res.modules : [];
+        const updateCount = typeof res?.update_count === 'number'
+            ? res.update_count
+            : mods.filter((m) => Boolean(m.update_available)).length;
+        if (updateCount > 0) {
+            badge.textContent = `${updateCount} update${updateCount === 1 ? '' : 's'}`;
+            badge.classList.remove('hidden');
+        } else {
+            badge.textContent = '';
+            badge.classList.add('hidden');
+        }
+    } catch (_) {
+        // Non-fatal background check
+    }
+}
+
+function openRepoModulesModal() {
+    const modal = document.getElementById('modal-repo-modules');
+    if (!modal) return;
+    const searchInput = document.getElementById('input-repo-modules-search');
+    repoModalFilter = 'all';
+    repoModalSearch = '';
+    if (searchInput) searchInput.value = '';
+    document.querySelectorAll('#repo-modules-filter-pills .repo-filter-pill').forEach((p) => {
+        p.classList.toggle('active', p.dataset.repoFilter === 'all');
+    });
+    modal.classList.remove('hidden');
+    loadRepoModulesModal(false);
+    if (searchInput) searchInput.focus();
+}
+
+function closeRepoModulesModal() {
+    const modal = document.getElementById('modal-repo-modules');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function loadRepoModulesModal(forceRefresh = false) {
+    const grid = document.getElementById('repo-modules-grid');
+    const banner = document.getElementById('repo-modules-banner');
+    const syncEl = document.getElementById('repo-modules-last-synced');
+    const refreshBtn = document.getElementById('btn-repo-modules-refresh');
+    if (!grid) return;
+
+    if (refreshBtn) refreshBtn.disabled = true;
+    grid.innerHTML = '<div class="plotter-empty-cell">Loading community modules...</div>';
+    if (banner) {
+        banner.className = 'hidden';
+        banner.innerHTML = '';
+    }
+
+    try {
+        if (!window.pywebview?.api?.list_repo_modules) {
+            grid.innerHTML = '<div class="plotter-empty-cell">GitHub repository API unavailable.</div>';
+            return;
+        }
+        const res = await window.pywebview.api.list_repo_modules(Boolean(forceRefresh));
+        repoModalModules = Array.isArray(res?.modules) ? res.modules : [];
+        repoModalMeta = {
+            offline: Boolean(res?.offline),
+            from_cache: Boolean(res?.from_cache),
+            last_synced: res?.last_synced || null,
+            message: res?.message || '',
+            error: res?.error || '',
+        };
+        if (syncEl) {
+            syncEl.textContent = formatLastSyncedTimestamp(repoModalMeta.last_synced);
+        }
+        const updateCount = typeof res?.update_count === 'number'
+            ? res.update_count
+            : repoModalModules.filter((m) => Boolean(m.update_available)).length;
+        const badge = document.getElementById('badge-repo-updates');
+        if (badge) {
+            if (updateCount > 0) {
+                badge.textContent = `${updateCount} update${updateCount === 1 ? '' : 's'}`;
+                badge.classList.remove('hidden');
+            } else {
+                badge.textContent = '';
+                badge.classList.add('hidden');
+            }
+        }
+        renderRepoModulesModal();
+    } catch (err) {
+        console.error('loadRepoModulesModal error:', err);
+        repoModalModules = [];
+        repoModalMeta = { offline: true, from_cache: false, last_synced: null, message: '', error: 'Failed loading GitHub modules.' };
+        renderRepoModulesModal();
+    } finally {
+        if (refreshBtn) refreshBtn.disabled = false;
+    }
+}
+
+function renderRepoModulesModal() {
+    const grid = document.getElementById('repo-modules-grid');
+    const banner = document.getElementById('repo-modules-banner');
+    const countEl = document.getElementById('repo-modules-count');
+    if (!grid) return;
+
+    if (banner) {
+        if (repoModalMeta.offline && repoModalModules.length > 0) {
+            banner.className = 'repo-offline-banner';
+            banner.innerHTML = `
+                <span>⚠️ ${escapeGameHtml(repoModalMeta.message || 'Offline — showing cached catalog.')}</span>
+                <button type="button" class="btn-secondary-sm" id="btn-repo-banner-retry">↻ Retry Sync</button>
+            `;
+            document.getElementById('btn-repo-banner-retry')?.addEventListener('click', () => loadRepoModulesModal(true));
+        } else if (repoModalMeta.error) {
+            banner.className = 'repo-offline-banner';
+            banner.innerHTML = `
+                <span>⚠️ ${escapeGameHtml(repoModalMeta.error)}</span>
+                <button type="button" class="btn-secondary-sm" id="btn-repo-banner-retry">↻ Retry</button>
+            `;
+            document.getElementById('btn-repo-banner-retry')?.addEventListener('click', () => loadRepoModulesModal(true));
+        } else {
+            banner.className = 'hidden';
+            banner.innerHTML = '';
+        }
+    }
+
+    if (repoModalModules.length === 0) {
+        if (countEl) countEl.textContent = '0 modules';
+        const emptyMsg = repoModalMeta.message || repoModalMeta.error || 'GitHub module repository is unreachable and no local cache is available.';
+        grid.innerHTML = `
+            <div class="plotter-empty-cell" style="grid-column: 1 / -1; padding: 28px 16px;">
+                <div style="margin-bottom: 10px;">${escapeGameHtml(emptyMsg)}</div>
+                <button type="button" class="btn-primary-sm" id="btn-repo-empty-retry">↻ Retry GitHub Sync</button>
+            </div>
+        `;
+        document.getElementById('btn-repo-empty-retry')?.addEventListener('click', () => loadRepoModulesModal(true));
+        return;
+    }
+
+    const q = (repoModalSearch || '').toLowerCase();
+    const filtered = repoModalModules.filter((m) => {
+        if (repoModalFilter === 'not_installed' && m.installed) return false;
+        if (repoModalFilter === 'installed' && !m.installed) return false;
+        if (repoModalFilter === 'updates' && !m.update_available) return false;
+        if (repoModalFilter === 'with_panel' && !(m.has_panel || m.local_has_panel)) return false;
+        if (repoModalFilter === 'with_companion_panel' && !(m.has_companion_panel || m.local_has_companion_panel)) return false;
+        if (!q) return true;
+        const procs = Array.isArray(m.process_names) ? m.process_names.join(' ') : '';
+        const panelTerms = (m.has_panel || m.local_has_panel) ? `${m.panel_label || 'Dashboard'} panel` : '';
+        const compTerms = (m.has_companion_panel || m.local_has_companion_panel)
+            ? `${m.companion_panel_label || m.panel_label || 'Deck'} phone companion panel`
+            : '';
+        const haystack = `${m.name || ''} ${m.id || ''} ${m.description || ''} ${m.author || ''} ${procs} ${panelTerms} ${compTerms}`.toLowerCase();
+        return haystack.includes(q);
+    });
+
+    if (countEl) {
+        countEl.textContent = `${filtered.length} of ${repoModalModules.length} module${repoModalModules.length === 1 ? '' : 's'}`;
+    }
+
+    if (filtered.length === 0) {
+        grid.innerHTML = '<div class="plotter-empty-cell" style="grid-column: 1 / -1;">No modules match your search or filter.</div>';
+        return;
+    }
+
+    grid.innerHTML = filtered.map((m) => {
+        const installedVer = m.installed_version || m.local_version || '';
+        const versionBadge = m.update_available && installedVer
+            ? `<span class="badge-status badge-online" style="font-size: 0.68rem;">v${escapeGameHtml(installedVer)} → v${escapeGameHtml(m.version || '1.0.0')}</span>`
+            : `<span class="field-hint" style="font-size: 0.72rem;">v${escapeGameHtml(m.version || '1.0.0')}</span>`;
+
+        const originBadge = m.has_user_override
+            ? `<span class="field-hint" style="font-size: 0.68rem;">• User Override</span>`
+            : (m.is_bundled ? `<span class="field-hint" style="font-size: 0.68rem;">• Bundled</span>` : '');
+
+        const exePillsHtml = Array.isArray(m.process_names) && m.process_names.length
+            ? m.process_names.map((exe) => `<span class="repo-exe-pill">${escapeGameHtml(exe)}</span>`).join('')
+            : '';
+        const panelBadgeHtml = (m.has_panel || m.local_has_panel)
+            ? `<span class="repo-panel-pill" title="Includes a sandboxed custom dashboard panel (auto-installed with module)">🧩 ${escapeGameHtml(m.panel_label || 'Dashboard')} Panel</span>`
+            : '';
+        const companionBadgeHtml = (m.has_companion_panel || m.local_has_companion_panel)
+            ? `<span class="repo-panel-pill repo-companion-panel-pill" title="Includes a sandboxed Phone Companion Deck UI (auto-installed with module)">📱 ${escapeGameHtml(m.companion_panel_label || m.panel_label || 'Deck')} (Phone)</span>`
+            : '';
+        const pillsRow = (exePillsHtml || panelBadgeHtml || companionBadgeHtml)
+            ? `<div style="display: flex; flex-wrap: wrap; gap: 5px; align-items: center;">${panelBadgeHtml}${companionBadgeHtml}${exePillsHtml}</div>`
+            : '';
+
+        let primaryAction = '';
+        if (!m.installed) {
+            primaryAction = `<button type="button" class="btn-primary-sm btn-repo-modal-install" data-mod-id="${escapeGameHtml(m.id)}" data-dl-url="${escapeGameHtml(m.download_url || '')}" data-panel-url="${escapeGameHtml(m.panel_url || '')}" data-companion-panel-url="${escapeGameHtml(m.companion_panel_url || '')}">📥 Install</button>`;
+        } else if (m.update_available) {
+            primaryAction = `<button type="button" class="btn-primary-sm btn-repo-modal-install" data-mod-id="${escapeGameHtml(m.id)}" data-dl-url="${escapeGameHtml(m.download_url || '')}" data-panel-url="${escapeGameHtml(m.panel_url || '')}" data-companion-panel-url="${escapeGameHtml(m.companion_panel_url || '')}">⬆️ Update</button>`;
+        } else {
+            primaryAction = `<span class="badge-status badge-online" style="font-size: 0.72rem;">Installed ✓</span>`;
+        }
+
+        const removeBtn = m.has_user_override
+            ? `<button type="button" class="btn-danger-sm btn-repo-modal-uninstall" data-mod-id="${escapeGameHtml(m.id)}" data-is-bundled="${m.is_bundled ? '1' : '0'}" title="${m.is_bundled ? 'Remove downloaded override and revert to bundled default' : 'Remove downloaded module override'}">${m.is_bundled ? '↩️ Revert' : '🗑️ Remove'}</button>`
+            : '';
+
+        return `
+            <div class="repo-module-card">
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
+                    <div>
+                        <strong style="color: var(--text-main); font-size: 0.94rem;">🎮 ${escapeGameHtml(m.name || m.id)}</strong>
+                        <div class="field-hint" style="font-size: 0.72rem;">by ${escapeGameHtml(m.author || 'Community')} ${originBadge}</div>
+                    </div>
+                    ${versionBadge}
+                </div>
+                <div class="field-hint" style="font-size: 0.78rem; line-height: 1.4;">${escapeGameHtml(m.description || 'Declarative Soleneth game module.')}</div>
+                ${pillsRow}
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 4px;">
+                    ${primaryAction}
+                    ${removeBtn}
+                    <a class="btn-secondary-sm" href="${escapeGameHtml(m.download_url || '#')}" target="_blank" rel="noopener noreferrer" download style="text-decoration: none; margin-left: auto;">⬇️ Download JSON</a>
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    grid.querySelectorAll('.btn-repo-modal-install').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            const mid = btn.dataset.modId;
+            const dlUrl = btn.dataset.dlUrl || null;
+            const panelUrl = btn.dataset.panelUrl || null;
+            const compPanelUrl = btn.dataset.companionPanelUrl || null;
+            const origText = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = 'Installing…';
+            try {
+                const res = await window.pywebview.api.install_repo_module(mid, dlUrl, true, panelUrl, compPanelUrl);
+                if (res && res.ok) {
+                    if (res.game_id) activeGameId = res.game_id;
+                    await loadGamesUI();
+                    if (activeGameId) await refreshCustomPanelForActiveGame(activeGameId);
+                    await loadRepoModulesModal(false);
+                    if (window.solenethUI?.showToast) {
+                        window.solenethUI.showToast(`Installed ${res.module?.name || mid}`);
+                    }
+                } else {
+                    btn.disabled = false;
+                    btn.textContent = origText;
+                    alert((res && res.error) || 'Failed installing module.');
+                }
+            } catch (err) {
+                btn.disabled = false;
+                btn.textContent = origText;
+                console.error('repo modal install error:', err);
+            }
+        });
+    });
+
+    grid.querySelectorAll('.btn-repo-modal-uninstall').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            const mid = btn.dataset.modId;
+            const isBundled = btn.dataset.isBundled === '1';
+            const msg = isBundled
+                ? `Remove downloaded override for "${mid}" and revert to the bundled default module? Your personal game profile and notes will be preserved.`
+                : `Remove downloaded module "${mid}" from data/game_modules/? Your personal game profile and notes will be preserved.`;
+            if (!confirm(msg)) return;
+            btn.disabled = true;
+            try {
+                const res = await window.pywebview.api.uninstall_user_module(mid);
+                if (res && res.ok) {
+                    await loadGamesUI();
+                    if (activeGameId) await refreshCustomPanelForActiveGame(activeGameId);
+                    await loadRepoModulesModal(false);
+                    if (window.solenethUI?.showToast) {
+                        window.solenethUI.showToast(
+                            res.reverted_to_bundled
+                                ? `Reverted ${mid} to bundled default`
+                                : `Removed user module ${mid}`
+                        );
+                    }
+                } else {
+                    btn.disabled = false;
+                    alert((res && res.error) || 'Failed removing module override.');
+                }
+            } catch (err) {
+                btn.disabled = false;
+                console.error('repo modal uninstall error:', err);
+            }
+        });
+    });
+}
+
+function resetAddGameRepoMatch() {
+    if (addGameRepoDebounceTimer) {
+        clearTimeout(addGameRepoDebounceTimer);
+        addGameRepoDebounceTimer = null;
+    }
+    addGameRepoLookupSeq += 1;
+    addGameRepoMatch = null;
+    addGameRepoMatchIgnored = false;
+    const banner = document.getElementById('add-game-repo-match-banner');
+    if (banner) banner.classList.add('hidden');
+}
+
+function scheduleAddGameRepoLookup() {
+    if (addGameRepoMatchIgnored) return;
+    if (addGameRepoDebounceTimer) clearTimeout(addGameRepoDebounceTimer);
+    addGameRepoDebounceTimer = setTimeout(runAddGameRepoLookup, 250);
+}
+
+async function runAddGameRepoLookup() {
+    if (addGameRepoMatchIgnored || !window.pywebview?.api?.match_repo_module) return;
+    const name = (document.getElementById('input-add-game-name')?.value || '').trim();
+    const proc = (document.getElementById('input-add-game-proc')?.value || '').trim();
+    const banner = document.getElementById('add-game-repo-match-banner');
+    if (!name && !proc) {
+        addGameRepoMatch = null;
+        if (banner) banner.classList.add('hidden');
+        return;
+    }
+
+    const seq = ++addGameRepoLookupSeq;
+    try {
+        const match = await window.pywebview.api.match_repo_module(name, proc);
+        if (seq !== addGameRepoLookupSeq || addGameRepoMatchIgnored) return;
+        addGameRepoMatch = match && match.id ? match : null;
+        renderAddGameRepoMatchBanner();
+    } catch (_) {
+        // Non-fatal lookup failure
+    }
+}
+
+function renderAddGameRepoMatchBanner() {
+    const banner = document.getElementById('add-game-repo-match-banner');
+    const textEl = document.getElementById('add-game-repo-match-text');
+    const descEl = document.getElementById('add-game-repo-match-desc');
+    const actionBtn = document.getElementById('btn-add-game-use-repo-module');
+    if (!banner || !textEl || !actionBtn) return;
+
+    if (!addGameRepoMatch || addGameRepoMatchIgnored) {
+        banner.classList.add('hidden');
+        return;
+    }
+
+    const m = addGameRepoMatch;
+    const ver = escapeGameHtml(m.version || '1.0.0');
+    const author = escapeGameHtml(m.author || 'Soleneth');
+    const panelSuffix = (m.has_panel ? ` + sandboxed ${escapeGameHtml(m.panel_label || 'Dashboard')} dashboard` : '')
+        + (m.has_companion_panel ? ' + Phone Companion UI' : '');
+    textEl.innerHTML = `<strong>Community Module Available:</strong> <em>${escapeGameHtml(m.name || m.id)}</em> (<code>v${ver}</code> by ${author}) — includes pre-built telemetry, keybinds &amp; Companion HUD${panelSuffix}.`;
+    if (descEl) {
+        descEl.textContent = m.description || '';
+    }
+    if (m.installed && !m.update_available) {
+        actionBtn.textContent = '✅ Use Installed Module';
+    } else if (m.update_available) {
+        actionBtn.textContent = '⬆️ Update & Use Module';
+    } else {
+        actionBtn.textContent = '📥 Install Community Module';
+    }
+    actionBtn.disabled = false;
+    banner.classList.remove('hidden');
+}
+
+async function handleUseAddGameRepoModule() {
+    if (!addGameRepoMatch || !window.pywebview?.api) return;
+    const m = addGameRepoMatch;
+    const btn = document.getElementById('btn-add-game-use-repo-module');
+    const origText = btn ? btn.textContent : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Activating…';
+    }
+    try {
+        let res;
+        if (m.installed && !m.update_available && window.pywebview.api.ensure_game_profile_for_module) {
+            res = await window.pywebview.api.ensure_game_profile_for_module(m.id, true);
+        } else if (window.pywebview.api.install_repo_module) {
+            res = await window.pywebview.api.install_repo_module(
+                m.id,
+                m.download_url || null,
+                true,
+                m.panel_url || null,
+                m.companion_panel_url || null,
+            );
+        }
+        if (res && res.ok) {
+            const targetGid = res.game_id || '';
+            closeAddGameModal();
+            await loadGamesUI();
+            if (targetGid && currentGamesData?.profiles?.[targetGid] && activeGameId !== targetGid) {
+                await switchActiveGame(targetGid);
+            } else if (activeGameId) {
+                await refreshCustomPanelForActiveGame(activeGameId);
+            }
+            if (window.solenethUI?.showToast) {
+                window.solenethUI.showToast(`Activated ${m.name || m.id}`);
+            }
+        } else {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = origText;
+            }
+            alert((res && res.error) || 'Could not activate community module.');
+        }
+    } catch (err) {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = origText;
+        }
+        console.error('handleUseAddGameRepoModule error:', err);
+    }
+}
+
+function handleIgnoreAddGameRepoMatch() {
+    addGameRepoMatchIgnored = true;
+    addGameRepoMatch = null;
+    const banner = document.getElementById('add-game-repo-match-banner');
+    if (banner) banner.classList.add('hidden');
+}
+
+// =========================================================================
+// Collapsible Games Tab Section Accordions (Matches Settings Tab UX)
+// =========================================================================
+
+const GAMES_ACCORDION_STORAGE_KEY = 'soleneth_games_accordion_state_v1';
+
+function _readGamesAccordionState() {
+    try {
+        const raw = localStorage.getItem(GAMES_ACCORDION_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+        return {};
+    }
+}
+
+function _writeGamesAccordionState(state) {
+    try {
+        localStorage.setItem(GAMES_ACCORDION_STORAGE_KEY, JSON.stringify(state || {}));
+    } catch (_) {
+        // Ignore storage errors
+    }
+}
+
+function _applyGameSectionState(sec, isOpen) {
+    if (!sec) return;
+    sec.classList.toggle('collapsed', !isOpen);
+    const header = sec.querySelector(':scope > .game-accordion-header');
+    if (header) {
+        header.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    }
+}
+
+function updateGamesAccordionToolbarVisibility(subtabKey = activeGameSubtab) {
+    const toolbar = document.getElementById('games-accordion-toolbar');
+    const pane = document.getElementById(`game-subtab-${subtabKey}`);
+    if (!toolbar || !pane) return;
+    const count = pane.querySelectorAll('.game-accordion[data-game-section]').length;
+    toolbar.classList.toggle('hidden', count <= 1);
+}
+
+function initGameSectionAccordions() {
+    const saved = _readGamesAccordionState();
+    const sections = document.querySelectorAll('#tab-games section.game-card[data-game-section]');
+    sections.forEach((sec) => {
+        const key = sec.dataset.gameSection;
+        if (!key) return;
+        const header = sec.querySelector(':scope > .game-card-header');
+        if (!header) return;
+
+        sec.classList.add('game-accordion');
+        header.classList.add('game-accordion-header');
+        header.setAttribute('role', 'button');
+        header.setAttribute('tabindex', '0');
+
+        const titleEl = header.querySelector('h3');
+        if (titleEl && !titleEl.querySelector(':scope > .game-accordion-chevron')) {
+            const chevron = document.createElement('span');
+            chevron.className = 'game-accordion-chevron';
+            chevron.setAttribute('aria-hidden', 'true');
+            chevron.textContent = '▾';
+            titleEl.insertBefore(chevron, titleEl.firstChild);
+        }
+
+        if (!sec.querySelector(':scope > .game-accordion-body')) {
+            const body = document.createElement('div');
+            body.className = 'game-accordion-body';
+            let node = header.nextSibling;
+            while (node) {
+                const next = node.nextSibling;
+                body.appendChild(node);
+                node = next;
+            }
+            sec.appendChild(body);
+        }
+
+        const isOpen = Object.prototype.hasOwnProperty.call(saved, key)
+            ? Boolean(saved[key])
+            : sec.dataset.defaultOpen === 'true';
+        _applyGameSectionState(sec, isOpen);
+
+        if (!header.dataset.wiredGameAccordion) {
+            header.dataset.wiredGameAccordion = '1';
+            const toggle = () => {
+                const nextOpen = sec.classList.contains('collapsed');
+                _applyGameSectionState(sec, nextOpen);
+                const st = _readGamesAccordionState();
+                st[key] = nextOpen;
+                _writeGamesAccordionState(st);
+            };
+            header.addEventListener('click', (e) => {
+                if (e.target && e.target.closest('button, input, select, textarea, a, label')) return;
+                toggle();
+            });
+            header.addEventListener('keydown', (e) => {
+                if (e.target && e.target !== header && e.target.closest('button, input, select, textarea, a, label')) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    toggle();
+                }
+            });
+        }
+    });
+
+    const btnExpandAll = document.getElementById('btn-games-expand-all');
+    if (btnExpandAll && !btnExpandAll.dataset.wiredGameAccordion) {
+        btnExpandAll.dataset.wiredGameAccordion = '1';
+        btnExpandAll.addEventListener('click', () => {
+            const pane = document.getElementById(`game-subtab-${activeGameSubtab}`);
+            if (!pane) return;
+            const st = _readGamesAccordionState();
+            pane.querySelectorAll('.game-accordion[data-game-section]').forEach((sec) => {
+                const key = sec.dataset.gameSection;
+                _applyGameSectionState(sec, true);
+                if (key) st[key] = true;
+            });
+            _writeGamesAccordionState(st);
+        });
+    }
+
+    const btnCollapseAll = document.getElementById('btn-games-collapse-all');
+    if (btnCollapseAll && !btnCollapseAll.dataset.wiredGameAccordion) {
+        btnCollapseAll.dataset.wiredGameAccordion = '1';
+        btnCollapseAll.addEventListener('click', () => {
+            const pane = document.getElementById(`game-subtab-${activeGameSubtab}`);
+            if (!pane) return;
+            const st = _readGamesAccordionState();
+            pane.querySelectorAll('.game-accordion[data-game-section]').forEach((sec) => {
+                const key = sec.dataset.gameSection;
+                _applyGameSectionState(sec, false);
+                if (key) st[key] = false;
+            });
+            _writeGamesAccordionState(st);
+        });
+    }
+
+    updateGamesAccordionToolbarVisibility(activeGameSubtab);
+}
+
+// =========================================================================
+// Sandboxed Per-Game Custom Panel Host (<iframe> + CSP + postMessage)
+// =========================================================================
+
+const CUSTOM_PANEL_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; connect-src \'none\';">';
+const PANEL_ACTION_WINDOW_MS = 2000;
+const PANEL_ACTION_MAX_BURST = 5;
+const PANEL_PUSH_MIN_INTERVAL_MS = 250; // ~4 Hz max
+
+let mountedPanelIframe = null;
+let mountedPanelGameId = '';
+let activePanelInfo = { has_panel: false, panel_label: 'Dashboard', html: null };
+let activeGameViewMode = 'settings';
+let customPanelLoadSeq = 0;
+let panelActionTimestamps = [];
+let lastPanelPushTs = 0;
+let panelFastPollTimer = null;
+let lastKnownSanitizedTelemetry = null;
+let pendingPanelSwitchTab = '';
+
+function injectPanelCsp(html) {
+    const raw = String(html || '');
+    const headMatch = /<head(?:\s[^>]*)?>/i.exec(raw);
+    if (headMatch) {
+        const idx = headMatch.index + headMatch[0].length;
+        return raw.slice(0, idx) + '\n' + CUSTOM_PANEL_CSP_META + raw.slice(idx);
+    }
+    return CUSTOM_PANEL_CSP_META + '\n' + raw;
+}
+
+function _readSavedGameViewMode(gameId) {
+    if (!gameId) return 'settings';
+    try {
+        const v = localStorage.getItem(`soleneth.gameViewMode.${gameId}`);
+        return v === 'panel' ? 'panel' : 'settings';
+    } catch (_) {
+        return 'settings';
+    }
+}
+
+function _writeSavedGameViewMode(gameId, mode) {
+    if (!gameId) return;
+    try {
+        localStorage.setItem(`soleneth.gameViewMode.${gameId}`, mode === 'panel' ? 'panel' : 'settings');
+    } catch (_) {
+        // Ignore storage errors
+    }
+}
+
+function _sanitizePanelTelemetryPayload(rawTelemetry) {
+    const src = (rawTelemetry && typeof rawTelemetry === 'object') ? rawTelemetry : {};
+    const forbiddenPattern = /(key|token|secret|password|auth|path|copilot_log|copilot_entries|scratchpad|pois)/i;
+    const cleanTel = {};
+    Object.keys(src).forEach((k) => {
+        if (forbiddenPattern.test(k)) return;
+        const val = src[k];
+        if (val === undefined || typeof val === 'function') return;
+        cleanTel[k] = val;
+    });
+    const flags = (src.state_flags && typeof src.state_flags === 'object')
+        ? src.state_flags
+        : ((src.flags && typeof src.flags === 'object') ? src.flags : {});
+    return {
+        type: 'soleneth:state',
+        game_id: activeGameId || '',
+        telemetry: cleanTel,
+        flags: flags,
+        status: src.active ? 'live' : 'standby',
+    };
+}
+
+function pushSanitizedPanelTelemetry(rawTelemetry, immediate = false) {
+    if (rawTelemetry && typeof rawTelemetry === 'object') {
+        lastKnownSanitizedTelemetry = rawTelemetry;
+    }
+    if (!mountedPanelIframe || !mountedPanelIframe.contentWindow) return;
+    if (activeGameViewMode !== 'panel') return;
+    const gamesPane = document.getElementById('tab-games');
+    if (gamesPane && gamesPane.classList.contains('hidden')) return;
+
+    const now = Date.now();
+    if (!immediate && (now - lastPanelPushTs) < PANEL_PUSH_MIN_INTERVAL_MS) return;
+    lastPanelPushTs = now;
+
+    try {
+        const payload = _sanitizePanelTelemetryPayload(rawTelemetry || lastKnownSanitizedTelemetry || {});
+        mountedPanelIframe.contentWindow.postMessage(payload, '*');
+    } catch (err) {
+        console.debug('[PANEL] postMessage push failed:', err);
+    }
+}
+
+function _startPanelFastTelemetryPoll() {
+    if (panelFastPollTimer) clearInterval(panelFastPollTimer);
+    panelFastPollTimer = setInterval(async () => {
+        if (!mountedPanelIframe || activeGameViewMode !== 'panel' || !activeGameId) return;
+        const gamesPane = document.getElementById('tab-games');
+        if (gamesPane && gamesPane.classList.contains('hidden')) return;
+        if (!window.pywebview?.api?.get_game_telemetry) return;
+        try {
+            const tel = await window.pywebview.api.get_game_telemetry();
+            if (tel) pushSanitizedPanelTelemetry(tel, false);
+        } catch (_) {
+            // Ignore transient poll errors
+        }
+    }, 500);
+}
+
+function _stopPanelFastTelemetryPoll() {
+    if (panelFastPollTimer) {
+        clearInterval(panelFastPollTimer);
+        panelFastPollTimer = null;
+    }
+}
+
+function unmountSandboxedPanel() {
+    _stopPanelFastTelemetryPoll();
+    panelActionTimestamps = [];
+    lastPanelPushTs = 0;
+    if (mountedPanelIframe) {
+        try {
+            mountedPanelIframe.srcdoc = '';
+        } catch (_) {}
+        try {
+            mountedPanelIframe.remove();
+        } catch (_) {}
+        mountedPanelIframe = null;
+    }
+    mountedPanelGameId = '';
+    const host = document.getElementById('game-custom-panel-frame-host');
+    if (host) host.innerHTML = '';
+}
+
+function mountSandboxedPanel(gameId, html) {
+    unmountSandboxedPanel();
+    const host = document.getElementById('game-custom-panel-frame-host');
+    if (!host || !html) return;
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'game-custom-panel-frame';
+    iframe.setAttribute('sandbox', 'allow-scripts');
+    iframe.referrerPolicy = 'no-referrer';
+    iframe.style.cssText = 'width: 100%; height: 100%; border: 0; background: transparent;';
+
+    iframe.addEventListener('load', async () => {
+        if (mountedPanelIframe !== iframe) return;
+        let initialTel = lastKnownSanitizedTelemetry;
+        if (!initialTel && window.pywebview?.api?.get_game_telemetry) {
+            try {
+                initialTel = await window.pywebview.api.get_game_telemetry();
+            } catch (_) {}
+        }
+        pushSanitizedPanelTelemetry(initialTel || {}, true);
+        if (pendingPanelSwitchTab && mountedPanelIframe === iframe && iframe.contentWindow) {
+            try {
+                iframe.contentWindow.postMessage({ type: 'soleneth:switch_panel_tab', tab: pendingPanelSwitchTab }, '*');
+            } catch (_) {}
+            pendingPanelSwitchTab = '';
+        }
+    });
+
+    iframe.srcdoc = injectPanelCsp(html);
+    host.appendChild(iframe);
+    mountedPanelIframe = iframe;
+    mountedPanelGameId = gameId;
+    _startPanelFastTelemetryPoll();
+}
+
+function setGameViewMode(mode, persist = true) {
+    const detailsEl = document.getElementById('game-details-content');
+    const panelWrap = document.getElementById('game-sandboxed-panel-container');
+    const panelBtn = document.getElementById('btn-game-view-panel');
+    const settingsBtn = document.getElementById('btn-game-view-settings');
+
+    const wantPanel = (mode === 'panel') && Boolean(activePanelInfo?.has_panel && activePanelInfo?.html);
+    activeGameViewMode = wantPanel ? 'panel' : 'settings';
+
+    if (panelBtn) {
+        panelBtn.classList.toggle('active', wantPanel);
+        panelBtn.setAttribute('aria-selected', wantPanel ? 'true' : 'false');
+    }
+    if (settingsBtn) {
+        settingsBtn.classList.toggle('active', !wantPanel);
+        settingsBtn.setAttribute('aria-selected', !wantPanel ? 'true' : 'false');
+    }
+
+    if (wantPanel) {
+        if (detailsEl) detailsEl.classList.add('hidden');
+        if (panelWrap) panelWrap.classList.remove('hidden');
+        if (window.solenethSidebars?.setTemporaryCollapse) {
+            window.solenethSidebars.setTemporaryCollapse('games', true);
+        }
+        if (mountedPanelGameId !== activeGameId || !mountedPanelIframe) {
+            mountSandboxedPanel(activeGameId, activePanelInfo.html);
+        }
+        if (persist && activeGameId) _writeSavedGameViewMode(activeGameId, 'panel');
+    } else {
+        unmountSandboxedPanel();
+        if (panelWrap) panelWrap.classList.add('hidden');
+        if (detailsEl) detailsEl.classList.remove('hidden');
+        if (window.solenethSidebars?.restoreUserPreference) {
+            window.solenethSidebars.restoreUserPreference('games');
+        }
+        if (persist && activeGameId && activePanelInfo?.has_panel) {
+            _writeSavedGameViewMode(activeGameId, 'settings');
+        }
+    }
+}
+
+async function refreshCustomPanelForActiveGame(gameId) {
+    const toggleWrap = document.getElementById('game-view-mode-toggle');
+    const panelBtn = document.getElementById('btn-game-view-panel');
+    const seq = ++customPanelLoadSeq;
+
+    if (!gameId || !window.pywebview?.api?.get_game_custom_panel) {
+        activePanelInfo = { has_panel: false, panel_label: 'Dashboard', html: null };
+        if (toggleWrap) toggleWrap.classList.add('hidden');
+        setGameViewMode('settings', false);
+        return;
+    }
+
+    try {
+        const info = await window.pywebview.api.get_game_custom_panel(gameId);
+        if (seq !== customPanelLoadSeq || gameId !== activeGameId) return;
+
+        if (info && info.has_panel && info.html) {
+            activePanelInfo = info;
+            if (panelBtn) panelBtn.textContent = info.panel_label || 'Dashboard';
+            if (toggleWrap) toggleWrap.classList.remove('hidden');
+            const preferredMode = _readSavedGameViewMode(gameId);
+            setGameViewMode(preferredMode, false);
+        } else {
+            activePanelInfo = { has_panel: false, panel_label: info?.panel_label || 'Dashboard', html: null };
+            if (toggleWrap) toggleWrap.classList.add('hidden');
+            setGameViewMode('settings', false);
+        }
+    } catch (err) {
+        if (seq !== customPanelLoadSeq) return;
+        console.debug('[PANEL] get_game_custom_panel failed:', err);
+        activePanelInfo = { has_panel: false, panel_label: 'Dashboard', html: null };
+        if (toggleWrap) toggleWrap.classList.add('hidden');
+        setGameViewMode('settings', false);
+    }
+}
+
+window.onGamesTabHidden = function () {
+    unmountSandboxedPanel();
+};
+
+window.onGamesTabShown = function () {
+    if (activeGameViewMode === 'panel' && activePanelInfo?.has_panel && activePanelInfo?.html && activeGameId) {
+        mountSandboxedPanel(activeGameId, activePanelInfo.html);
+    }
+};
+
+window.switchCustomPanelTab = function (tabId) {
+    const clean = String(tabId || '').trim().toLowerCase();
+    if (!clean) return;
+    if (mountedPanelIframe && mountedPanelIframe.contentWindow) {
+        try {
+            mountedPanelIframe.contentWindow.postMessage({ type: 'soleneth:switch_panel_tab', tab: clean }, '*');
+            pendingPanelSwitchTab = '';
+            return;
+        } catch (_) {}
+    }
+    if (activePanelInfo?.has_panel && activePanelInfo?.html) {
+        pendingPanelSwitchTab = clean;
+        const gamesPane = document.getElementById('tab-games');
+        const gamesVisible = !gamesPane || !gamesPane.classList.contains('hidden');
+        if (gamesVisible && activeGameViewMode !== 'panel') {
+            setGameViewMode('panel', true);
+        }
+    }
+};
+
+// Hardened Iframe -> Soleneth postMessage Listener (strict source, allowlist, & rate limit)
+const DESKTOP_PANEL_ALLOWED_ACTIONS = new Set([
+    'trigger_bind',
+    'speak',
+    'send_chat',
+    'toggle_chitchat',
+    'set_active_plotter_route',
+    'copy_next_system',
+    'skip_plotter_hop',
+    'clear_plotter_route',
+    'refresh_snapshot',
+]);
+
+window.addEventListener('message', async (event) => {
+    if (!mountedPanelIframe || !mountedPanelIframe.contentWindow) return;
+    if (event.source !== mountedPanelIframe.contentWindow) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+
+    const msgType = String(msg.type || '').trim();
+    if (!['soleneth:action', 'soleneth:toast', 'soleneth:trigger_bind', 'soleneth:speak', 'soleneth:send_chat'].includes(msgType)) {
+        console.warn('[PANEL] Rejected unrecognized postMessage type:', msgType);
+        return;
+    }
+
+    if (msgType === 'soleneth:toast') {
+        const txt = String(msg.text || '').trim().slice(0, 140);
+        if (txt && window.solenethUI?.showToast) {
+            window.solenethUI.showToast(txt);
+        }
+        return;
+    }
+
+    const now = Date.now();
+    panelActionTimestamps = panelActionTimestamps.filter((ts) => (now - ts) < PANEL_ACTION_WINDOW_MS);
+    if (panelActionTimestamps.length >= PANEL_ACTION_MAX_BURST) {
+        console.warn('[PANEL] Rate limit exceeded (>5 actions per 2s); dropping:', msgType);
+        if (msgType === 'soleneth:action') {
+            try {
+                mountedPanelIframe.contentWindow.postMessage({
+                    type: 'soleneth:action_result',
+                    request_id: msg.request_id || null,
+                    action: String(msg.action || '').trim(),
+                    result: { ok: false, status: 'rate_limited', message: 'Rate limit exceeded (max 5 actions per 2s).' },
+                }, '*');
+            } catch (_) {}
+        }
+        return;
+    }
+    panelActionTimestamps.push(now);
+
+    try {
+        if (msgType === 'soleneth:action') {
+            const action = String(msg.action || '').trim();
+            const requestId = msg.request_id || null;
+            const payload = (msg.payload && typeof msg.payload === 'object') ? { ...msg.payload } : {};
+            if (!DESKTOP_PANEL_ALLOWED_ACTIONS.has(action)) {
+                console.warn('[PANEL] Rejected unrecognized action:', action);
+                if (mountedPanelIframe && mountedPanelIframe.contentWindow) {
+                    try {
+                        mountedPanelIframe.contentWindow.postMessage({
+                            type: 'soleneth:action_result',
+                            request_id: requestId,
+                            action,
+                            result: { ok: false, status: 'rejected', message: `Action '${action}' is not allowed.` },
+                        }, '*');
+                    } catch (_) {}
+                }
+                return;
+            }
+            if (activeGameId && !payload.game_id) {
+                payload.game_id = activeGameId;
+            }
+            let res = { ok: false, status: 'unavailable', message: 'Desktop bridge unavailable.' };
+            if (window.pywebview?.api?.panel_companion_action) {
+                res = await window.pywebview.api.panel_companion_action(action, payload);
+                if (['skip_plotter_hop', 'clear_plotter_route', 'set_active_plotter_route', 'toggle_chitchat'].includes(action)) {
+                    if (typeof renderEdPlotterState === 'function' && res?.plotter) {
+                        renderEdPlotterState(res.plotter);
+                    }
+                    if (window.pywebview?.api?.get_game_telemetry) {
+                        try {
+                            const latestTel = await window.pywebview.api.get_game_telemetry();
+                            if (latestTel) pushSanitizedPanelTelemetry(latestTel, true);
+                        } catch (_) {}
+                    }
+                }
+            } else if (action === 'trigger_bind' && window.pywebview?.api?.panel_trigger_bind) {
+                const phrase = String(payload.phrase || '').trim().slice(0, 120);
+                if (phrase) res = await window.pywebview.api.panel_trigger_bind(payload.game_id || activeGameId || '', phrase);
+            } else if (action === 'speak' && window.pywebview?.api?.panel_speak_tts) {
+                const text = String(payload.text || '').trim().slice(0, 240);
+                if (text) res = await window.pywebview.api.panel_speak_tts(text);
+            } else if (action === 'send_chat' && window.pywebview?.api?.panel_send_chat) {
+                const text = String(payload.text || '').trim().slice(0, 500);
+                if (text) res = await window.pywebview.api.panel_send_chat(text);
+            }
+            if (mountedPanelIframe && mountedPanelIframe.contentWindow) {
+                mountedPanelIframe.contentWindow.postMessage({
+                    type: 'soleneth:action_result',
+                    request_id: requestId,
+                    action,
+                    result: {
+                        ok: Boolean(res?.ok),
+                        status: String(res?.status || (res?.ok ? 'executed' : 'error')),
+                        message: String(res?.message || res?.error || (res?.ok ? 'OK' : 'Action failed.')),
+                        ...res,
+                    },
+                }, '*');
+            }
+        } else if (msgType === 'soleneth:trigger_bind') {
+            const phrase = String(msg.phrase || '').trim().slice(0, 120);
+            if (!phrase || !window.pywebview?.api?.panel_trigger_bind) return;
+            await window.pywebview.api.panel_trigger_bind(activeGameId || '', phrase);
+        } else if (msgType === 'soleneth:speak') {
+            const text = String(msg.text || '').trim().slice(0, 240);
+            if (!text || !window.pywebview?.api?.panel_speak_tts) return;
+            await window.pywebview.api.panel_speak_tts(text);
+        } else if (msgType === 'soleneth:send_chat') {
+            const text = String(msg.text || '').trim().slice(0, 500);
+            if (!text || !window.pywebview?.api?.panel_send_chat) return;
+            await window.pywebview.api.panel_send_chat(text);
+        }
+    } catch (err) {
+        console.warn('[PANEL] postMessage action execution failed:', msgType, err);
+    }
+});

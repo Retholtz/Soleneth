@@ -32,6 +32,12 @@ logger = get_logger("CompanionServer")
 
 COMPANION_COOKIE_NAME = "soleneth_companion_session"
 COMPANION_PENDING_2FA_COOKIE = "soleneth_companion_pending_2fa"
+COMPANION_UI_VERSION = 15
+NO_CACHE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
 LOCKOUT_MAX_FAILURES = 5
 LOCKOUT_DURATION_SEC = 900
 PENDING_2FA_TTL_SEC = 120
@@ -43,8 +49,12 @@ ALLOWED_ACTIONS = frozenset(
     {
         "set_active_plotter_route",
         "copy_next_system",
+        "skip_plotter_hop",
+        "clear_plotter_route",
         "refresh_snapshot",
         "trigger_macro",
+        "trigger_bind",
+        "toggle_chitchat",
         "sync_document_to_drive",
     }
 )
@@ -1062,6 +1072,7 @@ class CompanionServer:
         app.router.add_get("/api/companion/projects/{project_id}/file", self._handle_project_file_read)
         app.router.add_delete("/api/companion/projects/{project_id}/file", self._handle_project_file_delete)
         app.router.add_get("/api/companion/games", self._handle_games_list)
+        app.router.add_get("/api/companion/game-panel/{game_id}", self._handle_game_companion_panel)
         app.router.add_get("/api/companion/ttrpg/character/{char_id}", self._handle_ttrpg_character_sheet)
         app.router.add_get("/api/companion/modules/local", self._handle_modules_local)
         app.router.add_get("/api/companion/modules/repo", self._handle_modules_repo)
@@ -1108,7 +1119,7 @@ class CompanionServer:
             body=raw,
             content_type="text/html",
             charset="utf-8",
-            headers={"Cache-Control": "no-store"},
+            headers=NO_CACHE_HEADERS,
         )
 
     async def _handle_companion_css(self, request: web.Request) -> web.Response:
@@ -1119,7 +1130,7 @@ class CompanionServer:
             body=raw,
             content_type="text/css",
             charset="utf-8",
-            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+            headers=NO_CACHE_HEADERS,
         )
 
     async def _handle_companion_js(self, request: web.Request) -> web.Response:
@@ -1130,7 +1141,7 @@ class CompanionServer:
             body=raw,
             content_type="application/javascript",
             charset="utf-8",
-            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+            headers=NO_CACHE_HEADERS,
         )
 
     async def _handle_manifest(self, request: web.Request) -> web.Response:
@@ -1401,6 +1412,8 @@ class CompanionServer:
             )
         try:
             snap = self._snapshot_provider()
+            if isinstance(snap, dict):
+                snap.setdefault("ui_version", COMPANION_UI_VERSION)
         except Exception as exc:
             logger.warning(f"[COMPANION] Snapshot error: {exc}")
             return web.json_response({"error": "Snapshot unavailable"}, status=500)
@@ -1422,7 +1435,7 @@ class CompanionServer:
             return web.json_response({"ok": False, "error": f"Action '{action}' is not allowed"}, status=400)
 
         payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
-        if action == "trigger_macro" and (payload.get("preview_mode") or (self._preview_module_id and not self._live_game_active)):
+        if action in ("trigger_macro", "trigger_bind") and (payload.get("preview_mode") or (self._preview_module_id and not self._live_game_active)):
             return web.json_response(
                 {"ok": False, "preview_mode": True, "error": "Preview Mode — desktop macro not sent"},
                 status=200,
@@ -1752,6 +1765,38 @@ class CompanionServer:
                 return web.json_response({"ok": False, "error": str(exc), "games": []}, status=500)
         return web.json_response({"ok": True, "games": []})
 
+    async def _handle_game_companion_panel(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        game_id = str(request.match_info.get("game_id") or "").strip()
+        if not game_id:
+            return web.json_response({"ok": False, "has_panel": False, "error": "Missing game_id"}, status=400)
+        info = None
+        handler = self._mode_switch_handler
+        if callable(handler):
+            try:
+                res = await asyncio.to_thread(handler, "get_game_companion_panel", {"game_id": game_id})
+                if isinstance(res, dict) and "has_panel" in res:
+                    info = res
+            except Exception as exc:
+                logger.debug(f"[COMPANION] game-panel handler error for '{game_id}': {exc}")
+        if info is None:
+            try:
+                from core.game_modules import get_game_companion_panel
+                info = await asyncio.to_thread(get_game_companion_panel, game_id)
+            except Exception as exc:
+                return web.json_response({"ok": False, "has_panel": False, "error": str(exc)}, status=500)
+        return web.json_response(
+            {
+                "ok": True,
+                "game_id": game_id,
+                "has_panel": bool(info.get("has_panel")),
+                "panel_label": str(info.get("panel_label") or "Bridge"),
+                "html": info.get("html"),
+            },
+            headers=NO_CACHE_HEADERS,
+        )
+
     async def _handle_ttrpg_character_sheet(self, request: web.Request) -> web.Response:
         if not self._is_authenticated(request):
             return web.json_response({"error": "Unauthorized"}, status=401)
@@ -1825,10 +1870,18 @@ class CompanionServer:
             return web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
         module_id = str((body or {}).get("module_id") or "").strip()
         download_url = str((body or {}).get("download_url") or "").strip() or None
+        panel_url = str((body or {}).get("panel_url") or "").strip() or None
+        companion_panel_url = str((body or {}).get("companion_panel_url") or "").strip() or None
         if not module_id:
             return web.json_response({"ok": False, "error": "Missing module_id"}, status=400)
         try:
-            res = await asyncio.to_thread(self._module_manager.install_repo_module, module_id, download_url)
+            res = await asyncio.to_thread(
+                self._module_manager.install_repo_module,
+                module_id,
+                download_url,
+                panel_url,
+                companion_panel_url,
+            )
         except Exception as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=500)
         status = 200 if res.get("ok") else 400
@@ -2310,19 +2363,19 @@ def _extract_construction_sites_source(
     known_pois = prof.get("known_pois") if isinstance(prof, dict) and isinstance(prof.get("known_pois"), dict) else {}
 
     projects_out = []
-    for idx, (pid, pdata) in enumerate(
-        sorted(merged.items(), key=lambda kv: -float((kv[1] or {}).get("updated_at") or 0.0)),
-        1,
+    for pid, pdata in sorted(
+        merged.items(),
+        key=lambda kv: -float((kv[1] or {}).get("updated_at") or 0.0),
     ):
+        if bool(pdata.get("complete", False)) or bool(pdata.get("failed", False)):
+            continue
+
         eid = str(pdata.get("entity_id") or "").strip()
-        site_num = idx
         aliases = []
         for pv in known_pois.values():
             if not isinstance(pv, dict):
                 continue
             if eid and str(pv.get("entity_id") or "").strip() == eid:
-                if pv.get("site_number"):
-                    site_num = int(pv["site_number"])
                 aliases = [str(a) for a in (pv.get("aliases") or []) if str(a).strip()]
                 break
 
@@ -2348,10 +2401,14 @@ def _extract_construction_sites_source(
             })
 
         rem_total = int(pdata.get("remaining_total") if pdata.get("remaining_total") is not None else sum(x["remaining"] for x in resources_out))
+        if total_req > 0 and rem_total <= 0:
+            continue
+
         pct = pdata.get("progress_pct")
         if pct is None:
             pct = round((total_deliv / float(total_req)) * 100.0, 1) if total_req > 0 else 0.0
 
+        site_num = len(projects_out) + 1
         projects_out.append({
             "id": pid,
             "label": str(pdata.get("label") or "Construction Site"),
@@ -2360,7 +2417,7 @@ def _extract_construction_sites_source(
             "name": str(pdata.get("name") or pid),
             "system": str(pdata.get("system") or ""),
             "progress_pct": float(pct),
-            "complete": bool(pdata.get("complete", False)),
+            "complete": False,
             "total_required": total_req,
             "total_delivered": total_deliv,
             "remaining_total": rem_total,
@@ -2660,6 +2717,86 @@ def _extract_project_details_source(gui_bridge: Any = None) -> Dict[str, Any]:
     }
 
 
+def _extract_quick_controls_source(
+    game_mgr: Any = None,
+    game_id: Optional[str] = None,
+    adapter_state: Optional[dict] = None,
+) -> Dict[str, Any]:
+    """Resolves declarative `companion_quick_controls` plus live toggle flags and Chit-Chat mute status."""
+    gid = str(game_id or (game_mgr.data.get("active_profile") if game_mgr else "") or "").strip()
+    prof = game_mgr.get_profile(gid) if (game_mgr and gid and hasattr(game_mgr, "get_profile")) else None
+    raw_controls: Any = None
+    if isinstance(prof, dict) and isinstance(prof.get("companion_quick_controls"), list):
+        raw_controls = prof.get("companion_quick_controls")
+    elif gid:
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(gid, profile=prof)
+            if isinstance(mod, dict) and isinstance(mod.get("companion_quick_controls"), list):
+                raw_controls = mod.get("companion_quick_controls")
+        except Exception:
+            raw_controls = None
+
+    st = dict(adapter_state or {})
+    flags: Dict[str, Any] = {}
+    if game_mgr is not None:
+        adapter = getattr(game_mgr, "active_telemetry_adapter", None)
+        if adapter is not None:
+            if not st and hasattr(adapter, "get_state"):
+                try:
+                    st = dict(adapter.get_state() or {})
+                except Exception:
+                    st = {}
+            if hasattr(adapter, "get_state_flags"):
+                try:
+                    flags = dict(adapter.get_state_flags() or {})
+                except Exception:
+                    flags = {}
+
+    controls_out: List[Dict[str, Any]] = []
+    for item in (raw_controls or []):
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get("id") or "").strip()
+        label = str(item.get("label") or "").strip()
+        phrase = str(item.get("phrase") or "").strip()
+        if not cid or not label or not phrase:
+            continue
+        flag_name = str(item.get("state_flag") or "").strip()
+        is_active = bool(flags.get(flag_name) or st.get(flag_name)) if flag_name else False
+        active_label = str(item.get("active_label") or "").strip()
+        active_phrase = str(item.get("active_phrase") or "").strip()
+        controls_out.append({
+            "id": cid,
+            "section": str(item.get("section") or "Controls").strip(),
+            "label": active_label if (is_active and active_label) else label,
+            "phrase": active_phrase if (is_active and active_phrase) else phrase,
+            "icon": str(item.get("icon") or "⚡").strip(),
+            "active": is_active,
+            "warn": bool(item.get("warn", False)),
+            "state_flag": flag_name,
+        })
+
+    cc_info = {"frequency": "off", "paused": True, "previous_frequency": ""}
+    if game_mgr is not None and gid and hasattr(game_mgr, "get_chitchat_settings"):
+        try:
+            cc = game_mgr.get_chitchat_settings(gid)
+            freq = str(cc.get("frequency") or "off").strip().lower()
+            cc_info = {
+                "frequency": freq,
+                "paused": freq == "off",
+                "previous_frequency": str((prof or {}).get("chitchat_previous_frequency") or "").strip(),
+            }
+        except Exception:
+            pass
+
+    return {
+        "game_id": gid,
+        "controls": controls_out,
+        "chitchat": cc_info,
+    }
+
+
 def resolve_companion_tab_data(
     source: str,
     game_mgr: Any = None,
@@ -2674,6 +2811,12 @@ def resolve_companion_tab_data(
     src = str(source or "").strip().lower()
     if src in ("", "live_hud"):
         return {}
+    if src == "quick_controls":
+        return _extract_quick_controls_source(
+            game_mgr=game_mgr,
+            game_id=game_id,
+            adapter_state=adapter_state,
+        )
     if src == "documents":
         return _extract_documents_source(gui_bridge=gui_bridge)
     if src == "project_details":

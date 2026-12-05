@@ -446,9 +446,30 @@ class ReflexionEngine:
             turns_text = "\n".join([f"{t.get('role', 'USER').upper()}: {t.get('text') or t.get('content', '')}" for t in turns])
 
             session_game_id = str(session_data.get("game_id") or "").strip()
+            existing_gm_block = ""
+            if session_game_id:
+                gm_pre = getattr(self.engine, "game_mgr", None) or getattr(getattr(self.engine, "game_engine", None), "manager", None)
+                if gm_pre is not None and hasattr(gm_pre, "get_game_memories"):
+                    try:
+                        existing_gms = gm_pre.get_game_memories(session_game_id) or []
+                        if existing_gms:
+                            gm_lines = [
+                                f"- [{str(m.get('category') or 'general')}] {str(m.get('fact') or '').strip()}"
+                                for m in existing_gms[-40:]
+                                if isinstance(m, dict) and str(m.get("fact") or "").strip()
+                            ]
+                            if gm_lines:
+                                existing_gm_block = (
+                                    "\nExisting Game Memories (do NOT duplicate or rephrase these; only emit genuinely NEW facts):\n"
+                                    + "\n".join(gm_lines)
+                                    + "\n"
+                                )
+                    except Exception:
+                        existing_gm_block = ""
+
             game_fact_inst = (
-                f'3. "game_facts": Durable in-game facts, faction allegiances, rivalries, character stances, or playstyle preferences specific to the active game ({session_game_id}). '
-                f'Keep in-game faction/lore preferences in "game_facts" (NOT in global "facts").\n'
+                f'3. "game_facts": Durable in-game facts, faction allegiances, rivalries, character stances, ships/assets, temporary operational locations ("poi"), or playstyle preferences specific to the active game ({session_game_id}). '
+                f'Keep in-game faction/lore preferences in "game_facts" (NOT in global "facts").{existing_gm_block}\n'
                 if session_game_id
                 else '3. "game_facts": If the session clearly discussed a specific video game\'s player faction allegiances, rivalries, or playstyle preferences, list them here (otherwise empty list).\n'
             )
@@ -471,7 +492,7 @@ Strict JSON format:
     {{"category": "family|dates|relationship|preference|project|system|general", "fact": "string"}}
   ],
   "game_facts": [
-    {{"category": "allegiance|npc|preference|playstyle|rivalry|lore|asset|general", "fact": "string"}}
+    {{"category": "allegiance|npc|preference|playstyle|rivalry|lore|asset|poi|general", "fact": "string"}}
   ]
 }}
 
@@ -571,6 +592,24 @@ Conversation:
                 replace_facts(cleaned_facts, snapshot_ts=snapshot_ts, db_path=memory_db)
                 print(f"[INFO] [REFLEXION] Memory reconciled: {len(existing_facts)} facts pruned down to {len(cleaned_facts)}.")
                 logger.info(f"[REFLEXION] Memory reconciled: {len(existing_facts)} facts pruned down to {len(cleaned_facts)}.")
+
+            # Also consolidate per-game cross-session memories when auto entries accumulate
+            gm = getattr(self.engine, "game_mgr", None) or getattr(getattr(self.engine, "game_engine", None), "manager", None)
+            if gm is not None and hasattr(gm, "consolidate_game_memories"):
+                for gid in list((getattr(gm, "data", None) or {}).get("profiles", {}).keys()):
+                    if hasattr(gm, "get_game_memory_enabled") and not gm.get_game_memory_enabled(gid):
+                        continue
+                    mems = gm.get_game_memories(gid) if hasattr(gm, "get_game_memories") else []
+                    auto_cnt = sum(1 for m in mems if isinstance(m, dict) and str(m.get("source") or "").lower() != "user")
+                    if auto_cnt >= 6:
+                        try:
+                            c_res = gm.consolidate_game_memories(gid, genai_client=active_client, model_endpoint=self.heavy_model)
+                            if c_res.get("success") and c_res.get("removed", 0) > 0:
+                                logger.info(
+                                    f"[REFLEXION] Consolidated '{gid}' game memories: {c_res['before']} -> {c_res['after']}."
+                                )
+                        except Exception as gm_err:
+                            logger.debug(f"[REFLEXION] Game memory consolidation skipped for '{gid}': {gm_err}")
             return True
         except Exception as e:
             print(f"[ERROR] [REFLEXION] Reconciliation failed: {e}")

@@ -6,6 +6,7 @@ Loads bundled (assets/game_modules/) and user/community-imported (data/game_modu
 stay 100% game-agnostic and data-driven with zero executable code inside modules.
 """
 
+import copy
 import glob
 import json
 import os
@@ -20,6 +21,12 @@ from core.telemetry.schema import GameTelemetryProfile, HudBarRegion
 logger = get_logger("GameModules")
 
 ALLOWED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+CUSTOM_PANEL_MAX_BYTES = 1 * 1024 * 1024  # 1 MB
+CUSTOM_PANEL_CSP_META = (
+    '<meta http-equiv="Content-Security-Policy" '
+    'content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; '
+    'img-src data:; font-src data:; connect-src \'none\';">'
+)
 
 
 def is_safe_localhost_url(url: str) -> bool:
@@ -37,7 +44,7 @@ def is_safe_localhost_url(url: str) -> bool:
 
 ALLOWED_PROVIDER_TYPES = {"vision_hud", "native_file", "localhost_http", "none"}
 ALLOWED_INPUT_MODES = {"autonomous", "spotter_only"}
-VALID_COMPANION_WIDGETS = ("inventory", "plotter", "projects", "objectives")
+VALID_COMPANION_WIDGETS = ("inventory", "plotter", "projects", "objectives", "controls")
 
 
 def sanitize_companion_tabs(raw_tabs: Any) -> List[Dict[str, str]]:
@@ -136,13 +143,16 @@ def _load_module_entry(fpath: str, mod_dir_path: str) -> Optional[Tuple[str, Dic
     data["_source_path"] = fpath
     data["_module_dir"] = mod_dir_path
     data["module_id"] = mod_id
-    # Discover optional per-game custom UI panel (`panel.html` or `index.html`) inside the game's folder
+    # Discover optional per-game custom UI panels (`panel.html` / `index.html` for desktop, `companion.html` for Phone Deck)
     if base_name in ("module", "manifest"):
         for panel_name in ("panel.html", "index.html"):
             p_cand = os.path.join(mod_dir_path, panel_name)
             if os.path.isfile(p_cand):
                 data["_panel_html_path"] = p_cand
                 break
+        c_cand = os.path.join(mod_dir_path, "companion.html")
+        if os.path.isfile(c_cand):
+            data["_companion_html_path"] = c_cand
     return mod_id, data
 
 
@@ -203,13 +213,149 @@ def load_all_game_modules(extra_dirs: Optional[List[str]] = None) -> Dict[str, D
     return modules_by_key
 
 
+def inject_panel_csp(html: str) -> str:
+    """
+    Prepends the strict Content-Security-Policy <meta> tag right after <head>
+    (or at the start of the document if <head> is absent).
+    """
+    raw = str(html or "")
+    head_match = re.search(r"<head(?:\s[^>]*)?>", raw, flags=re.IGNORECASE)
+    if head_match:
+        idx = head_match.end()
+        return raw[:idx] + "\n" + CUSTOM_PANEL_CSP_META + raw[idx:]
+    return CUSTOM_PANEL_CSP_META + "\n" + raw
+
+
+def _discover_game_module_html(
+    game_id: str,
+    filenames: Tuple[str, ...],
+    fallback_key: str,
+    profile: Optional[Dict[str, Any]] = None,
+    extra_dirs: Optional[List[str]] = None,
+    include_html: bool = True,
+) -> Dict[str, Any]:
+    """
+    Shared discovery helper for optional per-game HTML panels (`panel.html` or `companion.html`)
+    across `data/game_modules/` (higher precedence) and `assets/game_modules/` (bundled fallback).
+    Enforces CUSTOM_PANEL_MAX_BYTES and returns {"has_panel", "panel_label", "html"}.
+    """
+    mod = get_module_for_game(game_id, profile=profile, extra_dirs=extra_dirs) or {}
+    panel_label = str(mod.get("panel_label") or "").strip()[:24] or "Dashboard"
+
+    candidate_ids: List[str] = []
+    for raw_id in (
+        mod.get("module_id"),
+        game_id,
+        *(mod.get("game_ids") or []),
+    ):
+        nid = _normalize_id(str(raw_id or ""))
+        if nid and nid not in candidate_ids:
+            candidate_ids.append(nid)
+
+    roots_low_to_high = list(get_game_modules_dirs())
+    if extra_dirs:
+        for d in extra_dirs:
+            if d and os.path.isdir(d):
+                norm_d = os.path.normpath(d)
+                if norm_d not in roots_low_to_high:
+                    roots_low_to_high.append(norm_d)
+
+    found_path: Optional[str] = None
+    for root in reversed(roots_low_to_high):
+        for cid in candidate_ids:
+            sub_dir = os.path.join(root, cid)
+            if not os.path.isdir(sub_dir):
+                continue
+            for fname in filenames:
+                cand = os.path.join(sub_dir, fname)
+                if os.path.isfile(cand):
+                    found_path = cand
+                    break
+            if found_path:
+                break
+        if found_path:
+            break
+
+    if not found_path:
+        fallback_path = mod.get(fallback_key)
+        if fallback_path and os.path.isfile(fallback_path):
+            found_path = fallback_path
+
+    if not found_path:
+        return {"has_panel": False, "panel_label": panel_label, "html": None}
+
+    try:
+        size = os.path.getsize(found_path)
+        if size > CUSTOM_PANEL_MAX_BYTES:
+            logger.warning("Ignoring oversized custom panel HTML (%d bytes > 1 MB): %s", size, found_path)
+            return {
+                "has_panel": False,
+                "panel_label": panel_label,
+                "html": None,
+                "error": "Custom panel HTML exceeds 1 MB size limit.",
+            }
+        html_text = None
+        if include_html:
+            with open(found_path, "r", encoding="utf-8") as f:
+                html_text = f.read()
+        return {
+            "has_panel": True,
+            "panel_label": panel_label,
+            "html": html_text,
+        }
+    except Exception as exc:
+        logger.warning("Failed reading custom panel HTML %s: %s", found_path, exc)
+        return {"has_panel": False, "panel_label": panel_label, "html": None}
+
+
+def get_game_custom_panel(
+    game_id: str,
+    profile: Optional[Dict[str, Any]] = None,
+    extra_dirs: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Discovers and loads a game's optional `panel.html` (or `index.html`) across
+    `data/game_modules/` (higher precedence) and `assets/game_modules/` (bundled fallback).
+    Enforces a 1 MB file size cap and returns {"has_panel", "panel_label", "html"}.
+    """
+    return _discover_game_module_html(
+        game_id,
+        filenames=("panel.html", "index.html"),
+        fallback_key="_panel_html_path",
+        profile=profile,
+        extra_dirs=extra_dirs,
+        include_html=True,
+    )
+
+
+def get_game_companion_panel(
+    game_id: str,
+    profile: Optional[Dict[str, Any]] = None,
+    extra_dirs: Optional[List[str]] = None,
+    include_html: bool = True,
+) -> Dict[str, Any]:
+    """
+    Discovers and loads a game's optional Phone Companion Deck `companion.html` across
+    `data/game_modules/` (higher precedence) and `assets/game_modules/` (bundled fallback).
+    Enforces a 1 MB file size cap and returns {"has_panel", "panel_label", "html"}.
+    """
+    return _discover_game_module_html(
+        game_id,
+        filenames=("companion.html",),
+        fallback_key="_companion_html_path",
+        profile=profile,
+        extra_dirs=extra_dirs,
+        include_html=include_html,
+    )
+
+
 def get_game_ui_capabilities(
     game_id: str,
     profile: Optional[Dict[str, Any]] = None,
     extra_dirs: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
-    Returns declarative UI capabilities + optional custom panel HTML for `game_id` so game-specific
+    Returns declarative UI capabilities + panel metadata for `game_id` so game-specific
     features (such as In-Game Chat Window channels or Ship Scan) never bleed into unrelated games.
     """
     mod = get_module_for_game(game_id, profile=profile, extra_dirs=extra_dirs) or {}
@@ -243,14 +389,7 @@ def get_game_ui_capabilities(
     news_enabled = bool(raw_news.get("url"))
     news_label = str(raw_news.get("label") or "Game News").strip()
 
-    custom_panel_html = ""
-    panel_path = mod.get("_panel_html_path")
-    if panel_path and os.path.isfile(panel_path):
-        try:
-            with open(panel_path, "r", encoding="utf-8") as f:
-                custom_panel_html = f.read()
-        except Exception as e:
-            logger.warning("Failed reading custom panel HTML %s: %s", panel_path, e)
+    panel_info = get_game_custom_panel(game_id, profile=profile, extra_dirs=extra_dirs)
 
     return {
         "module_id": mod.get("module_id") or "",
@@ -262,7 +401,9 @@ def get_game_ui_capabilities(
         "multiple_main_characters": bool(raw_caps.get("multiple_main_characters", True)),
         "plotter_tab": bool(raw_caps.get("plotter_tab", False)),
         "eddn_sync": bool(raw_caps.get("eddn_sync", False)),
-        "custom_panel_html": custom_panel_html,
+        "has_panel": bool(panel_info.get("has_panel")),
+        "panel_label": panel_info.get("panel_label") or "Dashboard",
+        "custom_panel_html": "",
     }
 
 
@@ -688,6 +829,21 @@ def validate_game_module(raw_data: Any) -> Tuple[bool, Optional[Dict[str, Any]],
             for k, v in raw_data["stt_corrections"].items()
             if str(k).strip() and str(v).strip()
         }
+    for meta_key in ("version", "author", "description"):
+        if raw_data.get(meta_key) is not None:
+            meta_val = str(raw_data[meta_key]).strip()
+            if meta_val:
+                sanitized[meta_key] = meta_val
+    if raw_data.get("panel_label") is not None:
+        pl_val = str(raw_data["panel_label"]).strip()[:24]
+        if pl_val:
+            sanitized["panel_label"] = pl_val
+    for dict_field in ("default_vr_presets", "local_profile", "chat_channels"):
+        if isinstance(raw_data.get(dict_field), dict):
+            sanitized[dict_field] = copy.deepcopy(raw_data[dict_field])
+    for list_field in ("profile_toggles", "default_character_roster", "companion_quick_controls"):
+        if isinstance(raw_data.get(list_field), list):
+            sanitized[list_field] = copy.deepcopy(raw_data[list_field])
 
     return True, sanitized, "OK"
 

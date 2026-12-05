@@ -3605,7 +3605,7 @@ class SolenethEngine:
                 llm_prompt = f"Game: {scope_str} — stay strictly in-universe.\n{llm_prompt}"
             except Exception:
                 pass
-        if needs_llm and roster_enabled and "[CHAR:" not in clean_prompt and "CHARACTER ROSTER" not in clean_prompt:
+        if needs_llm and roster_enabled and "[CHAR:" not in clean_prompt and "CHARACTER ROSTER" not in clean_prompt and "CREW BANTER ACTIVE" not in clean_prompt:
             try:
                 enabled_crew = [m for m in gm.get_character_roster(gid) if m.get("enabled", True)]
                 if enabled_crew:
@@ -3614,14 +3614,29 @@ class SolenethEngine:
                         for m in enabled_crew
                     )
                     if banter_enabled:
-                        llm_prompt += (
-                            f"\n\nCREW BANTER ACTIVE ({crew_summary}): "
-                            "Prefix each speaker's line with `[CHAR:<id>]`. If the alert or topic invites a quick reaction from another station "
-                            "(e.g. Navigation -> First Officer; lore/tech -> Science/Engineering; politics/threats -> Tactical), add 1 short follow-up line on a new `[CHAR:<id2>]` line. "
-                            "When reacting to each other, occasionally address or reference the other crew member by their configured Name."
-                        )
+                        from core.game_triggers import roll_banter_speaker_count
+                        target_speakers = roll_banter_speaker_count(len(enabled_crew))
+                        if target_speakers == 1:
+                            llm_prompt += (
+                                f"\n\nCHARACTER ROSTER ({crew_summary}): "
+                                "SINGLE SPEAKER ONLY — prefix your response with ONE `[CHAR:<id>]` tag for the speaking crew member "
+                                "and do NOT add a follow-up line from another crew member."
+                            )
+                        elif target_speakers == 2:
+                            llm_prompt += (
+                                f"\n\nCREW BANTER ACTIVE (2 SPEAKERS — {crew_summary}): "
+                                "Prefix each speaker's line with `[CHAR:<id>]`. Have one crew member speak and a second crew member add 1 short follow-up line on a new `[CHAR:<id2>]` line (max 2 speakers). "
+                                "When reacting to each other, occasionally address or reference the other crew member by their configured Name."
+                            )
+                        else:
+                            llm_prompt += (
+                                f"\n\nCREW BANTER ACTIVE ({target_speakers}-SPEAKER BRIDGE ENSEMBLE — {crew_summary}): "
+                                f"Prefix each speaker's line with `[CHAR:<id>]`. Emit a rare, lively {target_speakers}-speaker bridge exchange "
+                                f"({target_speakers} separate `[CHAR:<id>]` lines, 1 brief punchy sentence each). "
+                                "Occasionally address each other by configured Name."
+                            )
                     else:
-                        llm_prompt += f"\n\nCHARACTER ROSTER ({crew_summary}): Prefix your response with `[CHAR:<id>]` for the speaking crew member."
+                        llm_prompt += f"\n\nCHARACTER ROSTER ({crew_summary}): SINGLE SPEAKER ONLY — prefix your response with `[CHAR:<id>]` for the speaking crew member."
             except Exception:
                 pass
 
@@ -3629,9 +3644,10 @@ class SolenethEngine:
             try:
                 from core.api_telemetry import api_feature_context
                 fast_model = self._get_tier1_fast_model(prefer_fast=True)
+                is_ensemble = ("3-SPEAKER" in llm_prompt) or ("4-SPEAKER" in llm_prompt)
                 cfg_kwargs: Dict[str, Any] = {
                     "temperature": 0.7,
-                    "max_output_tokens": 300 if banter_enabled else 250,
+                    "max_output_tokens": 380 if is_ensemble else (300 if banter_enabled else 250),
                 }
                 if hasattr(types, "ThinkingConfig"):
                     try:
@@ -3664,12 +3680,12 @@ class SolenethEngine:
         if callout_text:
             try:
                 segments = parse_character_roster_segments_ex(callout_text)
-                if not banter_enabled and len(segments) > 1:
-                    # Keep single speaker when Crew Banter is off
-                    first_id = segments[0][0]
-                    first_style = segments[0][2]
-                    combined_txt = " ".join(seg_t for _, seg_t, _ in segments if seg_t).strip()
-                    segments = [(first_id, combined_txt, first_style)]
+                force_single = (not banter_enabled) or ("SINGLE SPEAKER ONLY" in llm_prompt)
+                if force_single and len(segments) > 1:
+                    # Keep strictly one speaker when Crew Banter is off or solo roll won
+                    segments = [segments[0]]
+                elif "(2 SPEAKERS" in llm_prompt and len(segments) > 2:
+                    segments = segments[:2]
 
                 combined_clean = "\n".join(seg_t for _, seg_t, _ in segments if seg_t).strip()
                 self._last_proactive_callout = (time.time(), combined_clean or str(callout_text).strip())

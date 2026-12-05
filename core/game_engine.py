@@ -466,6 +466,110 @@ class GameEngine:
                     details={"game_id": active_id, "navigation_mode": canonical_mode}
                 )
 
+        # 4.2. Fast-Path: Voice Mute / Resume Crew Chit-Chat ("Kill Chit Chat", "Enough Chatter", "Resume Chit Chat")
+        chitchat_off_match = bool(
+            re.search(
+                r'\b(?:kill|stop|mute|silence|disable|turn\s+off|shut\s+off|cut|quiet|pause|halt|hold|end)\s+'
+                r'(?:the\s+|all\s+)?(?:crew\s+)?(?:chit[\s-]?chat|chatter|banter)\b',
+                clean_voice_cmd,
+            )
+            or re.search(
+                r'\b(?:enough\s+(?:chit[\s-]?chat|chatter|banter)|quiet\s+on\s+(?:the\s+)?bridge|silence\s+(?:the\s+)?crew|(?:chit[\s-]?chat|chatter)\s+off)\b',
+                clean_voice_cmd,
+            )
+        )
+        chitchat_on_match = (not chitchat_off_match) and bool(
+            re.search(
+                r'\b(?:resume|enable|start|unmute|restore|turn\s+(?:back\s+)?on)\s+'
+                r'(?:the\s+|all\s+)?(?:crew\s+)?(?:chit[\s-]?chat|chatter|banter)\b',
+                clean_voice_cmd,
+            )
+            or re.search(
+                r'\b(?:(?:chit[\s-]?chat|chatter|banter)\s+(?:back\s+)?on|crew\s+(?:can|may)\s+talk|at\s+ease\s+crew)\b',
+                clean_voice_cmd,
+            )
+        )
+        if chitchat_off_match or chitchat_on_match:
+            active_id = self.manager.data.get("active_profile", "")
+            if active_id and hasattr(self.manager, "set_chitchat_paused"):
+                paused = bool(chitchat_off_match)
+                cc_res = self.manager.set_chitchat_paused(active_id, paused=paused)
+                if cc_res.get("success"):
+                    if paused and getattr(self, "chitchat_manager", None) is not None:
+                        try:
+                            with self.chitchat_manager._lock:
+                                self.chitchat_manager._deferred_proactive = None
+                        except Exception:
+                            pass
+                    if self.engine is not None and callable(getattr(self.engine, "notify", None)):
+                        try:
+                            self.engine.notify("chitchat_settings_updated", cc_res)
+                        except Exception:
+                            pass
+                    if paused:
+                        u_msg = "🔇 Crew Chit-Chat muted."
+                        t_msg = "Copy that, quiet on the bridge."
+                    else:
+                        freq_lbl = str(cc_res.get("frequency") or "occasional")
+                        u_msg = f"💬 Crew Chit-Chat resumed ({freq_lbl})."
+                        t_msg = "Chit-chat resumed, Commander."
+                    return GameInterceptionResult(
+                        handled=True,
+                        action_type="chitchat_toggle",
+                        user_message=u_msg,
+                        tts_message=t_msg,
+                        requires_context_reset=False,
+                        skip_llm=True,
+                        details=cc_res,
+                    )
+
+        # 4.4. Game-Agnostic Custom Panel Tab Switcher ("System Panel", "Ship Panel", "Engineering Panel", etc.)
+        active_game_for_tab = self.manager.data.get("active_profile")
+        if active_game_for_tab and self.is_game_mode_active():
+            tab_match = re.match(
+                r'^(?:(?:open|show|switch(?:\s+to)?|go\s+to|display|pull\s+up|focus|view)\s+)?'
+                r'(?:(?:the|my)\s+)?'
+                r'(bridge|ship|loadout|system|navigation|nav|route|plotter|engineering|materials|construction|projects|controls|cargo|inventory)'
+                r'\s+(?:panel|tab|screen)[.!?\s]*$',
+                clean_voice_cmd,
+                re.IGNORECASE,
+            )
+            if tab_match:
+                raw_alias = tab_match.group(1).strip().lower()
+                alias_map = {
+                    "bridge": ("bridge", "Bridge"),
+                    "controls": ("controls", "Controls"),
+                    "ship": ("ship", "Ship"),
+                    "loadout": ("ship", "Ship Loadout"),
+                    "cargo": ("cargo", "Cargo"),
+                    "inventory": ("cargo", "Cargo / Inventory"),
+                    "system": ("system", "System"),
+                    "nav": ("system", "System / Nav"),
+                    "navigation": ("system", "System / Nav"),
+                    "route": ("route", "Route Plotter"),
+                    "plotter": ("route", "Route Plotter"),
+                    "engineering": ("engineering", "Engineering"),
+                    "materials": ("engineering", "Materials & Engineering"),
+                    "construction": ("construction", "Construction"),
+                    "projects": ("construction", "Construction Projects"),
+                }
+                canonical_tab, display_lbl = alias_map.get(raw_alias, (raw_alias, raw_alias.title()))
+                payload = {"game_id": active_game_for_tab, "tab": canonical_tab}
+                if self.engine is not None and callable(getattr(self.engine, "notify", None)):
+                    try:
+                        self.engine.notify("panel_switch_tab", payload)
+                    except Exception:
+                        pass
+                return GameInterceptionResult(
+                    handled=True,
+                    action_type="panel_switch_tab",
+                    user_message=f"🖥️ Switched panel to {display_lbl}.",
+                    tts_message=f"{display_lbl} panel.",
+                    requires_context_reset=False,
+                    skip_llm=True,
+                    details=payload,
+                )
+
         # 4.5. Hybrid Game-Agnostic "Data Pop" Fast-Path (Quick local telemetry / inventory / project / market queries)
         # Bypasses the heavy conversational LLM/WebSocket history and answers from a tiny ~400-token stateless Flash pop.
         active_game_for_pop = self.manager.data.get("active_profile")

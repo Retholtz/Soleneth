@@ -161,6 +161,9 @@ window.solenethUI = {
 
         tab.classList.add("active");
         const tabKey = (tab.dataset.tab || "").replace(/^tab-/, "");
+        if (tabKey !== "games" && typeof window.onGamesTabHidden === "function") {
+          window.onGamesTabHidden();
+        }
         let targetPane = document.getElementById("tab-" + tabKey) || document.getElementById(tab.dataset.tab);
         if (!targetPane && (tabKey === "stored" || tabKey === "chats")) {
           targetPane = document.getElementById("tab-chats") || document.getElementById("tab-stored");
@@ -204,6 +207,9 @@ window.solenethUI = {
             }
             if (typeof loadGamesUI === "function") {
               loadGamesUI();
+            }
+            if (typeof window.onGamesTabShown === "function") {
+              window.onGamesTabShown();
             }
           } else if (tabKey === "programs") {
             targetPane.focus();
@@ -2910,6 +2916,10 @@ window.solenethUI = {
       } else if (typeof window.handleRoleplayLevelUpOpened === "function") {
         window.handleRoleplayLevelUpOpened(data);
       }
+    } else if (type === "panel_switch_tab") {
+      if (typeof window.switchCustomPanelTab === "function") {
+        window.switchCustomPanelTab(data.tab);
+      }
     }
   },
 
@@ -5130,6 +5140,9 @@ function bootstrapSolenethUI() {
 // Immediately wire tab navigation on DOM ready so panels are interactive instantly
 if (typeof document !== "undefined") {
   const attachEarlyTabs = () => {
+    if (typeof initWorkspaceSidebars === "function") {
+      initWorkspaceSidebars();
+    }
     if (window.solenethUI && typeof window.solenethUI.setupTabs === "function") {
       window.solenethUI.setupTabs();
     }
@@ -5258,3 +5271,102 @@ if (typeof loadSettingsUI !== "undefined") {
 }
 
 window.app = window.solenethUI;
+
+// =========================================================================
+// Collapsible Workspace Sidebars (Games, Projects, TTRPG, Stored Chats)
+// =========================================================================
+const WORKSPACE_SIDEBAR_STORAGE_PREFIX = "soleneth.sidebarCollapsed.";
+const WORKSPACE_SIDEBAR_CONFIG = {
+  games: {
+    sidebarSelector: "#tab-games .games-sidebar",
+    layoutSelector: null,
+    layoutCollapsedClass: null,
+  },
+  projects: {
+    sidebarSelector: "#tab-projects .projects-sidebar",
+    layoutSelector: null,
+    layoutCollapsedClass: null,
+  },
+  roleplay: {
+    sidebarSelector: "#tab-roleplay .rp-sidebar",
+    layoutSelector: "#tab-roleplay .roleplay-layout",
+    layoutCollapsedClass: "rp-sidebar-collapsed",
+  },
+  stored_chats: {
+    sidebarSelector: "#tab-chats .stored-chats-sidebar",
+    layoutSelector: null,
+    layoutCollapsedClass: null,
+  },
+};
+
+function _readSidebarCollapsedPref(tabId) {
+  try {
+    return localStorage.getItem(WORKSPACE_SIDEBAR_STORAGE_PREFIX + tabId) === "true";
+  } catch (_) {
+    return false;
+  }
+}
+
+function _writeSidebarCollapsedPref(tabId, collapsed) {
+  try {
+    localStorage.setItem(WORKSPACE_SIDEBAR_STORAGE_PREFIX + tabId, collapsed ? "true" : "false");
+  } catch (_) {
+    // Ignore storage failures
+  }
+}
+
+function _applyWorkspaceSidebarState(tabId, collapsed, persist = true) {
+  const cfg = WORKSPACE_SIDEBAR_CONFIG[tabId];
+  if (!cfg) return;
+  const sidebar = document.querySelector(cfg.sidebarSelector);
+  const reopenBtn = document.querySelector(`[data-sidebar-reopen="${tabId}"]`);
+  const collapseBtn = document.querySelector(`[data-sidebar-collapse="${tabId}"]`);
+  if (sidebar) {
+    sidebar.classList.toggle("workspace-sidebar-collapsed", Boolean(collapsed));
+  }
+  if (cfg.layoutSelector && cfg.layoutCollapsedClass) {
+    const layoutEl = document.querySelector(cfg.layoutSelector);
+    if (layoutEl) {
+      layoutEl.classList.toggle(cfg.layoutCollapsedClass, Boolean(collapsed));
+    }
+  }
+  if (reopenBtn) {
+    reopenBtn.classList.toggle("hidden", !collapsed);
+  }
+  if (collapseBtn) {
+    collapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  }
+  if (persist) {
+    _writeSidebarCollapsedPref(tabId, Boolean(collapsed));
+  }
+}
+
+function initWorkspaceSidebars() {
+  Object.keys(WORKSPACE_SIDEBAR_CONFIG).forEach((tabId) => {
+    const saved = _readSidebarCollapsedPref(tabId);
+    _applyWorkspaceSidebarState(tabId, saved, false);
+
+    const collapseBtn = document.querySelector(`[data-sidebar-collapse="${tabId}"]`);
+    if (collapseBtn && !collapseBtn.dataset.sidebarWired) {
+      collapseBtn.dataset.sidebarWired = "1";
+      collapseBtn.addEventListener("click", () => {
+        _applyWorkspaceSidebarState(tabId, true, true);
+      });
+    }
+
+    const reopenBtn = document.querySelector(`[data-sidebar-reopen="${tabId}"]`);
+    if (reopenBtn && !reopenBtn.dataset.sidebarWired) {
+      reopenBtn.dataset.sidebarWired = "1";
+      reopenBtn.addEventListener("click", () => {
+        _applyWorkspaceSidebarState(tabId, false, true);
+      });
+    }
+  });
+}
+
+window.solenethSidebars = {
+  getSavedCollapsed: _readSidebarCollapsedPref,
+  setCollapsed: (tabId, collapsed, persist = true) => _applyWorkspaceSidebarState(tabId, collapsed, persist),
+  setTemporaryCollapse: (tabId, collapsed) => _applyWorkspaceSidebarState(tabId, collapsed, false),
+  restoreUserPreference: (tabId) => _applyWorkspaceSidebarState(tabId, _readSidebarCollapsedPref(tabId), false),
+};

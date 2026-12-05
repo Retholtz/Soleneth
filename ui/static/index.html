@@ -136,9 +136,24 @@
                 Checking local STT...
               </div>
             </div>
-            <div class="sidebar-header" style="display: flex; justify-content: space-between; align-items: center;">
-              <h4>LINKED GAMES</h4>
-              <button type="button" id="btn-add-game" class="btn-primary-sm" title="Add a new game">+ Add</button>
+            <div class="sidebar-header" style="display: flex; flex-direction: column; gap: 8px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                <h4>LINKED GAMES</h4>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <button type="button" id="btn-add-game" class="btn-primary-sm" title="Add a new game">+ Add Game</button>
+                  <button type="button" class="btn-sidebar-collapse" data-sidebar-collapse="games" title="Collapse Linked Games sidebar">«</button>
+                </div>
+              </div>
+              <button
+                type="button"
+                id="btn-open-repo-modules"
+                class="btn-secondary-sm"
+                style="width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 10px;"
+                title="Browse, install, or update community game modules from Retholtz/Soleneth-Modules"
+              >
+                <span>🌐 Community Modules</span>
+                <span id="badge-repo-updates" class="badge-status badge-online hidden" style="font-size: 0.65rem; padding: 1px 6px;"></span>
+              </button>
             </div>
             <div id="games-list" class="games-list-group">
               <!-- Dynamically rendered by JS -->
@@ -152,6 +167,7 @@
               <!-- Line 1: Editable Game Title (left) & Delete Game (right) -->
               <div class="game-banner-row game-banner-row-1" style="justify-content: space-between; align-items: center;">
                 <div class="game-title-edit-wrap" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <button type="button" class="btn-sidebar-reopen hidden" data-sidebar-reopen="games" title="Show Linked Games sidebar">»</button>
                   <h2 id="game-active-title" style="margin: 0;">No Game Selected</h2>
                   <button type="button" id="btn-rename-game" class="btn-icon-subtle" title="Rename display name (keeps internal ID, telemetry, and bindings intact)">✎</button>
                   <div id="game-rename-inline" class="hidden" style="display: inline-flex; align-items: center; gap: 6px;">
@@ -159,6 +175,10 @@
                     <button type="button" id="btn-save-rename-game" class="btn-primary-sm" style="padding: 4px 10px;">Save</button>
                     <button type="button" id="btn-cancel-rename-game" class="btn-secondary-sm" style="padding: 4px 10px;">Cancel</button>
                   </div>
+                </div>
+                <div id="game-view-mode-toggle" class="game-view-mode-pill hidden" role="tablist" aria-label="Game View Mode">
+                  <button type="button" id="btn-game-view-panel" class="game-view-pill-btn" data-game-view="panel" role="tab" aria-selected="false">Dashboard</button>
+                  <button type="button" id="btn-game-view-settings" class="game-view-pill-btn active" data-game-view="settings" role="tab" aria-selected="true">Settings</button>
                 </div>
                 <button type="button" id="btn-delete-game" class="btn-danger-sm" title="Delete current game profile">
                   <span class="icon">🗑️</span> Delete Game
@@ -185,6 +205,14 @@
               <div id="game-uipi-warning-banner" class="hidden" style="margin-top: 8px; padding: 6px 10px; border-radius: 6px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.4); color: #fbbf24; font-size: 0.78rem;"></div>
             </div>
 
+            <!-- Sandboxed Per-Game Custom Panel View (<Module Label> mode) -->
+            <div id="game-sandboxed-panel-container" class="game-sandboxed-panel-container hidden">
+              <div class="game-panel-trust-bar">
+                <span>🔒 Sandboxed Panel — Read-only telemetry &amp; whitelisted keybind triggers</span>
+              </div>
+              <div id="game-custom-panel-frame-host" class="game-custom-panel-frame-host"></div>
+            </div>
+
             <!-- Empty State View when no games are configured -->
             <div id="games-empty-view" class="games-empty-state hidden" style="text-align: center; padding: 60px 20px;">
               <div style="font-size: 3rem; margin-bottom: 16px;">🎮</div>
@@ -192,7 +220,10 @@
               <p style="color: var(--text-muted); max-width: 420px; margin: 0 auto 20px auto; font-size: 0.9rem;">
                 Add a game to manage voice macros, DirectInput hardware key injection, and game objectives.
               </p>
-              <button type="button" id="btn-add-game-empty" class="btn-primary-sm" style="padding: 8px 18px; font-size: 13px;">+ Add Your First Game</button>
+              <div style="display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;">
+                <button type="button" id="btn-add-game-empty" class="btn-primary-sm" style="padding: 8px 18px; font-size: 13px;">+ Add Your First Game</button>
+                <button type="button" id="btn-open-repo-modules-empty" class="btn-secondary-sm" style="padding: 8px 18px; font-size: 13px;">🌐 Community Modules</button>
+              </div>
             </div>
 
             <div id="game-details-content">
@@ -219,16 +250,17 @@
                 <button type="button" class="game-subtab-btn" data-game-subtab="vr" role="tab" aria-selected="false">
                   🥽 VR HUD
                 </button>
-                <button type="button" class="game-subtab-btn" data-game-subtab="modules" role="tab" aria-selected="false">
-                  📦 Modules
-                </button>
+                <div id="games-accordion-toolbar" style="margin-left: auto; display: flex; align-items: center; gap: 6px;">
+                  <button type="button" id="btn-games-expand-all" class="hud-btn-ghost sm" title="Expand all sections in this tab">EXPAND ALL</button>
+                  <button type="button" id="btn-games-collapse-all" class="hud-btn-ghost sm" title="Collapse all sections in this tab">COLLAPSE ALL</button>
+                </div>
               </div>
 
               <!-- ========================================================= -->
               <!-- SUB-TAB 1: GAME SETTINGS & COMPANION APPS                 -->
               <!-- ========================================================= -->
               <div id="game-subtab-settings" class="game-subtab-pane">
-                <section class="game-card">
+                <section class="game-card" data-game-section="settings_profile" data-default-open="true">
                   <div class="game-card-header" style="margin-bottom: 12px;">
                     <h3>⚙️ GAME SETTINGS &amp; CO-PILOT PROFILE</h3>
                   </div>
@@ -434,11 +466,8 @@
                   </div>
                 </section>
 
-                <!-- Optional Per-Game Custom Panel Slot (mounted from game_modules/<game_id>/panel.html) -->
-                <div id="game-custom-panel-slot" style="display: none; margin-top: 16px;"></div>
-
                 <!-- Voice Persona & Multi-Voice Character Roster Card (Above Special Instructions) -->
-                <section class="game-card" id="card-game-voice-roster" style="margin-top: 16px;">
+                <section class="game-card" id="card-game-voice-roster" data-game-section="settings_voice" style="margin-top: 16px;">
                   <div class="game-card-header card-header-flex" style="margin-bottom: 10px;">
                     <div>
                       <h3>🎭 CO-PILOT VOICE &amp; CHARACTER ROSTER</h3>
@@ -510,7 +539,7 @@
                 </section>
 
                 <!-- Special Instructions / Setup Notes Card -->
-                <section class="game-card" id="card-game-special-instructions" style="margin-top: 16px;">
+                <section class="game-card" id="card-game-special-instructions" data-game-section="settings_instructions" style="margin-top: 16px;">
                   <div class="game-card-header card-header-flex">
                     <div>
                       <h3>📋 SPECIAL INSTRUCTIONS</h3>
@@ -525,7 +554,7 @@
                 </section>
 
                 <!-- 3rd-Party Companion Apps Card -->
-                <section class="game-card" id="card-game-companion-apps" style="margin-top: 16px;">
+                <section class="game-card" id="card-game-companion-apps" data-game-section="settings_companion_apps" style="margin-top: 16px;">
                   <div class="game-card-header card-header-flex">
                     <div>
                       <h3>3RD-PARTY COMPANION APPS</h3>
@@ -546,7 +575,7 @@
               <!-- ========================================================= -->
               <div id="game-subtab-intel" class="game-subtab-pane hidden">
                 <!-- 1. Player Goals & Checklists (Full-Width, Expanded Vertical Space) -->
-                <section class="game-card" id="card-game-goals">
+                <section class="game-card" id="card-game-goals" data-game-section="intel_goals" data-default-open="true">
                   <div class="game-card-header" style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
                     <h3>📝 PLAYER GOALS &amp; CHECKLISTS</h3>
                     <div style="display: flex; align-items: center; gap: 8px;">
@@ -560,7 +589,7 @@
                 </section>
 
                 <!-- 2. Co-Pilot Intel & Milestone Log -->
-                <section class="game-card copilot-card" id="card-game-copilot-log" style="margin-top: 16px;">
+                <section class="game-card copilot-card" id="card-game-copilot-log" data-game-section="intel_copilot_log" style="margin-top: 16px;">
                   <div class="game-card-header" style="display: flex; justify-content: space-between; align-items: center;">
                     <div style="display: flex; align-items: center; gap: 8px;">
                       <h3>🧭 CO-PILOT INTEL &amp; LOG</h3>
@@ -575,7 +604,7 @@
                 </section>
 
                 <!-- 3. Points of Interest & Saved Locations Card -->
-                <section class="game-card" id="card-game-pois" style="margin-top: 16px;">
+                <section class="game-card" id="card-game-pois" data-game-section="intel_pois" style="margin-top: 16px;">
                   <div class="game-card-header card-header-flex">
                     <div>
                       <h3 style="margin: 0;">📍 POINTS OF INTEREST &amp; SAVED LOCATIONS</h3>
@@ -769,7 +798,7 @@
               <!-- ========================================================= -->
               <div id="game-subtab-controls" class="game-subtab-pane hidden">
                 <!-- Dynamic Game Module Options (e.g. Autodock Enabled) -->
-                <section class="game-card hidden" id="card-game-module-toggles" style="padding: 12px 16px;">
+                <section class="game-card hidden" id="card-game-module-toggles" data-game-section="controls_module_toggles" data-default-open="true" style="padding: 12px 16px; margin-bottom: 16px;">
                   <div class="game-card-header" style="margin-bottom: 8px;">
                     <h3 style="margin: 0;">🎛️ GAME AUTOMATION OPTIONS</h3>
                   </div>
@@ -777,7 +806,7 @@
                 </section>
 
                 <!-- Event Triggers (When / If -> Then) Card -->
-                <section class="game-card" id="card-game-triggers">
+                <section class="game-card" id="card-game-triggers" data-game-section="controls_triggers" data-default-open="true">
                   <div class="game-card-header card-header-flex">
                     <div>
                       <h3 style="margin: 0;">🔁 EVENT TRIGGERS (WHEN → THEN)</h3>
@@ -805,7 +834,7 @@
                 </section>
 
                 <!-- Custom Visual & Multi-Step Macros Card -->
-                <section class="game-card" style="margin-top: 16px;">
+                <section class="game-card" data-game-section="controls_macros" style="margin-top: 16px;">
                   <div class="game-card-header card-header-flex">
                     <div>
                       <div style="display: flex; align-items: center; gap: 8px;">
@@ -835,7 +864,7 @@
                 </section>
 
                 <!-- Keybinds & Voice Triggers Card -->
-                <section class="game-card" style="margin-top: 16px;">
+                <section class="game-card" data-game-section="controls_keybinds" style="margin-top: 16px;">
                   <div class="game-card-header card-header-flex">
                     <div>
                       <div style="display: flex; align-items: center; gap: 8px;">
@@ -872,7 +901,7 @@
                 </section>
 
                 <!-- Community Python Extensions (Tier 2 Opt-In) Card -->
-                <section class="game-card" style="margin-top: 16px;">
+                <section class="game-card" data-game-section="controls_extensions" style="margin-top: 16px;">
                   <div class="game-card-header card-header-flex">
                     <div>
                       <div style="display: flex; align-items: center; gap: 8px;">
@@ -896,22 +925,24 @@
               <!-- SUB-TAB 4: PER-GAME CROSS-SESSION MEMORY                  -->
               <!-- ========================================================= -->
               <div id="game-subtab-memory" class="game-subtab-pane hidden">
-                <section class="game-card">
+                <section class="game-card" data-game-section="memory_main" data-default-open="true">
                   <div class="game-card-header" style="margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
                     <h3>🧠 GAME MEMORY &amp; PLAYER PREFERENCES</h3>
-                    <div style="display: flex; align-items: center; gap: 12px;">
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                      <span id="game-memory-count-pill" class="field-hint" style="font-size: 0.76rem;">0 / 500</span>
                       <label class="game-multi-char-label" for="chk-game-memory-enabled" title="Allows persistence of game-specific memory (allegiances, NPCs, crew, preferences) between sessions and loads it as Soleneth's baseline at the start of each session. Uncheck for games that do not need cross-session memory (saves tokens).">
                         <input type="checkbox" id="chk-game-memory-enabled" checked />
                         <span>Enable Game Memory</span>
                       </label>
+                      <button type="button" id="btn-consolidate-game-memories" class="btn-secondary-sm" style="padding: 4px 10px; font-size: 0.76rem;" title="Merge duplicate memories and prune completed or obsolete auto entries (preserves manual and pinned items)">🧹 Consolidate</button>
                       <button type="button" id="btn-clear-game-memories" class="btn-danger-sm" style="padding: 4px 10px; font-size: 0.76rem;">Clear All</button>
                     </div>
                   </div>
                   <p style="color: var(--text-muted); font-size: 0.82rem; margin: 0 0 12px 0;">
-                    Cross-session facts specific to this game (faction allegiances, NPCs / hired crew, rivalries, playstyle preferences, ship/character notes). Soleneth loads these at the start of every session for this game and automatically archives new ones when sessions end.
+                    Cross-session facts specific to this game (faction allegiances, NPCs / hired crew, rivalries, playstyle preferences, ships, temporary POIs). Soleneth loads pinned &amp; relevant entries at session start and recalls older ones on demand.
                   </p>
-                  <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px;">
-                    <select id="select-game-memory-category" class="hud-select" style="width: 145px;">
+                  <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+                    <select id="select-game-memory-category" class="hud-select" style="width: 165px;">
                       <option value="allegiance">Allegiance</option>
                       <option value="npc">NPC / Crew</option>
                       <option value="preference" selected>Preference</option>
@@ -919,10 +950,14 @@
                       <option value="rivalry">Rivalry</option>
                       <option value="lore">Lore / Stance</option>
                       <option value="asset">Ship / Asset</option>
+                      <option value="poi">POI / Temp Location</option>
                       <option value="general">General</option>
                     </select>
-                    <input type="text" id="input-game-memory-fact" class="hud-select" style="flex: 1; min-width: 220px;" placeholder="e.g. Hired SLF pilot is named Stark, or Aligned with the Empire" />
+                    <input type="text" id="input-game-memory-fact" class="hud-select" style="flex: 1; min-width: 220px;" placeholder="e.g. Hired SLF pilot is named Stark, or Construction site Villeneuve Legacy" />
                     <button type="button" id="btn-add-game-memory" class="btn-primary-sm" style="padding: 6px 14px;">+ Add Memory</button>
+                  </div>
+                  <div style="margin-bottom: 12px;">
+                    <input type="text" id="input-filter-game-memories" class="hud-select" style="width: 100%; font-size: 0.82rem; padding: 6px 10px;" placeholder="Filter memories by keyword, ship, NPC, or location..." autocomplete="off" />
                   </div>
                   <div id="game-memories-list" style="display: flex; flex-direction: column; gap: 8px;">
                     <!-- Dynamically populated -->
@@ -934,7 +969,7 @@
               <!-- SUB-TAB 5: SELF-HEALING STT LEXICON                       -->
               <!-- ========================================================= -->
               <div id="game-subtab-lexicon" class="game-subtab-pane hidden">
-                <section class="game-card">
+                <section class="game-card" data-game-section="lexicon_main" data-default-open="true">
                   <div class="game-card-header" style="margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
                     <h3>🗣️ STT LEXICON (SELF-HEALING VOICE CORRECTIONS)</h3>
                     <span id="stt-lexicon-count" class="field-hint" style="font-size: 0.78rem;"></span>
@@ -970,31 +1005,8 @@
               <!-- ========================================================= -->
               <!-- SUB-TAB 7: PER-GAME VR HUD & CONTEXT PRESETS              -->
               <!-- ========================================================= -->
-              <!-- SUB-TAB: GAME MODULES BROWSER (Installed Local | GitHub Repo) -->
-              <div id="game-subtab-modules" class="game-subtab-pane hidden">
-                <section class="game-card">
-                  <div class="game-card-header card-header-flex" style="margin-bottom: 12px; flex-wrap: wrap; gap: 10px;">
-                    <div>
-                      <h3>📦 GAME MODULES (.solenethmodule.json)</h3>
-                      <p class="subtitle field-hint">Browse installed local game modules or install &amp; update community modules from the GitHub Repository.</p>
-                    </div>
-                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                      <div style="display: inline-flex; background: rgba(15, 23, 42, 0.85); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 2px;">
-                        <button type="button" id="btn-desktop-mod-local" class="btn-primary-sm" style="padding: 5px 12px; font-size: 0.78rem;">Installed (Local)</button>
-                        <button type="button" id="btn-desktop-mod-repo" class="btn-secondary-sm" style="padding: 5px 12px; font-size: 0.78rem;">GitHub Repo</button>
-                      </div>
-                      <button type="button" id="btn-desktop-mod-refresh" class="btn-secondary-sm" style="padding: 5px 10px;">↻ Refresh</button>
-                    </div>
-                  </div>
-                  <div id="desktop-modules-status" class="field-hint" style="margin-bottom: 8px;"></div>
-                  <div id="desktop-modules-list" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px;">
-                    <div class="plotter-empty-cell">Select Modules tab to load game modules.</div>
-                  </div>
-                </section>
-              </div>
-
               <div id="game-subtab-vr" class="game-subtab-pane hidden">
-                <section class="game-card">
+                <section class="game-card" data-game-section="vr_main" data-default-open="true">
                   <div class="game-card-header" style="margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
                     <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                       <h3>🥽 PER-GAME VR HUD OVERLAY</h3>
@@ -1194,7 +1206,10 @@
           <div class="projects-sidebar games-sidebar">
             <div class="sidebar-header" style="display: flex; justify-content: space-between; align-items: center;">
               <h3>LINKED PROJECTS</h3>
-              <button type="button" id="add-project-btn" class="cyber-btn-small btn-primary-sm">+ Add</button>
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <button type="button" id="add-project-btn" class="cyber-btn-small btn-primary-sm">+ Add</button>
+                <button type="button" class="btn-sidebar-collapse" data-sidebar-collapse="projects" title="Collapse Linked Projects sidebar">«</button>
+              </div>
             </div>
             <div id="projects-list" class="cyber-list games-list-group">
               <!-- Rendered dynamically -->
@@ -1206,7 +1221,10 @@
             <!-- Header & Settings -->
             <div class="project-header">
               <div class="project-title-group">
-                <h2 id="project-title" style="margin: 0;">Select a Project</h2>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <button type="button" class="btn-sidebar-reopen hidden" data-sidebar-reopen="projects" title="Show Linked Projects sidebar">»</button>
+                  <h2 id="project-title" style="margin: 0;">Select a Project</h2>
+                </div>
                 <div class="project-sync-toolbar">
                   <label class="notebooklm-toggle" id="cloud-sync-toggle-label">
                     <input type="checkbox" id="notebooklm-sync-checkbox">
@@ -1316,7 +1334,10 @@
           <!-- Left Rail: Campaign Selector & Combat Turn Ladder -->
           <div class="rp-sidebar">
             <div class="sidebar-header">
-              <h3>CAMPAIGN</h3>
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                <h3>CAMPAIGN</h3>
+                <button type="button" class="btn-sidebar-collapse" data-sidebar-collapse="roleplay" title="Collapse Campaign sidebar">«</button>
+              </div>
               <div class="rp-campaign-actions-row">
                 <button type="button" id="edit-campaign-btn" class="cyber-btn-small" title="Edit active campaign details">✏️ Edit</button>
                 <button type="button" id="delete-campaign-btn" class="cyber-btn-small cyber-btn-danger-small" title="Delete active campaign">🗑️ Delete</button>
@@ -1393,6 +1414,7 @@
           <!-- Center Workspace: Party Vitals Roster & Adventure Story -->
           <div class="rp-workspace">
             <div class="rp-workspace-subnav">
+              <button type="button" class="btn-sidebar-reopen hidden" data-sidebar-reopen="roleplay" title="Show Campaign sidebar">»</button>
               <div class="rp-subnav-tabs" id="rp-subnav-tabs">
                 <button type="button" class="rp-tab-btn active" data-rp-pane="story" id="btn-rp-tab-story">⚔️ Adventure Dialogue &amp; Story</button>
                 <button type="button" class="rp-tab-btn" data-rp-pane="roster" id="btn-rp-tab-roster">🛡️ Party Roster</button>
@@ -4072,7 +4094,10 @@
             <div class="stored-sidebar-header">
               <div class="stored-sidebar-title-row">
                 <span class="stored-sidebar-title">ARCHIVED SESSIONS</span>
-                <span id="storedChatsCount" class="stored-count-badge">0 SESSIONS</span>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <span id="storedChatsCount" class="stored-count-badge">0 SESSIONS</span>
+                  <button type="button" class="btn-sidebar-collapse" data-sidebar-collapse="stored_chats" title="Collapse Archived Sessions sidebar">«</button>
+                </div>
               </div>
               <div class="stored-search-bar">
                 <input 
@@ -4100,6 +4125,7 @@
 
           <!-- Right Detail Pane: Manifest Card & Transcript View -->
           <section class="stored-chats-detail">
+            <button type="button" class="btn-sidebar-reopen hidden" data-sidebar-reopen="stored_chats" title="Show Archived Sessions sidebar" style="align-self: flex-start; margin: 10px 0 0 14px;">» Sessions</button>
             <!-- Empty state when no session is selected -->
             <div id="storedDetailPlaceholder" class="stored-detail-placeholder">
               <div class="placeholder-icon">📁</div>
@@ -4418,6 +4444,25 @@
           <span class="modal-hint">Used for live running status detection and background journal telemetry.</span>
         </div>
 
+        <!-- Auto-matched Community Module Highlight Banner -->
+        <div id="add-game-repo-match-banner" class="add-game-repo-banner hidden">
+          <div style="display: flex; align-items: flex-start; gap: 10px;">
+            <span style="font-size: 1.15rem; line-height: 1.2;">🌐</span>
+            <div style="flex: 1; min-width: 0;">
+              <div id="add-game-repo-match-text" style="font-size: 0.84rem; color: var(--text-main); line-height: 1.4;"></div>
+              <div id="add-game-repo-match-desc" class="field-hint" style="margin-top: 3px;"></div>
+              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px;">
+                <button type="button" id="btn-add-game-use-repo-module" class="btn-primary-sm" style="padding: 6px 14px;">
+                  📥 Install Community Module
+                </button>
+                <button type="button" id="btn-add-game-ignore-repo-match" class="btn-text-action" style="font-size: 0.78rem;">
+                  Ignore &amp; create custom profile
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Quick Pick Running Process Expandable Panel -->
         <div id="panel-running-processes" class="running-proc-panel hidden">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
@@ -4436,6 +4481,57 @@
       <div class="modal-footer">
         <button type="button" id="btn-cancel-add-game" class="btn-secondary-sm" style="padding: 7px 16px;">Cancel</button>
         <button type="button" id="btn-confirm-add-game" class="btn-primary-sm" style="padding: 7px 18px;">Add Game</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Community Game Modules Browser (Retholtz/Soleneth-Modules) -->
+  <div id="modal-repo-modules" class="modal-overlay hidden">
+    <div class="modal-card repo-modal-card">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <span style="font-size: 1.25rem;">🌐</span>
+          <div>
+            <h3 style="margin: 0; font-size: 1rem; color: var(--text-main);">Community Game Modules</h3>
+            <span class="field-hint" style="font-size: 0.74rem;">Retholtz/Soleneth-Modules • Declarative .solenethmodule.json packs &amp; sandboxed panels</span>
+          </div>
+        </div>
+        <button type="button" class="modal-close-btn" id="btn-close-repo-modules-modal" title="Close">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px; min-height: 0;">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <input
+            type="text"
+            id="input-repo-modules-search"
+            class="modal-input"
+            style="flex: 1; min-width: 220px;"
+            placeholder="Search games, authors, IDs, or executables (e.g. Elite, CrimsonDesert.exe)..."
+            autocomplete="off"
+          />
+          <span id="repo-modules-last-synced" class="field-hint" style="font-size: 0.74rem; white-space: nowrap;"></span>
+          <button type="button" id="btn-repo-modules-refresh" class="btn-secondary-sm" title="Fetch latest catalog from GitHub">↻ Refresh</button>
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+          <div id="repo-modules-filter-pills" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            <button type="button" class="repo-filter-pill active" data-repo-filter="all">All</button>
+            <button type="button" class="repo-filter-pill" data-repo-filter="not_installed">Not Installed</button>
+            <button type="button" class="repo-filter-pill" data-repo-filter="installed">Installed</button>
+            <button type="button" class="repo-filter-pill" data-repo-filter="updates">Updates Available</button>
+            <button type="button" class="repo-filter-pill" data-repo-filter="with_panel">🧩 With Panel</button>
+            <button type="button" class="repo-filter-pill" data-repo-filter="with_companion_panel">📱 Phone Panel</button>
+          </div>
+          <span id="repo-modules-count" class="field-hint" style="font-size: 0.75rem;"></span>
+        </div>
+
+        <div id="repo-modules-banner" class="hidden"></div>
+
+        <div id="repo-modules-grid" class="repo-modules-grid">
+          <div class="plotter-empty-cell">Loading community modules...</div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-close-repo-modules-footer" class="btn-secondary-sm" style="padding: 7px 16px;">Close</button>
       </div>
     </div>
   </div>

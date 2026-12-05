@@ -455,7 +455,7 @@ class TestCompanionDeck(unittest.TestCase):
                     self.assertIn("tab_data", snap)
 
                     tab_ids = [t["id"] for t in snap["companion_tabs"]]
-                    self.assertEqual(tab_ids, ["hud", "inventory", "plotter", "projects"])
+                    self.assertEqual(tab_ids, ["hud", "controls", "inventory", "plotter", "projects"])
 
                     tab_data = snap["tab_data"]
                     self.assertEqual(tab_data["inventory"]["count"], 240)
@@ -556,8 +556,8 @@ class TestCompanionDeck(unittest.TestCase):
             json.dump({"active_profile": "", "profiles": {}}, f)
         gm = GameManager(profiles_path=profiles_path)
         tabs = gm.get_companion_tabs("elite_dangerous")
-        self.assertEqual([t["id"] for t in tabs], ["hud", "inventory", "plotter", "projects"])
-        self.assertEqual([t["widget"] for t in tabs], ["hud", "inventory", "plotter", "projects"])
+        self.assertEqual([t["id"] for t in tabs], ["hud", "controls", "inventory", "plotter", "projects"])
+        self.assertEqual([t["widget"] for t in tabs], ["hud", "controls", "inventory", "plotter", "projects"])
 
     def test_crimson_desert_companion_tabs_resolution(self):
         profiles_path = os.path.join(self.test_dir, "gm_profiles_cd.json")
@@ -608,7 +608,7 @@ class TestCompanionDeck(unittest.TestCase):
                     self.assertEqual(first_msg["type"], "full_snapshot")
                     self.assertEqual(
                         [t["id"] for t in first_msg["data"]["companion_tabs"]],
-                        ["hud", "inventory", "plotter", "projects"],
+                        ["hud", "controls", "inventory", "plotter", "projects"],
                     )
 
                     # Switch active game from Elite Dangerous to Crimson Desert
@@ -743,7 +743,7 @@ class TestCompanionDeck(unittest.TestCase):
                     self.assertEqual(g_evt["data"]["active_game"]["mode"], "game")
                     self.assertEqual(
                         [t["id"] for t in g_evt["data"]["companion_tabs"]],
-                        ["hud", "inventory", "plotter", "projects"],
+                        ["hud", "controls", "inventory", "plotter", "projects"],
                     )
 
         asyncio.run(_run())
@@ -1458,6 +1458,90 @@ class TestCompanionDeck(unittest.TestCase):
         self.assertEqual(good["pin"], "246810")
         self.assertEqual(good["status"]["pin"], "246810")
         self.assertTrue(self.bridge._companion_server._verify_pin("246810"))
+
+    def test_construction_projects_hide_completed_and_renumber_sequentially(self):
+        from core.companion_server import _extract_construction_sites_source
+
+        gm = MagicMock()
+        gm.data = {"active_profile": "elite_dangerous"}
+        gm.active_telemetry_adapter = None
+        gm.get_profile.return_value = {
+            "tracked_projects": {
+                "proj_done": {
+                    "name": "Orbital Alpha",
+                    "entity_id": "e1",
+                    "system": "Sol",
+                    "complete": True,
+                    "updated_at": 400.0,
+                    "resources": [{"name": "Steel", "required": 100, "delivered": 100, "remaining": 0}],
+                },
+                "proj_zero_rem": {
+                    "name": "Outpost Beta",
+                    "entity_id": "e2",
+                    "system": "Lave",
+                    "complete": False,
+                    "updated_at": 350.0,
+                    "resources": [{"name": "Titanium", "required": 80, "delivered": 80, "remaining": 0}],
+                },
+                "proj_a": {
+                    "name": "Coriolis Gamma",
+                    "entity_id": "e3",
+                    "system": "Deciat",
+                    "updated_at": 300.0,
+                    "resources": [{"name": "Aluminium", "required": 200, "delivered": 50, "remaining": 150}],
+                },
+                "proj_b": {
+                    "name": "Planetary Delta",
+                    "entity_id": "e4",
+                    "system": "Khun",
+                    "updated_at": 200.0,
+                    "resources": [{"name": "CMM Composite", "required": 100, "delivered": 10, "remaining": 90}],
+                },
+            },
+            "known_pois": {
+                "poi_3": {"entity_id": "e3", "site_number": 5, "aliases": ["Gamma"]},
+                "poi_4": {"entity_id": "e4", "site_number": 9, "aliases": ["Delta"]},
+            },
+        }
+
+        res = _extract_construction_sites_source(game_mgr=gm, game_id="elite_dangerous", adapter_state={})
+        projs = res["projects"]
+        self.assertEqual([p["id"] for p in projs], ["proj_a", "proj_b"])
+        self.assertEqual([p["site_number"] for p in projs], [1, 2])
+        self.assertEqual(projs[0]["aliases"], ["Gamma"])
+
+    def test_module_companion_panel_discovery_and_auth_endpoint(self):
+        from core.game_modules import get_game_companion_panel
+
+        ed_panel = get_game_companion_panel("elite_dangerous")
+        self.assertTrue(ed_panel["has_panel"])
+        self.assertIn("soleneth:action", ed_panel["html"])
+        self.assertIn("project-accordion", ed_panel["html"])
+
+        other_panel = get_game_companion_panel("crimson_desert")
+        self.assertFalse(other_panel["has_panel"])
+        self.assertIsNone(other_panel["html"])
+
+        port = _find_free_port()
+        status = self.bridge.set_companion_deck_enabled(True, port=port)
+        base = f"http://127.0.0.1:{status['port']}"
+        pin = self.bridge._config["companion_deck"]["pin"]
+
+        async def _run():
+            jar = aiohttp.CookieJar(unsafe=True)
+            async with aiohttp.ClientSession(cookie_jar=jar) as session:
+                async with session.get(f"{base}/api/companion/game-panel/elite_dangerous") as r_unauth:
+                    self.assertEqual(r_unauth.status, 401)
+                async with session.post(f"{base}/api/companion/auth", json={"pin": pin}) as r_auth:
+                    self.assertEqual(r_auth.status, 200)
+                async with session.get(f"{base}/api/companion/game-panel/elite_dangerous") as r_panel:
+                    self.assertEqual(r_panel.status, 200)
+                    pdata = await r_panel.json()
+                    self.assertTrue(pdata["has_panel"])
+                    self.assertEqual(pdata["game_id"], "elite_dangerous")
+                    self.assertIn("Elite Dangerous — Companion Deck", pdata["html"])
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":
