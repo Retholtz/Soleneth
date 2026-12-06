@@ -13,6 +13,12 @@ let currentGameTriggerEvents = [];
 let currentGameRoster = [];
 let currentGameRosterEnabled = false;
 let currentGameCrewBanterEnabled = false;
+let currentModalRosterKind = 'ship_crew';
+const carrierRosterState = {
+    fleet_carrier: { enabled: false, random_voices: false, identifier: '', roster: [] },
+    squadron_carrier: { enabled: false, random_voices: false, identifier: '', roster: [] },
+};
+let carrierIdDebounceTimers = { fleet_carrier: null, squadron_carrier: null };
 let cachedTtsVoices = [];
 let cachedTtsAccents = [];
 let scratchpadDebounceTimer = null;
@@ -1140,8 +1146,20 @@ function renderActiveGameDetail() {
     // Co-Pilot Intel & Log
     renderCopilotLog(profile.copilot_log || []);
 
-    // Elite Dangerous EDDN Sync & Plotter (strictly isolated to Elite Dangerous)
-    if (isEliteDangerousProfile(activeGameId, profile, uiCaps)) {
+    // Elite Dangerous EDDN Sync, Ambient Radio, Carrier Rosters & Plotter (strictly isolated to Elite Dangerous)
+    const isEDProfile = isEliteDangerousProfile(activeGameId, profile, uiCaps);
+    const ambientRow = document.getElementById('game-ambient-radio-row');
+    if (ambientRow) ambientRow.classList.toggle('hidden', !isEDProfile);
+    const carrierRostersSec = document.getElementById('ed-carrier-rosters-section');
+    if (carrierRostersSec) carrierRostersSec.classList.toggle('hidden', !isEDProfile);
+    const shipRosterTitle = document.getElementById('roster-title-characters');
+    if (shipRosterTitle) {
+        shipRosterTitle.textContent = isEDProfile ? '🎙️ SHIP CREW ROSTER' : '🎙️ CHARACTER ROSTER';
+    }
+    if (isEDProfile) {
+        loadAmbientRadioSettings(activeGameId);
+        loadCarrierRoster(activeGameId, 'fleet_carrier');
+        loadCarrierRoster(activeGameId, 'squadron_carrier');
         refreshEdEddnStatus(activeGameId);
         if (activeGameSubtab === 'plotter') {
             refreshEdPlotterState();
@@ -2936,6 +2954,50 @@ function initGamesTabEvents() {
     document.getElementById('chk-game-chat-player')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chat-translate')?.addEventListener('change', persistChitChat);
 
+    // Ambient Radio Chatter settings autosave (Elite Dangerous only)
+    const persistAmbientRadio = async () => {
+        if (!activeGameId || !window.pywebview?.api?.set_game_ambient_radio_settings) return;
+        const freqEl = document.getElementById('select-game-ambient-radio-freq');
+        const stEl = document.getElementById('chk-game-ambient-station');
+        const npcEl = document.getElementById('chk-game-ambient-npc');
+        const carEl = document.getElementById('chk-game-ambient-carrier');
+        const bpEl = document.getElementById('chk-game-ambient-bandpass');
+        const statusEl = document.getElementById('ambient-radio-save-status');
+        try {
+            const res = await window.pywebview.api.set_game_ambient_radio_settings(
+                activeGameId,
+                freqEl ? freqEl.value : 'off',
+                stEl ? Boolean(stEl.checked) : true,
+                npcEl ? Boolean(npcEl.checked) : true,
+                carEl ? Boolean(carEl.checked) : true,
+                bpEl ? Boolean(bpEl.checked) : true,
+            );
+            if (res && res.success) {
+                const prof = currentGamesData?.profiles?.[activeGameId];
+                if (prof) {
+                    prof.ambient_radio = {
+                        frequency: res.frequency,
+                        station_enabled: res.station_enabled,
+                        npc_enabled: res.npc_enabled,
+                        carrier_enabled: res.carrier_enabled,
+                        bandpass_filter: res.bandpass_filter,
+                    };
+                }
+                if (statusEl) {
+                    statusEl.textContent = 'Saved';
+                    setTimeout(() => { if (statusEl && statusEl.textContent === 'Saved') statusEl.textContent = ''; }, 1800);
+                }
+            }
+        } catch (err) {
+            console.error("set_game_ambient_radio_settings error:", err);
+        }
+    };
+    document.getElementById('select-game-ambient-radio-freq')?.addEventListener('change', persistAmbientRadio);
+    document.getElementById('chk-game-ambient-station')?.addEventListener('change', persistAmbientRadio);
+    document.getElementById('chk-game-ambient-npc')?.addEventListener('change', persistAmbientRadio);
+    document.getElementById('chk-game-ambient-carrier')?.addEventListener('change', persistAmbientRadio);
+    document.getElementById('chk-game-ambient-bandpass')?.addEventListener('change', persistAmbientRadio);
+
     // Per-Game Action Confirmations Radio Wiring (Silent / Succinct / Verbose)
     document.querySelectorAll('input[name="gameConfirmationLevel"]').forEach((radio) => {
         radio.addEventListener('change', async () => {
@@ -3123,8 +3185,10 @@ function initGamesTabEvents() {
     wireModalBackdropClose('modal-edit-macro', closeMacroModal);
     wireModalBackdropClose('modal-roster-character', closeRosterCharModal);
 
-    // Character Roster accordion & Games section accordions
+    // Character Roster accordion, Carrier Roster accordions & Games section accordions
     initCharacterRosterEvents();
+    initCarrierRosterEvents('fleet_carrier');
+    initCarrierRosterEvents('squadron_carrier');
     initGameSectionAccordions();
 
     // Close modals on Escape key
@@ -3949,11 +4013,21 @@ function renderGameExtensionsList(exts) {
         const row = document.createElement('div');
         row.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(148, 163, 184, 0.16);';
 
-        const statusBadge = ext.trusted
-            ? `<span class="badge-status badge-online" style="font-size: 0.68rem; padding: 2px 7px;">TRUSTED</span>`
-            : (ext.hash_changed
-                ? `<span class="badge-status" style="font-size: 0.68rem; padding: 2px 7px; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45);">MODIFIED — RE-TRUST</span>`
-                : `<span class="badge-status badge-offline" style="font-size: 0.68rem; padding: 2px 7px;">UNTRUSTED (DISABLED)</span>`);
+        const isOfficialSigned = ext.trust_tier === 'official_signed' || Boolean(ext.auto_trusted);
+        const originLabel = ext.origin === 'ota_signed'
+            ? 'OTA Signed'
+            : (ext.origin === 'bundled' ? 'Bundled' : (ext.origin === 'ota_modified' ? 'Modified OTA' : 'Community'));
+        const trustTierBadge = isOfficialSigned
+            ? `<span class="badge-status badge-online" style="font-size: 0.68rem; padding: 2px 7px;">Official Signed (Auto-Trusted)</span>`
+            : `<span class="badge-status" style="font-size: 0.68rem; padding: 2px 7px; background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4);">Community / Modified (SHA-256 Gate)</span>`;
+
+        const statusBadge = isOfficialSigned
+            ? `${trustTierBadge}<span class="field-hint" style="font-size: 0.72rem;">${escapeGameHtml(originLabel)}</span>`
+            : (ext.trusted
+                ? `${trustTierBadge}<span class="badge-status badge-online" style="font-size: 0.68rem; padding: 2px 7px;">TRUSTED</span>`
+                : (ext.hash_changed
+                    ? `${trustTierBadge}<span class="badge-status" style="font-size: 0.68rem; padding: 2px 7px; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45);">MODIFIED — RE-TRUST</span>`
+                    : `${trustTierBadge}<span class="badge-status badge-offline" style="font-size: 0.68rem; padding: 2px 7px;">UNTRUSTED (DISABLED)</span>`));
 
         const shortSha = ext.sha256 ? String(ext.sha256).slice(0, 12) : '—';
         const leftDiv = document.createElement('div');
@@ -3967,55 +4041,59 @@ function renderGameExtensionsList(exts) {
         const rightDiv = document.createElement('div');
         rightDiv.style.cssText = 'display: flex; align-items: center; gap: 8px;';
 
-        if (!ext.trusted) {
-            const btnTrust = document.createElement('button');
-            btnTrust.type = 'button';
-            btnTrust.className = 'btn-primary-sm btn-primary-blue';
-            btnTrust.textContent = ext.hash_changed ? 'Re-Trust & Enable' : 'Trust & Enable';
-            btnTrust.onclick = async () => {
-                const ok = confirm(
-                    `Enable Python extension for '${ext.module_id}'?\n\n` +
-                    `SHA-256: ${ext.sha256}\n\n` +
-                    `Only trust .py extensions from sources you review and trust.`
-                );
-                if (!ok) return;
-                const r = await window.pywebview.api.trust_game_extension(ext.module_id);
-                if (r && r.success) {
-                    await refreshGameExtensions();
-                    if (window.solenethUI?.showToast) window.solenethUI.showToast(`Trusted & enabled extension '${ext.module_id}'.`);
-                } else {
-                    alert((r && r.error) || 'Failed to trust extension.');
-                }
-            };
-            rightDiv.appendChild(btnTrust);
-        } else {
-            const btnRevoke = document.createElement('button');
-            btnRevoke.type = 'button';
-            btnRevoke.className = 'btn-secondary-sm';
-            btnRevoke.textContent = 'Revoke Trust';
-            btnRevoke.onclick = async () => {
-                const r = await window.pywebview.api.revoke_game_extension(ext.module_id);
-                if (r && r.success) {
-                    await refreshGameExtensions();
-                    if (window.solenethUI?.showToast) window.solenethUI.showToast(`Revoked trust for extension '${ext.module_id}'.`);
-                }
-            };
-            rightDiv.appendChild(btnRevoke);
-        }
-
-        const btnDelete = document.createElement('button');
-        btnDelete.type = 'button';
-        btnDelete.className = 'btn-danger-sm';
-        btnDelete.textContent = 'Delete';
-        btnDelete.onclick = async () => {
-            if (!confirm(`Delete Python extension for '${ext.module_id}' from disk?`)) return;
-            const r = await window.pywebview.api.delete_game_extension(ext.module_id);
-            if (r && r.success) {
-                await refreshGameExtensions();
-                if (window.solenethUI?.showToast) window.solenethUI.showToast(`Deleted extension '${ext.module_id}'.`);
+        if (!isOfficialSigned) {
+            if (!ext.trusted && ext.origin !== 'ota_modified') {
+                const btnTrust = document.createElement('button');
+                btnTrust.type = 'button';
+                btnTrust.className = 'btn-primary-sm btn-primary-blue';
+                btnTrust.textContent = ext.hash_changed ? 'Re-Trust & Enable' : 'Trust & Enable';
+                btnTrust.onclick = async () => {
+                    const ok = confirm(
+                        `Enable Python extension for '${ext.module_id}'?\n\n` +
+                        `SHA-256: ${ext.sha256}\n\n` +
+                        `Only trust .py extensions from sources you review and trust.`
+                    );
+                    if (!ok) return;
+                    const r = await window.pywebview.api.trust_game_extension(ext.module_id);
+                    if (r && r.success) {
+                        await refreshGameExtensions();
+                        if (window.solenethUI?.showToast) window.solenethUI.showToast(`Trusted & enabled extension '${ext.module_id}'.`);
+                    } else {
+                        alert((r && r.error) || 'Failed to trust extension.');
+                    }
+                };
+                rightDiv.appendChild(btnTrust);
+            } else if (ext.trusted) {
+                const btnRevoke = document.createElement('button');
+                btnRevoke.type = 'button';
+                btnRevoke.className = 'btn-secondary-sm';
+                btnRevoke.textContent = 'Revoke Trust';
+                btnRevoke.onclick = async () => {
+                    const r = await window.pywebview.api.revoke_game_extension(ext.module_id);
+                    if (r && r.success) {
+                        await refreshGameExtensions();
+                        if (window.solenethUI?.showToast) window.solenethUI.showToast(`Revoked trust for extension '${ext.module_id}'.`);
+                    }
+                };
+                rightDiv.appendChild(btnRevoke);
             }
-        };
-        rightDiv.appendChild(btnDelete);
+
+            if (ext.can_delete !== false && ext.origin === 'community') {
+                const btnDelete = document.createElement('button');
+                btnDelete.type = 'button';
+                btnDelete.className = 'btn-danger-sm';
+                btnDelete.textContent = 'Delete';
+                btnDelete.onclick = async () => {
+                    if (!confirm(`Delete Python extension for '${ext.module_id}' from disk?`)) return;
+                    const r = await window.pywebview.api.delete_game_extension(ext.module_id);
+                    if (r && r.success) {
+                        await refreshGameExtensions();
+                        if (window.solenethUI?.showToast) window.solenethUI.showToast(`Deleted extension '${ext.module_id}'.`);
+                    }
+                };
+                rightDiv.appendChild(btnDelete);
+            }
+        }
 
         row.appendChild(leftDiv);
         row.appendChild(rightDiv);
@@ -4940,19 +5018,17 @@ function renderCharacterRoster(roster, enabled, crewBanterEnabled = currentGameC
             : String(m.voice_pace || 'natural').toLowerCase();
         const paceLabel = (window.VOICE_PACE_LABELS && window.VOICE_PACE_LABELS[paceKey]) || 'Natural';
         const paceHtml = paceKey !== 'natural' ? ` <span style="color: var(--text-muted);">• ${escapeGameHtml(paceLabel)}</span>` : '';
-        const primBadge = m.is_primary ? '<span class="roster-primary-badge">★ Primary</span>' : '';
-        const trigs = Array.isArray(m.triggers) && m.triggers.length
-            ? `<code>${escapeGameHtml(m.triggers.join(', '))}</code>`
-            : '<span style="color: var(--text-muted);">general</span>';
         const miscRaw = String(m.misc || '').trim();
-        const miscShort = miscRaw.length > 72 ? `${miscRaw.slice(0, 69)}...` : miscRaw;
-        const miscHtml = miscShort ? `<div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 2px;">${escapeGameHtml(miscShort)}</div>` : '';
+        const miscShort = miscRaw.length > 95 ? `${miscRaw.slice(0, 92)}...` : miscRaw;
+        const miscHtml = miscShort
+            ? `<div style="font-size: 0.78rem; color: var(--text-muted);">${escapeGameHtml(miscShort)}</div>`
+            : '<span style="color: var(--text-muted);">—</span>';
         return `
             <tr data-roster-id="${id}">
-                <td><strong>${name}</strong>${primBadge}</td>
+                <td><strong>${name}</strong></td>
                 <td>${pos}</td>
                 <td>${voice} <span style="color: var(--text-muted);">• ${accent}</span>${paceHtml}</td>
-                <td>${trigs}${miscHtml}</td>
+                <td>${miscHtml}</td>
                 <td style="text-align: right; white-space: nowrap;">
                     <button type="button" class="btn-secondary-sm btn-roster-row-test" data-id="${id}" title="Test Voice Preview">🔊</button>
                     <button type="button" class="btn-secondary-sm btn-roster-row-edit" data-id="${id}" title="Edit Character">✏️</button>
@@ -4996,7 +5072,12 @@ function syncRosterCustomAccentInput() {
     customRow.classList.toggle('hidden', accentSel.value !== '__custom__');
 }
 
-async function openRosterCharModal(member = null) {
+function openRosterCharModal(member = null, rosterKind = 'ship_crew') {
+    currentModalRosterKind = rosterKind || 'ship_crew';
+    return _openRosterCharModalImpl(member, currentModalRosterKind);
+}
+
+async function _openRosterCharModalImpl(member = null, rosterKind = 'ship_crew') {
     await ensureTtsVoicesLoaded();
     const modal = document.getElementById('modal-roster-character');
     if (!modal) return;
@@ -5012,8 +5093,30 @@ async function openRosterCharModal(member = null) {
     const trigsEl = document.getElementById('input-roster-char-triggers');
     const primChk = document.getElementById('chk-roster-char-primary');
 
+    const trigsField = document.getElementById('roster-char-triggers-field');
+    const primLabel = document.getElementById('roster-char-primary-label');
+    const posDatalist = document.getElementById('datalist-roster-positions');
+
+    const isCarrier = rosterKind === 'fleet_carrier' || rosterKind === 'squadron_carrier';
+    if (trigsField) trigsField.classList.toggle('hidden', isCarrier);
+    if (primLabel) primLabel.classList.toggle('hidden', isCarrier);
+    if (posDatalist) {
+        const defaultPositions = rosterKind === 'fleet_carrier'
+            ? ['Deck Control', 'Chief Engineer', 'Navigation Officer', 'Commodities Manager', 'Shipyard & Outfitting Chief', 'Concourse Bartender', 'Redemption & Armory Officer', 'Vista Genomics & Cartographics']
+            : rosterKind === 'squadron_carrier'
+                ? ['Squadron Flight Control', 'Squadron XO', 'Chief Engineer', 'Navigation Officer', 'Squadron Quartermaster', 'Concourse Bartender']
+                : ['Companion', 'Co-Pilot', 'First Officer', 'Navigation', 'Tactical / Combat', 'Lore / Intel', 'Science'];
+        posDatalist.innerHTML = defaultPositions.map(p => `<option value="${escapeGameHtml(p)}"></option>`).join('');
+    }
+    if (posEl) {
+        posEl.placeholder = isCarrier ? 'e.g., Chief Engineer, Navigation Officer, Bartender' : 'e.g., First Officer';
+    }
+
     const isEdit = Boolean(member && member.id);
-    if (titleEl) titleEl.textContent = isEdit ? `Edit Character: ${member.name || member.position}` : 'Add Character Persona';
+    const kindLabel = rosterKind === 'fleet_carrier'
+        ? 'Fleet Carrier Crew'
+        : (rosterKind === 'squadron_carrier' ? 'Squadron Carrier Crew' : 'Character Persona');
+    if (titleEl) titleEl.textContent = isEdit ? `Edit ${kindLabel}: ${member.name || member.position}` : `Add ${kindLabel}`;
     if (idEl) idEl.value = isEdit ? member.id : '';
     if (nameEl) nameEl.value = member?.name || '';
     if (posEl) posEl.value = member?.position || '';
@@ -5107,7 +5210,10 @@ async function handleTestRosterVoice(voiceName, accent, paceOverride) {
 }
 
 async function handleSaveRosterChar() {
-    if (!activeGameId || !window.pywebview?.api?.save_game_character_roster_member) return;
+    if (!activeGameId) return;
+    const isCarrier = currentModalRosterKind === 'fleet_carrier' || currentModalRosterKind === 'squadron_carrier';
+    if (isCarrier && !window.pywebview?.api?.save_game_carrier_roster_member) return;
+    if (!isCarrier && !window.pywebview?.api?.save_game_character_roster_member) return;
     const idEl = document.getElementById('input-roster-char-id');
     const nameEl = document.getElementById('input-roster-char-name');
     const posEl = document.getElementById('input-roster-char-position');
@@ -5137,26 +5243,49 @@ async function handleSaveRosterChar() {
     };
 
     try {
-        const res = await window.pywebview.api.save_game_character_roster_member(activeGameId, memberPayload);
-        if (res && res.success) {
-            closeRosterCharModal();
-            renderCharacterRoster(res.roster || [], currentGameRosterEnabled);
-            setRosterAccordionExpanded(true);
+        if (isCarrier) {
+            const res = await window.pywebview.api.save_game_carrier_roster_member(
+                activeGameId,
+                currentModalRosterKind,
+                memberPayload,
+            );
+            if (res && res.success) {
+                closeRosterCharModal();
+                renderCarrierRoster(currentModalRosterKind, res);
+                setCarrierRosterAccordionExpanded(currentModalRosterKind, true);
+            }
+        } else {
+            const res = await window.pywebview.api.save_game_character_roster_member(activeGameId, memberPayload);
+            if (res && res.success) {
+                closeRosterCharModal();
+                renderCharacterRoster(res.roster || [], currentGameRosterEnabled);
+                setRosterAccordionExpanded(true);
+            }
         }
     } catch (err) {
-        console.error("save_game_character_roster_member error:", err);
+        console.error("save roster member error:", err);
     }
 }
 
-async function handleDeleteRosterChar(memberId) {
-    if (!activeGameId || !memberId || !window.pywebview?.api?.delete_game_character_roster_member) return;
+async function handleDeleteRosterChar(memberId, rosterKind = 'ship_crew') {
+    if (!activeGameId || !memberId) return;
+    const isCarrier = rosterKind === 'fleet_carrier' || rosterKind === 'squadron_carrier';
     try {
-        const res = await window.pywebview.api.delete_game_character_roster_member(activeGameId, memberId);
-        if (res && res.success) {
-            renderCharacterRoster(res.roster || [], currentGameRosterEnabled);
+        if (isCarrier) {
+            if (!window.pywebview?.api?.delete_game_carrier_roster_member) return;
+            const res = await window.pywebview.api.delete_game_carrier_roster_member(activeGameId, rosterKind, memberId);
+            if (res && res.success) {
+                renderCarrierRoster(rosterKind, res);
+            }
+        } else {
+            if (!window.pywebview?.api?.delete_game_character_roster_member) return;
+            const res = await window.pywebview.api.delete_game_character_roster_member(activeGameId, memberId);
+            if (res && res.success) {
+                renderCharacterRoster(res.roster || [], currentGameRosterEnabled);
+            }
         }
     } catch (err) {
-        console.error("delete_game_character_roster_member error:", err);
+        console.error("delete roster member error:", err);
     }
 }
 
@@ -5253,6 +5382,323 @@ function initCharacterRosterEvents() {
         const acc = getModalEffectiveAccent();
         handleTestRosterVoice(v, acc, getModalRosterVoicePace());
     });
+}
+
+// =========================================================================
+// Elite Dangerous Ambient Radio & Fleet / Squadron Carrier Rosters
+// =========================================================================
+
+async function loadAmbientRadioSettings(gameId) {
+    if (!gameId || !window.pywebview?.api?.get_game_ambient_radio_settings) return;
+    try {
+        const res = await window.pywebview.api.get_game_ambient_radio_settings(gameId);
+        if (gameId !== activeGameId || !res) return;
+        const freqEl = document.getElementById('select-game-ambient-radio-freq');
+        const stEl = document.getElementById('chk-game-ambient-station');
+        const npcEl = document.getElementById('chk-game-ambient-npc');
+        const carEl = document.getElementById('chk-game-ambient-carrier');
+        const bpEl = document.getElementById('chk-game-ambient-bandpass');
+        const statusEl = document.getElementById('ambient-radio-save-status');
+        if (freqEl) freqEl.value = res.frequency || 'off';
+        if (stEl) stEl.checked = res.station_enabled !== false;
+        if (npcEl) npcEl.checked = res.npc_enabled !== false;
+        if (carEl) carEl.checked = res.carrier_enabled !== false;
+        if (bpEl) bpEl.checked = res.bandpass_filter !== false;
+        if (statusEl) statusEl.textContent = '';
+    } catch (err) {
+        console.error("loadAmbientRadioSettings error:", err);
+    }
+}
+
+function _carrierUiIds(rosterKind) {
+    const slug = rosterKind === 'squadron_carrier' ? 'squadron-carrier' : 'fleet-carrier';
+    return {
+        card: `roster-card-${slug}`,
+        header: `roster-header-${slug}`,
+        chevron: `roster-chevron-${slug}`,
+        actions: `roster-actions-${slug}`,
+        summary: `roster-summary-${slug}`,
+        enabledChk: `chk-game-${slug}-roster-enabled`,
+        randomChk: `chk-game-${slug}-random-voices`,
+        randomizeBtn: `btn-randomize-${slug}-voices`,
+        resetDefaultsBtn: `btn-reset-${slug}-defaults`,
+        addBtn: `btn-add-${slug}-character`,
+        identInput: `input-${slug}-identifier`,
+        identEditBtn: `btn-edit-${slug}-identifier`,
+        identDetectBtn: `btn-detect-${slug}-identifier`,
+        identStatus: `${slug}-id-status`,
+        tbody: `tbody-${slug}-roster`,
+    };
+}
+
+function setCarrierRosterAccordionExpanded(rosterKind, expanded) {
+    const ids = _carrierUiIds(rosterKind);
+    const card = document.getElementById(ids.card);
+    const header = document.getElementById(ids.header);
+    const chevron = document.getElementById(ids.chevron);
+    if (!card) return;
+    card.classList.toggle('collapsed', !expanded);
+    if (header) header.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    if (chevron) chevron.textContent = expanded ? '▾' : '▸';
+}
+
+async function loadCarrierRoster(gameId, rosterKind) {
+    if (!gameId || !window.pywebview?.api?.get_game_carrier_roster) return;
+    try {
+        const res = await window.pywebview.api.get_game_carrier_roster(gameId, rosterKind);
+        if (gameId !== activeGameId) return;
+        if (res && res.success) {
+            renderCarrierRoster(rosterKind, res);
+        }
+    } catch (err) {
+        console.error(`loadCarrierRoster(${rosterKind}) error:`, err);
+    }
+}
+
+function renderCarrierRoster(rosterKind, cfg) {
+    const ids = _carrierUiIds(rosterKind);
+    const list = Array.isArray(cfg?.roster) ? cfg.roster : [];
+    const isEnabled = Boolean(cfg?.enabled);
+    const randomVoices = Boolean(cfg?.random_voices);
+    const identifier = String(cfg?.identifier || '').trim();
+
+    carrierRosterState[rosterKind] = {
+        enabled: isEnabled,
+        random_voices: randomVoices,
+        identifier,
+        roster: list,
+    };
+
+    const enabledChk = document.getElementById(ids.enabledChk);
+    if (enabledChk) enabledChk.checked = isEnabled;
+    const randomChk = document.getElementById(ids.randomChk);
+    if (randomChk) randomChk.checked = randomVoices;
+    const identInput = document.getElementById(ids.identInput);
+    if (identInput && document.activeElement !== identInput) {
+        identInput.value = identifier;
+    }
+
+    const summaryEl = document.getElementById(ids.summary);
+    if (summaryEl) {
+        const idTag = identifier ? ` • ${identifier}` : '';
+        if (!isEnabled) {
+            summaryEl.textContent = `Off • ${randomVoices ? 'Random Voices' : 'Default Deck Control'}${idTag}`;
+        } else {
+            summaryEl.textContent = `${list.length} Crew${idTag}${randomVoices ? ' • 🎲 Random Voices' : ''}`;
+        }
+    }
+
+    const tbody = document.getElementById(ids.tbody);
+    if (!tbody) return;
+    const emptyLabel = rosterKind === 'squadron_carrier' ? 'Squadron Carrier' : 'Fleet Carrier';
+    if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" class="plotter-empty-cell">No ${emptyLabel} crew configured. Click + Add Character to create a crew persona.</td></tr>`;
+        return;
+    }
+
+    tbody.innerHTML = list.map(m => {
+        const id = escapeGameHtml(m.id || '');
+        const name = escapeGameHtml(m.name || 'Unnamed');
+        const pos = escapeGameHtml(m.position || 'Deck Crew');
+        const voice = escapeGameHtml(m.voice || 'Achernar');
+        const accent = escapeGameHtml(formatAccentTitle(m.accent || 'default'));
+        const paceKey = (typeof window.normalizeVoicePace === 'function')
+            ? window.normalizeVoicePace(m.voice_pace, 'natural')
+            : String(m.voice_pace || 'natural').toLowerCase();
+        const paceLabel = (window.VOICE_PACE_LABELS && window.VOICE_PACE_LABELS[paceKey]) || 'Natural';
+        const paceHtml = paceKey !== 'natural' ? ` <span style="color: var(--text-muted);">• ${escapeGameHtml(paceLabel)}</span>` : '';
+        const miscRaw = String(m.misc || '').trim();
+        const miscShort = miscRaw.length > 95 ? `${miscRaw.slice(0, 92)}...` : miscRaw;
+        const miscHtml = miscShort
+            ? `<div style="font-size: 0.78rem; color: var(--text-muted);">${escapeGameHtml(miscShort)}</div>`
+            : '<span style="color: var(--text-muted);">—</span>';
+        return `
+            <tr data-roster-id="${id}">
+                <td><strong>${name}</strong></td>
+                <td>${pos}</td>
+                <td>${voice} <span style="color: var(--text-muted);">• ${accent}</span>${paceHtml}</td>
+                <td>${miscHtml}</td>
+                <td style="text-align: right; white-space: nowrap;">
+                    <button type="button" class="btn-secondary-sm btn-carrier-row-test" data-id="${id}" title="Test Voice Preview">🔊</button>
+                    <button type="button" class="btn-secondary-sm btn-carrier-row-edit" data-id="${id}" title="Edit Character">✏️</button>
+                    <button type="button" class="btn-danger-sm btn-carrier-row-delete" data-id="${id}" title="Delete Character">🗑️</button>
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    tbody.querySelectorAll('.btn-carrier-row-test').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const member = (carrierRosterState[rosterKind]?.roster || []).find(x => x.id === btn.dataset.id);
+            if (member) handleTestRosterVoice(member.voice || 'Achernar', member.accent || 'default', member.voice_pace || 'natural');
+        });
+    });
+    tbody.querySelectorAll('.btn-carrier-row-edit').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const member = (carrierRosterState[rosterKind]?.roster || []).find(x => x.id === btn.dataset.id);
+            if (member) openRosterCharModal(member, rosterKind);
+        });
+    });
+    tbody.querySelectorAll('.btn-carrier-row-delete').forEach(btn => {
+        btn.addEventListener('click', () => handleDeleteRosterChar(btn.dataset.id, rosterKind));
+    });
+}
+
+function initCarrierRosterEvents(rosterKind) {
+    const ids = _carrierUiIds(rosterKind);
+    const header = document.getElementById(ids.header);
+    const card = document.getElementById(ids.card);
+    const actions = document.getElementById(ids.actions);
+
+    if (header && card) {
+        const toggle = () => setCarrierRosterAccordionExpanded(rosterKind, card.classList.contains('collapsed'));
+        header.addEventListener('click', toggle);
+        header.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggle();
+            }
+        });
+    }
+    if (actions) {
+        actions.addEventListener('click', (e) => e.stopPropagation());
+    }
+
+    document.getElementById(ids.enabledChk)?.addEventListener('change', async (e) => {
+        if (!activeGameId || !window.pywebview?.api?.set_game_carrier_roster_settings) return;
+        const enabled = Boolean(e.target.checked);
+        try {
+            const res = await window.pywebview.api.set_game_carrier_roster_settings(activeGameId, rosterKind, enabled, null, null);
+            if (res && res.success) {
+                renderCarrierRoster(rosterKind, res);
+                if (enabled) setCarrierRosterAccordionExpanded(rosterKind, true);
+            }
+        } catch (err) {
+            console.error(`set_game_carrier_roster_settings(${rosterKind}) error:`, err);
+        }
+    });
+
+    document.getElementById(ids.randomChk)?.addEventListener('change', async (e) => {
+        if (!activeGameId || !window.pywebview?.api?.set_game_carrier_roster_settings) return;
+        const randomVoices = Boolean(e.target.checked);
+        try {
+            const res = await window.pywebview.api.set_game_carrier_roster_settings(activeGameId, rosterKind, null, randomVoices, null);
+            if (res && res.success) renderCarrierRoster(rosterKind, res);
+        } catch (err) {
+            console.error(`set_game_carrier_roster_settings(${rosterKind}) random_voices error:`, err);
+        }
+    });
+
+    document.getElementById(ids.randomizeBtn)?.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!activeGameId || !window.pywebview?.api?.randomize_game_carrier_roster_voices) return;
+        try {
+            const res = await window.pywebview.api.randomize_game_carrier_roster_voices(activeGameId, rosterKind);
+            if (res && res.success) {
+                renderCarrierRoster(rosterKind, res);
+                setCarrierRosterAccordionExpanded(rosterKind, true);
+                const statusEl = document.getElementById(ids.identStatus);
+                if (statusEl) {
+                    statusEl.textContent = 'Voices randomized';
+                    setTimeout(() => { if (statusEl && statusEl.textContent === 'Voices randomized') statusEl.textContent = ''; }, 2000);
+                }
+            }
+        } catch (err) {
+            console.error(`randomize_game_carrier_roster_voices(${rosterKind}) error:`, err);
+        }
+    });
+
+    document.getElementById(ids.resetDefaultsBtn)?.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!activeGameId || !window.pywebview?.api?.reset_game_carrier_roster_defaults) return;
+        try {
+            const res = await window.pywebview.api.reset_game_carrier_roster_defaults(activeGameId, rosterKind);
+            if (res && res.success) {
+                renderCarrierRoster(rosterKind, res);
+                setCarrierRosterAccordionExpanded(rosterKind, true);
+            }
+        } catch (err) {
+            console.error(`reset_game_carrier_roster_defaults(${rosterKind}) error:`, err);
+        }
+    });
+
+    document.getElementById(ids.addBtn)?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openRosterCharModal(null, rosterKind);
+    });
+
+    const identInput = document.getElementById(ids.identInput);
+    const editBtn = document.getElementById(ids.identEditBtn);
+    const detectBtn = document.getElementById(ids.identDetectBtn);
+
+    const saveIdentifierNow = async () => {
+        if (!activeGameId || !identInput || !window.pywebview?.api?.set_game_carrier_roster_settings) return;
+        const val = identInput.value.trim();
+        const statusEl = document.getElementById(ids.identStatus);
+        try {
+            const res = await window.pywebview.api.set_game_carrier_roster_settings(activeGameId, rosterKind, null, null, val);
+            if (res && res.success) {
+                renderCarrierRoster(rosterKind, res);
+                identInput.readOnly = true;
+                if (editBtn) editBtn.textContent = '✏️ Edit';
+                if (statusEl) {
+                    statusEl.textContent = 'Saved';
+                    setTimeout(() => { if (statusEl && statusEl.textContent === 'Saved') statusEl.textContent = ''; }, 1800);
+                }
+            }
+        } catch (err) {
+            console.error(`save carrier identifier(${rosterKind}) error:`, err);
+        }
+    };
+
+    if (editBtn && identInput) {
+        editBtn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            if (identInput.readOnly) {
+                identInput.readOnly = false;
+                editBtn.textContent = '💾 Save';
+                identInput.focus();
+                identInput.select();
+            } else {
+                await saveIdentifierNow();
+            }
+        });
+    }
+
+    if (identInput) {
+        identInput.addEventListener('keydown', async (e) => {
+            if (e.key === 'Enter' && !identInput.readOnly) {
+                e.preventDefault();
+                await saveIdentifierNow();
+            } else if (e.key === 'Escape' && !identInput.readOnly) {
+                identInput.value = carrierRosterState[rosterKind]?.identifier || '';
+                identInput.readOnly = true;
+                if (editBtn) editBtn.textContent = '✏️ Edit';
+            }
+        });
+    }
+
+    if (detectBtn) {
+        detectBtn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            if (!activeGameId || !window.pywebview?.api?.detect_game_carrier_identifier) return;
+            const statusEl = document.getElementById(ids.identStatus);
+            try {
+                const res = await window.pywebview.api.detect_game_carrier_identifier(activeGameId, rosterKind);
+                if (res && res.success) {
+                    renderCarrierRoster(rosterKind, res);
+                    if (identInput) identInput.readOnly = true;
+                    if (editBtn) editBtn.textContent = '✏️ Edit';
+                    if (statusEl) {
+                        statusEl.textContent = res.detected ? 'Detected from logs' : 'Not found in logs';
+                        setTimeout(() => { if (statusEl) statusEl.textContent = ''; }, 2400);
+                    }
+                }
+            } catch (err) {
+                console.error(`detect_game_carrier_identifier(${rosterKind}) error:`, err);
+            }
+        });
+    }
 }
 
 if (document.readyState === 'loading') {
@@ -5892,6 +6338,21 @@ function _writeSavedGameViewMode(gameId, mode) {
     }
 }
 
+function _getResolvedDesktopTheme() {
+    const dt = String(document.documentElement.getAttribute('data-theme') || '').toLowerCase();
+    if (dt === 'light' || dt === 'dark') return dt;
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) return 'light';
+    return 'dark';
+}
+
+window.syncSandboxedPanelTheme = function (theme) {
+    const resolved = String(theme || '').toLowerCase() === 'light' ? 'light' : 'dark';
+    if (!mountedPanelIframe || !mountedPanelIframe.contentWindow) return;
+    try {
+        mountedPanelIframe.contentWindow.postMessage({ type: 'soleneth:theme', theme: resolved }, '*');
+    } catch (_) {}
+};
+
 function _sanitizePanelTelemetryPayload(rawTelemetry) {
     const src = (rawTelemetry && typeof rawTelemetry === 'object') ? rawTelemetry : {};
     const forbiddenPattern = /(key|token|secret|password|auth|path|copilot_log|copilot_entries|scratchpad|pois)/i;
@@ -5908,6 +6369,7 @@ function _sanitizePanelTelemetryPayload(rawTelemetry) {
     return {
         type: 'soleneth:state',
         game_id: activeGameId || '',
+        theme: _getResolvedDesktopTheme(),
         telemetry: cleanTel,
         flags: flags,
         status: src.active ? 'live' : 'standby',
@@ -5996,6 +6458,11 @@ function mountSandboxedPanel(gameId, html) {
             } catch (_) {}
         }
         pushSanitizedPanelTelemetry(initialTel || {}, true);
+        if (mountedPanelIframe === iframe && iframe.contentWindow) {
+            try {
+                iframe.contentWindow.postMessage({ type: 'soleneth:theme', theme: _getResolvedDesktopTheme() }, '*');
+            } catch (_) {}
+        }
         if (pendingPanelSwitchTab && mountedPanelIframe === iframe && iframe.contentWindow) {
             try {
                 iframe.contentWindow.postMessage({ type: 'soleneth:switch_panel_tab', tab: pendingPanelSwitchTab }, '*');

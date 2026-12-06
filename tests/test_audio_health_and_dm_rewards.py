@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import numpy as np
 from google.genai import types
 
-from core.audio_stream import AudioPipeline
+from core.audio_stream import AudioPipeline, resolve_valid_audio_devices
 from core.connection_manager import ConnectionState
 from core.engine import SolenethEngine
 from core.gui_bridge import GuiBridge
@@ -259,6 +259,137 @@ class TestEngineAudioTelemetryAndDMDirectives(unittest.IsolatedAsyncioTestCase):
                 mock_run_ts.assert_called_once()
         finally:
             bridge._loop.close()
+
+
+class TestAudioHotplugPreservesUserChoice(unittest.TestCase):
+    def test_resolve_valid_audio_devices_keeps_named_device_with_default_tag(self):
+        fake_avail = {
+            "inputs": [
+                {"index": 12, "name": "Microphone (Realtek USB Audio)", "is_default": True},
+                {"index": 4, "name": "Headphones Mic (HyperX Cloud)", "is_default": False},
+            ],
+            "outputs": [
+                {"index": 15, "name": "Speakers (Realtek USB Audio)", "is_default": True},
+                {"index": 8, "name": "Headphones (HyperX Cloud)", "is_default": False},
+            ],
+        }
+        with patch("core.audio_stream.get_available_audio_devices", return_value=fake_avail):
+            in_idx, out_idx = resolve_valid_audio_devices(
+                configured_in=4,
+                configured_out=8,
+                configured_in_name="Headphones Mic (HyperX Cloud) [Default] (48kHz)",
+                configured_out_name="Headphones (HyperX Cloud) [Default] (48kHz)",
+            )
+        self.assertEqual(in_idx, 4)
+        self.assertEqual(out_idx, 8)
+
+    def test_resolve_valid_audio_devices_falls_back_when_unplugged(self):
+        fake_avail = {
+            "inputs": [
+                {"index": 12, "name": "Microphone (Realtek USB Audio)", "is_default": True},
+            ],
+            "outputs": [
+                {"index": 15, "name": "Speakers (Realtek USB Audio)", "is_default": True},
+            ],
+        }
+        with patch("core.audio_stream.get_available_audio_devices", return_value=fake_avail):
+            in_idx, out_idx = resolve_valid_audio_devices(
+                configured_in=4,
+                configured_out=8,
+                configured_in_name="Headphones Mic (HyperX Cloud) [Default] (48kHz)",
+                configured_out_name="Headphones (HyperX Cloud) [Default] (48kHz)",
+            )
+        self.assertEqual(in_idx, 12)
+        self.assertEqual(out_idx, 15)
+
+    def test_sync_active_audio_devices_preserves_headphones_when_windows_default_switches_to_reverb(self):
+        test_dir = tempfile.mkdtemp()
+        try:
+            bridge = GuiBridge.__new__(GuiBridge)
+            bridge._last_audio_fp = (
+                (("hp_in", "Headphones Mic (HyperX)", True),),
+                (("hp_out", "Headphones (HyperX)", True),),
+            )
+            bridge._config_path = os.path.join(test_dir, "config.json")
+            bridge._config = {
+                "audio": {
+                    "input_device_index": 4,
+                    "input_device_name": "Headphones Mic (HyperX) [Default] (48kHz)",
+                    "output_device_index": 8,
+                    "output_device_name": "Headphones (HyperX) [Default] (48kHz)",
+                }
+            }
+            bridge._on_engine_event = MagicMock()
+            bridge._engine = MagicMock()
+            bridge._engine.audio = MagicMock()
+            bridge._engine.audio.input_device = 4
+            bridge._engine.audio.output_device = 8
+
+            # SteamVR makes HP Reverb the Windows default, while HyperX headphones remain connected
+            new_fp = (
+                (("reverb_in", "Microphone (HP Reverb G2)", True), ("hp_in", "Headphones Mic (HyperX)", False)),
+                (("reverb_out", "Speakers (HP Reverb G2)", True), ("hp_out", "Headphones (HyperX)", False)),
+            )
+            avail_with_reverb = {
+                "inputs": [
+                    {
+                        "index": 20,
+                        "name": "Microphone (HP Reverb G2)",
+                        "device_id": "reverb_in",
+                        "label": "Microphone (HP Reverb G2) [Default] (48kHz)",
+                        "is_default": True,
+                    },
+                    {
+                        "index": 4,
+                        "name": "Headphones Mic (HyperX)",
+                        "device_id": "hp_in",
+                        "label": "Headphones Mic (HyperX) (48kHz)",
+                        "is_default": False,
+                    },
+                ],
+                "outputs": [
+                    {
+                        "index": 21,
+                        "name": "Speakers (HP Reverb G2)",
+                        "device_id": "reverb_out",
+                        "label": "Speakers (HP Reverb G2) [Default] (48kHz)",
+                        "is_default": True,
+                    },
+                    {
+                        "index": 8,
+                        "name": "Headphones (HyperX)",
+                        "device_id": "hp_out",
+                        "label": "Headphones (HyperX) (48kHz)",
+                        "is_default": False,
+                    },
+                ],
+            }
+            with patch("core.gui_bridge.get_windows_audio_fingerprint", return_value=new_fp), \
+                 patch("core.gui_bridge.get_available_audio_devices", return_value=avail_with_reverb):
+                bridge._sync_active_audio_devices()
+
+            self.assertEqual(bridge._config["audio"]["input_device_index"], 4)
+            self.assertEqual(bridge._config["audio"]["output_device_index"], 8)
+            bridge._engine.audio.switch_devices.assert_not_called()
+
+            # Now unplug HyperX headphones: should fall back to current Windows default (Reverb)
+            unplugged_fp = (
+                (("reverb_in", "Microphone (HP Reverb G2)", True),),
+                (("reverb_out", "Speakers (HP Reverb G2)", True),),
+            )
+            avail_unplugged = {
+                "inputs": [avail_with_reverb["inputs"][0]],
+                "outputs": [avail_with_reverb["outputs"][0]],
+            }
+            with patch("core.gui_bridge.get_windows_audio_fingerprint", return_value=unplugged_fp), \
+                 patch("core.gui_bridge.get_available_audio_devices", return_value=avail_unplugged):
+                bridge._sync_active_audio_devices()
+
+            self.assertEqual(bridge._config["audio"]["input_device_index"], 20)
+            self.assertEqual(bridge._config["audio"]["output_device_index"], 21)
+            bridge._engine.audio.switch_devices.assert_called_once_with(20, 21)
+        finally:
+            shutil.rmtree(test_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

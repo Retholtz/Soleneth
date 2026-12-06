@@ -1,0 +1,563 @@
+"""
+Soleneth - Ambient Radio TTS Manager, Allegiance Voice Selector & Radio Bandpass DSP
+Provides:
+- Pure-NumPy radio bandpass filter (~300 Hz - 3,000 Hz) with soft-clipping & subtle squelch clicks.
+- Allegiance-aware voice & accent selection with per-session sender caching.
+- Lowest-priority preemptible audio queue (PRIORITY_AMBIENT = 0) that immediately yields to
+  Push-to-Talk, wake-word, Co-Pilot replies, or high-priority game alerts.
+"""
+
+from __future__ import annotations
+
+import collections
+from dataclasses import dataclass
+import hashlib
+import random
+import threading
+import time
+from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
+
+import numpy as np
+
+from core.logger import get_logger
+from core.voice_catalog import STUDIO_CLASSIC_RAW, get_cached_voices_offline
+
+logger = get_logger("TTSManager")
+
+PRIORITY_AMBIENT = 0
+PRIORITY_NORMAL = 50
+PRIORITY_HIGH = 100
+
+DEFAULT_SAMPLE_RATE = 24000
+
+
+def apply_radio_bandpass_filter(
+    pcm_bytes: bytes,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+    low_hz: float = 300.0,
+    high_hz: float = 3000.0,
+    include_squelch: bool = True,
+) -> bytes:
+    """
+    Applies a lightweight communications-radio bandpass filter (~300 Hz - 3,000 Hz),
+    subtle soft-clipping compression, and optional short squelch clicks at start/end
+    to 16-bit mono signed PCM audio.
+
+    Safe on empty, odd-length, or very short buffers.
+    """
+    if not pcm_bytes or len(pcm_bytes) < 2:
+        return b""
+
+    sr = max(4000, int(sample_rate or DEFAULT_SAMPLE_RATE))
+    even_len = len(pcm_bytes) - (len(pcm_bytes) % 2)
+    if even_len < 2:
+        return b""
+
+    raw_samples = np.frombuffer(pcm_bytes[:even_len], dtype=np.int16)
+    n = int(raw_samples.shape[0])
+    if n == 0:
+        return b""
+
+    x = raw_samples.astype(np.float32) / 32768.0
+
+    # Frequency-domain bandpass with raised-cosine skirts (zero phase distortion, no IIR blow-up on short buffers)
+    nyq = sr * 0.5
+    lo = max(20.0, min(float(low_hz), nyq * 0.85))
+    hi = max(lo + 50.0, min(float(high_hz), nyq * 0.95))
+
+    if n >= 8:
+        freqs = np.fft.rfftfreq(n, d=1.0 / sr)
+        mask = np.ones_like(freqs, dtype=np.float32)
+
+        low_skirt = max(40.0, lo * 0.25)
+        low_start = max(0.0, lo - low_skirt)
+        low_mask = (freqs >= low_start) & (freqs < lo)
+        mask[freqs < low_start] = 0.0
+        if np.any(low_mask):
+            phase = (freqs[low_mask] - low_start) / max(1e-6, lo - low_start)
+            mask[low_mask] = 0.5 * (1.0 - np.cos(np.pi * phase))
+
+        high_skirt = max(120.0, (hi - lo) * 0.12)
+        high_end = min(nyq, hi + high_skirt)
+        high_mask = (freqs > hi) & (freqs <= high_end)
+        mask[freqs > high_end] = 0.0
+        if np.any(high_mask):
+            phase = (freqs[high_mask] - hi) / max(1e-6, high_end - hi)
+            mask[high_mask] = 0.5 * (1.0 + np.cos(np.pi * phase))
+
+        spectrum = np.fft.rfft(x)
+        y = np.fft.irfft(spectrum * mask, n=n).astype(np.float32)
+    else:
+        # Ultra-short buffer: remove DC and gently attenuate
+        y = (x - np.mean(x)).astype(np.float32) * 0.85
+
+    # Subtle radio soft-clipping / compression + slight presence boost
+    drive = 1.45
+    norm_tanh = float(np.tanh(drive))
+    y = (np.tanh(y * drive) / norm_tanh) * 0.92
+
+    # Optional subtle radio squelch click at start/end for buffers >= 60ms
+    if include_squelch and n >= int(sr * 0.06):
+        squelch_len = max(8, min(int(sr * 0.016), n // 8))
+        rng = np.random.default_rng(seed=n & 0xFFFF)
+        noise = rng.normal(0.0, 1.0, size=squelch_len).astype(np.float32)
+        if squelch_len >= 8:
+            nf = np.fft.rfftfreq(squelch_len, d=1.0 / sr)
+            nmask = ((nf >= lo) & (nf <= hi)).astype(np.float32)
+            noise = np.fft.irfft(np.fft.rfft(noise) * nmask, n=squelch_len).astype(np.float32)
+        peak = float(np.max(np.abs(noise))) if squelch_len > 0 else 0.0
+        if peak > 1e-6:
+            noise = (noise / peak) * 0.045
+        env_in = np.linspace(0.0, 1.0, squelch_len, dtype=np.float32) * np.linspace(1.0, 0.25, squelch_len, dtype=np.float32)
+        env_out = np.linspace(0.25, 1.0, squelch_len, dtype=np.float32) * np.linspace(1.0, 0.0, squelch_len, dtype=np.float32)
+        y[:squelch_len] = np.clip(y[:squelch_len] + noise * env_in, -0.98, 0.98)
+        y[-squelch_len:] = np.clip(y[-squelch_len:] + noise * env_out, -0.98, 0.98)
+
+    y = np.clip(y, -0.98, 0.98)
+    out_int16 = np.round(y * 32767.0).astype(np.int16)
+    return out_int16.tobytes()
+
+
+class AllegianceVoiceSelector:
+    """
+    Selects TTS voices & accents tailored to Elite Dangerous faction allegiance
+    while caching each sender/station voice for session consistency.
+    """
+
+    EMPIRE_TRAITS = {"smooth", "clear", "warm", "mature", "gentle", "forward", "bright"}
+    FEDERATION_TRAITS = {"firm", "informative", "clear", "forward", "even", "knowledgeable"}
+    ROUGH_TRAITS = {"gravelly", "breathy", "casual", "mature", "excitable", "easy-going"}
+
+    ALLIANCE_ACCENTS = ("irish", "scottish", "australian", "canadian", "french", "german", "nordic")
+    ROUGH_ACCENTS = ("australian", "scottish", "south african", "american")
+
+    def __init__(self, voice_pool_loader: Optional[Callable[[], List[Dict[str, Any]]]] = None):
+        self._lock = threading.RLock()
+        self._session_cache: Dict[str, Tuple[str, str]] = {}
+        self._voice_pool_loader = voice_pool_loader
+
+    def _load_voice_pool(self) -> List[Dict[str, Any]]:
+        voices: List[Dict[str, Any]] = []
+        if callable(self._voice_pool_loader):
+            try:
+                voices = list(self._voice_pool_loader() or [])
+            except Exception:
+                voices = []
+        if not voices:
+            try:
+                voices = list(get_cached_voices_offline() or [])
+            except Exception:
+                voices = []
+        if not voices:
+            voices = [
+                {
+                    "id": v["name"],
+                    "api_id": v["name"],
+                    "display_name": v["name"],
+                    "trait": v.get("trait", ""),
+                    "styles": [v["trait"]] if v.get("trait") else [],
+                    "language_code": "en-US",
+                }
+                for v in STUDIO_CLASSIC_RAW
+            ]
+        return [v for v in voices if isinstance(v, dict) and (v.get("id") or v.get("api_id") or v.get("display_name"))]
+
+    @staticmethod
+    def _voice_id(v: Dict[str, Any]) -> str:
+        return str(v.get("id") or v.get("api_id") or v.get("display_name") or "Achernar").strip() or "Achernar"
+
+    @staticmethod
+    def _voice_traits_lower(v: Dict[str, Any]) -> Set[str]:
+        traits: Set[str] = set()
+        t = str(v.get("trait") or "").strip().lower()
+        if t:
+            traits.add(t)
+        for st in (v.get("styles") or []):
+            s = str(st or "").strip().lower()
+            if s:
+                traits.add(s)
+        return traits
+
+    @staticmethod
+    def normalize_allegiance(allegiance: Optional[str]) -> str:
+        low = str(allegiance or "").strip().lower()
+        if "empire" in low or "imperial" in low:
+            return "empire"
+        if "federation" in low or "federal" in low:
+            return "federation"
+        if "alliance" in low:
+            return "alliance"
+        if "anarchy" in low:
+            return "anarchy"
+        if "independent" in low:
+            return "independent"
+        return "independent"
+
+    def _deterministic_pick(self, items: List[Any], seed_key: str) -> Any:
+        if not items:
+            return None
+        digest = hashlib.sha256(seed_key.encode("utf-8", errors="ignore")).digest()
+        idx = int.from_bytes(digest[:4], "big") % len(items)
+        return items[idx]
+
+    def clear_cache(self) -> None:
+        with self._lock:
+            self._session_cache.clear()
+
+    def get_cached_voice(self, sender_key: str) -> Optional[Tuple[str, str]]:
+        norm = str(sender_key or "").strip().lower()
+        if not norm:
+            return None
+        with self._lock:
+            return self._session_cache.get(norm)
+
+    def select_voice(
+        self,
+        sender_key: str,
+        allegiance: str = "",
+        force_random: bool = False,
+    ) -> Tuple[str, str]:
+        """
+        Selects `(voice_name, accent)` for a station or NPC sender based on system allegiance,
+        caching per `sender_key` for the duration of the session.
+        """
+        norm_key = str(sender_key or "").strip().lower()
+        with self._lock:
+            if norm_key and not force_random and norm_key in self._session_cache:
+                return self._session_cache[norm_key]
+
+        pool = self._load_voice_pool()
+        bucket = self.normalize_allegiance(allegiance)
+        seed_base = f"{bucket}:{norm_key or random.random()}"
+
+        if bucket == "empire":
+            candidates = [
+                v for v in pool
+                if str(v.get("language_code") or "").lower() == "en-gb"
+                or bool(self._voice_traits_lower(v) & self.EMPIRE_TRAITS)
+            ]
+            chosen = random.choice(candidates or pool) if force_random else self._deterministic_pick(candidates or pool, seed_base)
+            accent = "british"
+        elif bucket == "federation":
+            candidates = [
+                v for v in pool
+                if str(v.get("language_code") or "").lower() == "en-us"
+                or bool(self._voice_traits_lower(v) & self.FEDERATION_TRAITS)
+            ]
+            chosen = random.choice(candidates or pool) if force_random else self._deterministic_pick(candidates or pool, seed_base)
+            accent = "american"
+        elif bucket == "alliance":
+            intl_pool = [
+                v for v in pool
+                if str(v.get("language_code") or "").lower() not in ("", "en-us")
+            ]
+            candidates = intl_pool or pool
+            chosen = random.choice(candidates) if force_random else self._deterministic_pick(candidates, seed_base)
+            accent = (
+                random.choice(self.ALLIANCE_ACCENTS)
+                if force_random
+                else self._deterministic_pick(list(self.ALLIANCE_ACCENTS), f"acc:{seed_base}")
+            )
+        else:
+            # Independent / Anarchy: favor grittier, rougher, or deeper voices
+            candidates = [
+                v for v in pool
+                if bool(self._voice_traits_lower(v) & self.ROUGH_TRAITS)
+                or str(v.get("pitch") or "").strip().lower() in ("low", "deep")
+            ]
+            chosen = random.choice(candidates or pool) if force_random else self._deterministic_pick(candidates or pool, seed_base)
+            accent = (
+                random.choice(self.ROUGH_ACCENTS)
+                if force_random
+                else self._deterministic_pick(list(self.ROUGH_ACCENTS), f"acc:{seed_base}")
+            )
+
+        voice_name = self._voice_id(chosen) if chosen else "Achernar"
+        result = (voice_name, accent or "default")
+
+        if norm_key and not force_random:
+            with self._lock:
+                self._session_cache[norm_key] = result
+        return result
+
+    def pick_random_voice(self, exclude_voices: Optional[Set[str]] = None) -> Tuple[str, str]:
+        """Picks a random voice & accent from the available pool (used for Random Voices carrier rosters)."""
+        pool = self._load_voice_pool()
+        excluded = {str(x).strip().lower() for x in (exclude_voices or set()) if str(x).strip()}
+        filtered = [v for v in pool if self._voice_id(v).lower() not in excluded] if excluded else pool
+        candidates = filtered or pool
+        chosen = random.choice(candidates) if candidates else {"id": "Achernar"}
+        accents = ("default", "british", "american", "scottish", "irish", "australian", "canadian")
+        return self._voice_id(chosen), random.choice(accents)
+
+
+@dataclass
+class AmbientAudioItem:
+    text: str
+    pcm_bytes: bytes
+    priority: int = PRIORITY_AMBIENT
+    sample_rate: int = DEFAULT_SAMPLE_RATE
+    apply_bandpass: bool = True
+    sender: str = ""
+    channel: str = "ambient"
+
+
+class TTSManager:
+    """
+    Manages ambient radio voice selection, radio bandpass filtering, and a
+    lowest-priority (PRIORITY_AMBIENT = 0), strictly non-overlapping, immediately
+    preemptible audio playback queue.
+    """
+
+    def __init__(
+        self,
+        engine: Any = None,
+        max_ambient_queue: int = 2,
+        playback_callback: Optional[Callable[[bytes, int], Any]] = None,
+    ):
+        self.engine = engine
+        self.max_ambient_queue = max(1, int(max_ambient_queue or 2))
+        self.playback_callback = playback_callback
+        self.voice_selector = AllegianceVoiceSelector()
+
+        self._lock = threading.RLock()
+        self._queue: Deque[AmbientAudioItem] = collections.deque()
+        self._ambient_playing = False
+        self._cancel_event = threading.Event()
+        self._wake_event = threading.Event()
+        self._stop_worker = False
+        self._worker_thread: Optional[threading.Thread] = None
+
+    def _ensure_worker_started(self) -> None:
+        with self._lock:
+            if self._stop_worker:
+                return
+            if self._worker_thread is None or not self._worker_thread.is_alive():
+                self._worker_thread = threading.Thread(
+                    target=self._worker_loop,
+                    daemon=True,
+                    name="AmbientTTSQueueWorker",
+                )
+                self._worker_thread.start()
+
+    def is_higher_priority_active(self) -> bool:
+        """
+        Returns True if higher-priority Co-Pilot speech, user PTT/mic speech,
+        or a voice preview/feedback turn is currently active.
+        """
+        eng = self.engine
+        if eng is None:
+            return False
+        if getattr(eng, "is_speaking", False) or getattr(eng, "_is_speaking", False):
+            return True
+        if getattr(eng, "is_user_speaking", False) or getattr(eng, "_user_speaking", False):
+            return True
+        if getattr(eng, "_ptt_active", False):
+            return True
+        audio = getattr(eng, "audio", None)
+        if audio is not None:
+            if getattr(audio, "ptt_active", False):
+                return True
+            if getattr(audio, "_is_in_speech", False):
+                return True
+            # If audio buffer is actively speaking and NOT currently driven by ambient playback
+            with self._lock:
+                amb_active = self._ambient_playing
+            if not amb_active and getattr(audio, "is_speaking", False):
+                return True
+        return False
+
+    def is_ambient_playing(self) -> bool:
+        with self._lock:
+            return self._ambient_playing
+
+    def queued_ambient_count(self) -> int:
+        with self._lock:
+            return len(self._queue)
+
+    def enqueue_ambient(
+        self,
+        pcm_bytes: bytes,
+        *,
+        apply_bandpass: bool = True,
+        sample_rate: int = DEFAULT_SAMPLE_RATE,
+        sender: str = "",
+        text: str = "",
+        channel: str = "ambient",
+        priority: int = PRIORITY_AMBIENT,
+        start_worker: bool = True,
+    ) -> bool:
+        """
+        Queues ambient radio PCM at PRIORITY_AMBIENT.
+        - Rejects immediately if higher-priority speech or user input is active.
+        - Applies the radio bandpass filter when `apply_bandpass=True`.
+        - Never overlaps with itself or interrupts active speech.
+        """
+        if not pcm_bytes or len(pcm_bytes) < 2:
+            return False
+        if priority <= PRIORITY_AMBIENT and self.is_higher_priority_active():
+            return False
+
+        processed = (
+            apply_radio_bandpass_filter(pcm_bytes, sample_rate=sample_rate)
+            if apply_bandpass
+            else pcm_bytes
+        )
+        if not processed:
+            return False
+
+        item = AmbientAudioItem(
+            text=text,
+            pcm_bytes=processed,
+            priority=priority,
+            sample_rate=sample_rate,
+            apply_bandpass=apply_bandpass,
+            sender=sender,
+            channel=channel,
+        )
+
+        with self._lock:
+            if self._stop_worker:
+                return False
+            while len(self._queue) >= self.max_ambient_queue:
+                self._queue.popleft()
+            self._queue.append(item)
+            self._cancel_event.clear()
+            self._wake_event.set()
+
+        if start_worker:
+            self._ensure_worker_started()
+        return True
+
+    def preempt_ambient(self, reason: str = "") -> bool:
+        """
+        Immediately cancels active ambient radio playback and clears all queued ambient items.
+        """
+        had_work = False
+        with self._lock:
+            if self._queue:
+                self._queue.clear()
+                had_work = True
+            if self._ambient_playing:
+                had_work = True
+                self._ambient_playing = False
+            self._cancel_event.set()
+            self._wake_event.set()
+
+        if had_work:
+            eng = self.engine
+            if eng is not None:
+                audio = getattr(eng, "audio", None)
+                if audio is not None and hasattr(audio, "clear_output_buffer"):
+                    try:
+                        audio.clear_output_buffer()
+                    except Exception:
+                        pass
+                player = getattr(eng, "audio_player", None)
+                if player is not None and hasattr(player, "trigger_barge_in"):
+                    try:
+                        player.trigger_barge_in()
+                    except Exception:
+                        pass
+            logger.debug("[TTS_MANAGER] Preempted ambient radio audio (reason=%s)", reason or "unspecified")
+        return had_work
+
+    def _emit_chunk(self, chunk: bytes, sample_rate: int) -> None:
+        if callable(self.playback_callback):
+            self.playback_callback(chunk, sample_rate)
+            return
+        eng = self.engine
+        if eng is not None and hasattr(eng, "_emit_tts_pcm_chunk"):
+            eng._emit_tts_pcm_chunk(chunk, sample_rate=sample_rate)
+
+    def _finish_output(self) -> None:
+        if callable(self.playback_callback):
+            return
+        eng = self.engine
+        if eng is not None and hasattr(eng, "_finish_tts_output"):
+            try:
+                eng._finish_tts_output()
+            except Exception:
+                pass
+
+    def play_item_blocking(self, item: AmbientAudioItem, realtime_pacing: bool = True) -> bool:
+        """
+        Streams a single ambient item in small (~40ms) chunks, aborting immediately
+        if `preempt_ambient` is called or higher-priority speech starts.
+        Returns True if completed without preemption, False if preempted.
+        """
+        if self._cancel_event.is_set() or self.is_higher_priority_active():
+            return False
+
+        # ~40ms at 24kHz mono 16-bit PCM = 1920 bytes
+        chunk_bytes = max(320, int(item.sample_rate * 0.04) * 2)
+        chunk_bytes -= chunk_bytes % 2
+        pcm = item.pcm_bytes
+        total_len = len(pcm)
+
+        with self._lock:
+            self._ambient_playing = True
+            self._cancel_event.clear()
+
+        try:
+            offset = 0
+            while offset < total_len:
+                if self._stop_worker or self._cancel_event.is_set() or self.is_higher_priority_active():
+                    self.preempt_ambient("higher_priority_interrupt")
+                    return False
+
+                end = min(total_len, offset + chunk_bytes)
+                slice_bytes = pcm[offset:end]
+                if len(slice_bytes) >= 2:
+                    self._emit_chunk(slice_bytes, item.sample_rate)
+                offset = end
+
+                if realtime_pacing and offset < total_len:
+                    slice_sec = (len(slice_bytes) / 2.0) / max(1, item.sample_rate)
+                    if self._cancel_event.wait(timeout=min(0.05, slice_sec * 0.8)):
+                        return False
+
+            if self._cancel_event.is_set() or self.is_higher_priority_active():
+                self.preempt_ambient("higher_priority_interrupt")
+                return False
+
+            self._finish_output()
+
+            # Wait for desktop output buffer to drain while watching for preemption
+            eng = self.engine
+            audio = getattr(eng, "audio", None) if eng is not None else None
+            if audio is not None and hasattr(audio, "is_output_empty"):
+                deadline = time.monotonic() + max(0.5, (total_len / 2.0) / max(1, item.sample_rate) + 1.0)
+                while not audio.is_output_empty() and time.monotonic() < deadline:
+                    if self._stop_worker or self._cancel_event.is_set() or self.is_higher_priority_active():
+                        self.preempt_ambient("higher_priority_drain_interrupt")
+                        return False
+                    time.sleep(0.025)
+            return True
+        finally:
+            with self._lock:
+                self._ambient_playing = False
+
+    def _worker_loop(self) -> None:
+        while not self._stop_worker:
+            item: Optional[AmbientAudioItem] = None
+            with self._lock:
+                if self._queue and not self._cancel_event.is_set():
+                    if not self.is_higher_priority_active():
+                        item = self._queue.popleft()
+                if item is None:
+                    self._wake_event.clear()
+
+            if item is None:
+                self._wake_event.wait(timeout=0.5)
+                continue
+
+            self.play_item_blocking(item, realtime_pacing=True)
+
+    def stop(self) -> None:
+        self._stop_worker = True
+        self.preempt_ambient("shutdown")
+        self._wake_event.set()
+        t = self._worker_thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=1.0)

@@ -9,7 +9,7 @@ import math
 import os
 import threading
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from core.config_manager import sync_config_schema
 from ui.vr_overlay_manager import (
@@ -819,6 +819,47 @@ class TestVRHudConfigAndBridge(unittest.TestCase):
         self.assertAlmostEqual(mat[1][3], 1.1, places=4)
         self.assertAlmostEqual(mat[2][3], -0.3, places=4)
         mgr.destroy()
+
+    def test_openvr_backend_does_not_autolaunch_steamvr_when_not_running(self):
+        from ui.vr_overlay_manager import OpenVROverlayBackend
+
+        fake_openvr = MagicMock()
+        fake_openvr.isRuntimeInstalled.return_value = True
+        fake_openvr.isHmdPresent.return_value = True
+
+        backend = OpenVROverlayBackend(use_d3d11=False)
+        with patch.dict("sys.modules", {"openvr": fake_openvr}), \
+             patch("ui.vr_overlay_manager.is_steamvr_running", return_value=False):
+            self.assertFalse(backend.is_runtime_active())
+            self.assertFalse(backend.connect())
+            fake_openvr.init.assert_not_called()
+
+    def test_openvr_backend_respects_quit_cooldown_even_if_vrserver_still_closing(self):
+        from ui.vr_overlay_manager import OpenVROverlayBackend
+
+        fake_openvr = MagicMock()
+        fake_openvr.VREvent_Quit = 700
+        fake_openvr.isRuntimeInstalled.return_value = True
+        fake_openvr.isHmdPresent.return_value = True
+
+        class FakeEvent:
+            eventType = 700
+
+        fake_openvr.VREvent_t.side_effect = FakeEvent
+        fake_vr_sys = MagicMock()
+        fake_vr_sys.pollNextEvent.side_effect = [True, False]
+
+        backend = OpenVROverlayBackend(use_d3d11=False)
+        backend._openvr = fake_openvr
+        backend._vr_sys = fake_vr_sys
+
+        with patch.dict("sys.modules", {"openvr": fake_openvr}), \
+             patch("ui.vr_overlay_manager.is_steamvr_running", return_value=True):
+            self.assertFalse(backend.poll_events())
+            # During post-quit cooldown, must not reconnect even if vrserver.exe is still tearing down
+            self.assertFalse(backend.is_runtime_active())
+            self.assertFalse(backend.connect())
+            fake_openvr.init.assert_not_called()
 
 
 if __name__ == "__main__":

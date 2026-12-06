@@ -196,12 +196,31 @@ class ElitePlotterManager:
         poll_interval_sec: float = 1.0,
     ):
         self._lock = threading.RLock()
-        self.state_path = state_path or user_data_path("data", "games", "elite_dangerous_plotter.json")
+        self._using_default_state_path = not bool(state_path)
+        self.state_path = state_path or user_data_path("data", "game_extensions", "elite_dangerous", "plotter_state.json")
+        if self._using_default_state_path:
+            self._migrate_legacy_state_file()
         self._clipboard_fn = clipboard_fn or _default_clipboard_set
         self._http_fn = http_fn or _default_spansh_http
         self._poll_interval_sec = max(0.01, float(poll_interval_sec))
         self.last_copied_hop: str = ""
         self._state: Dict[str, Any] = self._load_state()
+
+    def _migrate_legacy_state_file(self) -> None:
+        """One-time move out of data/games/ so GameManager never loads plotter state as a game profile."""
+        legacy_path = user_data_path("data", "games", "elite_dangerous_plotter.json")
+        if not os.path.isfile(legacy_path):
+            return
+        try:
+            if not os.path.isfile(self.state_path):
+                parent = os.path.dirname(self.state_path)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                os.replace(legacy_path, self.state_path)
+            else:
+                os.remove(legacy_path)
+        except Exception as exc:
+            logger.debug("Legacy plotter state migration skipped: %s", exc)
 
     def _default_state(self) -> Dict[str, Any]:
         return {

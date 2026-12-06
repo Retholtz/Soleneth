@@ -1865,12 +1865,13 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         return {"status": "success", "triggers": game_manager.get_triggers(active_id)}
 
     def _sync_ed_plotter_telemetry():
-        from core.ed_plotter import is_elite_dangerous_game
+        from core.game_extensions import load_bundled_submodule
+        plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
         if not game_manager:
             return None, "Game manager unavailable."
         active_id = game_manager.data.get("active_profile", "")
         prof = game_manager.get_profile(active_id) if active_id else None
-        if not active_id or not is_elite_dangerous_game(active_id, prof):
+        if not active_id or not plotter_mod or not plotter_mod.is_elite_dangerous_game(active_id, prof):
             return None, "Spansh plotter tools are only available when Elite Dangerous is the active game."
         plotter = getattr(game_manager, "ed_plotter", None)
         if plotter is None:

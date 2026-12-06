@@ -23,7 +23,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from core.ed_plotter import is_elite_dangerous_game
+from .plotter import is_elite_dangerous_game
 from core.logger import get_logger
 from core.paths import user_data_path
 from core.version import APP_VERSION
@@ -333,7 +333,10 @@ class EddnUploaderWorker:
     ):
         self.game_manager = game_manager
         self._lock = threading.RLock()
-        self.queue_path = queue_path or user_data_path("data", "games", "eddn_exobio_queue.json")
+        self._using_default_queue_path = not bool(queue_path)
+        self.queue_path = queue_path or user_data_path("data", "game_extensions", "elite_dangerous", "eddn_exobio_queue.json")
+        if self._using_default_queue_path:
+            self._migrate_legacy_queue_file()
         self.uploader_id_path = uploader_id_path or user_data_path("data", "eddn_uploader_id.txt")
         self._post_fn = post_fn or _default_eddn_post
         self._running_procs_fn = running_procs_fn
@@ -357,6 +360,22 @@ class EddnUploaderWorker:
                 name="EDDNUploaderWorker",
             )
             self._worker_thread.start()
+
+    def _migrate_legacy_queue_file(self) -> None:
+        """One-time move out of data/games/ so GameManager never loads queue JSON as a game profile."""
+        legacy_path = user_data_path("data", "games", "eddn_exobio_queue.json")
+        if not os.path.isfile(legacy_path):
+            return
+        try:
+            if not os.path.isfile(self.queue_path):
+                parent = os.path.dirname(self.queue_path)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                os.replace(legacy_path, self.queue_path)
+            else:
+                os.remove(legacy_path)
+        except Exception:
+            pass
 
     def _load_or_create_uploader_id(self) -> str:
         try:

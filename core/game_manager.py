@@ -22,12 +22,177 @@ from core.binds_scanners import scan_profile_bindings
 from core.game_macro_runner import MacroRunner
 from core.paths import user_data_path
 from core.config_manager import normalize_voice_pace
+from core.logger import get_logger
+
+logger = get_logger("GameManager")
 
 GAMES_DIR = user_data_path("data", "games")
 GAMES_STATE_FILE = "active_state.json"
+NON_PROFILE_GAME_FILES = {
+    GAMES_STATE_FILE,
+    "elite_dangerous_plotter.json",
+    "eddn_exobio_queue.json",
+}
 GAMES_PROFILES_PATH = user_data_path("data", "games_profiles.json")
 
+
+def is_non_profile_game_state_dict(prof: Any) -> bool:
+    """Returns True if a JSON dict looks like internal module state rather than a Linked Game profile."""
+    if not isinstance(prof, dict):
+        return True
+    if "routes" in prof and "active_route_type" in prof and not any(
+        k in prof for k in ("executable", "process_name", "display_name", "keybinds", "bindings", "game_name")
+    ):
+        return True
+    return False
+
 GAME_MEMORY_MAX_STORED = 500
+VALID_AMBIENT_RADIO_FREQUENCIES = ("off", "rare", "moderate", "lively")
+DEFAULT_AMBIENT_RADIO_SETTINGS: Dict[str, Any] = {
+    "frequency": "off",
+    "station_enabled": True,
+    "npc_enabled": True,
+    "carrier_enabled": True,
+    "bandpass_filter": True,
+}
+CARRIER_ROSTER_PREFIX_MAP: Dict[str, str] = {
+    "fleet_carrier": "fleet_carrier",
+    "squadron_carrier": "squadron_carrier",
+}
+DEFAULT_FLEET_CARRIER_ROSTER: List[Dict[str, Any]] = [
+    {
+        "id": "fc_deck_control",
+        "name": "Flight Deck Control",
+        "position": "Deck Control",
+        "voice": "Orus",
+        "accent": "british",
+        "voice_pace": "natural",
+        "misc": "Crisp flight-deck tower controller handling pad clearances, landing vectors, and hangar traffic.",
+    },
+    {
+        "id": "fc_chief_engineer",
+        "name": "Chief Vance",
+        "position": "Chief Engineer",
+        "voice": "Algenib",
+        "accent": "scottish",
+        "voice_pace": "natural",
+        "misc": "Gruff, dependable head engineer overseeing tritium depots, FSD jump spools, and pad maintenance.",
+    },
+    {
+        "id": "fc_navigation",
+        "name": "Lt. Elena Rostova",
+        "position": "Navigation Officer",
+        "voice": "Erinome",
+        "accent": "american",
+        "voice_pace": "natural",
+        "misc": "Calm astrometrics specialist tracking jump plots, nearby stellar traffic, and carrier route readiness.",
+    },
+    {
+        "id": "fc_commodities",
+        "name": "Marcus Thorne",
+        "position": "Commodities Manager",
+        "voice": "Charon",
+        "accent": "british",
+        "voice_pace": "natural",
+        "misc": "Sharp market broker watching visiting haulers, commodity margins, and cargo bay inventory.",
+    },
+    {
+        "id": "fc_shipyard",
+        "name": "Chief Mara Kestrel",
+        "position": "Shipyard & Outfitting Chief",
+        "voice": "Kore",
+        "accent": "australian",
+        "voice_pace": "natural",
+        "misc": "Hands-on hangar boss managing ship transfers, outfitting cranes, and hardpoint rigging.",
+    },
+    {
+        "id": "fc_bartender",
+        "name": "Sal 'Two-Shot' Mercer",
+        "position": "Concourse Bartender",
+        "voice": "Puck",
+        "accent": "irish",
+        "voice_pace": "natural",
+        "misc": "Warm, gossipy concourse bartender trading crew rumors, visiting CMDR stories, and locker finds.",
+    },
+    {
+        "id": "fc_armory",
+        "name": "Sgt. Dax Sterling",
+        "position": "Redemption & Armory Officer",
+        "voice": "Gacrux",
+        "accent": "american",
+        "voice_pace": "natural",
+        "misc": "No-nonsense security and armory chief handling bounty redemptions, rearming, and deck patrols.",
+    },
+    {
+        "id": "fc_vista",
+        "name": "Dr. Lyra Chen",
+        "position": "Vista Genomics & Cartographics",
+        "voice": "Despina",
+        "accent": "canadian",
+        "voice_pace": "natural",
+        "misc": "Curious exobiology and cartographics lead excited about fresh planetary scans and bio samples.",
+    },
+]
+DEFAULT_SQUADRON_CARRIER_ROSTER: List[Dict[str, Any]] = [
+    {
+        "id": "sc_flight_control",
+        "name": "Squadron Tower",
+        "position": "Squadron Flight Control",
+        "voice": "Iapetus",
+        "accent": "american",
+        "voice_pace": "natural",
+        "misc": "Brisk squadron flight-deck coordinator managing wing arrivals, rapid launches, and pad assignments.",
+    },
+    {
+        "id": "sc_xo",
+        "name": "Cmdr. Nadia Holt",
+        "position": "Squadron XO",
+        "voice": "Kore",
+        "accent": "british",
+        "voice_pace": "natural",
+        "misc": "Sharp executive officer tracking squadron operations, BGS/Powerplay posture, and member check-ins.",
+    },
+    {
+        "id": "sc_chief_engineer",
+        "name": "Chief Kowalski",
+        "position": "Chief Engineer",
+        "voice": "Algenib",
+        "accent": "australian",
+        "voice_pace": "natural",
+        "misc": "Pragmatic engineering lead keeping tritium reserves topped off and main drives flight-ready.",
+    },
+    {
+        "id": "sc_navigation",
+        "name": "Lt. Soren Lindqvist",
+        "position": "Navigation Officer",
+        "voice": "Schedar",
+        "accent": "nordic",
+        "voice_pace": "natural",
+        "misc": "Precise expedition navigator plotting squadron rally points, carrier jumps, and jump windows.",
+    },
+    {
+        "id": "sc_quartermaster",
+        "name": "Quartermaster Hale",
+        "position": "Squadron Quartermaster",
+        "voice": "Rasalgethi",
+        "accent": "scottish",
+        "voice_pace": "natural",
+        "misc": "Methodical logistics chief overseeing the squadron bank, shared armory stock, and wing resupply.",
+    },
+    {
+        "id": "sc_bartender",
+        "name": "Bram 'The Anchor' Vance",
+        "position": "Concourse Bartender",
+        "voice": "Umbriel",
+        "accent": "irish",
+        "voice_pace": "natural",
+        "misc": "Jovial squadron lounge host sharing tall tales from wingmates and off-duty deck banter.",
+    },
+]
+DEFAULT_CARRIER_ROSTERS_BY_KIND: Dict[str, List[Dict[str, Any]]] = {
+    "fleet_carrier": DEFAULT_FLEET_CARRIER_ROSTER,
+    "squadron_carrier": DEFAULT_SQUADRON_CARRIER_ROSTER,
+}
 GAME_MEMORY_VALID_CATEGORIES = (
     "allegiance",
     "npc",
@@ -196,10 +361,11 @@ class GameManager:
         self.data = self._load_profiles()
         self.active_telemetry_adapter: Optional[BaseTelemetryAdapter] = None
         self.macro_runner = MacroRunner()
-        from core.ed_plotter import ElitePlotterManager
-        from core.eddn_sync import EddnUploaderWorker
-        self.ed_plotter = ElitePlotterManager()
-        self.eddn_worker = EddnUploaderWorker(self)
+        from core.game_extensions import load_bundled_submodule
+        _ed_plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
+        _eddn_mod = load_bundled_submodule("elite_dangerous", "eddn_sync")
+        self.ed_plotter = _ed_plotter_mod.ElitePlotterManager() if _ed_plotter_mod else None
+        self.eddn_worker = _eddn_mod.EddnUploaderWorker(self) if _eddn_mod else None
 
         # Dedicated Game Mode state & automatic foreground window watcher
         self.game_mode_enabled: bool = False
@@ -282,12 +448,13 @@ class GameManager:
                     pass
             self.active_telemetry_adapter.on_event = _on_ev
         self.active_telemetry_adapter.start()
-        from core.ed_plotter import is_elite_dangerous_game
-        if is_elite_dangerous_game(game_id, prof) and hasattr(self.active_telemetry_adapter, "get_state"):
+        if self._is_elite_dangerous_game(game_id, prof) and hasattr(self.active_telemetry_adapter, "get_state"):
             try:
                 st = self.active_telemetry_adapter.get_state()
-                self.ed_plotter.sync_telemetry_from_state(st)
-                self.eddn_worker.sync_client_header_from_state(st)
+                if self.ed_plotter is not None:
+                    self.ed_plotter.sync_telemetry_from_state(st)
+                if self.eddn_worker is not None:
+                    self.eddn_worker.sync_client_header_from_state(st)
             except Exception:
                 pass
 
@@ -577,7 +744,9 @@ class GameManager:
             return initial
 
         # Directory mode: check if migration needed
-        if not os.path.exists(self.games_dir) or not any(f.endswith(".json") and f != GAMES_STATE_FILE for f in os.listdir(self.games_dir)):
+        if not os.path.exists(self.games_dir) or not any(
+            f.endswith(".json") and f not in NON_PROFILE_GAME_FILES for f in os.listdir(self.games_dir)
+        ):
             if os.path.exists(self.profiles_path):
                 return self._migrate_monolithic_to_dir()
 
@@ -594,13 +763,13 @@ class GameManager:
                 print(f"[WARN] [GAME_MGR] Failed reading {state_path}: {e}")
 
         for fname in os.listdir(self.games_dir):
-            if fname.endswith(".json") and fname != GAMES_STATE_FILE:
+            if fname.endswith(".json") and fname not in NON_PROFILE_GAME_FILES:
                 fpath = os.path.join(self.games_dir, fname)
                 gid = os.path.splitext(fname)[0]
                 try:
                     with open(fpath, "r", encoding="utf-8") as f:
                         prof = json.load(f)
-                        if isinstance(prof, dict):
+                        if isinstance(prof, dict) and not is_non_profile_game_state_dict(prof):
                             profiles[gid] = prof
                 except Exception as e:
                     print(f"[WARN] [GAME_MGR] Failed loading profile {fpath}: {e}")
@@ -1243,8 +1412,7 @@ class GameManager:
             apps.append(entry)
 
         profile["companion_apps"] = apps
-        from core.ed_plotter import is_elite_dangerous_game
-        if syncs_eddn and is_elite_dangerous_game(game_id, profile):
+        if syncs_eddn and self._is_elite_dangerous_game(game_id, profile):
             profile["eddn_sync_enabled"] = False
         suppress_list = self._sync_companion_mute_alerts(profile)
         self._save_profiles(self.data)
@@ -1293,8 +1461,7 @@ class GameManager:
                 target["syncs_eddn"] = bool(updates["syncs_eddn"])
 
         profile["companion_apps"] = apps
-        from core.ed_plotter import is_elite_dangerous_game
-        if is_elite_dangerous_game(game_id, profile) and any(a.get("syncs_eddn") for a in apps):
+        if self._is_elite_dangerous_game(game_id, profile) and any(a.get("syncs_eddn") for a in apps):
             profile["eddn_sync_enabled"] = False
         suppress_list = self._sync_companion_mute_alerts(profile)
         self._save_profiles(self.data)
@@ -2791,18 +2958,26 @@ class GameManager:
                 pass
         return self.eddn_worker.get_status(game_id)
 
+    @staticmethod
+    def _is_elite_dangerous_game(game_id: str, profile: Optional[Dict[str, Any]] = None) -> bool:
+        from core.game_extensions import load_bundled_submodule
+        mod = load_bundled_submodule("elite_dangerous", "plotter")
+        if mod is not None and hasattr(mod, "is_elite_dangerous_game"):
+            return bool(mod.is_elite_dangerous_game(game_id, profile))
+        return False
+
     def set_eddn_sync_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
         """Enables or disables Elite Dangerous EDDN sync, enforcing 3rd-party conflict guard."""
-        from core.ed_plotter import is_elite_dangerous_game
-        from core.eddn_sync import detect_eddn_conflict
+        from core.game_extensions import load_bundled_submodule
+        eddn_mod = load_bundled_submodule("elite_dangerous", "eddn_sync")
 
         profile = self.get_profile(game_id)
-        if not profile or not is_elite_dangerous_game(game_id, profile):
+        if not profile or not self._is_elite_dangerous_game(game_id, profile) or eddn_mod is None or self.eddn_worker is None:
             return {"success": False, "error": "EDDN Sync is only available for Elite Dangerous."}
 
         if bool(enabled):
             running = self.eddn_worker._get_running_procs()
-            conflict = detect_eddn_conflict(profile, running_procs=running)
+            conflict = eddn_mod.detect_eddn_conflict(profile, running_procs=running)
             if conflict:
                 profile["eddn_sync_enabled"] = False
                 self._save_profiles(self.data, target_game_id=game_id)
@@ -2819,10 +2994,8 @@ class GameManager:
 
     def set_eddn_delay_exobio(self, game_id: str, delayed: bool) -> Dict[str, Any]:
         """Sets whether Elite Dangerous exobiology scans wait until Docked before EDDN upload."""
-        from core.ed_plotter import is_elite_dangerous_game
-
         profile = self.get_profile(game_id)
-        if not profile or not is_elite_dangerous_game(game_id, profile):
+        if not profile or not self._is_elite_dangerous_game(game_id, profile) or self.eddn_worker is None:
             return {"success": False, "error": "EDDN Sync is only available for Elite Dangerous."}
         profile["eddn_delay_exobio_until_docked"] = bool(delayed)
         self._save_profiles(self.data, target_game_id=game_id)
@@ -3235,6 +3408,427 @@ class GameManager:
             "deleted_id": member_id,
             "roster": [dict(m, triggers=list(m.get("triggers") or [])) for m in new_roster],
         }
+
+    # --- Elite Dangerous Carrier Rosters (Fleet Carrier & Squadron Carrier) ---
+
+    @staticmethod
+    def _resolve_carrier_prefix(roster_kind: str) -> str:
+        kind = str(roster_kind or "").strip().lower()
+        if kind in CARRIER_ROSTER_PREFIX_MAP:
+            return CARRIER_ROSTER_PREFIX_MAP[kind]
+        raise ValueError(f"Unsupported carrier roster kind '{roster_kind}'. Expected 'fleet_carrier' or 'squadron_carrier'.")
+
+    def get_carrier_roster_config(self, game_id: Optional[str], roster_kind: str, _auto_detect: bool = True) -> Dict[str, Any]:
+        """Returns persisted Fleet Carrier or Squadron Carrier roster config from data/games/<game_id>.json."""
+        prefix = self._resolve_carrier_prefix(roster_kind)
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return {
+                "success": False,
+                "roster_kind": prefix,
+                "enabled": False,
+                "random_voices": False,
+                "identifier": "",
+                "market_id": None,
+                "roster": [],
+            }
+        profile = self.get_profile(gid)
+        if not profile:
+            return {
+                "success": False,
+                "roster_kind": prefix,
+                "enabled": False,
+                "random_voices": False,
+                "identifier": "",
+                "market_id": None,
+                "roster": [],
+            }
+
+        if f"{prefix}_roster" not in profile or profile.get(f"{prefix}_roster") is None:
+            seeded: List[Dict[str, Any]] = []
+            try:
+                if self._is_elite_dangerous_game(gid, profile):
+                    for idx, entry in enumerate(DEFAULT_CARRIER_ROSTERS_BY_KIND.get(prefix, []), 1):
+                        norm_entry = self._normalize_roster_member(entry, fallback_idx=idx)
+                        norm_entry["is_primary"] = False
+                        seeded.append(norm_entry)
+            except Exception as e:
+                logger.debug(f"[CARRIER_ROSTER] Default hydration skipped for '{gid}': {e}")
+            profile[f"{prefix}_roster"] = seeded
+            self._save_profiles(self.data, target_game_id=gid)
+            raw_list = seeded
+        else:
+            raw_list = profile.get(f"{prefix}_roster")
+            if not isinstance(raw_list, list):
+                raw_list = []
+
+        normalized = []
+        for idx, entry in enumerate(raw_list, 1):
+            if isinstance(entry, dict):
+                norm_entry = self._normalize_roster_member(entry, fallback_idx=idx)
+                norm_entry["is_primary"] = False
+                normalized.append(norm_entry)
+        profile[f"{prefix}_roster"] = normalized
+
+        # Auto-populate carrier identifier from Elite Dangerous journal logs on first load if not manually overridden
+        if (
+            _auto_detect
+            and not str(profile.get(f"{prefix}_identifier") or "").strip()
+            and not bool(profile.get(f"{prefix}_manual_override", False))
+        ):
+            try:
+                if self._is_elite_dangerous_game(gid, profile):
+                    self.detect_carrier_from_journals(gid, roster_kind=prefix, force_overwrite=False)
+            except Exception as e:
+                logger.debug(f"[CARRIER_ROSTER] Journal auto-detect skipped for '{gid}': {e}")
+
+        return {
+            "success": True,
+            "game_id": gid,
+            "roster_kind": prefix,
+            "enabled": bool(profile.get(f"{prefix}_roster_enabled", False)),
+            "random_voices": bool(profile.get(f"{prefix}_random_voices", False)),
+            "identifier": str(profile.get(f"{prefix}_identifier") or "").strip(),
+            "market_id": profile.get(f"{prefix}_market_id"),
+            "roster": [dict(m, triggers=list(m.get("triggers") or [])) for m in normalized],
+        }
+
+    def set_carrier_roster_settings(
+        self,
+        game_id: str,
+        roster_kind: str,
+        enabled: Optional[bool] = None,
+        random_voices: Optional[bool] = None,
+        identifier: Optional[str] = None,
+        market_id: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Updates Fleet/Squadron Carrier roster flags and ownership identifier in the private game profile."""
+        prefix = self._resolve_carrier_prefix(roster_kind)
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+
+        if enabled is not None:
+            profile[f"{prefix}_roster_enabled"] = bool(enabled)
+        if random_voices is not None:
+            profile[f"{prefix}_random_voices"] = bool(random_voices)
+        if identifier is not None:
+            profile[f"{prefix}_identifier"] = str(identifier).strip()
+            profile[f"{prefix}_manual_override"] = True
+        if market_id is not None:
+            profile[f"{prefix}_market_id"] = market_id
+        if f"{prefix}_roster" not in profile or not isinstance(profile.get(f"{prefix}_roster"), list):
+            profile[f"{prefix}_roster"] = []
+
+        self._save_profiles(self.data, target_game_id=game_id)
+        return self.get_carrier_roster_config(game_id, prefix)
+
+    def save_carrier_roster_member(self, game_id: str, roster_kind: str, member: Dict[str, Any]) -> Dict[str, Any]:
+        """Creates or updates a character in the Fleet Carrier or Squadron Carrier roster."""
+        prefix = self._resolve_carrier_prefix(roster_kind)
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        if not isinstance(member, dict):
+            return {"success": False, "error": "Invalid character payload."}
+
+        cfg = self.get_carrier_roster_config(game_id, prefix)
+        roster = list(cfg.get("roster") or [])
+        req_id = str(member.get("id") or "").strip()
+        norm = self._normalize_roster_member(member, fallback_idx=len(roster) + 1)
+        norm["is_primary"] = False
+
+        existing_idx = next(
+            (i for i, m in enumerate(roster) if m.get("id", "").lower() == norm["id"].lower()),
+            None,
+        )
+        if req_id and existing_idx is not None:
+            roster[existing_idx] = norm
+        elif not req_id and existing_idx is not None:
+            base_id = norm["id"]
+            suffix = 2
+            existing_ids = {m.get("id", "").lower() for m in roster}
+            while f"{base_id}_{suffix}" in existing_ids:
+                suffix += 1
+            norm["id"] = f"{base_id}_{suffix}"
+            roster.append(norm)
+        else:
+            roster.append(norm)
+
+        profile[f"{prefix}_roster"] = roster
+        self._save_profiles(self.data, target_game_id=game_id)
+        saved_copy = next((dict(m, triggers=list(m.get("triggers") or [])) for m in roster if m["id"] == norm["id"]), norm)
+        res = self.get_carrier_roster_config(game_id, prefix)
+        res["member"] = saved_copy
+        return res
+
+    def delete_carrier_roster_member(self, game_id: str, roster_kind: str, member_id: str) -> Dict[str, Any]:
+        """Removes a member from the Fleet Carrier or Squadron Carrier roster."""
+        prefix = self._resolve_carrier_prefix(roster_kind)
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        cfg = self.get_carrier_roster_config(game_id, prefix)
+        roster = list(cfg.get("roster") or [])
+        target = str(member_id or "").strip().lower()
+        new_roster = [m for m in roster if str(m.get("id") or "").strip().lower() != target]
+        if len(new_roster) == len(roster):
+            return {"success": False, "error": f"Character '{member_id}' not found."}
+        profile[f"{prefix}_roster"] = new_roster
+        self._save_profiles(self.data, target_game_id=game_id)
+        res = self.get_carrier_roster_config(game_id, prefix)
+        res["deleted_id"] = member_id
+        return res
+
+    def reset_carrier_roster_defaults(self, game_id: str, roster_kind: str) -> Dict[str, Any]:
+        """Restores the curated starter crew for the Fleet Carrier or Squadron Carrier roster."""
+        prefix = self._resolve_carrier_prefix(roster_kind)
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        seeded: List[Dict[str, Any]] = []
+        for idx, entry in enumerate(DEFAULT_CARRIER_ROSTERS_BY_KIND.get(prefix, []), 1):
+            norm_entry = self._normalize_roster_member(entry, fallback_idx=idx)
+            norm_entry["is_primary"] = False
+            seeded.append(norm_entry)
+        profile[f"{prefix}_roster"] = seeded
+        self._save_profiles(self.data, target_game_id=game_id)
+        return self.get_carrier_roster_config(game_id, prefix)
+
+    def randomize_carrier_roster_voices(self, game_id: str, roster_kind: str) -> Dict[str, Any]:
+        """
+        Randomly assigns unique voices from the full cached TTS voice catalog and
+        varied accents across all members of the Fleet Carrier or Squadron Carrier roster.
+        """
+        prefix = self._resolve_carrier_prefix(roster_kind)
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+
+        cfg = self.get_carrier_roster_config(game_id, prefix)
+        roster = list(cfg.get("roster") or [])
+        if not roster:
+            return cfg
+
+        from core.voice_catalog import STUDIO_CLASSIC_RAW, get_cached_voices_offline
+        pool = list(get_cached_voices_offline() or [])
+        en_pool = [
+            v for v in pool
+            if isinstance(v, dict)
+            and (
+                not str(v.get("language_code") or "").strip()
+                or str(v.get("language_code") or "").lower().startswith("en")
+            )
+        ]
+        candidates = en_pool or pool
+        voice_ids = [
+            str(v.get("id") or v.get("api_id") or v.get("display_name") or "").strip()
+            for v in candidates
+            if isinstance(v, dict)
+        ]
+        voice_ids = list(dict.fromkeys(vid for vid in voice_ids if vid))
+        if not voice_ids:
+            voice_ids = [v["name"] for v in STUDIO_CLASSIC_RAW]
+
+        accents = ["default", "british", "american", "scottish", "irish", "australian", "canadian", "nordic"]
+        if len(voice_ids) >= len(roster):
+            picked_voices = random.sample(voice_ids, len(roster))
+        else:
+            picked_voices = [random.choice(voice_ids) for _ in roster]
+
+        for member, chosen_voice in zip(roster, picked_voices):
+            member["voice"] = chosen_voice
+            member["accent"] = random.choice(accents)
+
+        profile[f"{prefix}_roster"] = roster
+        self._save_profiles(self.data, target_game_id=game_id)
+        return self.get_carrier_roster_config(game_id, prefix)
+
+    def auto_learn_fleet_carrier(
+        self,
+        game_id: str,
+        name: str = "",
+        callsign: str = "",
+        market_id: Any = None,
+    ) -> bool:
+        """
+        Records the user's owned Fleet Carrier from Elite's `CarrierStats` event into
+        data/games/<game_id>.json without overwriting a manually entered identifier.
+        """
+        profile = self.get_profile(game_id)
+        if not profile:
+            return False
+        clean_name = str(name or "").strip()
+        clean_callsign = str(callsign or "").strip()
+        changed = False
+
+        if market_id is not None and profile.get("fleet_carrier_market_id") != market_id:
+            profile["fleet_carrier_market_id"] = market_id
+            changed = True
+
+        existing_ident = str(profile.get("fleet_carrier_identifier") or "").strip()
+        if not existing_ident and (clean_name or clean_callsign):
+            if clean_name and clean_callsign and clean_callsign.lower() not in clean_name.lower():
+                learned = f"{clean_name} ({clean_callsign})"
+            else:
+                learned = clean_name or clean_callsign
+            profile["fleet_carrier_identifier"] = learned
+            changed = True
+
+        if changed:
+            self._save_profiles(self.data, target_game_id=game_id)
+        return changed
+
+    @staticmethod
+    def _format_carrier_identifier(name: str = "", callsign: str = "") -> str:
+        clean_name = str(name or "").strip()
+        clean_callsign = str(callsign or "").strip()
+        if clean_name and clean_callsign and clean_callsign.lower() not in clean_name.lower():
+            return f"{clean_name} ({clean_callsign})"
+        return clean_name or clean_callsign
+
+    def detect_carrier_from_journals(
+        self,
+        game_id: str,
+        roster_kind: Optional[str] = None,
+        force_overwrite: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Scans Elite Dangerous journal / pilot profile data (`CarrierStats`) to auto-populate
+        the user's Fleet Carrier or Squadron Carrier Name / Callsign in `data/games/<game_id>.json`.
+        """
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+
+        target_prefix = self._resolve_carrier_prefix(roster_kind) if roster_kind else None
+        found_by_kind: Dict[str, Dict[str, Any]] = {}
+
+        # 1. Fast path via existing LocalProfileIndexer (`carrier` collection -> CarrierStats)
+        try:
+            qres = self.query_local_player_profile(game_id, category="carrier")
+            for item in (qres.get("items") or []):
+                raw = item.get("raw") if isinstance(item, dict) else None
+                if not isinstance(raw, dict):
+                    continue
+                ctype = str(raw.get("CarrierType") or "").strip().lower()
+                kind = "squadron_carrier" if "squadron" in ctype else "fleet_carrier"
+                if kind not in found_by_kind:
+                    found_by_kind[kind] = raw
+        except Exception as e:
+            logger.debug(f"[CARRIER_DETECT] Local profile index lookup failed: {e}")
+
+        # 2. Scan recent journals for CarrierStats OR CarrierLocation + MarketID/Callsign correlation
+        if (target_prefix and target_prefix not in found_by_kind) or (not target_prefix and "squadron_carrier" not in found_by_kind):
+            try:
+                cfg = self._get_module_local_profile_cfg(game_id, profile=profile)
+                globs = (cfg.get("paths") or cfg.get("path_globs")) if isinstance(cfg, dict) else None
+                if isinstance(globs, list):
+                    files: List[str] = []
+                    for pat in globs:
+                        expanded = os.path.expandvars(os.path.expanduser(str(pat)))
+                        files.extend(glob.glob(expanded))
+                    files = sorted(set(files), key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0.0, reverse=True)[:30]
+
+                    owned_ids_by_kind: Dict[str, Any] = {}
+                    callsign_by_mid: Dict[str, str] = {}
+                    full_signal_by_callsign: Dict[str, str] = {}
+                    callsign_re = re.compile(r"\b([A-Za-z0-9]{3}-[A-Za-z0-9]{3})\b")
+
+                    for fp in files:
+                        try:
+                            with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+                                lines = fh.readlines()
+                        except Exception:
+                            continue
+                        for line in reversed(lines):
+                            if (
+                                '"CarrierStats"' not in line
+                                and '"CarrierLocation"' not in line
+                                and '"MarketID"' not in line
+                                and '"FleetCarrier"' not in line
+                                and '"SquadronCarrier"' not in line
+                            ):
+                                continue
+                            try:
+                                ev = json.loads(line)
+                            except Exception:
+                                continue
+                            if not isinstance(ev, dict):
+                                continue
+                            ev_name = str(ev.get("event") or "").strip()
+
+                            if ev_name == "CarrierStats":
+                                ctype = str(ev.get("CarrierType") or "").strip().lower()
+                                kind = "squadron_carrier" if "squadron" in ctype else "fleet_carrier"
+                                if kind not in found_by_kind:
+                                    found_by_kind[kind] = ev
+                            elif ev_name == "CarrierLocation":
+                                ctype = str(ev.get("CarrierType") or "").strip().lower()
+                                kind = "squadron_carrier" if "squadron" in ctype else "fleet_carrier"
+                                cid = ev.get("CarrierID")
+                                if cid is not None and kind not in owned_ids_by_kind:
+                                    owned_ids_by_kind[kind] = cid
+                            elif ev_name in ("Location", "Docked", "DockingGranted", "Shipyard", "StoredShips", "Undocked"):
+                                mid = ev.get("MarketID")
+                                st_name = str(ev.get("StationName") or "").strip()
+                                if mid is not None and st_name and str(mid) not in callsign_by_mid:
+                                    m_cs = callsign_re.search(st_name)
+                                    if m_cs:
+                                        callsign_by_mid[str(mid)] = m_cs.group(1).upper()
+                            elif ev_name in ("FSSSignalDiscovered", "ReceiveText"):
+                                raw_sig = str(ev.get("SignalName") or ev.get("From") or "").strip()
+                                if raw_sig:
+                                    m_cs = callsign_re.search(raw_sig)
+                                    if m_cs:
+                                        cs = m_cs.group(1).upper()
+                                        if cs not in full_signal_by_callsign and len(raw_sig) > len(cs):
+                                            name_part = raw_sig[:m_cs.start()].strip(" -–—()")
+                                            if name_part:
+                                                full_signal_by_callsign[cs] = name_part
+
+                    # Synthesize carrier records from CarrierLocation + MarketID/Callsign when CarrierStats wasn't emitted
+                    for kind, cid in owned_ids_by_kind.items():
+                        if kind in found_by_kind:
+                            continue
+                        cs = callsign_by_mid.get(str(cid), "")
+                        name_part = full_signal_by_callsign.get(cs, "") if cs else ""
+                        if cs or name_part:
+                            found_by_kind[kind] = {
+                                "Name": name_part.title() if name_part.isupper() else name_part,
+                                "Callsign": cs,
+                                "MarketID": cid,
+                                "CarrierID": cid,
+                            }
+            except Exception as e:
+                logger.debug(f"[CARRIER_DETECT] Journal scan error: {e}")
+
+        changed = False
+        for kind, raw in found_by_kind.items():
+            if target_prefix and kind != target_prefix:
+                continue
+            ident = self._format_carrier_identifier(raw.get("Name", ""), raw.get("Callsign", ""))
+            mid = raw.get("MarketID") if raw.get("MarketID") is not None else raw.get("CarrierID")
+            if not ident:
+                continue
+            existing = str(profile.get(f"{kind}_identifier") or "").strip()
+            manual = bool(profile.get(f"{kind}_manual_override", False))
+            if force_overwrite or (not existing and not manual):
+                profile[f"{kind}_identifier"] = ident
+                if mid is not None:
+                    profile[f"{kind}_market_id"] = mid
+                if force_overwrite:
+                    profile[f"{kind}_manual_override"] = False
+                changed = True
+
+        if changed:
+            self._save_profiles(self.data, target_game_id=game_id)
+
+        if target_prefix:
+            res = self.get_carrier_roster_config(game_id, target_prefix, _auto_detect=False)
+            res["detected"] = target_prefix in found_by_kind
+            return res
+        return {"success": True, "detected_kinds": list(found_by_kind.keys())}
 
     def detect_addressed_roster_character(self, game_id: Optional[str], user_text: Optional[str]) -> Optional[Dict[str, Any]]:
         """Matches direct character addressing at the start of `user_text` (e.g. 'Seraphina, ...' or 'Hey Tactical ...')."""
@@ -4269,6 +4863,54 @@ class GameManager:
             hist.append(clean)
             profile["chitchat_history"] = hist[-max(10, int(max_entries)):]
             self._save_profiles(self.data, target_game_id=game_id)
+
+    # --- Ambient Radio Chatter Settings (Per-Game Profile Persistence) ---
+
+    def get_ambient_radio_settings(self, game_id: str) -> Dict[str, Any]:
+        """Returns persisted Ambient Radio Chatter settings from data/games/<game_id>.json."""
+        profile = self.get_profile(game_id) if game_id else None
+        raw = profile.get("ambient_radio") if isinstance(profile, dict) else None
+        if not isinstance(raw, dict):
+            return dict(DEFAULT_AMBIENT_RADIO_SETTINGS)
+        freq = str(raw.get("frequency") or "off").strip().lower()
+        if freq not in VALID_AMBIENT_RADIO_FREQUENCIES:
+            freq = "off"
+        return {
+            "frequency": freq,
+            "station_enabled": bool(raw.get("station_enabled", True)),
+            "npc_enabled": bool(raw.get("npc_enabled", True)),
+            "carrier_enabled": bool(raw.get("carrier_enabled", True)),
+            "bandpass_filter": bool(raw.get("bandpass_filter", True)),
+        }
+
+    def set_ambient_radio_settings(
+        self,
+        game_id: str,
+        frequency: Optional[str] = None,
+        station_enabled: Optional[bool] = None,
+        npc_enabled: Optional[bool] = None,
+        carrier_enabled: Optional[bool] = None,
+        bandpass_filter: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Persists per-game Ambient Radio Chatter settings in data/games/<game_id>.json."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        cur = self.get_ambient_radio_settings(game_id)
+        if frequency is not None:
+            freq = str(frequency or "off").strip().lower()
+            cur["frequency"] = freq if freq in VALID_AMBIENT_RADIO_FREQUENCIES else "off"
+        if station_enabled is not None:
+            cur["station_enabled"] = bool(station_enabled)
+        if npc_enabled is not None:
+            cur["npc_enabled"] = bool(npc_enabled)
+        if carrier_enabled is not None:
+            cur["carrier_enabled"] = bool(carrier_enabled)
+        if bandpass_filter is not None:
+            cur["bandpass_filter"] = bool(bandpass_filter)
+        profile["ambient_radio"] = dict(cur)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {"success": True, "game_id": game_id, **cur}
 
     # --- Event Triggers (When / If -> Then) CRUD (100% Game-Agnostic) ---
 

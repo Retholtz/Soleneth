@@ -351,6 +351,11 @@ class GameTriggerEngine:
 
         # 1. Speak / Voice Callout (supports {field} template placeholders from telemetry state & raw event)
         if action_type == "speak":
+            if self.engine is not None and getattr(self.engine, "tts_manager", None) is not None:
+                try:
+                    self.engine.tts_manager.preempt_ambient("game_alert")
+                except Exception:
+                    pass
             raw_text = str(rule.get("speak_text") or rule.get("action_value") or "").strip()
             if not raw_text:
                 return {"status": "error", "message": "No callout text configured."}

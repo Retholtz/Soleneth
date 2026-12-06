@@ -8,17 +8,20 @@ import os
 import tempfile
 import unittest
 
-from core.ed_plotter import ElitePlotterManager, is_elite_dangerous_game
-from core.eddn_sync import (
-    EDDN_UPLOAD_URL,
-    EddnUploaderWorker,
-    detect_eddn_conflict,
-    format_eddn_payload,
-    is_live_client_version,
-)
+from core.game_extensions import load_bundled_submodule
 from core.game_engine import GameEngine
 from core.game_modules import get_game_ui_capabilities
 from tools.dispatcher import ToolDispatcher
+
+_ed_plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
+_eddn_mod = load_bundled_submodule("elite_dangerous", "eddn_sync")
+ElitePlotterManager = _ed_plotter_mod.ElitePlotterManager
+is_elite_dangerous_game = _ed_plotter_mod.is_elite_dangerous_game
+EDDN_UPLOAD_URL = _eddn_mod.EDDN_UPLOAD_URL
+EddnUploaderWorker = _eddn_mod.EddnUploaderWorker
+detect_eddn_conflict = _eddn_mod.detect_eddn_conflict
+format_eddn_payload = _eddn_mod.format_eddn_payload
+is_live_client_version = _eddn_mod.is_live_client_version
 
 
 class TestElitePlotterIsolation(unittest.TestCase):
@@ -89,10 +92,14 @@ class TestElitePlotterIsolation(unittest.TestCase):
         self.assertLess(pos_plotter, pos_controls)
         self.assertIn('id="btn-game-subtab-plotter" data-game-subtab="plotter"', html)
 
-        # EDDN Sync section below Chat Window with <hr> divider and hidden by default
-        pos_chat = html.index('id="game-chat-window-row"')
+        # EDDN Sync section inside settings_profile with <hr> divider; Chat Window & Ambient Radio inside Voice & Rosters
         pos_eddn = html.index('id="game-eddn-sync-section"')
-        self.assertLess(pos_chat, pos_eddn)
+        pos_voice = html.index('id="card-game-voice-roster"')
+        pos_chat = html.index('id="game-chat-window-row"')
+        pos_ambient = html.index('id="game-ambient-radio-row"')
+        self.assertLess(pos_eddn, pos_voice)
+        self.assertLess(pos_voice, pos_chat)
+        self.assertLess(pos_chat, pos_ambient)
         self.assertIn('<hr class="game-settings-divider"', html)
         self.assertIn('id="chk-game-eddn-sync"', html)
         self.assertIn('id="chk-game-eddn-delay-exobio" checked disabled', html)

@@ -309,6 +309,11 @@ class AudioPipeline:
         - Prepends wake_detector.get_pre_roll_bytes() into the first active VAD buffer.
         """
         pre_roll = self.wake_detector.get_pre_roll_bytes()
+        if self.engine is not None and getattr(self.engine, "tts_manager", None) is not None:
+            try:
+                self.engine.tts_manager.preempt_ambient("wake_word")
+            except Exception:
+                pass
         if pre_roll:
             with self._vad_lock:
                 self._preroll_frames.insert(0, pre_roll)
@@ -1660,8 +1665,10 @@ def resolve_valid_audio_devices(
     configured_out_name: str = "",
 ) -> tuple[int, int]:
     """
-    Validates configured audio device indices/names against live System\\Sound endpoints
-    and resolves to the active system default if a device was unplugged or if defaults changed.
+    Validates configured audio device indices/names against live System\\Sound endpoints.
+    Preserves the user's named device whenever it is still connected (even if another app
+    such as SteamVR changed Windows' default), and falls back to the active Windows
+    default only when no device is configured or the configured device was unplugged.
     """
     avail = get_available_audio_devices()
     inputs = avail.get("inputs", [])
@@ -1671,14 +1678,9 @@ def resolve_valid_audio_devices(
         if not candidates:
             return configured_idx
 
-        # If the user previously selected the [Default] device (or no device name saved yet),
-        # follow the current Windows System\Sound [Default] device (candidates[0]).
-        if not configured_label or "[default]" in configured_label.lower():
-            default_dev = next((d for d in candidates if d.get("is_default")), candidates[0])
-            return default_dev["index"]
-
+        default_dev = next((d for d in candidates if d.get("is_default")), candidates[0])
         clean_target = _clean_device_label_to_name(configured_label).lower()
-        if clean_target:
+        if clean_target and clean_target not in ("default", "system default"):
             for d in candidates:
                 if d["name"].strip().lower() == clean_target:
                     return d["index"]
@@ -1686,17 +1688,13 @@ def resolve_valid_audio_devices(
                 dn = d["name"].strip().lower()
                 if clean_target in dn or dn in clean_target:
                     return d["index"]
+            logger.warning(
+                f"Configured {kind} device #{configured_idx} ('{configured_label}') is unavailable. "
+                f"Defaulting to #{default_dev['index']} ({default_dev['name']})."
+            )
+            return default_dev["index"]
 
-        for d in candidates:
-            if d["index"] == configured_idx:
-                return d["index"]
-
-        fallback = candidates[0]
-        logger.warning(
-            f"Configured {kind} device #{configured_idx} ('{configured_label}') is unavailable. "
-            f"Defaulting to #{fallback['index']} ({fallback['name']})."
-        )
-        return fallback["index"]
+        return default_dev["index"]
 
     valid_in = _resolve_one(configured_in, configured_in_name, inputs, "input")
     valid_out = _resolve_one(configured_out, configured_out_name, outputs, "output")

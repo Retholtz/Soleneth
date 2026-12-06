@@ -92,20 +92,24 @@ class GameEngine:
 
         # Initialize 100% game-agnostic Event Triggers (When/If -> Then) & Companion Chit-Chat engines
         from core.game_triggers import GameTriggerEngine, CompanionChitChatManager
+        from core.game_extensions import load_all_active_extensions
         self.trigger_engine = GameTriggerEngine(self.manager, engine=self.engine)
         self.chitchat_manager = CompanionChitChatManager(self.manager, engine=self.engine)
 
-        def _on_telemetry_event(game_id: str, event_type: str, raw_event: Dict[str, Any], state_snapshot: Dict[str, Any]):
+        self.active_extensions = load_all_active_extensions()
+        for ext in self.active_extensions.values():
             try:
-                from core.ed_plotter import is_elite_dangerous_game
-                prof = self.manager.get_profile(game_id)
-                if is_elite_dangerous_game(game_id, prof):
-                    if getattr(self.manager, "ed_plotter", None) is not None:
-                        self.manager.ed_plotter.handle_journal_event(event_type, raw_event, state_snapshot)
-                    if getattr(self.manager, "eddn_worker", None) is not None:
-                        self.manager.eddn_worker.handle_journal_event(game_id, event_type, raw_event, state_snapshot)
+                ext.start(self.manager, engine=self.engine)
             except Exception as e:
-                logger.debug("[GAME_ENGINE] Elite plotter/EDDN event hook error: %s", e)
+                logger.debug("[GAME_ENGINE] Extension '%s' start error: %s", getattr(ext, "module_id", "?"), e)
+        self.ambient_radio = getattr(self.active_extensions.get("elite_dangerous"), "ambient_radio", None)
+
+        def _on_telemetry_event(game_id: str, event_type: str, raw_event: Dict[str, Any], state_snapshot: Dict[str, Any]):
+            for ext in self.active_extensions.values():
+                try:
+                    ext.on_telemetry_event(game_id, event_type, raw_event, state_snapshot)
+                except Exception as e:
+                    logger.debug("[GAME_ENGINE] Extension '%s' telemetry hook error: %s", getattr(ext, "module_id", "?"), e)
             try:
                 self.trigger_engine.handle_event(game_id, event_type, raw_event, state_snapshot)
             except Exception as e:
@@ -148,6 +152,13 @@ class GameEngine:
     def stop(self):
         """Cleanly tears down background threads and watchers."""
         try:
+            for ext in getattr(self, "active_extensions", {}).values():
+                try:
+                    ext.stop()
+                except Exception:
+                    pass
+            if self.engine is not None and getattr(self.engine, "tts_manager", None) is not None:
+                self.engine.tts_manager.stop()
             self.manager.close()
             logger.info("[GAME_ENGINE] Gaming subsystem stopped cleanly.")
         except Exception as e:
@@ -925,8 +936,9 @@ class GameEngine:
             f"   - Use `get_game_scratchpad`, `update_game_scratchpad`, `record_copilot_observation`, and `search_copilot_log` for notes/intel. NEVER write vague placeholders like 'requirements logged' — when asked to note an on-screen manifest or start a new build/base, inspect the screen for actual item quantities (or tell the player if it's unreadable) and save the site via `remember_game_poi`.\n"
             f"4. AUXILIARY CONSOLES: Open/move companion tools or databases to secondary monitors with `launch_application`, `navigate_browser`, `move_window_to_monitor`, `focus_window`, `close_window` (never close the game).\n"
         )
-        from core.ed_plotter import is_elite_dangerous_game
-        if active_id and is_elite_dangerous_game(active_id, prof):
+        from core.game_extensions import load_bundled_submodule
+        _ed_plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
+        if active_id and _ed_plotter_mod and _ed_plotter_mod.is_elite_dangerous_game(active_id, prof):
             immersion_banner += (
                 "5. ELITE DANGEROUS ROUTE PLOTTER: Use `plot_neutron_route`, `plot_cargo_vector`, or `plot_xeno_survey` "
                 "for Neutron Superhighway, Cargo Vector trade routes, and Xeno-Survey exobiology routes — they automatically "
@@ -939,14 +951,15 @@ class GameEngine:
 
     def get_allowed_tool_names(self) -> Set[str]:
         """Returns allowed tool names for active game mode, including profile-specific and trusted extension tools."""
-        from core.ed_plotter import is_elite_dangerous_game
+        from core.game_extensions import load_bundled_submodule
+        _ed_plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
 
         tools = set(self.CORE_GAME_TOOL_NAMES)
         tools.update(getattr(self, "_extension_tool_names", set()))
         active_id = self.manager.data.get("active_profile", "")
         if active_id:
             prof = self.manager.get_profile(active_id) or {}
-            if is_elite_dangerous_game(active_id, prof):
+            if _ed_plotter_mod and _ed_plotter_mod.is_elite_dangerous_game(active_id, prof):
                 tools.update(self.ELITE_DANGEROUS_TOOL_NAMES)
             extra_tools = prof.get("extra_tools", [])
             if isinstance(extra_tools, (list, set, tuple)):
@@ -999,19 +1012,14 @@ class GameEngine:
         return filtered
 
     def register_tools(self, dispatcher):
-        """Registers all gaming tools (and any explicitly trusted Tier 2 game extension tools)."""
+        """Registers all gaming tools (and any bundled or explicitly trusted Tier 2 game extension tools)."""
         register_game_tools(dispatcher, self.manager, engine=self.engine)
         self._extension_tool_names = set()
         try:
-            from core.game_extensions import list_game_extensions, load_trusted_extension
-            for info in list_game_extensions():
-                if not info.get("trusted"):
-                    continue
-                ext = load_trusted_extension(info["module_id"])
-                if ext is not None:
-                    added = ext.register_tools(dispatcher, self.manager, engine=self.engine)
-                    if isinstance(added, (list, set, tuple)):
-                        self._extension_tool_names.update(str(t) for t in added if t)
+            for ext in getattr(self, "active_extensions", {}).values():
+                added = ext.register_tools(dispatcher, self.manager, engine=self.engine)
+                if isinstance(added, (list, set, tuple)):
+                    self._extension_tool_names.update(str(t) for t in added if t)
         except Exception as e:
             logger.debug("[GAME_ENGINE] Extension tool registration skipped: %s", e)
 

@@ -372,8 +372,38 @@
                       <span id="response-length-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
                     </div>
 
-                    <!-- Companion Chit-Chat Controls -->
-                    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 8px; padding-top: 10px; border-top: 1px solid rgba(148, 163, 184, 0.12); width: 100%;">
+                    <!-- Elite Dangerous EDDN Sync Section (Strictly Scoped to Elite Dangerous) -->
+                    <div id="game-eddn-sync-section" class="hidden" style="width: 100%;">
+                      <hr class="game-settings-divider" />
+                      <div id="game-eddn-sync-row" style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; width: 100%;">
+                        <span class="game-setting-label" style="min-width: auto;" title="Upload sanitized exploration, market, and exobiology journal telemetry to the Elite Dangerous Data Network (EDDN).">EDDN Sync:</span>
+                        <label class="game-multi-char-label" id="lbl-game-eddn-sync" for="chk-game-eddn-sync" title="Enable live EDDN uploads from Soleneth (do not enable if another EDDN uploader is active).">
+                          <input type="checkbox" id="chk-game-eddn-sync" />
+                          <span>EDDN Sync</span>
+                        </label>
+                        <label class="game-multi-char-label eddn-option-disabled" id="lbl-game-eddn-delay-exobio" for="chk-game-eddn-delay-exobio" title="Queues Scan, FSSBodySignals, and ScanOrganic payloads locally until you dock at a station/carrier so first-discovery/footfall data stays private until turned in.">
+                          <input type="checkbox" id="chk-game-eddn-delay-exobio" checked disabled />
+                          <span>Delay Exobiology Sync Until Docked (Recommended)</span>
+                        </label>
+                        <span id="eddn-sync-conflict-note" class="eddn-conflict-note hidden"></span>
+                        <span id="eddn-sync-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <!-- Voice Persona & Multi-Voice Character Rosters Card (Above Special Instructions) -->
+                <section class="game-card" id="card-game-voice-roster" data-game-section="settings_voice" style="margin-top: 16px;">
+                  <div class="game-card-header card-header-flex" style="margin-bottom: 10px;">
+                    <div>
+                      <h3>🎭 CO-PILOT VOICE &amp; CHARACTER ROSTERS</h3>
+                      <p class="subtitle field-hint">Configure Chit-Chat, ambient radio chatter, Co-Pilot Vibe, and multi-voice crew / carrier rosters.</p>
+                    </div>
+                  </div>
+
+                  <!-- Companion Chit-Chat Controls (Relocated to top of Voice & Character Rosters) -->
+                  <div style="display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid rgba(148, 163, 184, 0.14);">
+                    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; width: 100%;">
                       <div class="game-setting-field">
                         <label for="select-game-chitchat-freq" class="game-setting-label" title="How often Soleneth makes unprompted in-character remarks using randomized natural intervals.">Chit-Chat:</label>
                         <select id="select-game-chitchat-freq" class="hud-select" style="width: auto; min-width: 175px;">
@@ -445,33 +475,34 @@
                         <span>🌍 Translate to English</span>
                       </label>
                     </div>
-
-                    <!-- Elite Dangerous EDDN Sync Section (Strictly Scoped to Elite Dangerous) -->
-                    <div id="game-eddn-sync-section" class="hidden" style="width: 100%;">
-                      <hr class="game-settings-divider" />
-                      <div id="game-eddn-sync-row" style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; width: 100%;">
-                        <span class="game-setting-label" style="min-width: auto;" title="Upload sanitized exploration, market, and exobiology journal telemetry to the Elite Dangerous Data Network (EDDN).">EDDN Sync:</span>
-                        <label class="game-multi-char-label" id="lbl-game-eddn-sync" for="chk-game-eddn-sync" title="Enable live EDDN uploads from Soleneth (do not enable if another EDDN uploader is active).">
-                          <input type="checkbox" id="chk-game-eddn-sync" />
-                          <span>EDDN Sync</span>
-                        </label>
-                        <label class="game-multi-char-label eddn-option-disabled" id="lbl-game-eddn-delay-exobio" for="chk-game-eddn-delay-exobio" title="Queues Scan, FSSBodySignals, and ScanOrganic payloads locally until you dock at a station/carrier so first-discovery/footfall data stays private until turned in.">
-                          <input type="checkbox" id="chk-game-eddn-delay-exobio" checked disabled />
-                          <span>Delay Exobiology Sync Until Docked (Recommended)</span>
-                        </label>
-                        <span id="eddn-sync-conflict-note" class="eddn-conflict-note hidden"></span>
-                        <span id="eddn-sync-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
+                    <!-- Ambient Radio Chatter Controls (Strictly Scoped to Elite Dangerous) -->
+                    <div id="game-ambient-radio-row" class="hidden" style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 6px; padding-top: 8px; border-top: 1px dashed rgba(148, 163, 184, 0.14); width: 100%;">
+                      <div class="game-setting-field">
+                        <label for="select-game-ambient-radio-freq" class="game-setting-label" title="Low-priority preemptible ambient radio chatter for stations, settlements, nearby NPCs, and owned carriers.">Ambient Radio:</label>
+                        <select id="select-game-ambient-radio-freq" class="hud-select" style="width: auto; min-width: 175px;">
+                          <option value="off">🔇 Off</option>
+                          <option value="rare">📻 Rare (4–8m)</option>
+                          <option value="moderate">📻 Moderate (2–5m)</option>
+                          <option value="lively">📡 Lively (1–3m)</option>
+                        </select>
                       </div>
-                    </div>
-                  </div>
-                </section>
-
-                <!-- Voice Persona & Multi-Voice Character Roster Card (Above Special Instructions) -->
-                <section class="game-card" id="card-game-voice-roster" data-game-section="settings_voice" style="margin-top: 16px;">
-                  <div class="game-card-header card-header-flex" style="margin-bottom: 10px;">
-                    <div>
-                      <h3>🎭 CO-PILOT VOICE &amp; CHARACTER ROSTER</h3>
-                      <p class="subtitle field-hint">Default single-voice Co-Pilot Vibe, or enable Character Roster for multi-voice crew &amp; custom TTS accents.</p>
+                      <label class="game-multi-char-label" for="chk-game-ambient-station" title="Ambient ATC, pad maintenance, and customs radio chatter when docked or near stations/settlements.">
+                        <input type="checkbox" id="chk-game-ambient-station" checked />
+                        <span>🛰️ Station / Settlement</span>
+                      </label>
+                      <label class="game-multi-char-label" for="chk-game-ambient-npc" title="Original ambient radio traffic grounded in nearby NPC ships without repeating rote game lines.">
+                        <input type="checkbox" id="chk-game-ambient-npc" checked />
+                        <span>🚀 Nearby NPC Traffic</span>
+                      </label>
+                      <label class="game-multi-char-label" for="chk-game-ambient-carrier" title="Dynamic crew welcome storytelling when arriving at your own Fleet Carrier or Squadron Carrier.">
+                        <input type="checkbox" id="chk-game-ambient-carrier" checked />
+                        <span>🛸 Fleet / Squadron Carrier</span>
+                      </label>
+                      <label class="game-multi-char-label" for="chk-game-ambient-bandpass" title="Applies a 300Hz–3kHz radio bandpass filter and subtle squelch to external comms (never to Ship Crew / Co-Pilot).">
+                        <input type="checkbox" id="chk-game-ambient-bandpass" checked />
+                        <span>📻 Radio Bandpass Filter</span>
+                      </label>
+                      <span id="ambient-radio-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
                     </div>
                   </div>
 
@@ -498,7 +529,7 @@
                         <span class="plotter-accordion-chevron" id="roster-chevron-characters">▸</span>
                         <div>
                           <div class="plotter-title-row">
-                            <h3>🎙️ CHARACTER ROSTER</h3>
+                            <h3 id="roster-title-characters">🎙️ SHIP CREW ROSTER</h3>
                             <span class="plotter-subtitle">Multi-voice companions &amp; custom TTS accents</span>
                           </div>
                           <div class="plotter-summary-pill" id="roster-summary-characters">Off • Single Co-Pilot Vibe</div>
@@ -534,6 +565,113 @@
                           <tr><td colspan="5" class="plotter-empty-cell">No custom characters configured. Click + Add Character to create a voice persona.</td></tr>
                         </tbody>
                       </table>
+                    </div>
+                  </div>
+
+                  <!-- Elite Dangerous Fleet Carrier & Squadron Carrier Rosters (Strictly Scoped to Elite Dangerous) -->
+                  <div id="ed-carrier-rosters-section" class="hidden" style="display: flex; flex-direction: column; gap: 12px; margin-top: 12px;">
+                    <!-- Collapsible Fleet Carrier Roster Accordion -->
+                    <div class="plotter-accordion collapsed" id="roster-card-fleet-carrier" style="border: 1px solid rgba(148, 163, 184, 0.14); border-radius: 8px;">
+                      <div class="plotter-accordion-header" id="roster-header-fleet-carrier" role="button" tabindex="0" aria-expanded="false">
+                        <div class="plotter-header-left">
+                          <span class="plotter-accordion-chevron" id="roster-chevron-fleet-carrier">▸</span>
+                          <div>
+                            <div class="plotter-title-row">
+                              <h3>🛸 FLEET CARRIER ROSTER</h3>
+                              <span class="plotter-subtitle">Personal carrier deck crew &amp; welcome voices</span>
+                            </div>
+                            <div class="plotter-summary-pill" id="roster-summary-fleet-carrier">Off • Random Deck Crew</div>
+                          </div>
+                        </div>
+                        <div class="plotter-header-actions" id="roster-actions-fleet-carrier" style="display: flex; align-items: center; gap: 10px;">
+                          <label class="game-multi-char-label" for="chk-game-fleet-carrier-roster-enabled" title="Enable custom Fleet Carrier crew members when docking or arriving at your carrier.">
+                            <input type="checkbox" id="chk-game-fleet-carrier-roster-enabled" />
+                            <span>Enable Roster</span>
+                          </label>
+                          <label class="game-multi-char-label" for="chk-game-fleet-carrier-random-voices" title="When ON, picks dynamically from the voice pool if no specific role matches or to vary deck crew.">
+                            <input type="checkbox" id="chk-game-fleet-carrier-random-voices" />
+                            <span>🎲 Random Voices</span>
+                          </label>
+                          <button type="button" id="btn-randomize-fleet-carrier-voices" class="btn-secondary-sm" title="Randomly assign unique voices and accents from your TTS library to all Fleet Carrier crew">🎲 Randomize Voices</button>
+                          <button type="button" id="btn-add-fleet-carrier-character" class="btn-secondary-sm" title="Add a Fleet Carrier crew member">+ Add Character</button>
+                        </div>
+                      </div>
+                      <div class="plotter-accordion-body" id="roster-body-fleet-carrier">
+                        <div class="plotter-meta-strip" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+                          <label for="input-fleet-carrier-identifier" class="game-setting-label" style="min-width: auto;">Carrier Name / Callsign:</label>
+                          <input type="text" id="input-fleet-carrier-identifier" class="hud-input" style="min-width: 240px; max-width: 340px;" placeholder="Auto-populated from CarrierStats or click Edit" readonly />
+                          <button type="button" id="btn-edit-fleet-carrier-identifier" class="btn-secondary-sm" title="Edit carrier name/callsign manually (or set a friend's carrier as home)">✏️ Edit</button>
+                          <button type="button" id="btn-detect-fleet-carrier-identifier" class="btn-secondary-sm" title="Detect Fleet Carrier name and callsign from your Elite Dangerous journal logs">🔍 Detect</button>
+                          <span id="fleet-carrier-id-status" class="field-hint" style="font-size: 0.74rem;"></span>
+                          <button type="button" id="btn-reset-fleet-carrier-defaults" class="btn-secondary-sm" style="margin-left: auto;" title="Restore the default Elite Dangerous Fleet Carrier crew roles">↺ Default Crew</button>
+                        </div>
+                        <table class="game-table plotter-table" id="table-fleet-carrier-roster">
+                          <thead>
+                            <tr>
+                              <th style="width: 22%;">Character</th>
+                              <th style="width: 17%;">Position</th>
+                              <th style="width: 21%;">Voice &amp; Accent</th>
+                              <th>Personality / Notes</th>
+                              <th style="width: 120px; text-align: right;">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody id="tbody-fleet-carrier-roster">
+                            <tr><td colspan="5" class="plotter-empty-cell">No Fleet Carrier crew configured. Click + Add Character to create a carrier crew persona.</td></tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    <!-- Collapsible Squadron Carrier Roster Accordion -->
+                    <div class="plotter-accordion collapsed" id="roster-card-squadron-carrier" style="border: 1px solid rgba(148, 163, 184, 0.14); border-radius: 8px;">
+                      <div class="plotter-accordion-header" id="roster-header-squadron-carrier" role="button" tabindex="0" aria-expanded="false">
+                        <div class="plotter-header-left">
+                          <span class="plotter-accordion-chevron" id="roster-chevron-squadron-carrier">▸</span>
+                          <div>
+                            <div class="plotter-title-row">
+                              <h3>🛡️ SQUADRON CARRIER ROSTER</h3>
+                              <span class="plotter-subtitle">Squadron carrier deck officers &amp; comms voices</span>
+                            </div>
+                            <div class="plotter-summary-pill" id="roster-summary-squadron-carrier">Off • Random Deck Crew</div>
+                          </div>
+                        </div>
+                        <div class="plotter-header-actions" id="roster-actions-squadron-carrier" style="display: flex; align-items: center; gap: 10px;">
+                          <label class="game-multi-char-label" for="chk-game-squadron-carrier-roster-enabled" title="Enable custom Squadron Carrier crew members when arriving at your squadron carrier.">
+                            <input type="checkbox" id="chk-game-squadron-carrier-roster-enabled" />
+                            <span>Enable Roster</span>
+                          </label>
+                          <label class="game-multi-char-label" for="chk-game-squadron-carrier-random-voices" title="When ON, picks dynamically from the voice pool if no specific role matches or to vary deck crew.">
+                            <input type="checkbox" id="chk-game-squadron-carrier-random-voices" />
+                            <span>🎲 Random Voices</span>
+                          </label>
+                          <button type="button" id="btn-randomize-squadron-carrier-voices" class="btn-secondary-sm" title="Randomly assign unique voices and accents from your TTS library to all Squadron Carrier crew">🎲 Randomize Voices</button>
+                          <button type="button" id="btn-add-squadron-carrier-character" class="btn-secondary-sm" title="Add a Squadron Carrier crew member">+ Add Character</button>
+                        </div>
+                      </div>
+                      <div class="plotter-accordion-body" id="roster-body-squadron-carrier">
+                        <div class="plotter-meta-strip" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+                          <label for="input-squadron-carrier-identifier" class="game-setting-label" style="min-width: auto;">Squadron Carrier Name / Callsign:</label>
+                          <input type="text" id="input-squadron-carrier-identifier" class="hud-input" style="min-width: 240px; max-width: 340px;" placeholder="Auto-populated from logs or click Edit" readonly />
+                          <button type="button" id="btn-edit-squadron-carrier-identifier" class="btn-secondary-sm" title="Edit Squadron Carrier name/callsign manually">✏️ Edit</button>
+                          <button type="button" id="btn-detect-squadron-carrier-identifier" class="btn-secondary-sm" title="Detect Squadron Carrier from your Elite Dangerous journal logs">🔍 Detect</button>
+                          <span id="squadron-carrier-id-status" class="field-hint" style="font-size: 0.74rem;"></span>
+                          <button type="button" id="btn-reset-squadron-carrier-defaults" class="btn-secondary-sm" style="margin-left: auto;" title="Restore the default Elite Dangerous Squadron Carrier crew roles">↺ Default Crew</button>
+                        </div>
+                        <table class="game-table plotter-table" id="table-squadron-carrier-roster">
+                          <thead>
+                            <tr>
+                              <th style="width: 22%;">Character</th>
+                              <th style="width: 17%;">Position</th>
+                              <th style="width: 21%;">Voice &amp; Accent</th>
+                              <th>Personality / Notes</th>
+                              <th style="width: 120px; text-align: right;">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody id="tbody-squadron-carrier-roster">
+                            <tr><td colspan="5" class="plotter-empty-cell">No Squadron Carrier crew configured. Click + Add Character to create a squadron crew persona.</td></tr>
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   </div>
                 </section>
@@ -4752,12 +4890,12 @@
           <textarea id="textarea-roster-char-misc" class="modal-input" rows="3" style="resize: vertical;" placeholder="Personality matrix: Witty and charming, loyal, dry sense of humor..."></textarea>
         </div>
 
-        <div class="modal-field">
+        <div class="modal-field" id="roster-char-triggers-field">
           <label for="input-roster-char-triggers" class="modal-label">Handles / Triggers (comma-separated, optional)</label>
           <input type="text" id="input-roster-char-triggers" class="modal-input" placeholder="e.g., route, combat, lore, crafting" autocomplete="off" />
         </div>
 
-        <label class="game-multi-char-label" for="chk-roster-char-primary" style="margin-top: 6px;">
+        <label class="game-multi-char-label" id="roster-char-primary-label" for="chk-roster-char-primary" style="margin-top: 6px;">
           <input type="checkbox" id="chk-roster-char-primary" />
           <span>★ Primary / Default Character (used for general replies &amp; Live Mode)</span>
         </label>

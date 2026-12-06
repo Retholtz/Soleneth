@@ -11,12 +11,21 @@ from __future__ import annotations
 import glob
 import json
 import os
+from pathlib import Path
 import re
+import shutil
+import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from core.game_extensions import (
+    _is_safe_manifest_rel_path,
+    invalidate_extension_cache,
+    verify_signed_extension_dir,
+)
 
 from core.game_modules import (
     CUSTOM_PANEL_MAX_BYTES,
@@ -479,6 +488,9 @@ class ModuleManager:
                     comp_panel_label = (
                         str(item.get("companion_panel_label") or item.get("panel_label") or "").strip()[:24] or "Deck"
                     )
+                    has_extension = bool(item.get("has_extension", False))
+                    ext_sig_url = str(item.get("extension_sig_url") or "").strip() or None
+                    ext_files = item.get("extension_files")
                     entries.append({
                         "id": mid,
                         "name": str(item.get("name") or item.get("display_name") or mid.replace("_", " ").title()).strip(),
@@ -494,6 +506,9 @@ class ModuleManager:
                         "has_companion_panel": has_comp_panel,
                         "companion_panel_label": comp_panel_label,
                         "companion_panel_url": raw_comp_url,
+                        "has_extension": has_extension,
+                        "extension_sig_url": ext_sig_url,
+                        "extension_files": ext_files,
                     })
                 with self._lock:
                     self._repo_cache = [dict(e) for e in entries]
@@ -761,12 +776,151 @@ class ModuleManager:
                 pass
             raise
 
+    @staticmethod
+    def _normalize_extension_files(raw_files: Any) -> Dict[str, str]:
+        """Normalizes `extension_files` from `index.json` into `{rel_posix_path: https_url}`."""
+        normalized: Dict[str, str] = {}
+        if isinstance(raw_files, dict):
+            pairs = list(raw_files.items())
+        elif isinstance(raw_files, list):
+            pairs = []
+            for entry in raw_files:
+                if isinstance(entry, dict):
+                    rel = entry.get("path") or entry.get("file") or entry.get("name")
+                    url = entry.get("url") or entry.get("download_url")
+                    pairs.append((rel, url))
+                elif isinstance(entry, str):
+                    url = entry.strip()
+                    fname = os.path.basename(urllib.parse.urlparse(url).path)
+                    pairs.append((fname, url))
+        else:
+            return {}
+
+        for rel_raw, url_raw in pairs:
+            rel = str(rel_raw or "").strip()
+            url = str(url_raw or "").strip()
+            if not _is_safe_manifest_rel_path(rel):
+                raise ValueError(f"Unsafe extension file path in index: {rel_raw!r}")
+            if not is_trusted_repo_url(url):
+                raise ValueError(f"Untrusted extension download URL for '{rel}': {url!r}")
+            normalized[rel] = url
+        return normalized
+
+    def _stage_and_install_signed_extension(
+        self,
+        module_id: str,
+        user_dir: str,
+        sig_url: Optional[str],
+        raw_ext_files: Any,
+    ) -> Tuple[bool, str]:
+        """
+        Downloads `extension_sig_url` and `extension_files` into an isolated staging directory,
+        verifies Ed25519 signature + strict 1-to-1 file parity before touching `data/game_modules/`,
+        and on success replaces only `.py` files + `extension.sig.json` while preserving user data
+        (such as `history.db`, user configs, or caches).
+        """
+        clean_sig_url = str(sig_url or "").strip()
+        if not clean_sig_url or not is_trusted_repo_url(clean_sig_url):
+            reason = "Missing or untrusted extension_sig_url."
+            logger.warning("[MODULES] Security warning: Aborted extension update for '%s': %s", module_id, reason)
+            return False, reason
+
+        try:
+            ext_files_map = self._normalize_extension_files(raw_ext_files)
+        except Exception as exc:
+            reason = str(exc)
+            logger.warning("[MODULES] Security warning: Aborted extension update for '%s': %s", module_id, reason)
+            return False, reason
+
+        if not ext_files_map:
+            reason = "extension_files is empty."
+            logger.warning("[MODULES] Security warning: Aborted extension update for '%s': %s", module_id, reason)
+            return False, reason
+
+        abs_user = os.path.abspath(user_dir)
+        target_mod_dir = os.path.abspath(os.path.join(abs_user, module_id))
+        if os.path.dirname(target_mod_dir) != abs_user:
+            return False, "Unsafe target module directory path."
+
+        with tempfile.TemporaryDirectory(prefix=f"soleneth_stage_{module_id}_") as staging_dir:
+            staging_root = os.path.realpath(staging_dir)
+            try:
+                sig_bytes = self._http_fetcher(clean_sig_url, 15.0)
+                if not sig_bytes or len(sig_bytes) > MAX_MODULE_BYTES:
+                    raise ValueError("Invalid or oversized extension.sig.json payload.")
+                with open(os.path.join(staging_root, "extension.sig.json"), "wb") as sf:
+                    sf.write(sig_bytes)
+
+                for rel_posix, file_url in ext_files_map.items():
+                    file_bytes = self._http_fetcher(file_url, 15.0)
+                    if file_bytes is None or len(file_bytes) > MAX_MODULE_BYTES:
+                        raise ValueError(f"Invalid or oversized extension file '{rel_posix}'.")
+                    dest_stage = os.path.realpath(os.path.join(staging_root, *rel_posix.split("/")))
+                    if not dest_stage.startswith(staging_root + os.sep):
+                        raise ValueError(f"Path traversal detected for '{rel_posix}'.")
+                    os.makedirs(os.path.dirname(dest_stage), exist_ok=True)
+                    with open(dest_stage, "wb") as df:
+                        df.write(file_bytes)
+            except Exception as exc:
+                reason = f"Download staging failed: {exc}"
+                logger.warning("[MODULES] Security warning: Aborted extension update for '%s': %s", module_id, reason)
+                return False, reason
+
+            verified, reason = verify_signed_extension_dir(Path(staging_root), module_id)
+            if not verified:
+                logger.warning(
+                    "[MODULES] Security warning: Ed25519 signature verification failed for '%s' (%s). "
+                    "Aborting Python extension update; existing files and user data left untouched.",
+                    module_id,
+                    reason,
+                )
+                return False, reason
+
+            # Verified: commit ONLY .py files and extension.sig.json, removing stale .py files
+            # while strictly preserving local user data files (history.db, caches, configs, HTML).
+            os.makedirs(target_mod_dir, exist_ok=True)
+            manifest_keys = set(ext_files_map.keys())
+
+            for root, dirs, filenames in os.walk(target_mod_dir):
+                dirs[:] = [d for d in dirs if d != "__pycache__"]
+                for fname in filenames:
+                    if not fname.lower().endswith(".py"):
+                        continue
+                    fpath = os.path.join(root, fname)
+                    rel_existing = Path(fpath).relative_to(target_mod_dir).as_posix()
+                    if rel_existing not in manifest_keys:
+                        try:
+                            os.remove(fpath)
+                        except OSError:
+                            pass
+
+            for rel_posix in manifest_keys:
+                src_file = os.path.join(staging_root, *rel_posix.split("/"))
+                dst_file = os.path.realpath(os.path.join(target_mod_dir, *rel_posix.split("/")))
+                if not dst_file.startswith(os.path.realpath(target_mod_dir) + os.sep):
+                    return False, f"Unsafe target file path '{rel_posix}'."
+                os.makedirs(os.path.dirname(dst_file), exist_ok=True)
+                tmp_dst = dst_file + ".tmp"
+                shutil.copyfile(src_file, tmp_dst)
+                os.replace(tmp_dst, dst_file)
+
+            sig_dst = os.path.join(target_mod_dir, "extension.sig.json")
+            sig_tmp = sig_dst + ".tmp"
+            shutil.copyfile(os.path.join(staging_root, "extension.sig.json"), sig_tmp)
+            os.replace(sig_tmp, sig_dst)
+
+            invalidate_extension_cache(module_id)
+            logger.info("[MODULES] Verified and installed signed Ed25519 extension for '%s' (%d files).", module_id, len(manifest_keys))
+            return True, reason
+
     def install_repo_module(
         self,
         module_id: str,
         download_url: Optional[str] = None,
         panel_url: Optional[str] = None,
         companion_panel_url: Optional[str] = None,
+        extension_sig_url: Optional[str] = None,
+        extension_files: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Downloads, validates, and installs a `.solenethmodule.json` (plus optional `panel.html`
@@ -867,6 +1021,24 @@ class ModuleManager:
         else:
             self._remove_user_subdir_file(user_dir, final_id, "companion.html")
 
+        # Stage, verify (Ed25519), and apply official Python extension update if declared
+        repo_has_ext = bool(repo_entry and repo_entry.get("has_extension"))
+        resolved_sig_url = str(extension_sig_url or (repo_entry or {}).get("extension_sig_url") or "").strip()
+        resolved_ext_files = extension_files if extension_files is not None else (repo_entry or {}).get("extension_files")
+        should_sync_ext = bool(repo_has_ext or (resolved_sig_url and resolved_ext_files))
+
+        extension_installed = False
+        extension_verified = False
+        extension_message = ""
+        if should_sync_ext:
+            extension_verified, extension_message = self._stage_and_install_signed_extension(
+                module_id=final_id,
+                user_dir=user_dir,
+                sig_url=resolved_sig_url,
+                raw_ext_files=resolved_ext_files,
+            )
+            extension_installed = extension_verified
+
         # Reload registry
         try:
             load_all_game_modules(extra_dirs=[user_dir])
@@ -879,6 +1051,8 @@ class ModuleManager:
             "module": installed_summary,
             "panel_installed": panel_installed,
             "companion_panel_installed": companion_installed,
+            "extension_installed": extension_installed,
+            "extension_verified": extension_verified,
             "local_modules": self.list_local_modules(),
         }
         if callable(self._on_modules_updated):
@@ -895,6 +1069,9 @@ class ModuleManager:
             "ok": True,
             "module": installed_summary,
             "file_path": target_path,
+            "extension_installed": extension_installed,
+            "extension_verified": extension_verified,
+            "extension_message": extension_message if should_sync_ext else "",
             "panel_installed": panel_installed,
             "companion_panel_installed": companion_installed,
         }

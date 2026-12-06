@@ -67,6 +67,7 @@ from tools.ttrpg_tools import register_ttrpg_tools
 from tools.spell_tools import register_spell_tools
 from core.session_manager import SessionManager
 from core.character_vault_service import CharacterVaultService
+from core.tts_manager import TTSManager
 from tools.vault_tools import register_vault_tools
 from ui.notifications import NotificationDispatcher
 
@@ -877,6 +878,7 @@ class SolenethEngine:
         self.is_running = False
         self.audio: Optional[AudioPipeline] = None
         self.audio_player = InterruptibleAudioPlayer()
+        self.tts_manager = TTSManager(engine=self)
         self.hud_window = None
         self.vr_hud_handler: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None
         self._ptt_active: bool = False
@@ -2334,6 +2336,8 @@ class SolenethEngine:
         """Speaks text using configured TTS engine or feedback channel."""
         if not text:
             return
+        if getattr(self, "tts_manager", None) is not None:
+            self.tts_manager.preempt_ambient("copilot_speech")
         if hasattr(self, "_speak_feedback"):
             await self._speak_feedback(text)
 
@@ -4045,6 +4049,8 @@ class SolenethEngine:
 
     def stop_playback(self) -> None:
         """Stops desktop/phone TTS playback immediately and cancels active generation."""
+        if getattr(self, "tts_manager", None) is not None:
+            self.tts_manager.preempt_ambient("stop_playback")
         self._kill_playback_flag = True
         if hasattr(self, "_playback_cancel_event") and self._playback_cancel_event:
             self._playback_cancel_event.set()
@@ -4157,6 +4163,8 @@ class SolenethEngine:
             return
         self._ptt_active = active
         if active:
+            if getattr(self, "tts_manager", None) is not None:
+                self.tts_manager.preempt_ambient("ptt")
             self._kill_playback_flag = False
             self._last_live_turn_completed_ts = time.time()
             self.last_user_turn_timestamp = time.time()
@@ -6539,6 +6547,8 @@ class SolenethEngine:
                         self._emit_tts_pcm_chunk(chunk)
 
                 async def _stream_playback_worker():
+                    if getattr(self, "tts_manager", None) is not None:
+                        self.tts_manager.preempt_ambient("copilot_speech")
                     self.is_speaking = True
                     try:
                         while self.is_running and not self._kill_playback_flag and not stop_playback_event.is_set():
@@ -8802,6 +8812,8 @@ class SolenethEngine:
         """Speaks a short feedback utterance (e.g. for fast-path voice interception, alerts, or voice preview)."""
         if not text:
             return
+        if getattr(self, "tts_manager", None) is not None:
+            self.tts_manager.preempt_ambient("feedback_speech")
         self._kill_playback_flag = False
         self.is_speaking = True
         self.notify("status", {"state": "speaking", "message": text})

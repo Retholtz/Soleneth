@@ -643,7 +643,8 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
             self.assertIn(expected, html)
 
     def test_ed_system_intel_merges_edsm_and_journal_scans(self):
-        from core.ed_system_intel import EDSystemIntelManager
+        from core.game_extensions import load_bundled_submodule
+        EDSystemIntelManager = load_bundled_submodule("elite_dangerous", "system_intel").EDSystemIntelManager
 
         with tempfile.TemporaryDirectory() as tmpdir:
             journal = Path(tmpdir) / "Journal.2026-12-05T150000.01.log"
@@ -774,7 +775,8 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
         self.assertIsInstance(res_clear.get("plotter"), dict)
 
     def test_ed_system_intel_merges_spansh_eddn_and_survives_edsm_partial_failure(self):
-        from core.ed_system_intel import EDSystemIntelManager
+        from core.game_extensions import load_bundled_submodule
+        EDSystemIntelManager = load_bundled_submodule("elite_dangerous", "system_intel").EDSystemIntelManager
 
         with tempfile.TemporaryDirectory() as tmpdir:
             journal = Path(tmpdir) / "Journal.2026-12-05T151000.01.log"
@@ -915,7 +917,8 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
             self.assertIn(expected, html)
 
     def test_ed_material_traders_spansh_classification_and_cache(self):
-        from core.ed_system_intel import EDSystemIntelManager
+        from core.game_extensions import load_bundled_submodule
+        EDSystemIntelManager = load_bundled_submodule("elite_dangerous", "system_intel").EDSystemIntelManager
 
         def fake_traders(ref_sys: str, timeout_sec: float = 6.0):
             self.assertEqual(ref_sys, "HIP 74989")
@@ -989,12 +992,85 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
             "renderSystemPane",
             "clamp(",
             "rows-3",
+            "SUBTAB_ORDER",
+            "touch-action: pan-y",
+            "touchstart",
+            "touchend",
         ):
             self.assertIn(expected, html)
         cargo_pos = html.index('data-subtab="cargo"')
         sys_pos = html.index('data-subtab="system"')
         route_pos = html.index('data-subtab="route"')
         self.assertTrue(cargo_pos < sys_pos < route_pos)
+
+    def test_panel_html_respects_desktop_theme_setting(self):
+        html = Path("assets/game_modules/elite_dangerous/panel.html").read_text(encoding="utf-8")
+        games_js = Path("ui/static/games_tab.js").read_text(encoding="utf-8")
+        app_js = Path("ui/static/app.js").read_text(encoding="utf-8")
+        for expected in (
+            ':root[data-theme="light"]',
+            ':root[data-theme="dark"]',
+            "@media (prefers-color-scheme: light)",
+            "applyPanelTheme",
+            "soleneth:theme",
+        ):
+            self.assertIn(expected, html)
+        self.assertIn("syncSandboxedPanelTheme", games_js)
+        self.assertIn("_getResolvedDesktopTheme", games_js)
+        self.assertIn("soleneth:theme", games_js)
+        self.assertIn("syncSandboxedPanelTheme", app_js)
+
+    def test_plotter_and_eddn_state_do_not_load_as_game_profiles(self):
+        from core.game_extensions import load_bundled_submodule
+
+        plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
+        eddn_mod = load_bundled_submodule("elite_dangerous", "eddn_sync")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            games_dir = tmp_path / "data" / "games"
+            games_dir.mkdir(parents=True, exist_ok=True)
+            (games_dir / "elite_dangerous_64.json").write_text(
+                json.dumps({"display_name": "Elite Dangerous", "executable": "EliteDangerous64.exe"}),
+                encoding="utf-8",
+            )
+            # Legacy plotter state + queue files placed in data/games/
+            legacy_plotter = games_dir / "elite_dangerous_plotter.json"
+            legacy_plotter.write_text(
+                json.dumps({"active_route_type": "neutron", "routes": {"neutron": {"hops": []}}}),
+                encoding="utf-8",
+            )
+            legacy_queue = games_dir / "eddn_exobio_queue.json"
+            legacy_queue.write_text(json.dumps([{"event": "ScanOrganic"}]), encoding="utf-8")
+            stray_shape = games_dir / "some_stray_plotter.json"
+            stray_shape.write_text(
+                json.dumps({"active_route_type": None, "routes": {"neutron": None}}),
+                encoding="utf-8",
+            )
+
+            # GameManager ignores non-profile JSON files inside data/games/
+            gm = GameManager(games_dir=str(games_dir))
+            self.assertEqual(set(gm.data["profiles"].keys()), {"elite_dangerous_64"})
+
+            # Default plotter & eddn paths redirect out of data/games/ and migrate legacy files cleanly
+            def fake_udp(*parts):
+                return str(tmp_path.joinpath(*parts))
+
+            with patch.object(plotter_mod, "user_data_path", side_effect=fake_udp), \
+                 patch.object(eddn_mod, "user_data_path", side_effect=fake_udp):
+                epm = plotter_mod.ElitePlotterManager()
+                eu = eddn_mod.EddnUploaderWorker(gm, start_worker=False)
+
+            self.assertIn("game_extensions", epm.state_path)
+            self.assertNotIn(str(games_dir), epm.state_path)
+            self.assertTrue(Path(epm.state_path).is_file())
+            self.assertFalse(legacy_plotter.exists())
+
+            self.assertIn("game_extensions", eu.queue_path)
+            self.assertNotIn(str(games_dir), eu.queue_path)
+            self.assertTrue(Path(eu.queue_path).is_file())
+            self.assertFalse(legacy_queue.exists())
+            self.assertEqual(len(eu.exobio_queue), 1)
 
 
 if __name__ == "__main__":

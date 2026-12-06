@@ -30,6 +30,8 @@ from core.game_manager import GameManager
 
 from core.audio_stream import (
 
+    _clean_device_label_to_name,
+
     get_available_audio_devices,
 
     get_windows_audio_fingerprint,
@@ -471,12 +473,6 @@ class GuiBridge:
 
 
 
-            # Check if the system default input or output changed compared to previous fingerprint
-
-            prev_def_in_id = next((d[0] for d in (prev_fp[0] if prev_fp else ()) if d[2]), None)
-
-            prev_def_out_id = next((d[0] for d in (prev_fp[1] if prev_fp else ()) if d[2]), None)
-
             curr_def_in = next((d for d in inputs if d.get("is_default")), inputs[0] if inputs else None)
 
             curr_def_out = next((d for d in outputs if d.get("is_default")), outputs[0] if outputs else None)
@@ -485,41 +481,53 @@ class GuiBridge:
 
             aud_cfg = self._config.setdefault("audio", {})
 
-            cfg_in_idx = aud_cfg.get("input_device_index", 0)
-
-            cfg_out_idx = aud_cfg.get("output_device_index", 0)
-
             cfg_in_name = aud_cfg.get("input_device_name", "")
 
             cfg_out_name = aud_cfg.get("output_device_name", "")
 
 
 
-            # If Windows default input device changed (e.g. earbud plugged in/unplugged), switch to new default
+            def _match_configured_device(configured_label: str, candidates: list):
 
-            if curr_def_in and (prev_def_in_id != curr_def_in.get("device_id") or "[default]" in cfg_in_name.lower()):
+                clean_target = _clean_device_label_to_name(configured_label).lower()
 
-                selected_in = curr_def_in
+                if not clean_target or clean_target in ("default", "system default"):
 
-            else:
+                    return None
 
-                resolved_in_idx, _ = resolve_valid_audio_devices(cfg_in_idx, cfg_out_idx, cfg_in_name, cfg_out_name)
+                for d in candidates:
 
-                selected_in = next((d for d in inputs if d["index"] == resolved_in_idx), curr_def_in)
+                    if d["name"].strip().lower() == clean_target:
+
+                        return d
+
+                for d in candidates:
+
+                    dn = d["name"].strip().lower()
+
+                    if clean_target in dn or dn in clean_target:
+
+                        return d
+
+                return None
 
 
 
-            # If Windows default output device changed (e.g. earbud plugged in/unplugged), switch to new default
+            # Preserve the user's explicitly selected mic/speaker whenever it is still connected,
 
-            if curr_def_out and (prev_def_out_id != curr_def_out.get("device_id") or "[default]" in cfg_out_name.lower()):
+            # even if SteamVR or another app temporarily changes Windows' default audio device.
 
-                selected_out = curr_def_out
+            # Only fall back to the active Windows default if no device is configured or it was unplugged.
 
-            else:
+            matched_in = _match_configured_device(cfg_in_name, inputs)
 
-                _, resolved_out_idx = resolve_valid_audio_devices(cfg_in_idx, cfg_out_idx, cfg_in_name, cfg_out_name)
+            selected_in = matched_in if matched_in is not None else curr_def_in
 
-                selected_out = next((d for d in outputs if d["index"] == resolved_out_idx), curr_def_out)
+
+
+            matched_out = _match_configured_device(cfg_out_name, outputs)
+
+            selected_out = matched_out if matched_out is not None else curr_def_out
 
 
 
@@ -547,18 +555,36 @@ class GuiBridge:
 
 
 
-            # Restore any attenuated background app volumes before swapping output devices
-            # so switching Speakers <-> Headphones never orphans a ducked game volume in Windows Mixer.
-            try:
-                ducker = getattr(self._engine, "audio_ducker", None) if self._engine else None
-                if ducker is not None and hasattr(ducker, "restore_all"):
-                    ducker.restore_all()
-            except Exception:
-                pass
+            # Hot-swap active AudioPipeline streams only if the resolved device index actually changed
 
-            # Hot-swap active AudioPipeline streams if the assistant is currently running
+            if (
 
-            if self._engine and self._engine.audio and selected_in and selected_out:
+                self._engine
+
+                and self._engine.audio
+
+                and selected_in
+
+                and selected_out
+
+                and (
+
+                    self._engine.audio.input_device != selected_in["index"]
+
+                    or self._engine.audio.output_device != selected_out["index"]
+
+                )
+
+            ):
+
+                # Restore any attenuated background app volumes before swapping output devices
+                # so switching Speakers <-> Headphones never orphans a ducked game volume in Windows Mixer.
+                try:
+                    ducker = getattr(self._engine, "audio_ducker", None) if self._engine else None
+                    if ducker is not None and hasattr(ducker, "restore_all"):
+                        ducker.restore_all()
+                except Exception:
+                    pass
 
                 self._engine.audio.switch_devices(selected_in["index"], selected_out["index"])
 
@@ -4844,6 +4870,105 @@ class GuiBridge:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    # --- Elite Dangerous Carrier Rosters & Ambient Radio Endpoints ---
+
+    def get_game_carrier_roster(self, game_id: str, roster_kind: str) -> dict:
+        """Returns Fleet Carrier or Squadron Carrier roster config for `game_id`."""
+        try:
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            if not gid:
+                return {"success": False, "error": "No game selected.", "enabled": False, "random_voices": False, "identifier": "", "roster": []}
+            return self.game_mgr.get_carrier_roster_config(gid, roster_kind)
+        except Exception as e:
+            return {"success": False, "error": str(e), "enabled": False, "random_voices": False, "identifier": "", "roster": []}
+
+    def set_game_carrier_roster_settings(
+        self,
+        game_id: str,
+        roster_kind: str,
+        enabled: Optional[bool] = None,
+        random_voices: Optional[bool] = None,
+        identifier: Optional[str] = None,
+    ) -> dict:
+        """Updates enable/random_voices/identifier on Fleet or Squadron Carrier roster."""
+        try:
+            return self.game_mgr.set_carrier_roster_settings(
+                game_id,
+                roster_kind,
+                enabled=enabled,
+                random_voices=random_voices,
+                identifier=identifier,
+            )
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def save_game_carrier_roster_member(self, game_id: str, roster_kind: str, member: dict) -> dict:
+        """Creates or updates a member in the Fleet or Squadron Carrier roster."""
+        try:
+            return self.game_mgr.save_carrier_roster_member(game_id, roster_kind, member)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def delete_game_carrier_roster_member(self, game_id: str, roster_kind: str, member_id: str) -> dict:
+        """Deletes a member from the Fleet or Squadron Carrier roster."""
+        try:
+            return self.game_mgr.delete_carrier_roster_member(game_id, roster_kind, member_id)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def randomize_game_carrier_roster_voices(self, game_id: str, roster_kind: str) -> dict:
+        """Randomly assigns unique voices from the TTS catalog across a Fleet or Squadron Carrier roster."""
+        try:
+            return self.game_mgr.randomize_carrier_roster_voices(game_id, roster_kind)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def reset_game_carrier_roster_defaults(self, game_id: str, roster_kind: str) -> dict:
+        """Restores the default starter crew for a Fleet or Squadron Carrier roster."""
+        try:
+            return self.game_mgr.reset_carrier_roster_defaults(game_id, roster_kind)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def detect_game_carrier_identifier(self, game_id: str, roster_kind: str) -> dict:
+        """Scans Elite Dangerous journal logs (CarrierStats) to auto-populate the carrier identifier."""
+        try:
+            return self.game_mgr.detect_carrier_from_journals(game_id, roster_kind=roster_kind, force_overwrite=True)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def get_game_ambient_radio_settings(self, game_id: str) -> dict:
+        """Returns Ambient Radio Chatter settings for `game_id`."""
+        try:
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            if not gid:
+                return {"success": False, "frequency": "off", "station_enabled": True, "npc_enabled": True, "carrier_enabled": True, "bandpass_filter": True}
+            return {"success": True, "game_id": gid, **self.game_mgr.get_ambient_radio_settings(gid)}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def set_game_ambient_radio_settings(
+        self,
+        game_id: str,
+        frequency: str = "off",
+        station_enabled: Any = True,
+        npc_enabled: Any = True,
+        carrier_enabled: Any = True,
+        bandpass_filter: Any = True,
+    ) -> dict:
+        """Persists per-game Ambient Radio Chatter settings."""
+        try:
+            return self.game_mgr.set_ambient_radio_settings(
+                game_id=game_id,
+                frequency=frequency,
+                station_enabled=bool(station_enabled),
+                npc_enabled=bool(npc_enabled),
+                carrier_enabled=bool(carrier_enabled),
+                bandpass_filter=bool(bandpass_filter),
+            )
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     def get_tts_voices_and_accents(self) -> dict:
         """Returns all available GEMINI_VOICES and preset ACCENT_DIRECTIVES keys."""
         try:
@@ -6434,6 +6559,17 @@ class GuiBridge:
         apps = self.game_mgr.get_companion_apps_with_status(game_id)
         return {"success": True, "game_id": game_id, "apps": apps}
 
+    @staticmethod
+    def _is_elite_dangerous_game(game_id: Optional[str], profile: Optional[Dict[str, Any]] = None) -> bool:
+        try:
+            from core.game_extensions import load_bundled_submodule
+            mod = load_bundled_submodule("elite_dangerous", "plotter")
+            if mod is not None and hasattr(mod, "is_elite_dangerous_game"):
+                return bool(mod.is_elite_dangerous_game(game_id or "", profile))
+        except Exception:
+            pass
+        return False
+
     def add_game_companion_app(
         self,
         game_id: str,
@@ -6461,8 +6597,7 @@ class GuiBridge:
             eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
             if eng is not None:
                 eng._reset_context_flag = True
-            from core.ed_plotter import is_elite_dangerous_game
-            if is_elite_dangerous_game(game_id, self.game_mgr.get_profile(game_id)):
+            if self._is_elite_dangerous_game(game_id, self.game_mgr.get_profile(game_id)):
                 res["eddn_status"] = self.game_mgr.get_eddn_settings(game_id)
         return res
 
@@ -6474,8 +6609,7 @@ class GuiBridge:
             eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
             if eng is not None:
                 eng._reset_context_flag = True
-            from core.ed_plotter import is_elite_dangerous_game
-            if is_elite_dangerous_game(game_id, self.game_mgr.get_profile(game_id)):
+            if self._is_elite_dangerous_game(game_id, self.game_mgr.get_profile(game_id)):
                 res["eddn_status"] = self.game_mgr.get_eddn_settings(game_id)
         return res
 
@@ -6487,8 +6621,7 @@ class GuiBridge:
             eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
             if eng is not None:
                 eng._reset_context_flag = True
-            from core.ed_plotter import is_elite_dangerous_game
-            if is_elite_dangerous_game(game_id, self.game_mgr.get_profile(game_id)):
+            if self._is_elite_dangerous_game(game_id, self.game_mgr.get_profile(game_id)):
                 res["eddn_status"] = self.game_mgr.get_eddn_settings(game_id)
         return res
 
@@ -6499,12 +6632,11 @@ class GuiBridge:
     # --- Elite Dangerous Plotter & EDDN Sync Bridge API ---
 
     def _sync_ed_plotter_state_from_adapter(self) -> None:
-        from core.ed_plotter import is_elite_dangerous_game
         adapter = getattr(self.game_mgr, "active_telemetry_adapter", None) or getattr(self.game_mgr, "ed_watcher", None)
         if adapter and hasattr(adapter, "get_state"):
             gid = getattr(adapter, "game_id", "")
             prof = self.game_mgr.get_profile(gid) if gid else None
-            if is_elite_dangerous_game(gid, prof):
+            if self._is_elite_dangerous_game(gid, prof) and getattr(self.game_mgr, "ed_plotter", None):
                 try:
                     self.game_mgr.ed_plotter.sync_telemetry_from_state(adapter.get_state())
                 except Exception:
@@ -6633,9 +6765,9 @@ class GuiBridge:
             logger.debug(f"[GAME EXTENSIONS] Hot-reload warning: {exc}")
 
     def list_game_extensions(self) -> dict:
-        """Lists installed Tier 2 community `.py` game extensions and their SHA-256 trust status."""
-        from core.game_extensions import list_game_extensions
-        return {"success": True, "extensions": list_game_extensions()}
+        """Lists installed Official Signed and Tier 2 Community/Modified `.py` game extensions."""
+        from core.game_extensions import list_all_game_extensions
+        return {"success": True, "extensions": list_all_game_extensions()}
 
     def import_game_extension_dialog(self, game_id: str = "") -> dict:
         """Opens a native file picker to import a Tier 2 `.py` community game extension."""
@@ -6965,20 +7097,22 @@ class GuiBridge:
         except Exception:
             pass
         try:
-            from core.ed_plotter import is_elite_dangerous_game
+            from core.game_extensions import load_bundled_submodule
+            plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
             prof = self.game_mgr.get_profile(active_id) if getattr(self, "game_mgr", None) else None
-            if is_elite_dangerous_game(active_id, prof):
+            if plotter_mod and plotter_mod.is_elite_dangerous_game(active_id, prof):
                 star_sys = str(res.get("star_system") or "").strip()
                 if not star_sys or star_sys.lower() in ("unknown", "—", "none"):
                     star_sys = self._resolve_last_known_ed_system()
                 if star_sys:
-                    from core.ed_system_intel import get_ed_system_intel_manager
-                    intel_mgr = get_ed_system_intel_manager()
-                    res["system_intel"] = intel_mgr.get_system_intel_nonblocking(
-                        star_sys,
-                        adapter_state=res,
-                    )
-                    res["material_traders"] = intel_mgr.get_material_traders_nonblocking(star_sys)
+                    intel_mod = load_bundled_submodule("elite_dangerous", "system_intel")
+                    if intel_mod is not None:
+                        intel_mgr = intel_mod.get_ed_system_intel_manager()
+                        res["system_intel"] = intel_mgr.get_system_intel_nonblocking(
+                            star_sys,
+                            adapter_state=res,
+                        )
+                        res["material_traders"] = intel_mgr.get_material_traders_nonblocking(star_sys)
         except Exception:
             pass
         res["local_profile_panels"] = self._get_cached_panel_local_profile(active_id)
@@ -12611,19 +12745,21 @@ class GuiBridge:
         if active_game.get("mode") not in ("game", "game_preview") or not gid:
             return
         try:
-            from core.ed_plotter import is_elite_dangerous_game
+            from core.game_extensions import load_bundled_submodule
+            plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
             prof = self.game_mgr.get_profile(gid) if getattr(self, "game_mgr", None) else None
-            if is_elite_dangerous_game(gid, prof):
+            if plotter_mod and plotter_mod.is_elite_dangerous_game(gid, prof):
                 tele_d = san.get("telemetry") if isinstance(san.get("telemetry"), dict) else {}
                 star_sys = str(tele_d.get("star_system") or "").strip()
                 if not star_sys or star_sys.lower() in ("unknown", "—", "none"):
                     star_sys = self._resolve_last_known_ed_system()
                 if star_sys:
-                    from core.ed_system_intel import get_ed_system_intel_manager
-                    tele_d["system_intel"] = get_ed_system_intel_manager().get_system_intel_nonblocking(
-                        star_sys,
-                        adapter_state=adapter_state if isinstance(adapter_state, dict) else tele_d,
-                    )
+                    intel_mod = load_bundled_submodule("elite_dangerous", "system_intel")
+                    if intel_mod is not None:
+                        tele_d["system_intel"] = intel_mod.get_ed_system_intel_manager().get_system_intel_nonblocking(
+                            star_sys,
+                            adapter_state=adapter_state if isinstance(adapter_state, dict) else tele_d,
+                        )
         except Exception:
             pass
 
@@ -12718,8 +12854,9 @@ class GuiBridge:
                 pass
             if gid:
                 try:
-                    from core.ed_plotter import is_elite_dangerous_game
-                    is_ed = bool(is_elite_dangerous_game(gid, prof))
+                    from core.game_extensions import load_bundled_submodule
+                    plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
+                    is_ed = bool(plotter_mod and plotter_mod.is_elite_dangerous_game(gid, prof))
                 except Exception:
                     is_ed = False
                 try:

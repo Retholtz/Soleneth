@@ -37,6 +37,7 @@ from ui.vr_dot_overlay import (
     _build_billboard_matrix34,
     compute_safe_fov_tangents,
     is_openvr_available,
+    is_steamvr_running,
     normalize_vr_dot_anchor,
     normalize_vr_dot_depth,
     normalize_vr_dot_inset,
@@ -1212,6 +1213,7 @@ class OpenVROverlayBackend(VROverlayBackend):
         self._fov_tangents = DEFAULT_FOV_TANGENTS
         self._logged_errors: set = set()
         self._hmd_model_name: str = "default_hmd"
+        self._quit_cooldown_until: float = 0.0
         self._d3d11 = _D3D11TextureUploader() if (use_d3d11 and sys.platform == "win32") else None
 
     def _log_once(self, tag: str, msg: str, *args) -> None:
@@ -1230,6 +1232,10 @@ class OpenVROverlayBackend(VROverlayBackend):
                 sys.executable,
             )
             return False
+        if time.monotonic() < self._quit_cooldown_until:
+            return False
+        if not is_steamvr_running():
+            return False
         try:
             import openvr
             return bool(openvr.isRuntimeInstalled() and openvr.isHmdPresent())
@@ -1237,6 +1243,8 @@ class OpenVROverlayBackend(VROverlayBackend):
             return False
 
     def connect(self) -> bool:
+        if time.monotonic() < self._quit_cooldown_until or not is_steamvr_running():
+            return False
         try:
             import openvr
             self._openvr = openvr
@@ -1306,6 +1314,7 @@ class OpenVROverlayBackend(VROverlayBackend):
             while self._vr_sys.pollNextEvent(ev):
                 if ev.eventType == self._openvr.VREvent_Quit:
                     logger.info("Received OpenVR quit event; releasing VR overlays.")
+                    self._quit_cooldown_until = time.monotonic() + 8.0
                     return False
             return True
         except Exception:

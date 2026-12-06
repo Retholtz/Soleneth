@@ -99,6 +99,7 @@ class TestDeclarativeUnlimitedBindsScanner(unittest.TestCase):
             }
             mgr.add_game("Mega Sim", process_name="MegaSim.exe", keybinds=many_binds)
             mgr.set_active_profile("mega_sim")
+            mgr.set_game_mode(True, user_explicit=True)
 
             # All 1,051 binds stored intact
             self.assertEqual(len(mgr.get_profile("mega_sim")["keybinds"]), 1051)
@@ -477,6 +478,7 @@ class TestUserMacrosAndVisionClick(unittest.TestCase):
             self.assertIn("take us out", initial["macros"])
 
             # Flexible intent directive present in LLM context
+            mgr.set_game_mode(True, user_explicit=True)
             ctx = mgr.get_active_game_context()
             self.assertIn("FLEXIBLE INTENT MATCHING", ctx)
             self.assertIn("take us out", ctx)
@@ -590,12 +592,13 @@ class TestUserMacrosAndVisionClick(unittest.TestCase):
             mgr = GameManager(profiles_path=str(Path(tmp) / "profiles.json"))
             mgr.add_game("Space Sim", process_name="SpaceSim.exe")
             mgr.set_active_profile("space_sim")
+            mgr.set_game_mode(True, user_explicit=True)
             res = mgr.set_copilot_vibe("space_sim", "witty", "Dry humor like TARS from Interstellar.\nLoves banter.")
             self.assertTrue(res["success"])
             ctx = mgr.get_active_game_context()
             self.assertIn("ANTI-ROTE VARIETY RULE", ctx)
             self.assertIn("TARS from Interstellar", ctx)
-            self.assertIn("DO NOT cut yourself off at 2", ctx)
+            self.assertIn("ADAPTIVE PACING & RESPONSE LENGTH", ctx)
             mgr.close()
 
 
@@ -673,6 +676,7 @@ class TestTypedMacroSchemaAndAdHocSequenceTool(unittest.TestCase):
             mgr = GameManager(profiles_path=str(Path(tmp) / "profiles.json"))
             mgr.add_game("Space Sim", process_name="SpaceSim.exe")
             mgr.set_active_profile("space_sim")
+            mgr.set_game_mode(True, user_explicit=True)
 
             disp = _CapturingDispatcher()
             tools = register_game_tools(disp, mgr, engine=MagicMock())
@@ -936,6 +940,7 @@ class TestTypedMacroSchemaAndAdHocSequenceTool(unittest.TestCase):
             mgr = GameManager(profiles_path=str(Path(tmp) / "profiles.json"))
             mgr.add_game("Space Sim", process_name="SpaceSim.exe")
             mgr.set_active_profile("space_sim")
+            mgr.set_game_mode(True, user_explicit=True)
             disp = _DummyDispatcher()
             tools = register_game_tools(disp, mgr, engine=MagicMock())
 
@@ -1087,10 +1092,11 @@ class TestTypedMacroSchemaAndAdHocSequenceTool(unittest.TestCase):
             mgr.add_game("Elite Dangerous", process_name="EliteDangerous64.exe")
             gid = mgr.data["active_profile"]
 
-            # Starter presets from elite_dangerous.solenethmodule.json load disabled by default
+            # Starter presets from elite_dangerous module.json load with auto_deploy_weapons disabled by default
             trigs = mgr.get_triggers(gid)
             self.assertGreaterEqual(len(trigs), 5)
-            self.assertTrue(all(not t.get("enabled", False) for t in trigs))
+            auto_deploy_rule = next(t for t in trigs if t["id"] == "auto_deploy_weapons")
+            self.assertFalse(auto_deploy_rule.get("enabled", False))
 
             # Enable auto_deploy_weapons and verify condition guard + execution
             tog = mgr.toggle_trigger(gid, "auto_deploy_weapons", True)
@@ -1121,6 +1127,7 @@ class TestTypedMacroSchemaAndAdHocSequenceTool(unittest.TestCase):
                 "chat_local": False,
                 "chat_system": False,
                 "chat_npc": False,
+                "ship_scan": False,
                 "chat_squadron": True,
                 "chat_player": True,
                 "chat_translate": True,
@@ -1641,6 +1648,8 @@ class TestProjectTrackerConstructionPOIAndCargoManifest(unittest.TestCase):
             fake_engine._is_speaking = False
             fake_engine.is_user_speaking = False
             fake_engine._user_speaking = False
+            fake_engine.is_tool_executing = False
+            fake_engine._get_tts_playback_lock = None
             cc.engine = fake_engine
             dispatched_prompts = []
             with patch("core.game_triggers._dispatch_engine_proactive_prompt", side_effect=lambda _e, p: (dispatched_prompts.append(p), True)[1]):
@@ -1726,13 +1735,14 @@ class TestProjectTrackerConstructionPOIAndCargoManifest(unittest.TestCase):
 
         self.assertEqual(res["status"], "success")
         self.assertEqual(res["count"], 2)  # Biowaste excluded (0 supply)
-        self.assertEqual(res["results"][0]["commodity"], "Lepidolite")
-        self.assertEqual(res["results"][0]["profit_per_unit"], 3542)
-        self.assertFalse(res["results"][0]["high_demand"])
-        self.assertEqual(res["results"][1]["commodity"], "Progenitor Cells")
-        self.assertTrue(res["results"][1]["high_demand"])
-        self.assertEqual(res["results"][1]["haul_qty"], 1134)  # 1298 - 164 free cargo!
-        self.assertEqual(res["results"][1]["est_trip_profit"], 1619 * 1134)
+        # High-demand real trip profit (Progenitor Cells) ranks ahead of 1t-demand (Lepidolite)
+        self.assertEqual(res["results"][0]["commodity"], "Progenitor Cells")
+        self.assertTrue(res["results"][0]["high_demand"])
+        self.assertEqual(res["results"][0]["haul_qty"], 1134)  # 1298 - 164 free cargo!
+        self.assertEqual(res["results"][0]["est_trip_profit"], 1619 * 1134)
+        self.assertEqual(res["results"][1]["commodity"], "Lepidolite")
+        self.assertEqual(res["results"][1]["profit_per_unit"], 3542)
+        self.assertFalse(res["results"][1]["high_demand"])
         self.assertIn("[low demand]", res["intel"])
 
     def test_declarative_shopping_list_ranks_one_stop_stations_and_excludes_carriers(self):

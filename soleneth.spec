@@ -82,6 +82,9 @@ hiddenimports = [
     "aiohttp",
     "mss",
     "psutil",
+    "sqlite3",
+    "_sqlite3",
+    "cryptography.hazmat.primitives.asymmetric.ed25519",
     "tools.heavy_reasoning",
     "winrt.windows.foundation",
     "winrt.windows.foundation.collections",
@@ -109,8 +112,8 @@ for _pres_pkg in ("pptx", "matplotlib"):
     except Exception:
         pass
 
-# Collect native/runtime assets for WebView2, Python.NET, ViGEm, sounddevice, sherpa-onnx, and OpenVR
-for pkg in ("webview", "pythonnet", "clr_loader", "vgamepad", "sounddevice", "sherpa_onnx", "openvr"):
+# Collect native/runtime assets for WebView2, Python.NET, ViGEm, sounddevice, sherpa-onnx, OpenVR, and cryptography
+for pkg in ("webview", "pythonnet", "clr_loader", "vgamepad", "sounddevice", "sherpa_onnx", "openvr", "cryptography"):
     try:
         pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
         datas += pkg_datas

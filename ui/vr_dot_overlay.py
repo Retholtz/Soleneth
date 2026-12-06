@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -353,6 +354,78 @@ def is_openvr_available() -> bool:
         return False
 
 
+def is_steamvr_running() -> bool:
+    """
+    Returns True only if SteamVR (`vrserver.exe` / `vrserver`) is already running.
+    Used to avoid calling `openvr.init(VRApplication_Overlay)` passively when the
+    headset is merely plugged in, which would otherwise auto-launch SteamVR.
+    """
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            TH32CS_SNAPPROCESS = 0x00000002
+            INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+            class PROCESSENTRY32W(ctypes.Structure):
+                _fields_ = [
+                    ("dwSize", wintypes.DWORD),
+                    ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+                    ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG),
+                    ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", ctypes.c_wchar * 260),
+                ]
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+            kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+            kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+            kernel32.Process32FirstW.restype = wintypes.BOOL
+            kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+            kernel32.Process32NextW.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+
+            snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+            if not snap or snap == INVALID_HANDLE_VALUE:
+                return False
+            try:
+                entry = PROCESSENTRY32W()
+                entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+                if kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+                    while True:
+                        if str(entry.szExeFile).lower() == "vrserver.exe":
+                            return True
+                        if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                            break
+            finally:
+                kernel32.CloseHandle(snap)
+        except Exception:
+            return False
+        return False
+
+    try:
+        if os.path.isdir("/proc"):
+            for name in os.listdir("/proc"):
+                if not name.isdigit():
+                    continue
+                try:
+                    with open(f"/proc/{name}/comm", "r", encoding="utf-8", errors="ignore") as fh:
+                        if fh.read().strip().lower() == "vrserver":
+                            return True
+                except Exception:
+                    continue
+    except Exception:
+        return False
+    return False
+
+
 class VRDotOverlay:
     """
     Thread-safe OpenVR background overlay controller for Soleneth's Status Dot.
@@ -526,6 +599,7 @@ class VRDotOverlay:
         currently_shown = False
         pulse_phase = 0.0
         last_frame_t = time.monotonic()
+        quit_cooldown_until = 0.0
 
         def _cleanup_openvr():
             nonlocal vr_sys, vr_overlay, overlay_handle, currently_shown
@@ -580,12 +654,15 @@ class VRDotOverlay:
                     self._stop_event.wait(0.25)
                     continue
 
-                # Connect to OpenVR only when runtime + HMD are actually active
+                # Connect to OpenVR only when SteamVR is already running and outside post-quit cooldown
                 if vr_sys is None:
-                    try:
-                        hmd_ok = bool(openvr.isRuntimeInstalled() and openvr.isHmdPresent())
-                    except Exception:
+                    if time.monotonic() < quit_cooldown_until or not is_steamvr_running():
                         hmd_ok = False
+                    else:
+                        try:
+                            hmd_ok = bool(openvr.isRuntimeInstalled() and openvr.isHmdPresent())
+                        except Exception:
+                            hmd_ok = False
                     with self._lock:
                         self._hmd_present = hmd_ok
                     if not hmd_ok:
@@ -623,6 +700,7 @@ class VRDotOverlay:
                     while vr_sys.pollNextEvent(ev):
                         if ev.eventType == openvr.VREvent_Quit:
                             logger.info("Received OpenVR quit event; releasing VR Dot overlay.")
+                            quit_cooldown_until = time.monotonic() + 8.0
                             _cleanup_openvr()
                             break
                 except Exception:

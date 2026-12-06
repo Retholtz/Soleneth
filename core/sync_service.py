@@ -836,15 +836,16 @@ class DriveSyncService:
                         active_profile = str((st or {}).get("active_profile") or "")
                 except Exception:
                     pass
+            from core.game_manager import NON_PROFILE_GAME_FILES, is_non_profile_game_state_dict
             for fname in sorted(os.listdir(games_dir)):
-                if not fname.endswith(".json") or fname == "active_state.json":
+                if not fname.endswith(".json") or fname in NON_PROFILE_GAME_FILES:
                     continue
                 gid = fname[:-5]
                 fpath = os.path.join(games_dir, fname)
                 try:
                     with open(fpath, "r", encoding="utf-8") as f:
                         prof = json.load(f)
-                    if isinstance(prof, dict):
+                    if isinstance(prof, dict) and not is_non_profile_game_state_dict(prof):
                         profiles[gid] = strip_local_paths_from_game_profile(prof)
                 except Exception:
                     pass
@@ -885,14 +886,18 @@ class DriveSyncService:
         scratchpad_dir = os.path.join(self._user_data_dir, "data", "scratchpad")
         os.makedirs(games_dir, exist_ok=True)
 
+        from core.game_manager import NON_PROFILE_GAME_FILES, is_non_profile_game_state_dict
         incoming_profiles = data.get("profiles") or {}
         if isinstance(incoming_profiles, dict):
+            non_profile_gids = {os.path.splitext(f)[0] for f in NON_PROFILE_GAME_FILES}
+            cleaned_incoming_gids = set()
             for gid, inc_prof in incoming_profiles.items():
-                if not isinstance(inc_prof, dict):
+                if not isinstance(inc_prof, dict) or is_non_profile_game_state_dict(inc_prof):
                     continue
                 safe_gid = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(gid)).strip("._")
-                if not safe_gid:
+                if not safe_gid or safe_gid in non_profile_gids:
                     continue
+                cleaned_incoming_gids.add(safe_gid)
                 target_path = os.path.join(games_dir, f"{safe_gid}.json")
                 local_prof = None
                 if os.path.isfile(target_path):
@@ -904,12 +909,12 @@ class DriveSyncService:
                 merged = merge_game_profile_preserving_local_paths(local_prof, inc_prof)
                 save_config_atomic(merged, target_path)
 
-            # Remove stale cloud-deleted profiles while preserving active_state.json
+            # Remove stale cloud-deleted profiles while preserving non-profile files
             existing_files = {
                 f[:-5] for f in os.listdir(games_dir)
-                if f.endswith(".json") and f != "active_state.json"
+                if f.endswith(".json") and f not in NON_PROFILE_GAME_FILES
             }
-            for gone_gid in existing_files - set(incoming_profiles.keys()):
+            for gone_gid in existing_files - cleaned_incoming_gids:
                 try:
                     os.remove(os.path.join(games_dir, f"{gone_gid}.json"))
                 except Exception:

@@ -116,6 +116,11 @@ window.solenethUI = {
     }
     document.documentElement.setAttribute("data-theme", resolved);
     document.documentElement.style.colorScheme = resolved;
+    if (typeof window.syncSandboxedPanelTheme === "function") {
+      try {
+        window.syncSandboxedPanelTheme(resolved);
+      } catch (e) {}
+    }
     if (window.pywebview?.api?.set_overlay_theme) {
       try {
         window.pywebview.api.set_overlay_theme(resolved);
