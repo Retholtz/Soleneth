@@ -1487,6 +1487,136 @@
       color: var(--tone-amber-text);
       border-color: rgba(245, 158, 11, 0.45);
     }
+
+    .auto-tab-toggle {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.71rem;
+      color: var(--text-dim);
+      cursor: pointer;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      background: rgba(15, 23, 42, 0.45);
+      user-select: none;
+    }
+
+    .auto-tab-toggle input {
+      accent-color: var(--amber);
+      cursor: pointer;
+    }
+
+    .unsold-risk-box {
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-radius: 7px;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: rgba(15, 23, 42, 0.55);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 0.74rem;
+    }
+
+    .unsold-risk-box.has-risk {
+      border-color: rgba(245, 158, 11, 0.55);
+      background: rgba(245, 158, 11, 0.11);
+    }
+
+    .market-match-banner {
+      padding: 8px 12px;
+      border-radius: 7px;
+      margin-bottom: 10px;
+      border: 1px solid rgba(16, 185, 129, 0.52);
+      background: rgba(16, 185, 129, 0.13);
+      color: var(--tone-emerald-text);
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+
+    .commodity-row.market-match {
+      border-color: rgba(16, 185, 129, 0.55);
+      background: rgba(16, 185, 129, 0.10);
+    }
+
+    .commodity-meta-tags {
+      display: inline-flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+      font-size: 0.67rem;
+    }
+
+    .ship-extras-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    .ship-accordion > summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--cyan);
+      user-select: none;
+    }
+
+    .ship-accordion > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .ship-acc-body {
+      margin-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .stat-mini-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 7px;
+    }
+
+    .bm-toolbar {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .bm-select {
+      background: var(--bg-input, rgba(15, 23, 42, 0.75));
+      color: var(--text-main);
+      border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.28));
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 0.74rem;
+    }
+
+    .bm-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      background: rgba(15, 23, 42, 0.35);
+      font-size: 0.74rem;
+    }
   </style>
 </head>
 <body>
@@ -1528,6 +1658,10 @@
       <button type="button" class="icarus-tab-btn" data-tab="materials">Materials</button>
       <button type="button" class="icarus-tab-btn" data-tab="construction">Construction</button>
       <button type="button" class="icarus-tab-btn" data-tab="bgs_pp">BGS / PP</button>
+      <label class="auto-tab-toggle" title="Automatically switch Bridge tabs on Docked, Jump, Supercruise, Combat, Touchdown, or Disembark (pauses 45s after manual clicks)">
+        <input type="checkbox" id="chkAutoSwitchTabs" />
+        <span>Auto-Switch Tabs</span>
+      </label>
       <button type="button" id="btnPanelExitFullscreen" class="panel-exit-fs-btn hidden" title="Exit Fullscreen (Esc)">✕ Exit Fullscreen</button>
     </nav>
 
@@ -1612,6 +1746,10 @@
               <span class="cell-label">Max Jump Range</span>
               <span class="cell-value" id="valJumpRange">—</span>
             </div>
+          </div>
+          <div id="unsoldRiskBox" class="unsold-risk-box">
+            <span class="cell-label" style="margin:0;">Unsold Data at Risk</span>
+            <strong id="valUnsoldRisk">0 Cr (Exobio: 0 • Carto: 0)</strong>
           </div>
         </div>
 
@@ -1706,6 +1844,69 @@
           </div>
         </div>
       </div>
+
+      <div class="ship-extras-stack">
+        <details id="shipCargoDetails" class="panel-card ship-accordion">
+          <summary>
+            <span>📦 Cargo Hold Manifest</span>
+            <span id="shipCargoCapPill" class="sys-source-pill">0 / 0 t</span>
+          </summary>
+          <div class="ship-acc-body">
+            <input id="shipCargoSearch" type="search" class="search-input" placeholder="Filter cargo items..." />
+            <div id="shipCargoList" class="scroll-list" style="max-height:200px;">
+              <div class="empty-msg">Cargo hold is empty.</div>
+            </div>
+          </div>
+        </details>
+
+        <details id="shipCarrierDetails" class="panel-card ship-accordion hidden">
+          <summary>
+            <span>🛸 Fleet Carrier</span>
+            <span id="shipCarrierCallsignPill" class="sys-source-pill">—</span>
+          </summary>
+          <div id="shipCarrierBody" class="ship-acc-body">
+            <div class="empty-msg">No Fleet Carrier indexed yet.</div>
+          </div>
+        </details>
+
+        <details id="shipStoredModDetails" class="panel-card ship-accordion">
+          <summary>
+            <span>🧰 Stored Modules</span>
+            <span id="shipStoredModCountPill" class="sys-source-pill">0</span>
+          </summary>
+          <div class="ship-acc-body">
+            <input id="shipStoredModSearch" type="search" class="search-input" placeholder="Search stored modules, systems, stations..." />
+            <div id="shipStoredModList" class="scroll-list" style="max-height:220px;">
+              <div class="empty-msg">No stored modules indexed yet.</div>
+            </div>
+          </div>
+        </details>
+
+        <details id="shipRepDetails" class="panel-card ship-accordion">
+          <summary>
+            <span>🎖️ Superpower Reputation</span>
+            <span class="sys-source-pill">STANDING</span>
+          </summary>
+          <div id="shipRepBody" class="ship-acc-body">
+            <div class="empty-msg">No Reputation event indexed yet.</div>
+          </div>
+        </details>
+
+        <details id="shipStatsDetails" class="panel-card ship-accordion">
+          <summary>
+            <span>📊 Commander Career History</span>
+            <span id="shipStatsSyncPill" class="sys-source-pill">CLICK TO LOAD</span>
+          </summary>
+          <div class="ship-acc-body">
+            <div style="display:flex;justify-content:flex-end;">
+              <button type="button" id="btnRefreshStats" class="plotter-btn">Refresh Stats</button>
+            </div>
+            <div id="shipStatsBody">
+              <div class="empty-msg">Loading Commander career stats...</div>
+            </div>
+          </div>
+        </details>
+      </div>
     </div>
 
     <!-- TAB 3: ICARUS-STYLE SYSTEM EXPLORER -->
@@ -1792,6 +1993,35 @@
           </table>
         </div>
       </div>
+
+      <details id="routeBookmarksDetails" class="panel-card ship-accordion" style="margin-top:10px;">
+        <summary>
+          <span>🔖 Custom Bookmarks</span>
+          <span id="bmCountPill" class="sys-source-pill">0 SAVED</span>
+        </summary>
+        <div class="ship-acc-body">
+          <div class="bm-toolbar">
+            <select id="bmFolderFilter" class="bm-select" aria-label="Bookmark Folder">
+              <option value="all">All Folders</option>
+              <option value="Mining">Mining</option>
+              <option value="Exobiology">Exobiology</option>
+              <option value="Farming">Farming</option>
+              <option value="Trade">Trade</option>
+              <option value="Scenic">Scenic</option>
+              <option value="Settlements">Settlements</option>
+              <option value="Stations">Stations</option>
+              <option value="General">General</option>
+            </select>
+            <input id="bmSearchInput" type="search" class="search-input" style="flex:1;min-width:140px;margin:0;" placeholder="Search bookmarks..." />
+            <button type="button" id="btnBmSaveCurrent" class="plotter-btn">📍 Bookmark Current</button>
+            <button type="button" id="btnBmRefresh" class="plotter-btn">Refresh</button>
+          </div>
+          <div id="bmStatusMsg" style="font-size:0.71rem;color:var(--tone-emerald-text);" class="hidden"></div>
+          <div id="bmList" class="scroll-list" style="max-height:240px;">
+            <div class="empty-msg">Expand to load saved bookmarks...</div>
+          </div>
+        </div>
+      </details>
     </div>
 
     <!-- TAB 5: ENGINEERS DIRECTORY & BLUEPRINTS INSPECTOR -->
@@ -1912,6 +2142,7 @@
     <div id="pane-construction" class="tab-view hidden">
       <div class="panel-card">
         <h3 class="card-title">Colonisation Construction Projects</h3>
+        <div id="constructionMarketBanner" class="market-match-banner hidden"></div>
         <div id="constructionAccordionList" class="scroll-list" style="max-height: 460px;">
           <div class="empty-msg">No active construction projects detected.</div>
         </div>
@@ -1994,7 +2225,27 @@
       let sysSearchText = '';
       let selectedSysEntityId = null;
       const expandedProjIds = new Set();
+      let cargoSearchText = '';
+      let storedModSearchText = '';
+      let historyStatsCache = null;
+      let historyStatsRequested = false;
+      let bookmarksCache = [];
+      let bookmarksLoaded = false;
+      let bmFolderFilter = 'all';
+      let bmSearchText = '';
+      let autoSwitchEnabled = false;
+      let autoSwitchUserToggled = false;
+      let lastManualTabTs = 0;
+      let lastAutoTabSeq = null;
+      let prevAutoState = null;
       const _lastRenderedHtml = new WeakMap();
+
+      try {
+        const savedAuto = localStorage.getItem('soleneth.ed.autoTab.desktop');
+        if (savedAuto === '1' || savedAuto === '0') {
+          autoSwitchEnabled = (savedAuto === '1');
+        }
+      } catch (_) {}
 
       function setHtmlIfChanged(el, html) {
         if (!el) return false;
@@ -2020,11 +2271,15 @@
         engineers: 'engineering',
         materials: 'materials',
         traders: 'materials',
+        shopping: 'materials',
+        wishlist: 'materials',
+        cart: 'materials',
         construction: 'construction',
         projects: 'construction',
         bgs_pp: 'bgs_pp',
         bgs: 'bgs_pp',
         powerplay: 'bgs_pp',
+        factions: 'bgs_pp',
         bgspp: 'bgs_pp'
       };
 
@@ -2072,7 +2327,11 @@
         return raw.replace(/_/g, ' ').replace(/\bmk\s*(i+|iv|v|vi+)\b/gi, (_, r) => `Mark ${r.toUpperCase()}`).replace(/\b\w/g, (c) => c.toUpperCase());
       }
 
-      function switchPanelTab(rawTab) {
+      function switchPanelTab(rawTab, opts) {
+        const isManual = Boolean(opts && opts.manual);
+        if (isManual) {
+          lastManualTabTs = Date.now();
+        }
         const key = TAB_ALIASES[String(rawTab || '').trim().toLowerCase()] || 'bridge';
         activeTab = key;
         document.querySelectorAll('.icarus-tab-btn').forEach((btn) => {
@@ -2082,6 +2341,12 @@
           const el = document.getElementById(`pane-${id}`);
           if (el) el.classList.toggle('hidden', id !== key);
         });
+        if (key === 'ship' && !historyStatsRequested) {
+          requestCommanderHistoryStats();
+        }
+        if (key === 'route' && !bookmarksLoaded) {
+          requestBookmarksList();
+        }
         renderActiveSecondaryTab();
       }
 
@@ -2334,22 +2599,211 @@
         return raw;
       }
 
+      function formatCreditsShort(cr) {
+        const n = Math.max(0, Number(cr || 0));
+        if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B Cr`;
+        if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M Cr`;
+        if (n >= 1e3) return `${Math.round(n / 1e3).toLocaleString()}K Cr`;
+        return `${Math.round(n).toLocaleString()} Cr`;
+      }
+
+      function computeShipLoads(remainingTotal, cargoCapacity) {
+        const rem = Number(remainingTotal || 0);
+        const cap = Number(cargoCapacity || 0);
+        if (!Number.isFinite(cap) || cap <= 0) return null;
+        if (!Number.isFinite(rem) || rem <= 0) return 0;
+        return Math.ceil(rem / cap);
+      }
+
+      function requestCommanderHistoryStats() {
+        historyStatsRequested = true;
+        postAction('extension_action', { ext_action: 'get_commander_history_stats', data: {} });
+      }
+
+      function requestBookmarksList() {
+        bookmarksLoaded = true;
+        postAction('extension_action', {
+          ext_action: 'list_bookmarks',
+          data: { folder: bmFolderFilter, search: bmSearchText },
+        });
+      }
+
+      function renderCommanderStatsCard(stats, unsold) {
+        const body = document.getElementById('shipStatsBody');
+        const pill = document.getElementById('shipStatsSyncPill');
+        if (!body) return;
+        const s = stats && stats.success ? stats : null;
+        const u = unsold || (s ? s : {});
+        if (!s) {
+          setHtmlIfChanged(body, '<div class="empty-msg">Click Refresh Stats to load Commander history from history.db.</div>');
+          if (pill) pill.textContent = 'READY';
+          return;
+        }
+        if (pill) pill.textContent = `${Number(s.unique_systems || 0).toLocaleString()} SYS`;
+        const totalRisk = Number(u.unsold_total_cr ?? ((Number(u.unsold_exobio_cr || 0)) + (Number(u.unsold_carto_cr || 0))));
+        const html = `
+          <div class="stat-mini-grid">
+            <div class="stat-box"><span class="cell-label">Total Jumps</span><span class="cell-value">${Number(s.total_jumps || 0).toLocaleString()}</span></div>
+            <div class="stat-box"><span class="cell-label">Distance Traveled</span><span class="cell-value">${Number(s.total_distance_ly || 0).toLocaleString()} ly</span></div>
+            <div class="stat-box"><span class="cell-label">Systems Visited</span><span class="cell-value">${Number(s.unique_systems || 0).toLocaleString()}</span></div>
+            <div class="stat-box"><span class="cell-label">Stations Docked</span><span class="cell-value">${Number(s.total_docks || 0).toLocaleString()}</span></div>
+            <div class="stat-box"><span class="cell-label">Bounties</span><span class="cell-value">${Number(s.total_bounties || 0).toLocaleString()} (${formatCreditsShort(s.total_bounty_credits || 0)})</span></div>
+            <div class="stat-box"><span class="cell-label">Exobiology Species</span><span class="cell-value">${Number(s.exobiology_species || 0).toLocaleString()}</span></div>
+            <div class="stat-box"><span class="cell-label">Unsold Data at Risk</span><span class="cell-value" style="color:${totalRisk > 0 ? 'var(--amber-bright)' : 'inherit'};">${formatCreditsShort(totalRisk)}</span></div>
+          </div>`;
+        setHtmlIfChanged(body, html);
+      }
+
+      function renderBookmarksSection() {
+        const listEl = document.getElementById('bmList');
+        const pillEl = document.getElementById('bmCountPill');
+        if (!listEl) return;
+        const q = bmSearchText.trim().toLowerCase();
+        const rows = (Array.isArray(bookmarksCache) ? bookmarksCache : []).filter((bm) => {
+          if (bmFolderFilter !== 'all' && String(bm.folder || '').toLowerCase() !== bmFolderFilter.toLowerCase()) {
+            return false;
+          }
+          if (!q) return true;
+          const blob = `${bm.name || ''} ${bm.system_name || ''} ${bm.body_or_station || ''} ${bm.folder || ''} ${bm.notes || ''}`.toLowerCase();
+          return blob.includes(q);
+        });
+        if (pillEl) pillEl.textContent = `${bookmarksCache.length} SAVED`;
+        const html = rows.length
+          ? rows.map((bm) => {
+              const loc = [bm.system_name, bm.body_or_station].filter(Boolean).join(' • ');
+              return `
+                <div class="bm-row">
+                  <div style="min-width:0;flex:1;">
+                    <div><strong>${esc(bm.name || bm.system_name)}</strong> <span class="sys-mini-tag">${esc(bm.folder || 'General')}</span></div>
+                    <div style="font-size:0.69rem;color:var(--text-dim);">${esc(loc)}</div>
+                  </div>
+                  <div style="display:flex;gap:5px;flex-shrink:0;">
+                    <button type="button" class="plotter-copy-btn" data-bm-plot="${Number(bm.id)}" data-bm-sys="${esc(bm.system_name || '')}">Copy / Plot</button>
+                    <button type="button" class="plotter-btn danger" style="padding:2px 7px;font-size:0.68rem;" data-bm-del="${Number(bm.id)}" title="Delete bookmark">✕</button>
+                  </div>
+                </div>`;
+            }).join('')
+          : '<div class="empty-msg">No saved bookmarks match the current filter.</div>';
+        setHtmlIfChanged(listEl, html);
+      }
+
       function renderShipTab(t) {
         const lp = t.local_profile_panels || {};
         const loadoutEl = document.getElementById('shipLoadoutList');
         const fleetEl = document.getElementById('shipFleetList');
         if (loadoutEl) {
           const items = Array.isArray(lp.loadout) ? lp.loadout : [];
-          loadoutEl.innerHTML = items.length
-            ? items.map((line) => `<div class="list-row"><span>${esc(formatLoadoutEntry(line))}</span></div>`).join('')
-            : '<div class="empty-msg">No journal Loadout event indexed yet.</div>';
+          setHtmlIfChanged(
+            loadoutEl,
+            items.length
+              ? items.map((line) => `<div class="list-row"><span>${esc(formatLoadoutEntry(line))}</span></div>`).join('')
+              : '<div class="empty-msg">No journal Loadout event indexed yet.</div>'
+          );
         }
         if (fleetEl) {
           const items = Array.isArray(lp.fleet) ? lp.fleet : [];
-          fleetEl.innerHTML = items.length
-            ? items.map((line) => `<div class="list-row"><span>${esc(formatFleetEntry(line))}</span></div>`).join('')
-            : '<div class="empty-msg">No stored ships indexed yet.</div>';
+          setHtmlIfChanged(
+            fleetEl,
+            items.length
+              ? items.map((line) => `<div class="list-row"><span>${esc(formatFleetEntry(line))}</span></div>`).join('')
+              : '<div class="empty-msg">No stored ships indexed yet.</div>'
+          );
         }
+
+        // Cargo Hold Manifest
+        const cargoCapPill = document.getElementById('shipCargoCapPill');
+        const cargoListEl = document.getElementById('shipCargoList');
+        const cCount = typeof t.cargo_count === 'number' ? t.cargo_count : 0;
+        const cCap = typeof t.cargo_capacity === 'number' ? t.cargo_capacity : 0;
+        if (cargoCapPill) cargoCapPill.textContent = `${cCount} / ${cCap} t`;
+        if (cargoListEl) {
+          const q = cargoSearchText.trim().toLowerCase();
+          const cargoItems = (Array.isArray(t.cargo_items) ? t.cargo_items : [])
+            .filter((it) => it && (!q || String(it.name || '').toLowerCase().includes(q)))
+            .sort((a, b) => Number(b.count || 0) - Number(a.count || 0));
+          setHtmlIfChanged(
+            cargoListEl,
+            cargoItems.length
+              ? cargoItems.map((it) => `<div class="list-row"><span>${esc(it.name)}</span><strong>${Number(it.count || 0)} t</strong></div>`).join('')
+              : `<div class="empty-msg">${q ? 'No matching cargo.' : 'Cargo hold is empty.'}</div>`
+          );
+        }
+
+        // Fleet Carrier
+        const fcDetails = document.getElementById('shipCarrierDetails');
+        const fcPill = document.getElementById('shipCarrierCallsignPill');
+        const fcBody = document.getElementById('shipCarrierBody');
+        const fc = t.ed_carrier && typeof t.ed_carrier === 'object' ? t.ed_carrier : null;
+        if (fcDetails) fcDetails.classList.toggle('hidden', !fc);
+        if (fc && fcBody) {
+          if (fcPill) fcPill.textContent = fc.callsign || 'CARRIER';
+          const spc = fc.space_usage || {};
+          const totCap = Number(spc.total_capacity || 0);
+          const freeSpc = Number(spc.free_space || 0);
+          const usedSpc = Math.max(0, totCap - freeSpc);
+          const usedPct = totCap > 0 ? Math.min(100, Math.round((usedSpc / totCap) * 100)) : 0;
+          setHtmlIfChanged(fcBody, `
+            <div class="stat-mini-grid">
+              <div class="stat-box"><span class="cell-label">Carrier Name</span><span class="cell-value">${esc(fc.name || fc.callsign || '—')}</span></div>
+              <div class="stat-box"><span class="cell-label">Current System</span><span class="cell-value">${esc(fc.current_system || '—')}</span></div>
+              <div class="stat-box"><span class="cell-label">Tritium Fuel</span><span class="cell-value">${Number(fc.fuel_level || 0).toLocaleString()} t</span></div>
+              <div class="stat-box"><span class="cell-label">Carrier Balance</span><span class="cell-value">${formatCreditsShort(fc.carrier_balance || 0)}</span></div>
+              <div class="stat-box"><span class="cell-label">Available / Reserve</span><span class="cell-value">${formatCreditsShort(fc.available_balance || 0)} (${fc.reserve_percent != null ? `${fc.reserve_percent}%` : formatCreditsShort(fc.reserve_balance || 0)})</span></div>
+              <div class="stat-box"><span class="cell-label">Docking Access</span><span class="cell-value">${esc(fc.docking_access || 'all')}</span></div>
+            </div>
+            <div style="font-size:0.73rem;color:var(--text-dim);">Space Usage: Cargo ${Number(spc.cargo || 0).toLocaleString()}t • Reserved ${Number(spc.cargo_reserved || 0).toLocaleString()}t • Services/Packs ${Number((spc.crew || 0) + (spc.ship_packs || 0) + (spc.module_packs || 0)).toLocaleString()}t • Free ${freeSpc.toLocaleString()}t / ${totCap.toLocaleString()}t</div>
+            <div class="progress-track"><div class="progress-fill fill-hull" style="width:${usedPct}%;"></div></div>
+          `);
+        }
+
+        // Stored Modules
+        const smPill = document.getElementById('shipStoredModCountPill');
+        const smList = document.getElementById('shipStoredModList');
+        const rawMods = Array.isArray(t.ed_stored_modules) ? t.ed_stored_modules : [];
+        if (smPill) smPill.textContent = String(rawMods.length);
+        if (smList) {
+          const mq = storedModSearchText.trim().toLowerCase();
+          const filtMods = rawMods.filter((m) => {
+            if (!m) return false;
+            if (!mq) return true;
+            return `${m.name || ''} ${m.system || ''} ${m.station || ''} ${m.engineering || ''}`.toLowerCase().includes(mq);
+          });
+          setHtmlIfChanged(
+            smList,
+            filtMods.length
+              ? filtMods.map((m) => {
+                  const loc = [m.system, m.station].filter(Boolean).join(' • ');
+                  const engTag = m.engineering ? ` <span class="sys-mini-tag bio">${esc(m.engineering)}${m.level ? ` G${m.level}` : ''}</span>` : '';
+                  const hotTag = m.hot ? ' <span class="sys-mini-tag" style="color:var(--tone-crimson-text);">HOT</span>' : '';
+                  return `<div class="list-row"><span>${esc(formatLoadoutItem(m.name))}${engTag}${hotTag}</span><span style="color:var(--text-dim);font-size:0.71rem;">${esc(loc || '—')}</span></div>`;
+                }).join('')
+              : `<div class="empty-msg">${mq ? 'No stored modules match search.' : 'No stored modules indexed yet.'}</div>`
+          );
+        }
+
+        // Superpower Reputation
+        const repBody = document.getElementById('shipRepBody');
+        const rep = t.ed_reputation && typeof t.ed_reputation === 'object' ? t.ed_reputation : null;
+        if (repBody) {
+          if (!rep) {
+            setHtmlIfChanged(repBody, '<div class="empty-msg">No Reputation event indexed yet.</div>');
+          } else {
+            const powers = ['Federation', 'Empire', 'Alliance', 'Independent'].filter((k) => rep[k] !== undefined);
+            const repHtml = powers.map((k) => {
+              const val = Number(rep[k] || 0);
+              const pct = Math.max(0, Math.min(100, (val + 100) / 2));
+              const lbl = val >= 75 ? 'Allied' : (val >= 35 ? 'Friendly' : (val > -35 ? 'Cordial / Neutral' : 'Hostile'));
+              return `
+                <div class="vital-row">
+                  <div class="vital-meta"><span>${esc(k)}</span><strong>${val > 0 ? `+${val.toFixed(1)}` : val.toFixed(1)}% (${lbl})</strong></div>
+                  <div class="progress-track"><div class="progress-fill fill-emerald" style="width:${pct}%;"></div></div>
+                </div>`;
+            }).join('');
+            setHtmlIfChanged(repBody, repHtml || '<div class="empty-msg">No Reputation data.</div>');
+          }
+        }
+
+        renderCommanderStatsCard(historyStatsCache, t.unsold_data);
       }
 
       function postAction(action, payload) {
@@ -2813,12 +3267,14 @@
             const sysCell = `${esc(h.system || '')} <button type="button" class="plotter-copy-btn" data-copy-sys="${esc(h.system || '')}" title="Copy system name">Copy</button>`;
 
             if (activeType === 'neutron') {
-              const star = String(h.star_type || 'Unknown');
-              const isNeutron = star.toLowerCase().includes('neutron');
-              const isFuel = ['K', 'G', 'B', 'F', 'O', 'A', 'M'].some((c) => star.toUpperCase().startsWith(c));
+              const starClass = String(h.star_class || '').trim();
+              const starType = String(h.star_type || '').trim().toLowerCase();
+              const isNeutron = Boolean(h.is_neutron) || starType === 'neutron' || starClass.toLowerCase().includes('neutron');
+              const isFuel = !isNeutron && Boolean(starClass) && ['K', 'G', 'B', 'F', 'O', 'A', 'M'].includes(starClass.charAt(0).toUpperCase());
+              const starLabel = starClass || (isNeutron ? 'Neutron' : (starType && starType !== 'other' ? starType : 'Unknown'));
               const badge = isNeutron
-                ? `<span class="sys-mini-tag" style="color:var(--cyan);">⚡ ${esc(star)}</span>`
-                : (isFuel ? `<span class="sys-mini-tag bio">⛽ ${esc(star)}</span>` : `<span>${esc(star)}</span>`);
+                ? `<span class="sys-mini-tag" style="color:var(--cyan);">⚡ ${esc(starLabel)}</span>`
+                : (isFuel ? `<span class="sys-mini-tag bio">⛽ ${esc(starLabel)}</span>` : `<span>${esc(starLabel)}</span>`);
               const jDist = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)}` : '—';
               const rDist = h.remaining_ly != null ? `${Number(h.remaining_ly).toFixed(1)}` : '—';
               return `<tr class="${rowCls}"><td>${statusTag}</td><td>${sysCell}</td><td>${badge}</td><td>${jDist}</td><td>${rDist}</td></tr>`;
@@ -2848,6 +3304,7 @@
           }).join('');
           setHtmlIfChanged(tbodyEl, tbodyHtml);
         }
+        renderBookmarksSection();
       }
 
       const ED_MATERIAL_GRADES = {
@@ -3720,7 +4177,30 @@
 
       function renderConstructionTab(t) {
         const listEl = document.getElementById('constructionAccordionList');
+        const bannerEl = document.getElementById('constructionMarketBanner');
         if (!listEl) return;
+        const mkt = t && t.station_project_matches && typeof t.station_project_matches === 'object'
+          ? t.station_project_matches
+          : null;
+        const mktItems = mkt && Array.isArray(mkt.items) ? mkt.items : [];
+        const mktMap = new Map();
+        mktItems.forEach((mi) => {
+          if (mi && mi.name) mktMap.set(String(mi.name).trim().toLowerCase(), mi);
+        });
+        const stillMap = new Map();
+        (Array.isArray(t && t.project_still_to_buy) ? t.project_still_to_buy : []).forEach((sb) => {
+          if (sb && sb.name) stillMap.set(String(sb.name).trim().toLowerCase(), sb);
+        });
+        if (bannerEl) {
+          if (mkt && Number(mkt.matched_count || mktItems.length) > 0) {
+            const stnLabel = mkt.station || t.station || 'Docked Market';
+            const cnt = Number(mkt.matched_count || mktItems.length);
+            bannerEl.textContent = `🛒 Docked at ${stnLabel} — ${cnt} active build commodit${cnt === 1 ? 'y' : 'ies'} available in Market!`;
+            bannerEl.classList.remove('hidden');
+          } else {
+            bannerEl.classList.add('hidden');
+          }
+        }
         const raw = Array.isArray(t.construction_projects) ? t.construction_projects : [];
         const projects = raw.filter((p) => {
           if (!p || typeof p !== 'object') return false;
@@ -3730,27 +4210,46 @@
           return !(req > 0 && rem <= 0);
         });
         if (!projects.length) {
-          listEl.innerHTML = '<div class="empty-msg">No active construction projects detected.</div>';
+          setHtmlIfChanged(listEl, '<div class="empty-msg">No active construction projects detected.</div>');
           return;
         }
-        listEl.innerHTML = projects.map((proj, idx) => {
+        const cargoCap = t.cargo_capacity ?? (t.plotter && t.plotter.telemetry && t.plotter.telemetry.cargo_capacity);
+        const accHtml = projects.map((proj, idx) => {
           const pid = String(proj.id || `proj_${idx + 1}`);
           const num = Number(proj.site_number || (idx + 1));
           const pct = Number(proj.progress_pct || 0).toFixed(1);
           const title = proj.name ? `Project #${num} — ${proj.name}` : `Project #${num}`;
           const isOpen = projects.length === 1 || expandedProjIds.has(pid);
+          const remTotal = Number(proj.remaining_total || 0);
+          const loads = proj.ship_loads_remaining !== undefined && proj.ship_loads_remaining !== null
+            ? Number(proj.ship_loads_remaining)
+            : computeShipLoads(remTotal, cargoCap);
+          const loadsTxt = loads === null ? '— loads' : `${loads} ship load${loads === 1 ? '' : 's'}`;
           const resList = Array.isArray(proj.resources) ? [...proj.resources] : [];
           resList.sort((a, b) => {
             const ad = Number(a.remaining || 0) <= 0 ? 1 : 0;
             const bd = Number(b.remaining || 0) <= 0 ? 1 : 0;
-            return ad !== bd ? ad - bd : Number(b.remaining || 0) - Number(a.remaining || 0);
+            if (ad !== bd) return ad - bd;
+            const am = mktMap.has(String(a.name || '').trim().toLowerCase()) ? 0 : 1;
+            const bm = mktMap.has(String(b.name || '').trim().toLowerCase()) ? 0 : 1;
+            if (am !== bm) return am - bm;
+            return Number(b.remaining || 0) - Number(a.remaining || 0);
           });
           const rows = resList.map((r) => {
             const done = Number(r.remaining || 0) <= 0;
+            const rKey = String(r.name || '').trim().toLowerCase();
+            const matchInfo = !done ? mktMap.get(rKey) : null;
+            const stillInfo = !done ? stillMap.get(rKey) : null;
+            const mktTag = matchInfo
+              ? `<span class="sys-mini-tag bio">🛒 Stock ${Number(matchInfo.stock || 0).toLocaleString()} • ${Number(matchInfo.buy_price || 0).toLocaleString()} Cr</span>`
+              : '';
+            const holdTag = stillInfo && Number(stillInfo.in_cargo || 0) > 0
+              ? `<span class="sys-mini-tag">In Hold ${Number(stillInfo.in_cargo)} t</span>`
+              : '';
             return `
-              <div class="commodity-row ${done ? 'done' : ''}">
+              <div class="commodity-row ${done ? 'done' : ''} ${matchInfo ? 'market-match' : ''}">
                 <span>${esc(r.name)}</span>
-                <span style="color:var(--text-dim);">${Number(r.delivered || 0)}/${Number(r.required || 0)}</span>
+                <span class="commodity-meta-tags">${mktTag}${holdTag}<span style="color:var(--text-dim);">${Number(r.delivered || 0)}/${Number(r.required || 0)}</span></span>
                 <strong style="color:${done ? 'var(--emerald)' : 'var(--amber-bright)'};">${done ? 'Done' : `${Number(r.remaining || 0)} t`}</strong>
               </div>`;
           }).join('');
@@ -3759,7 +4258,7 @@
               <summary>
                 <div>
                   <div style="font-weight:700;font-size:0.88rem;">${esc(title)}</div>
-                  <div style="font-size:0.72rem;color:var(--text-dim);">${esc(proj.system || '')} • ${Number(proj.remaining_total || 0)} t remaining</div>
+                  <div style="font-size:0.72rem;color:var(--text-dim);">${esc(proj.system || '')} • ${remTotal.toLocaleString()} t remaining • ~${loadsTxt}</div>
                 </div>
                 <div style="display:flex;align-items:center;gap:10px;">
                   <strong style="color:var(--emerald);">${pct}%</strong>
@@ -3772,15 +4271,16 @@
               </div>
             </details>`;
         }).join('');
-
-        listEl.querySelectorAll('.proj-accordion').forEach((det) => {
-          det.addEventListener('toggle', () => {
-            const pid = det.getAttribute('data-proj-id');
-            if (!pid) return;
-            if (det.open) expandedProjIds.add(pid);
-            else expandedProjIds.delete(pid);
+        if (setHtmlIfChanged(listEl, accHtml)) {
+          listEl.querySelectorAll('.proj-accordion').forEach((det) => {
+            det.addEventListener('toggle', () => {
+              const pid = det.getAttribute('data-proj-id');
+              if (!pid) return;
+              if (det.open) expandedProjIds.add(pid);
+              else expandedProjIds.delete(pid);
+            });
           });
-        });
+        }
       }
 
       function renderShoppingMatRowHtml(m) {
@@ -4179,7 +4679,83 @@
           ? `${t.max_jump_range.toFixed(1)} ly`
           : '—';
 
+        const unsold = t.unsold_data || {};
+        const unsoldTotal = Number(unsold.unsold_total_cr ?? ((Number(unsold.unsold_exobio_cr || 0)) + (Number(unsold.unsold_carto_cr || 0))));
+        const riskBox = document.getElementById('unsoldRiskBox');
+        const riskVal = document.getElementById('valUnsoldRisk');
+        if (riskBox) riskBox.classList.toggle('has-risk', unsoldTotal > 0);
+        if (riskVal) {
+          riskVal.textContent = `${formatCreditsShort(unsoldTotal)} (Exobio: ${formatCreditsShort(unsold.unsold_exobio_cr || 0)} [${Number(unsold.unsold_exobio_count || 0)}] • Carto: ${formatCreditsShort(unsold.unsold_carto_cr || 0)} [${Number(unsold.unsold_carto_bodies || 0)}])`;
+        }
+
+        if (!autoSwitchUserToggled && t.auto_tab_prefs && typeof t.auto_tab_prefs.desktop === 'boolean') {
+          autoSwitchEnabled = t.auto_tab_prefs.desktop;
+        }
+        const chkAuto = document.getElementById('chkAutoSwitchTabs');
+        if (chkAuto) chkAuto.checked = Boolean(autoSwitchEnabled);
+
+        evaluateAutoTabSwitch(t, f);
         renderActiveSecondaryTab();
+      }
+
+      function hasActivePlotterRoute(t) {
+        const pl = t && t.plotter;
+        if (!pl || !pl.active_route_type || !pl.routes) return false;
+        const rt = pl.routes[pl.active_route_type];
+        if (!rt || !Array.isArray(rt.hops) || !rt.hops.length) return false;
+        return Number(rt.current_hop_index || 0) < rt.hops.length;
+      }
+
+      function hasActiveConstructionWork(t) {
+        const projs = Array.isArray(t && t.construction_projects) ? t.construction_projects : [];
+        return projs.some((p) => p && !p.complete && !p.failed && Number(p.remaining_total || 0) > 0);
+      }
+
+      function evaluateAutoTabSwitch(t, f) {
+        const evInfo = t && t.auto_tab_event && typeof t.auto_tab_event === 'object' ? t.auto_tab_event : null;
+        const isDocked = Boolean((f && f.docked) || (t && t.docked));
+        const inSc = Boolean((f && f.supercruise) || (t && t.supercruise));
+        const inCombat = Boolean((f && f.being_interdicted) || (t && (t.in_combat || t.being_interdicted)));
+        const onSurface = Boolean((f && (f.landed || f.on_foot)) || (t && (t.landed || t.on_foot)));
+
+        if (lastAutoTabSeq === null) {
+          lastAutoTabSeq = evInfo ? Number(evInfo.seq || 0) : 0;
+          prevAutoState = { docked: isDocked, supercruise: inSc, combat: inCombat, surface: onSurface };
+          return;
+        }
+
+        let triggerEv = '';
+        if (evInfo && Number(evInfo.seq || 0) > lastAutoTabSeq) {
+          lastAutoTabSeq = Number(evInfo.seq || 0);
+          triggerEv = String(evInfo.event || '');
+        } else if (prevAutoState) {
+          if (isDocked && !prevAutoState.docked) triggerEv = 'Docked';
+          else if (inCombat && !prevAutoState.combat) triggerEv = 'UnderAttack';
+          else if (inSc && !prevAutoState.supercruise) triggerEv = 'SupercruiseEntry';
+          else if (onSurface && !prevAutoState.surface) triggerEv = 'Touchdown';
+        }
+        prevAutoState = { docked: isDocked, supercruise: inSc, combat: inCombat, surface: onSurface };
+
+        if (!autoSwitchEnabled || !triggerEv) return;
+        if (lastManualTabTs > 0 && (Date.now() - lastManualTabTs) < 45000) return;
+
+        let targetTab = '';
+        if (triggerEv === 'Docked') {
+          const mktMatch = Boolean(t && t.station_project_matches && Number(t.station_project_matches.matched_count || 0) > 0);
+          const atDepot = String((t && t.station) || '').toLowerCase().includes('construction site')
+            || String((t && t.station_type) || '').toLowerCase().includes('constructiondepot');
+          targetTab = (hasActiveConstructionWork(t) && (mktMatch || atDepot)) ? 'construction' : 'bridge';
+        } else if (triggerEv === 'FSDJump' || triggerEv === 'SupercruiseEntry') {
+          targetTab = hasActivePlotterRoute(t) ? 'route' : 'system';
+        } else if (triggerEv === 'UnderAttack') {
+          targetTab = 'bridge';
+        } else if (triggerEv === 'Touchdown' || triggerEv === 'Disembark') {
+          targetTab = 'system';
+        }
+
+        if (targetTab && targetTab !== activeTab) {
+          switchPanelTab(targetTab, { manual: false });
+        }
       }
 
       function setInlineFullscreenState(enabled) {
@@ -4218,6 +4794,106 @@
             latestStateMsg.telemetry.shopping_list = res;
             if (activeTab === 'materials') renderMaterialsTab(latestStateMsg.telemetry);
           }
+          const extAct = String(res.ext_action || '');
+          if (extAct === 'get_commander_history_stats' && res.success) {
+            historyStatsCache = res;
+            renderCommanderStatsCard(historyStatsCache, (latestStateMsg && latestStateMsg.telemetry && latestStateMsg.telemetry.unsold_data) || null);
+          } else if (extAct === 'list_bookmarks' && res.success) {
+            bookmarksCache = Array.isArray(res.bookmarks) ? res.bookmarks : [];
+            renderBookmarksSection();
+          } else if (extAct === 'save_bookmark' || extAct === 'delete_bookmark') {
+            const bmSt = document.getElementById('bmStatusMsg');
+            if (bmSt) {
+              bmSt.textContent = res.success ? (extAct === 'save_bookmark' ? 'Bookmark saved.' : 'Bookmark deleted.') : (res.error || 'Bookmark action failed.');
+              bmSt.classList.remove('hidden');
+            }
+            requestBookmarksList();
+          } else if (extAct === 'plot_bookmark') {
+            const bmSt = document.getElementById('bmStatusMsg');
+            if (bmSt) {
+              bmSt.textContent = res.message || res.error || '';
+              bmSt.classList.toggle('hidden', !bmSt.textContent);
+            }
+          }
+        }
+      });
+
+      document.getElementById('chkAutoSwitchTabs')?.addEventListener('change', (e) => {
+        autoSwitchEnabled = Boolean(e.target && e.target.checked);
+        autoSwitchUserToggled = true;
+        try { localStorage.setItem('soleneth.ed.autoTab.desktop', autoSwitchEnabled ? '1' : '0'); } catch (_) {}
+        postAction('extension_action', {
+          ext_action: 'set_auto_tab_pref',
+          data: { surface: 'desktop', enabled: autoSwitchEnabled },
+        });
+      });
+
+      document.getElementById('shipCargoSearch')?.addEventListener('input', (e) => {
+        cargoSearchText = (e.target && e.target.value) || '';
+        renderShipTab((latestStateMsg && latestStateMsg.telemetry) || {});
+      });
+
+      document.getElementById('shipStoredModSearch')?.addEventListener('input', (e) => {
+        storedModSearchText = (e.target && e.target.value) || '';
+        renderShipTab((latestStateMsg && latestStateMsg.telemetry) || {});
+      });
+
+      document.getElementById('shipStatsDetails')?.addEventListener('toggle', (e) => {
+        if (e.target && e.target.open && !historyStatsCache) {
+          requestCommanderHistoryStats();
+        }
+      });
+
+      document.getElementById('btnRefreshStats')?.addEventListener('click', () => {
+        requestCommanderHistoryStats();
+      });
+
+      document.getElementById('routeBookmarksDetails')?.addEventListener('toggle', (e) => {
+        if (e.target && e.target.open && !bookmarksLoaded) {
+          requestBookmarksList();
+        }
+      });
+
+      document.getElementById('bmFolderFilter')?.addEventListener('change', (e) => {
+        bmFolderFilter = (e.target && e.target.value) || 'all';
+        renderBookmarksSection();
+      });
+
+      document.getElementById('bmSearchInput')?.addEventListener('input', (e) => {
+        bmSearchText = (e.target && e.target.value) || '';
+        renderBookmarksSection();
+      });
+
+      document.getElementById('btnBmRefresh')?.addEventListener('click', () => {
+        requestBookmarksList();
+      });
+
+      document.getElementById('btnBmSaveCurrent')?.addEventListener('click', () => {
+        const folder = bmFolderFilter !== 'all' ? bmFolderFilter : 'General';
+        postAction('extension_action', {
+          ext_action: 'save_bookmark',
+          data: { use_current_location: true, folder },
+        });
+      });
+
+      document.getElementById('bmList')?.addEventListener('click', (event) => {
+        const plotBtn = event.target && event.target.closest ? event.target.closest('[data-bm-plot]') : null;
+        if (plotBtn) {
+          postAction('extension_action', {
+            ext_action: 'plot_bookmark',
+            data: {
+              bookmark_id: Number(plotBtn.getAttribute('data-bm-plot') || 0),
+              system_name: plotBtn.getAttribute('data-bm-sys') || '',
+            },
+          });
+          return;
+        }
+        const delBtn = event.target && event.target.closest ? event.target.closest('[data-bm-del]') : null;
+        if (delBtn) {
+          postAction('extension_action', {
+            ext_action: 'delete_bookmark',
+            data: { bookmark_id: Number(delBtn.getAttribute('data-bm-del') || 0) },
+          });
         }
       });
 
@@ -4237,7 +4913,7 @@
       });
 
       document.querySelectorAll('.icarus-tab-btn').forEach((btn) => {
-        btn.addEventListener('click', () => switchPanelTab(btn.getAttribute('data-tab')));
+        btn.addEventListener('click', () => switchPanelTab(btn.getAttribute('data-tab'), { manual: true }));
       });
 
       document.querySelectorAll('.sys-filter-pill').forEach((btn) => {

@@ -412,6 +412,7 @@ class EliteCalloutsEngine:
         # FSS / DSS scan & bio signal caches
         self._body_scans: Dict[str, Dict[str, Any]] = {}
         self._body_radii: Dict[str, float] = {}
+        self._body_was_footfalled: Dict[str, bool] = {}
         self._body_bio_signals: Dict[str, Dict[str, Any]] = {}
         self._announced_hv_bodies: Set[str] = set()
         self._announced_bio_bodies: Set[str] = set()
@@ -835,12 +836,23 @@ class EliteCalloutsEngine:
         if ev_low == "scan":
             b_key, b_name_key = self._body_keys_for_event(ev, state_snapshot)
             rad = _safe_float(ev.get("Radius"))
+            raw_wf = ev.get("WasFootfalled")
             with self._lock:
                 self._body_scans[b_key] = dict(ev)
                 self._body_scans[b_name_key] = dict(ev)
                 if rad is not None and rad > 0:
                     self._body_radii[b_key] = rad
                     self._body_radii[b_name_key] = rad
+                if isinstance(raw_wf, bool):
+                    self._body_was_footfalled[b_key] = raw_wf
+                    self._body_was_footfalled[b_name_key] = raw_wf
+        elif ev_low in ("fssbodysignals", "saasignalsfound"):
+            raw_wf = ev.get("WasFootfalled")
+            if isinstance(raw_wf, bool):
+                b_key, b_name_key = self._body_keys_for_event(ev, state_snapshot)
+                with self._lock:
+                    self._body_was_footfalled[b_key] = raw_wf
+                    self._body_was_footfalled[b_name_key] = raw_wf
 
         lat, lon, rad, status_body = self._update_cached_coords(ev, state_snapshot)
 
@@ -916,7 +928,7 @@ class EliteCalloutsEngine:
         if status_rad is not None and status_rad > 0:
             return float(status_rad)
         sys_name = self._resolve_system_name(raw_event, state_snapshot).lower()
-        body_id = raw_event.get("Body")
+        body_id = raw_event.get("Body") if raw_event.get("Body") is not None else raw_event.get("BodyID")
         body_name = str(raw_event.get("BodyName") or status_body or "").strip()
         with self._lock:
             if body_id is not None and f"{sys_name}::id:{body_id}" in self._body_radii:
@@ -924,6 +936,31 @@ class EliteCalloutsEngine:
             if body_name and f"{sys_name}::name:{body_name.lower()}" in self._body_radii:
                 return self._body_radii[f"{sys_name}::name:{body_name.lower()}"]
         return DEFAULT_BODY_RADIUS_M
+
+    def _resolve_body_was_footfalled(
+        self,
+        raw_event: Dict[str, Any],
+        state_snapshot: Optional[Dict[str, Any]],
+        status_body: str,
+    ) -> Optional[bool]:
+        raw_wf = raw_event.get("WasFootfalled")
+        if isinstance(raw_wf, bool):
+            return raw_wf
+        sys_name = self._resolve_system_name(raw_event, state_snapshot).lower()
+        body_id = raw_event.get("Body") if raw_event.get("Body") is not None else raw_event.get("BodyID")
+        body_name = str(
+            raw_event.get("BodyName")
+            or status_body
+            or (state_snapshot.get("status_body_name") if isinstance(state_snapshot, dict) else "")
+            or (state_snapshot.get("body") if isinstance(state_snapshot, dict) else "")
+            or ""
+        ).strip()
+        with self._lock:
+            if body_id is not None and f"{sys_name}::id:{body_id}" in self._body_was_footfalled:
+                return self._body_was_footfalled[f"{sys_name}::id:{body_id}"]
+            if body_name and f"{sys_name}::name:{body_name.lower()}" in self._body_was_footfalled:
+                return self._body_was_footfalled[f"{sys_name}::name:{body_name.lower()}"]
+        return None
 
     def _handle_scan_organic(
         self,
@@ -939,23 +976,62 @@ class EliteCalloutsEngine:
         genus = _clean_token(ev.get("Genus_Localised") or ev.get("Genus"))
         species = _clean_token(ev.get("Species_Localised") or ev.get("Species"))
         display_name = species or genus or "biological sample"
+        species_key = (species or genus or "").strip().lower()
+        sys_name = self._resolve_system_name(ev, state_snapshot).lower()
+        body_id = ev.get("Body") if ev.get("Body") is not None else ev.get("BodyID")
+        body_name = str(ev.get("BodyName") or status_body or "").strip()
+        body_key = (
+            f"{sys_name}::id:{body_id}"
+            if body_id is not None
+            else (f"{sys_name}::name:{body_name.lower()}" if body_name else "")
+        )
 
         if scan_type in ("log", "sample"):
             min_dist = get_genus_min_distance(genus, species)
             body_radius = self._resolve_body_radius_m(ev, state_snapshot, rad, status_body)
-            sample_count = 1 if scan_type == "log" else 2
+            pt: Optional[Tuple[float, float]] = (
+                (float(lat), float(lon))
+                if (lat is not None and lon is not None)
+                else None
+            )
             with self._lock:
-                self._active_sample = {
-                    "species": species,
-                    "genus": genus,
-                    "display_name": display_name,
-                    "lat": lat,
-                    "lon": lon,
-                    "body_radius": body_radius,
-                    "sample_count": sample_count,
-                    "min_distance_m": min_dist,
-                    "distance_cleared_announced": False,
-                }
+                existing = self._active_sample if isinstance(self._active_sample, dict) else None
+                same_species = bool(
+                    existing
+                    and existing.get("species_key") == species_key
+                    and (
+                        not existing.get("body_key")
+                        or not body_key
+                        or existing.get("body_key") == body_key
+                    )
+                )
+                if scan_type == "sample" and same_species:
+                    samples = list(existing.get("samples") or [])
+                    if pt is not None and pt not in samples:
+                        samples.append(pt)
+                    sample_count = max(2, len(samples)) if samples else 2
+                    existing["samples"] = samples
+                    existing["body_radius"] = body_radius
+                    existing["sample_count"] = sample_count
+                    existing["min_distance_m"] = min_dist
+                    existing["distance_cleared_announced"] = False
+                    if body_key:
+                        existing["body_key"] = body_key
+                else:
+                    samples = [pt] if pt is not None else []
+                    sample_count = 1 if (scan_type == "log" or not same_species) else 2
+                    self._active_sample = {
+                        "species": species,
+                        "genus": genus,
+                        "species_key": species_key,
+                        "body_key": body_key,
+                        "display_name": display_name,
+                        "samples": samples,
+                        "body_radius": body_radius,
+                        "sample_count": sample_count,
+                        "min_distance_m": min_dist,
+                        "distance_cleared_announced": False,
+                    }
             return None
 
         if scan_type == "analyse":
@@ -963,15 +1039,23 @@ class EliteCalloutsEngine:
                 self._active_sample = None
             ev_ts = str(ev.get("timestamp") or "").strip()
             prior_scans = self._lookup_prior_exobiology(genus, species, ev_ts=ev_ts)
-            est_val = estimate_species_value(species, genus)
+            base_val = estimate_species_value(species, genus)
+            was_footfalled = self._resolve_body_was_footfalled(ev, state_snapshot, status_body)
+            is_first_footfall = (was_footfalled is False)
+            est_val = base_val * 5 if is_first_footfall else base_val
             val_str = format_credits(est_val)
+            ff_suffix = " with First Footfall bonus" if is_first_footfall else ""
 
             if prior_scans is None or prior_scans == 0:
-                msg = f"Analysis complete on {display_name} — first recorded scan in your log! Estimated Vista Genomics value: {val_str}."
+                msg = (
+                    f"Analysis complete on {display_name} — first recorded scan in your log! "
+                    f"Estimated Vista Genomics value: {val_str}{ff_suffix}."
+                )
             else:
+                val_label = "estimated value is" if is_first_footfall else "base value is"
                 msg = (
                     f"Analysis complete on {display_name}. You have logged this species {prior_scans} "
-                    f"time{'s' if prior_scans != 1 else ''} before; base value is {val_str}."
+                    f"time{'s' if prior_scans != 1 else ''} before; {val_label} {val_str}{ff_suffix}."
                 )
 
             return self._emit_callout(
@@ -998,18 +1082,20 @@ class EliteCalloutsEngine:
                 return None
             if sample.get("distance_cleared_announced"):
                 return None
-            s_lat = sample.get("lat")
-            s_lon = sample.get("lon")
-            if s_lat is None or s_lon is None:
+            samples = list(sample.get("samples") or [])
+            if not samples:
                 # Seed missing sample origin if coordinates arrived right after ScanOrganic
-                sample["lat"] = lat
-                sample["lon"] = lon
+                sample["samples"] = [(float(lat), float(lon))]
                 return None
             if rad is not None and rad > 0:
                 sample["body_radius"] = float(rad)
-            dist_m = haversine_distance_m(s_lat, s_lon, lat, lon, sample.get("body_radius"))
+            body_rad = sample.get("body_radius")
+            min_dist_from_all = min(
+                haversine_distance_m(s_lat, s_lon, lat, lon, body_rad)
+                for (s_lat, s_lon) in samples
+            )
             min_dist = float(sample.get("min_distance_m") or 500.0)
-            if dist_m < min_dist:
+            if min_dist_from_all < min_dist:
                 return None
             sample["distance_cleared_announced"] = True
             display_name = sample.get("display_name") or "sample"
@@ -1017,7 +1103,7 @@ class EliteCalloutsEngine:
 
         msg = (
             f"Genetic diversity distance cleared for {display_name} "
-            f"({int(round(dist_m))} meters from prior site). Clear for sample {sample_num}."
+            f"({int(round(min_dist_from_all))} meters from all prior sites). Clear for sample {sample_num}."
         )
         return self._emit_callout(
             game_id=game_id,
@@ -1152,10 +1238,14 @@ class EliteCalloutsEngine:
 
         body_name = str(scan_data.get("BodyName") or "this body").strip()
         top = preds[0]
+        is_ff = (scan_data.get("WasFootfalled") is False)
+        est_val = int(top["value"]) * 5 if is_ff else int(top["value"])
+        ff_note = " with First Footfall bonus" if is_ff else ""
+        val_kind = "estimated value" if is_ff else "estimated base value"
         extra = f" (and {preds[1]['species']})" if len(preds) > 1 else ""
         msg = (
             f"Bio predictor alert on {body_name}: high-value candidate {top['species']}{extra}, "
-            f"estimated base value {format_credits(top['value'])}."
+            f"{val_kind} {format_credits(est_val)}{ff_note}."
         )
         return self._emit_callout(
             game_id=game_id,

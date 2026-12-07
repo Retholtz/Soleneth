@@ -6,7 +6,9 @@ Ambient Radio Chatter, and SQLite Journal Indexer) outside of `core/`.
 
 from __future__ import annotations
 
+import math
 import os
+import time
 from typing import Any, Dict, List, Optional
 
 from core.game_extensions import GameExtension
@@ -86,6 +88,78 @@ def _normalize_bookmark_folder(raw_folder: Any) -> str:
     return clean
 
 
+def compute_construction_ship_loads(remaining_total: Any, cargo_capacity: Any) -> Optional[int]:
+    """
+    Computes remaining hauling trips (`ceil(remaining_total / cargo_capacity)`).
+    Returns `None` when `cargo_capacity <= 0` or unavailable, and `0` when `remaining_total <= 0`.
+    """
+    try:
+        cap = float(cargo_capacity)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(cap) or cap <= 0.0:
+        return None
+    try:
+        rem = float(remaining_total or 0)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(rem) or rem <= 0.0:
+        return 0
+    return int(math.ceil(rem / cap))
+
+
+def _format_carrier_stats_payload(raw_ev: Dict[str, Any], current_system: str = "") -> Optional[Dict[str, Any]]:
+    if not isinstance(raw_ev, dict) or not raw_ev:
+        return None
+    callsign = str(raw_ev.get("Callsign") or "").strip()
+    name = str(raw_ev.get("Name") or "").strip()
+    if not callsign and not name:
+        return None
+    fin = raw_ev.get("Finance") if isinstance(raw_ev.get("Finance"), dict) else {}
+    spc = raw_ev.get("SpaceUsage") if isinstance(raw_ev.get("SpaceUsage"), dict) else {}
+    return {
+        "name": name,
+        "callsign": callsign,
+        "current_system": str(current_system or raw_ev.get("StarSystem") or "").strip(),
+        "fuel_level": int(raw_ev.get("FuelLevel") or 0),
+        "jump_range_curr": raw_ev.get("JumpRangeCurr"),
+        "jump_range_max": raw_ev.get("JumpRangeMax"),
+        "docking_access": str(raw_ev.get("DockingAccess") or "all").strip(),
+        "allow_notorious": bool(raw_ev.get("AllowNotorious")),
+        "pending_decommission": bool(raw_ev.get("PendingDecommission")),
+        "carrier_balance": int(fin.get("CarrierBalance") or 0),
+        "reserve_balance": int(fin.get("ReserveBalance") or 0),
+        "available_balance": int(fin.get("AvailableBalance") or 0),
+        "reserve_percent": fin.get("ReservePercent"),
+        "tax_rate_rearm": fin.get("TaxRate_rearm"),
+        "tax_rate_refuel": fin.get("TaxRate_refuel"),
+        "tax_rate_repair": fin.get("TaxRate_repair"),
+        "space_usage": {
+            "total_capacity": int(spc.get("TotalCapacity") or 0),
+            "cargo": int(spc.get("Cargo") or 0),
+            "cargo_reserved": int(spc.get("CargoSpaceReserved") or 0),
+            "crew": int(spc.get("Crew") or 0),
+            "ship_packs": int(spc.get("ShipPacks") or 0),
+            "module_packs": int(spc.get("ModulePacks") or 0),
+            "free_space": int(spc.get("FreeSpace") or 0),
+        },
+    }
+
+
+def _format_reputation_payload(raw_ev: Dict[str, Any]) -> Optional[Dict[str, float]]:
+    if not isinstance(raw_ev, dict) or not raw_ev:
+        return None
+    out: Dict[str, float] = {}
+    for key in ("Federation", "Empire", "Alliance", "Independent"):
+        val = raw_ev.get(key)
+        if val is not None:
+            try:
+                out[key] = round(float(val), 1)
+            except (TypeError, ValueError):
+                pass
+    return out or None
+
+
 class EliteDangerousExtension(GameExtension):
     module_id = "elite_dangerous"
     version = "1.0.0"
@@ -106,6 +180,12 @@ class EliteDangerousExtension(GameExtension):
         self.callouts: Optional[EliteCalloutsEngine] = None
         self.shopping_manager: EngineeringShoppingManager = EngineeringShoppingManager()
         self.bgs_powerplay: BgsPowerplayTracker = BgsPowerplayTracker()
+        self._profile_extras_cache: Dict[str, Any] = {}
+        self._live_carrier_stats: Optional[Dict[str, Any]] = None
+        self._live_carrier_system: str = ""
+        self._live_reputation: Optional[Dict[str, float]] = None
+        self._auto_tab_seq: int = 0
+        self._last_auto_tab_event: Optional[Dict[str, Any]] = None
 
     def matches_game(self, game_id: str, profile: Optional[Dict[str, Any]] = None) -> bool:
         return bool(is_elite_dangerous_game(game_id, profile))
@@ -288,6 +368,90 @@ class EliteDangerousExtension(GameExtension):
             except Exception as e:
                 logger.debug("[ED_EXT] callouts.handle_telemetry_event error: %s", e)
 
+        ev_name = str(event_type or (raw_event.get("event") if isinstance(raw_event, dict) else "") or "").strip()
+        if isinstance(raw_event, dict):
+            if ev_name == "CarrierStats":
+                parsed_fc = _format_carrier_stats_payload(raw_event, current_system=self._live_carrier_system)
+                if parsed_fc is not None:
+                    self._live_carrier_stats = parsed_fc
+            elif ev_name in ("CarrierLocation", "CarrierJump"):
+                csys = str(raw_event.get("StarSystem") or "").strip()
+                if csys:
+                    self._live_carrier_system = csys
+                    if isinstance(self._live_carrier_stats, dict):
+                        self._live_carrier_stats["current_system"] = csys
+            elif ev_name == "Reputation":
+                parsed_rep = _format_reputation_payload(raw_event)
+                if parsed_rep is not None:
+                    self._live_reputation = parsed_rep
+
+        if ev_name in ("Docked", "FSDJump", "SupercruiseEntry", "UnderAttack", "Touchdown", "Disembark"):
+            self._auto_tab_seq += 1
+            self._last_auto_tab_event = {
+                "seq": self._auto_tab_seq,
+                "event": ev_name,
+                "ts": time.time(),
+            }
+
+    def _get_profile_extras(self, game_id: str, game_manager: Any = None) -> Dict[str, Any]:
+        gm = game_manager or self.game_manager
+        now = time.monotonic()
+        cached = self._profile_extras_cache.get(game_id)
+        if isinstance(cached, dict) and (now - float(cached.get("ts") or 0.0)) < 15.0:
+            base = dict(cached.get("data") or {})
+        else:
+            carrier_data: Optional[Dict[str, Any]] = None
+            stored_modules: List[Dict[str, Any]] = []
+            rep_data: Optional[Dict[str, float]] = None
+            try:
+                if gm is not None and hasattr(gm, "_get_module_local_profile_cfg"):
+                    prof = gm.get_profile(game_id) if hasattr(gm, "get_profile") else None
+                    lp_cfg = gm._get_module_local_profile_cfg(game_id, profile=prof)
+                    if isinstance(lp_cfg, dict):
+                        from core.local_profile_index import get_local_profile_index
+                        events = get_local_profile_index()._ensure_indexed(game_id, lp_cfg)
+                        if isinstance(events, dict):
+                            if isinstance(events.get("CarrierStats"), dict):
+                                c_loc = events.get("CarrierLocation") if isinstance(events.get("CarrierLocation"), dict) else {}
+                                c_sys = str(c_loc.get("StarSystem") or self._live_carrier_system or "").strip()
+                                carrier_data = _format_carrier_stats_payload(events["CarrierStats"], current_system=c_sys)
+                            if isinstance(events.get("Reputation"), dict):
+                                rep_data = _format_reputation_payload(events["Reputation"])
+                            sm_ev = events.get("StoredModules")
+                            if isinstance(sm_ev, dict) and isinstance(sm_ev.get("Items"), list):
+                                for it in sm_ev["Items"]:
+                                    if not isinstance(it, dict):
+                                        continue
+                                    mod_name = str(it.get("Name_Localised") or it.get("Name") or "").strip()
+                                    if not mod_name:
+                                        continue
+                                    stored_modules.append({
+                                        "name": mod_name,
+                                        "system": "In Transit" if it.get("InTransit") else str(it.get("StarSystem") or "").strip(),
+                                        "station": str(it.get("StationName") or "").strip(),
+                                        "engineering": str(it.get("EngineerModifications") or "").strip(),
+                                        "level": it.get("Level"),
+                                        "hot": bool(it.get("Hot")),
+                                        "buy_price": it.get("BuyPrice"),
+                                    })
+            except Exception as e:
+                logger.debug("[ED_EXT] _get_profile_extras error: %s", e)
+
+            base = {
+                "ed_carrier": carrier_data,
+                "ed_stored_modules": stored_modules,
+                "ed_reputation": rep_data,
+            }
+            self._profile_extras_cache[game_id] = {"ts": now, "data": dict(base)}
+
+        if self._live_carrier_stats is not None:
+            base["ed_carrier"] = dict(self._live_carrier_stats)
+        elif isinstance(base.get("ed_carrier"), dict) and self._live_carrier_system:
+            base["ed_carrier"] = {**base["ed_carrier"], "current_system": self._live_carrier_system}
+        if self._live_reputation is not None:
+            base["ed_reputation"] = dict(self._live_reputation)
+        return base
+
     def _build_shopping_list_payload(self, game_manager: Any = None) -> Dict[str, Any]:
         gm = game_manager or self.game_manager
         indexer = self.journal_indexer or (getattr(gm, "ed_journal_indexer", None) if gm is not None else None)
@@ -311,10 +475,58 @@ class EliteDangerousExtension(GameExtension):
                 self.shopping_manager.seed_from_profile_lines(lp.get("materials"))
         except Exception:
             pass
-        return {
+
+        cargo_cap = telemetry.get("cargo_capacity") if isinstance(telemetry, dict) else None
+        if (cargo_cap is None or float(cargo_cap or 0) <= 0) and self.plotter is not None:
+            try:
+                p_snap = self.plotter.get_snapshot()
+                p_tel = p_snap.get("telemetry") if isinstance(p_snap, dict) else None
+                if isinstance(p_tel, dict) and p_tel.get("cargo_capacity"):
+                    cargo_cap = p_tel.get("cargo_capacity")
+            except Exception:
+                pass
+
+        if isinstance(telemetry, dict) and isinstance(telemetry.get("construction_projects"), list):
+            for proj in telemetry["construction_projects"]:
+                if isinstance(proj, dict):
+                    proj["ship_loads_remaining"] = compute_construction_ship_loads(
+                        proj.get("remaining_total"),
+                        cargo_cap,
+                    )
+
+        indexer = self.journal_indexer or (getattr(gm, "ed_journal_indexer", None) if gm is not None else None)
+        unsold_data = (
+            indexer.get_unsold_data()
+            if (indexer is not None and hasattr(indexer, "get_unsold_data"))
+            else {
+                "unsold_exobio_cr": 0,
+                "unsold_exobio_count": 0,
+                "unsold_carto_cr": 0,
+                "unsold_carto_bodies": 0,
+                "unsold_total_cr": 0,
+            }
+        )
+        auto_tab_prefs = {
+            "desktop": (indexer.get_meta_value("ui_auto_tab_desktop", "0") == "1")
+            if (indexer is not None and hasattr(indexer, "get_meta_value"))
+            else False,
+            "phone": (indexer.get_meta_value("ui_auto_tab_phone", "0") == "1")
+            if (indexer is not None and hasattr(indexer, "get_meta_value"))
+            else False,
+        }
+
+        extras = self._get_profile_extras(game_id, gm)
+        out: Dict[str, Any] = {
             "bgs_powerplay": self.bgs_powerplay.get_state_snapshot(),
             "shopping_list": self._build_shopping_list_payload(gm),
+            "unsold_data": unsold_data,
+            "auto_tab_event": dict(self._last_auto_tab_event) if self._last_auto_tab_event else None,
+            "auto_tab_prefs": auto_tab_prefs,
+            **extras,
         }
+        if cargo_cap and (not isinstance(telemetry, dict) or not telemetry.get("cargo_capacity")):
+            out["cargo_capacity"] = cargo_cap
+        return out
 
     def get_system_prompt_hint(
         self,
@@ -363,6 +575,7 @@ class EliteDangerousExtension(GameExtension):
                             "top_stations",
                             "top_npcs",
                             "exobiology",
+                            "unsold",
                         ],
                         "description": "Type of history query to execute.",
                     },
@@ -635,7 +848,20 @@ class EliteDangerousExtension(GameExtension):
         if action == "get_commander_history_stats":
             if indexer is None:
                 return {"success": False, "error": "Commander history indexer is not initialized."}
-            return indexer.get_stats()
+            res = indexer.get_stats()
+            if isinstance(res, dict):
+                res["ext_action"] = action
+            return res
+
+        if action == "set_auto_tab_pref":
+            if indexer is None:
+                return {"success": False, "error": "Commander history indexer is not initialized."}
+            surface = str(data.get("surface") or "desktop").strip().lower()
+            if surface not in ("desktop", "phone"):
+                surface = "desktop"
+            enabled = bool(data.get("enabled"))
+            indexer.set_meta_value(f"ui_auto_tab_{surface}", "1" if enabled else "0")
+            return {"success": True, "ext_action": action, "surface": surface, "enabled": enabled}
 
         if action == "list_bookmarks":
             if indexer is None:
@@ -652,6 +878,7 @@ class EliteDangerousExtension(GameExtension):
             res["current_system"] = loc["system_name"]
             res["current_body_or_station"] = loc["body_or_station"]
             res["default_folders"] = list(DEFAULT_BOOKMARK_FOLDERS)
+            res["ext_action"] = action
             return res
 
         if action == "save_bookmark":
@@ -669,7 +896,7 @@ class EliteDangerousExtension(GameExtension):
                 bm_name = body_or_stn
             elif not bm_name and sys_name:
                 bm_name = sys_name
-            return indexer.save_bookmark(
+            res = indexer.save_bookmark(
                 name=bm_name,
                 system_name=sys_name,
                 body_or_station=body_or_stn,
@@ -677,6 +904,9 @@ class EliteDangerousExtension(GameExtension):
                 notes=str(data.get("notes") or ""),
                 bookmark_id=data.get("bookmark_id"),
             )
+            if isinstance(res, dict):
+                res["ext_action"] = action
+            return res
 
         if action == "delete_bookmark":
             if indexer is None:
@@ -687,8 +917,11 @@ class EliteDangerousExtension(GameExtension):
                 if match:
                     bid = match.get("id")
             if bid is None:
-                return {"success": False, "error": "Bookmark ID or matching name is required."}
-            return indexer.delete_bookmark(bid)
+                return {"success": False, "ext_action": action, "error": "Bookmark ID or matching name is required."}
+            res = indexer.delete_bookmark(bid)
+            if isinstance(res, dict):
+                res["ext_action"] = action
+            return res
 
         if action == "plot_bookmark":
             sys_name = str(data.get("system_name") or "").strip()
@@ -707,13 +940,14 @@ class EliteDangerousExtension(GameExtension):
                     if bm_rec:
                         sys_name = str(bm_rec.get("system_name") or "").strip()
             if not sys_name:
-                return {"success": False, "error": "No matching bookmark or system_name found to plot."}
+                return {"success": False, "ext_action": action, "error": "No matching bookmark or system_name found to plot."}
 
             plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
             if plotter is not None and hasattr(plotter, "copy_system_name"):
                 copy_res = plotter.copy_system_name(sys_name)
                 return {
                     "success": True,
+                    "ext_action": action,
                     "system": sys_name,
                     "clipboard_copied": bool(copy_res.get("success")),
                     "bookmark": bm_rec,
@@ -721,6 +955,7 @@ class EliteDangerousExtension(GameExtension):
                 }
             return {
                 "success": True,
+                "ext_action": action,
                 "system": sys_name,
                 "clipboard_copied": False,
                 "bookmark": bm_rec,

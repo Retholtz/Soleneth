@@ -537,33 +537,59 @@ class GameEngine:
         # 4.4. Game-Agnostic Custom Panel Tab Switcher ("System Panel", "Ship Panel", "Engineering Panel", etc.)
         active_game_for_tab = self.manager.data.get("active_profile")
         if active_game_for_tab and self.is_game_mode_active():
+            alias_map = {
+                "bridge": ("bridge", "Bridge"),
+                "controls": ("controls", "Controls"),
+                "ship": ("ship", "Ship"),
+                "loadout": ("ship", "Ship Loadout"),
+                "cargo": ("cargo", "Cargo"),
+                "inventory": ("cargo", "Cargo / Inventory"),
+                "system": ("system", "System"),
+                "nav": ("system", "System / Nav"),
+                "navigation": ("system", "System / Nav"),
+                "route": ("route", "Route Plotter"),
+                "plotter": ("route", "Route Plotter"),
+                "engineering": ("engineering", "Engineering"),
+                "materials": ("materials", "Materials"),
+                "construction": ("construction", "Construction"),
+                "projects": ("construction", "Construction Projects"),
+                "shopping": ("shopping", "Shopping List"),
+                "wishlist": ("shopping", "Shopping List"),
+                "shopping list": ("shopping", "Shopping List"),
+                "cart": ("shopping", "Shopping List"),
+            }
+            try:
+                from core.game_modules import get_module_for_game
+                mod = get_module_for_game(
+                    active_game_for_tab,
+                    profile=self.manager.get_profile(active_game_for_tab),
+                )
+                extra_aliases = mod.get("panel_tab_aliases") if isinstance(mod, dict) else None
+                if isinstance(extra_aliases, dict):
+                    for k, v in extra_aliases.items():
+                        k_norm = re.sub(r'\s+', ' ', str(k or '').strip().lower())
+                        if not k_norm:
+                            continue
+                        if isinstance(v, (list, tuple)) and len(v) >= 2:
+                            alias_map[k_norm] = (str(v[0]).strip(), str(v[1]).strip())
+                        elif isinstance(v, str) and v.strip():
+                            alias_map[k_norm] = (v.strip(), v.strip().title())
+            except Exception:
+                pass
+            alias_alts = "|".join(
+                re.sub(r'\\ ', r'\\s+', re.escape(k))
+                for k in sorted(alias_map.keys(), key=len, reverse=True)
+            )
             tab_match = re.match(
-                r'^(?:(?:open|show|switch(?:\s+to)?|go\s+to|display|pull\s+up|focus|view)\s+)?'
-                r'(?:(?:the|my)\s+)?'
-                r'(bridge|ship|loadout|system|navigation|nav|route|plotter|engineering|materials|construction|projects|controls|cargo|inventory)'
-                r'\s+(?:panel|tab|screen)[.!?\s]*$',
+                rf'^(?:(?:open|show|switch(?:\s+to)?|go\s+to|display|pull\s+up|focus|view)\s+)?'
+                rf'(?:(?:the|my)\s+)?'
+                rf'({alias_alts})'
+                rf'\s+(?:panel|tab|screen)[.!?\s]*$',
                 clean_voice_cmd,
                 re.IGNORECASE,
             )
             if tab_match:
-                raw_alias = tab_match.group(1).strip().lower()
-                alias_map = {
-                    "bridge": ("bridge", "Bridge"),
-                    "controls": ("controls", "Controls"),
-                    "ship": ("ship", "Ship"),
-                    "loadout": ("ship", "Ship Loadout"),
-                    "cargo": ("cargo", "Cargo"),
-                    "inventory": ("cargo", "Cargo / Inventory"),
-                    "system": ("system", "System"),
-                    "nav": ("system", "System / Nav"),
-                    "navigation": ("system", "System / Nav"),
-                    "route": ("route", "Route Plotter"),
-                    "plotter": ("route", "Route Plotter"),
-                    "engineering": ("engineering", "Engineering"),
-                    "materials": ("engineering", "Materials & Engineering"),
-                    "construction": ("construction", "Construction"),
-                    "projects": ("construction", "Construction Projects"),
-                }
+                raw_alias = re.sub(r'\s+', ' ', tab_match.group(1).strip().lower())
                 canonical_tab, display_lbl = alias_map.get(raw_alias, (raw_alias, raw_alias.title()))
                 payload = {"game_id": active_game_for_tab, "tab": canonical_tab}
                 if self.engine is not None and callable(getattr(self.engine, "notify", None)):

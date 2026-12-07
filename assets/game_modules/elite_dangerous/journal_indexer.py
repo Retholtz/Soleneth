@@ -36,10 +36,80 @@ INDEXED_EVENTS = frozenset(
         "Docked",
         "ShipTargetted",
         "Bounty",
+        "Scan",
+        "SAAScanComplete",
         "ScanOrganic",
+        "SellExplorationData",
+        "MultiSellExplorationData",
+        "SellOrganicData",
+        "Died",
         "MissionCompleted",
     }
 )
+
+
+def estimate_carto_body_value(ev: Dict[str, Any], dss_mapped: bool = False) -> int:
+    """
+    Deterministic lightweight estimate (in Cr) for FSS / DSS cartographic body scans.
+    Applies a 2.6x First Discovery multiplier when `WasDiscovered` is explicitly False.
+    """
+    if not isinstance(ev, dict):
+        return 0
+    planet_cls = str(ev.get("PlanetClass") or "").strip().lower()
+    star_type = str(ev.get("StarType") or "").strip().lower()
+    tf_state = str(ev.get("TerraformState") or "").strip().lower()
+    is_tf = "terraform" in tf_state
+
+    if planet_cls:
+        if "earthlike" in planet_cls or "earth-like" in planet_cls:
+            base = 1_125_000 if dss_mapped else 270_000
+        elif "ammonia" in planet_cls:
+            base = 600_000 if dss_mapped else 145_000
+        elif "water world" in planet_cls or "waterworld" in planet_cls:
+            if is_tf:
+                base = 1_120_000 if dss_mapped else 270_000
+            else:
+                base = 415_000 if dss_mapped else 100_000
+        elif "high metal content" in planet_cls or planet_cls == "hmc":
+            if is_tf:
+                base = 685_000 if dss_mapped else 165_000
+            else:
+                base = 58_000 if dss_mapped else 14_000
+        elif "rocky body" in planet_cls or planet_cls == "rocky":
+            if is_tf:
+                base = 540_000 if dss_mapped else 130_000
+            else:
+                base = 8_000 if dss_mapped else 2_000
+        elif "metal rich" in planet_cls:
+            base = 90_000 if dss_mapped else 22_000
+        elif "class ii" in planet_cls:
+            base = 115_000 if dss_mapped else 28_000
+        else:
+            base = 8_000 if dss_mapped else 2_000
+    elif star_type:
+        if star_type in ("n", "h", "supermassiveblackhole") or "neutron" in star_type or "black hole" in star_type:
+            base = 22_000
+        elif star_type.startswith("d") or "white dwarf" in star_type:
+            base = 14_000
+        else:
+            base = 1_200
+    else:
+        return 0
+
+    if ev.get("WasDiscovered") is False:
+        return int(round(base * 2.6))
+    return int(base)
+
+
+def _estimate_exobio_payout(species: str, genus: str, was_footfalled: Optional[bool]) -> int:
+    try:
+        from .callouts import estimate_species_value
+        base = int(estimate_species_value(species, genus))
+    except Exception:
+        base = 1_000_000
+    if was_footfalled is False:
+        return base * 5
+    return base
 
 _COMMIT_BATCH_SIZE = 1000
 
@@ -242,6 +312,19 @@ class JournalIndexer:
                     category TEXT DEFAULT 'ship',
                     created_at TEXT
                 );
+                CREATE TABLE IF NOT EXISTS unsold_bodies (
+                    body_key TEXT PRIMARY KEY,
+                    system_name TEXT DEFAULT '',
+                    body_id INTEGER,
+                    body_name TEXT DEFAULT '',
+                    fss_cr INTEGER DEFAULT 0,
+                    dss_added INTEGER DEFAULT 0,
+                    was_footfalled INTEGER,
+                    planet_class TEXT DEFAULT '',
+                    terraform_state TEXT DEFAULT '',
+                    was_discovered INTEGER,
+                    star_type TEXT DEFAULT ''
+                );
                 """
             )
             conn.commit()
@@ -325,6 +408,43 @@ class JournalIndexer:
         new_val = round(curr + float(delta), 4)
         self._set_meta(key, str(new_val))
         return new_val
+
+    def get_meta_value(self, key: str, default: str = "") -> str:
+        with self._lock:
+            if self._conn is None:
+                return default
+            return self._get_meta(key, default)
+
+    def set_meta_value(self, key: str, value: str) -> bool:
+        with self._lock:
+            if self._conn is None:
+                return False
+            self._set_meta(key, value)
+            self._conn.commit()
+            return True
+
+    def get_unsold_data(self) -> Dict[str, int]:
+        """Returns persisted unsold exploration & exobiology credit estimates."""
+        with self._lock:
+            if self._conn is None:
+                return {
+                    "unsold_exobio_cr": 0,
+                    "unsold_exobio_count": 0,
+                    "unsold_carto_cr": 0,
+                    "unsold_carto_bodies": 0,
+                    "unsold_total_cr": 0,
+                }
+            exo_cr = max(0, _safe_int(self._get_meta("unsold_exobio_cr", "0"), 0))
+            exo_cnt = max(0, _safe_int(self._get_meta("unsold_exobio_count", "0"), 0))
+            carto_cr = max(0, _safe_int(self._get_meta("unsold_carto_cr", "0"), 0))
+            carto_cnt = max(0, _safe_int(self._get_meta("unsold_carto_bodies", "0"), 0))
+            return {
+                "unsold_exobio_cr": exo_cr,
+                "unsold_exobio_count": exo_cnt,
+                "unsold_carto_cr": carto_cr,
+                "unsold_carto_bodies": carto_cnt,
+                "unsold_total_cr": exo_cr + carto_cr,
+            }
 
     # ------------------------------------------------------------------
     # Incremental Catch-Up
@@ -540,8 +660,33 @@ class JournalIndexer:
         if ev_name == "Bounty":
             return self._handle_bounty_event(ev, ts)
 
+        if ev_name == "Scan":
+            return self._handle_carto_scan_event(ev)
+
+        if ev_name == "SAAScanComplete":
+            return self._handle_saa_scan_complete_event(ev)
+
         if ev_name == "ScanOrganic":
             return self._handle_scan_organic(ev, ts)
+
+        if ev_name in ("SellExplorationData", "MultiSellExplorationData"):
+            self._set_meta("unsold_carto_cr", "0")
+            self._set_meta("unsold_carto_bodies", "0")
+            self._require_conn().execute("UPDATE unsold_bodies SET fss_cr = 0, dss_added = 0")
+            return True
+
+        if ev_name == "SellOrganicData":
+            self._set_meta("unsold_exobio_cr", "0")
+            self._set_meta("unsold_exobio_count", "0")
+            return True
+
+        if ev_name == "Died":
+            self._set_meta("unsold_carto_cr", "0")
+            self._set_meta("unsold_carto_bodies", "0")
+            self._set_meta("unsold_exobio_cr", "0")
+            self._set_meta("unsold_exobio_count", "0")
+            self._require_conn().execute("DELETE FROM unsold_bodies")
+            return True
 
         if ev_name == "MissionCompleted":
             self._incr_meta_int("total_missions", 1)
@@ -840,6 +985,187 @@ class JournalIndexer:
             self._incr_meta_int("total_bounty_credits", reward)
         return True
 
+    def _find_unsold_body(
+        self,
+        sys_name: str,
+        body_name: str,
+        body_id: Optional[int],
+    ) -> Optional[sqlite3.Row]:
+        conn = self._require_conn()
+        sys_low = sys_name.strip().lower()
+        if body_name:
+            bkey = f"{sys_low}::name:{body_name.strip().lower()}"
+            row = conn.execute("SELECT * FROM unsold_bodies WHERE body_key = ?", (bkey,)).fetchone()
+            if row is not None:
+                return row
+        if body_id is not None:
+            row = conn.execute(
+                "SELECT * FROM unsold_bodies WHERE LOWER(system_name) = ? AND body_id = ? LIMIT 1",
+                (sys_low, int(body_id)),
+            ).fetchone()
+            if row is not None:
+                return row
+            bkey_id = f"{sys_low}::id:{int(body_id)}"
+            row = conn.execute("SELECT * FROM unsold_bodies WHERE body_key = ?", (bkey_id,)).fetchone()
+            if row is not None:
+                return row
+        return None
+
+    def _handle_carto_scan_event(self, ev: Dict[str, Any]) -> bool:
+        sys_name = str(ev.get("StarSystem") or self._current_system or "").strip()
+        body_name = str(ev.get("BodyName") or "").strip()
+        raw_bid = ev.get("BodyID")
+        body_id = _safe_int(raw_bid, -1) if raw_bid is not None else None
+        if body_id == -1:
+            body_id = None
+        if not body_name and body_id is None:
+            return False
+
+        sys_low = sys_name.lower()
+        bkey = (
+            f"{sys_low}::name:{body_name.lower()}"
+            if body_name
+            else f"{sys_low}::id:{body_id}"
+        )
+        scan_type = str(ev.get("ScanType") or "").strip().lower()
+        existing = self._find_unsold_body(sys_name, body_name, body_id)
+
+        raw_wf = ev.get("WasFootfalled")
+        wf_int = (1 if raw_wf else 0) if isinstance(raw_wf, bool) else None
+        raw_wd = ev.get("WasDiscovered")
+        wd_int = (1 if raw_wd else 0) if isinstance(raw_wd, bool) else None
+        planet_cls = str(ev.get("PlanetClass") or "").strip()
+        tf_state = str(ev.get("TerraformState") or "").strip()
+        star_type = str(ev.get("StarType") or "").strip()
+
+        fss_cr = 0
+        if scan_type != "navbeacondetail":
+            fss_cr = estimate_carto_body_value(ev, dss_mapped=False)
+
+        conn = self._require_conn()
+        if existing is not None:
+            prev_fss = int(existing["fss_cr"] or 0)
+            prev_dss = int(existing["dss_added"] or 0)
+            use_key = str(existing["body_key"])
+            if prev_fss == 0 and fss_cr > 0:
+                self._incr_meta_int("unsold_carto_cr", fss_cr)
+                if prev_dss == 0:
+                    self._incr_meta_int("unsold_carto_bodies", 1)
+                new_fss = fss_cr
+            else:
+                new_fss = prev_fss
+            conn.execute(
+                """
+                UPDATE unsold_bodies SET
+                    body_id = COALESCE(?, body_id),
+                    body_name = CASE WHEN ? != '' THEN ? ELSE body_name END,
+                    fss_cr = ?,
+                    was_footfalled = COALESCE(?, was_footfalled),
+                    planet_class = CASE WHEN ? != '' THEN ? ELSE planet_class END,
+                    terraform_state = CASE WHEN ? != '' THEN ? ELSE terraform_state END,
+                    was_discovered = COALESCE(?, was_discovered),
+                    star_type = CASE WHEN ? != '' THEN ? ELSE star_type END
+                WHERE body_key = ?
+                """,
+                (
+                    body_id,
+                    body_name,
+                    body_name,
+                    new_fss,
+                    wf_int,
+                    planet_cls,
+                    planet_cls,
+                    tf_state,
+                    tf_state,
+                    wd_int,
+                    star_type,
+                    star_type,
+                    use_key,
+                ),
+            )
+            return True
+
+        if fss_cr > 0:
+            self._incr_meta_int("unsold_carto_cr", fss_cr)
+            self._incr_meta_int("unsold_carto_bodies", 1)
+        conn.execute(
+            """
+            INSERT INTO unsold_bodies (
+                body_key, system_name, body_id, body_name, fss_cr, dss_added,
+                was_footfalled, planet_class, terraform_state, was_discovered, star_type
+            ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+            """,
+            (
+                bkey,
+                sys_name,
+                body_id,
+                body_name,
+                fss_cr,
+                wf_int,
+                planet_cls,
+                tf_state,
+                wd_int,
+                star_type,
+            ),
+        )
+        return True
+
+    def _handle_saa_scan_complete_event(self, ev: Dict[str, Any]) -> bool:
+        sys_name = str(ev.get("StarSystem") or self._current_system or "").strip()
+        body_name = str(ev.get("BodyName") or "").strip()
+        raw_bid = ev.get("BodyID")
+        body_id = _safe_int(raw_bid, -1) if raw_bid is not None else None
+        if body_id == -1:
+            body_id = None
+        if not body_name and body_id is None:
+            return False
+
+        conn = self._require_conn()
+        existing = self._find_unsold_body(sys_name, body_name, body_id)
+        if existing is not None:
+            if int(existing["dss_added"] or 0) != 0:
+                return False
+            prev_fss = int(existing["fss_cr"] or 0)
+            wd_val = existing["was_discovered"]
+            synth_ev = {
+                "PlanetClass": existing["planet_class"] or "",
+                "TerraformState": existing["terraform_state"] or "",
+                "StarType": existing["star_type"] or "",
+                "WasDiscovered": (bool(wd_val) if wd_val is not None else None),
+            }
+            dss_full = estimate_carto_body_value(synth_ev, dss_mapped=True)
+            if dss_full <= 0:
+                dss_full = 50_000
+            delta = max(0, dss_full - prev_fss)
+            if delta > 0:
+                self._incr_meta_int("unsold_carto_cr", delta)
+            if prev_fss == 0:
+                self._incr_meta_int("unsold_carto_bodies", 1)
+            conn.execute(
+                "UPDATE unsold_bodies SET dss_added = 1 WHERE body_key = ?",
+                (str(existing["body_key"]),),
+            )
+            return True
+
+        sys_low = sys_name.lower()
+        bkey = (
+            f"{sys_low}::name:{body_name.lower()}"
+            if body_name
+            else f"{sys_low}::id:{body_id}"
+        )
+        dss_fallback = 50_000
+        self._incr_meta_int("unsold_carto_cr", dss_fallback)
+        self._incr_meta_int("unsold_carto_bodies", 1)
+        conn.execute(
+            """
+            INSERT INTO unsold_bodies (
+                body_key, system_name, body_id, body_name, fss_cr, dss_added
+            ) VALUES (?, ?, ?, ?, 0, 1)
+            """,
+            (bkey, sys_name, body_id, body_name),
+        )
+        return True
+
     def _handle_scan_organic(self, ev: Dict[str, Any], ts: str) -> bool:
         if str(ev.get("ScanType") or "").strip() != "Analyse":
             return False
@@ -873,6 +1199,21 @@ class JournalIndexer:
                 "VALUES (?, ?, ?, 1, ?, ?, ?)",
                 (species_key, genus, species, ts, ts, self._current_system),
             )
+
+        was_ff: Optional[bool] = ev.get("WasFootfalled") if isinstance(ev.get("WasFootfalled"), bool) else None
+        if was_ff is None:
+            sys_name = str(ev.get("StarSystem") or self._current_system or "").strip()
+            body_name = str(ev.get("BodyName") or "").strip()
+            raw_bid = ev.get("Body") if ev.get("Body") is not None else ev.get("BodyID")
+            body_id = _safe_int(raw_bid, -1) if raw_bid is not None else None
+            if body_id == -1:
+                body_id = None
+            body_row = self._find_unsold_body(sys_name, body_name, body_id)
+            if body_row is not None and body_row["was_footfalled"] is not None:
+                was_ff = bool(int(body_row["was_footfalled"]))
+        exo_val = _estimate_exobio_payout(species, genus, was_ff)
+        self._incr_meta_int("unsold_exobio_cr", exo_val)
+        self._incr_meta_int("unsold_exobio_count", 1)
         return True
 
     # ------------------------------------------------------------------
@@ -1035,6 +1376,7 @@ class JournalIndexer:
                 for r in top_station_rows
             ]
 
+            unsold = self.get_unsold_data()
             return {
                 "success": True,
                 "unique_systems": unique_systems,
@@ -1047,6 +1389,7 @@ class JournalIndexer:
                 "exobiology_species": exobiology_species,
                 "ships_tracked": ships_tracked,
                 "top_stations": top_stations,
+                **unsold,
             }
 
     def query_history(
@@ -1072,6 +1415,14 @@ class JournalIndexer:
                 stats = self.get_stats()
                 stats["query_type"] = "summary"
                 return stats
+
+            if qtype == "unsold":
+                unsold = self.get_unsold_data()
+                return {
+                    "success": True,
+                    "query_type": "unsold",
+                    **unsold,
+                }
 
             if qtype == "system":
                 if not tgt:
