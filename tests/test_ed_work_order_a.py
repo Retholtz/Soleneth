@@ -382,11 +382,11 @@ class TestEliteWorkOrderA(unittest.TestCase):
         panel_html = (REPO_ROOT / "assets/game_modules/elite_dangerous/panel.html").read_text(encoding="utf-8")
         companion_html = (REPO_ROOT / "assets/game_modules/elite_dangerous/companion.html").read_text(encoding="utf-8")
 
-        # Exact 8-tab budget preserved on both surfaces
+        # Exact 9-tab layout (Career tab added in Work Order D after BGS / PP)
         panel_tabs = re.findall(r'class="icarus-tab-btn[^"]*"\s+data-tab="([^"]+)"', panel_html)
         companion_tabs = re.findall(r'class="subtab-btn[^"]*"\s+data-subtab="([^"]+)"', companion_html)
-        self.assertEqual(len(panel_tabs), 8)
-        self.assertEqual(len(companion_tabs), 8)
+        self.assertEqual(len(panel_tabs), 9)
+        self.assertEqual(len(companion_tabs), 9)
 
         # Fuel badge uses star_class (not star_type)
         self.assertIn("String(h.star_class || '')", panel_html)
@@ -400,8 +400,8 @@ class TestEliteWorkOrderA(unittest.TestCase):
             "shipCargoDetails",
             "shipCarrierDetails",
             "shipStoredModDetails",
-            "shipRepDetails",
-            "shipStatsDetails",
+            "careerRanksCard",
+            "careerStatsCard",
             "routeBookmarksDetails",
             "45000",
         ):
@@ -412,8 +412,8 @@ class TestEliteWorkOrderA(unittest.TestCase):
             "phoneConstructionMarketBanner",
             "phoneShipCarrierDetails",
             "phoneShipStoredModDetails",
-            "phoneShipRepDetails",
-            "phoneShipStatsDetails",
+            "phoneCareerRanksCard",
+            "phoneCareerStatsCard",
             "phoneRouteBookmarksDetails",
             "45000",
         ):
