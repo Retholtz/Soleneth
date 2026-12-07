@@ -29,10 +29,18 @@ TRYCLOUDFLARE_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.IGNO
 class CompanionTunnelManager:
     """Manages an optional ephemeral cloudflared Quick Tunnel targeting local loopback."""
 
-    def __init__(self, binary_dir: Optional[str] = None):
+    def __init__(
+        self,
+        binary_dir: Optional[str] = None,
+        reconnect_base_delay: float = 2.0,
+        reconnect_max_delay: float = 30.0,
+    ):
         self._binary_dir = binary_dir
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
+        self._reconnect_event = threading.Event()
+        self._reconnect_base_delay = max(0.01, float(reconnect_base_delay))
+        self._reconnect_max_delay = max(self._reconnect_base_delay, float(reconnect_max_delay))
         self._proc: Optional[subprocess.Popen] = None
         self._worker: Optional[threading.Thread] = None
 
@@ -41,6 +49,10 @@ class CompanionTunnelManager:
         self._public_url: Optional[str] = None
         self._error: Optional[str] = None
         self._mode: str = "quick"
+        self._named_token: Optional[str] = None
+        self._named_url: Optional[str] = None
+        self._on_state_changed: Optional[Callable[[], None]] = None
+        self._reconnect_attempts: int = 0
 
     @property
     def status(self) -> str:
@@ -350,11 +362,16 @@ class CompanionTunnelManager:
 
         with self._lock:
             self._stop_event.clear()
+            self._reconnect_event.clear()
             self._mode = "named"
             self._status = "starting"
             self._status_message = "Preparing Named Tunnel..."
             self._public_url = clean_url
             self._error = None
+            self._named_token = clean_token
+            self._named_url = clean_url
+            self._on_state_changed = on_state_changed
+            self._reconnect_attempts = 0
 
         def _worker():
             exe_path, err = self.ensure_binary(
@@ -366,7 +383,6 @@ class CompanionTunnelManager:
                 _set_state("error", "Named Tunnel unavailable", url=clean_url, err=err or "cloudflared unavailable")
                 return
 
-            _set_state("starting", "Connecting Cloudflare Named Tunnel...", url=clean_url)
             cmd = [
                 exe_path,
                 "tunnel",
@@ -375,61 +391,109 @@ class CompanionTunnelManager:
             ]
             child_env = {**os.environ, "TUNNEL_TOKEN": clean_token}
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-            try:
-                proc = subprocess.Popen(
-                    cmd,
-                    env=child_env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    creationflags=creationflags,
+            backoff_sec = self._reconnect_base_delay
+
+            while not self._stop_event.is_set():
+                self._reconnect_event.clear()
+                attempt_msg = (
+                    "Connecting Cloudflare Named Tunnel..."
+                    if self._reconnect_attempts == 0
+                    else "Reconnecting Cloudflare Named Tunnel..."
                 )
-            except Exception as exc:
-                safe_err = str(exc).replace(clean_token, "[REDACTED]")
-                _set_state("error", "Failed to launch Named Tunnel", url=clean_url, err=safe_err)
-                return
-
-            with self._lock:
-                if self._stop_event.is_set():
-                    self._terminate_proc(proc)
+                _set_state("starting", attempt_msg, url=clean_url)
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        env=child_env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        creationflags=creationflags,
+                    )
+                except Exception as exc:
+                    safe_err = str(exc).replace(clean_token, "[REDACTED]")
+                    _set_state("error", "Failed to launch Named Tunnel", url=clean_url, err=safe_err)
                     return
-                self._proc = proc
 
-            connected_reported = False
-            recent_lines = []
-            start_ts = time.monotonic()
+                with self._lock:
+                    if self._stop_event.is_set():
+                        self._terminate_proc(proc)
+                        return
+                    self._proc = proc
 
-            try:
-                if proc.stdout is not None:
-                    for raw_line in proc.stdout:
-                        if self._stop_event.is_set():
-                            break
-                        line = raw_line.strip().replace(clean_token, "[REDACTED]")
-                        if line:
-                            recent_lines.append(line)
-                            if len(recent_lines) > 12:
-                                recent_lines.pop(0)
-                        lower = line.lower()
-                        if not connected_reported and (
-                            "registered tunnel connection" in lower
-                            or ("connection" in lower and "registered" in lower)
-                            or (time.monotonic() - start_ts >= 2.5 and proc.poll() is None)
-                        ):
+                connected_reported = False
+                recent_lines = []
+                start_ts = time.monotonic()
+
+                try:
+                    if proc.stdout is not None:
+                        for raw_line in proc.stdout:
+                            if self._stop_event.is_set():
+                                break
+                            line = raw_line.strip().replace(clean_token, "[REDACTED]")
+                            if line:
+                                recent_lines.append(line)
+                                if len(recent_lines) > 12:
+                                    recent_lines.pop(0)
+                            lower = line.lower()
+                            if not connected_reported and (
+                                "registered tunnel connection" in lower
+                                or ("connection" in lower and "registered" in lower)
+                                or (time.monotonic() - start_ts >= 2.5 and proc.poll() is None)
+                            ):
+                                connected_reported = True
+                                backoff_sec = self._reconnect_base_delay
+                                logger.info(f"[COMPANION_TUNNEL] Named Tunnel connected: {clean_url}")
+                                _set_state("running", "Cloudflare Named Tunnel connected", url=clean_url)
+                    while not self._stop_event.is_set() and proc.poll() is None:
+                        if not connected_reported and (time.monotonic() - start_ts >= 2.5):
                             connected_reported = True
+                            backoff_sec = self._reconnect_base_delay
                             logger.info(f"[COMPANION_TUNNEL] Named Tunnel connected: {clean_url}")
                             _set_state("running", "Cloudflare Named Tunnel connected", url=clean_url)
-            except Exception as exc:
-                if not self._stop_event.is_set():
-                    safe_err = str(exc).replace(clean_token, "[REDACTED]")
-                    _set_state("error", "Named Tunnel stream error", url=clean_url, err=safe_err)
-                return
+                        self._stop_event.wait(0.25)
+                except Exception as exc:
+                    if not self._stop_event.is_set():
+                        safe_err = str(exc).replace(clean_token, "[REDACTED]")
+                        logger.warning(f"[COMPANION_TUNNEL] Named Tunnel stream error: {safe_err}")
 
-            if not self._stop_event.is_set():
+                with self._lock:
+                    if self._proc is proc:
+                        self._proc = None
+
+                if self._stop_event.is_set():
+                    self._terminate_proc(proc)
+                    break
+
                 code = proc.poll()
+                if code is None:
+                    break
+
+                uptime_sec = time.monotonic() - start_ts
+                if connected_reported and uptime_sec >= 15.0:
+                    backoff_sec = self._reconnect_base_delay
+                self._reconnect_attempts += 1
                 tail = recent_lines[-1] if recent_lines else f"Exit code {code}"
-                _set_state("error", "Named Tunnel disconnected", url=clean_url, err=tail)
+                logger.warning(
+                    "[COMPANION_TUNNEL] Named Tunnel exited (code=%s, last='%s'); reconnecting in %.1fs...",
+                    code,
+                    tail,
+                    backoff_sec,
+                )
+                _set_state("starting", "Reconnecting Cloudflare Named Tunnel...", url=clean_url, err=tail)
+
+                if self._stop_event.is_set():
+                    break
+                woke = self._reconnect_event.wait(timeout=backoff_sec)
+                self._reconnect_event.clear()
+                if self._stop_event.is_set():
+                    break
+                if woke:
+                    backoff_sec = self._reconnect_base_delay
+                else:
+                    backoff_sec = min(self._reconnect_max_delay, backoff_sec * 1.8)
 
         t = threading.Thread(target=_worker, daemon=True, name="Soleneth-CompanionNamedTunnel")
         with self._lock:
@@ -451,9 +515,37 @@ class CompanionTunnelManager:
         except Exception:
             pass
 
+    def notify_system_resume(self) -> bool:
+        """
+        Called after Windows resumes from sleep/standby. Immediately wakes any pending
+        Named Tunnel reconnect backoff or restarts a dead worker without disturbing
+        an already-running cloudflared process.
+        """
+        with self._lock:
+            if self._stop_event.is_set() or self._mode != "named":
+                return False
+            proc = self._proc
+            if proc is not None and proc.poll() is None:
+                return False
+            worker = self._worker
+            tok = self._named_token
+            url = self._named_url
+            cb = self._on_state_changed
+            if worker is not None and worker.is_alive():
+                self._reconnect_event.set()
+                logger.info("[COMPANION_TUNNEL] System resume detected; waking Named Tunnel reconnect immediately.")
+                return True
+
+        if tok and url:
+            logger.info("[COMPANION_TUNNEL] System resume detected; relaunching Named Tunnel worker.")
+            self.start_named_async(tok, url, on_state_changed=cb)
+            return True
+        return False
+
     def stop(self) -> None:
         """Stops any active cloudflared subprocess and resets state cleanly."""
         self._stop_event.set()
+        self._reconnect_event.set()
         with self._lock:
             proc = self._proc
             self._proc = None
@@ -463,6 +555,10 @@ class CompanionTunnelManager:
             self._error = None
             self._status = "stopped"
             self._status_message = ""
+            self._named_token = None
+            self._named_url = None
+            self._on_state_changed = None
+            self._reconnect_attempts = 0
 
         self._terminate_proc(proc)
         if worker is not None and worker.is_alive() and worker is not threading.current_thread():

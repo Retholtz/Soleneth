@@ -2571,9 +2571,27 @@ select option,
   width: 100%;
 }
 
-.game-banner-row-1 {
-  justify-content: space-between;
-  gap: 16px;
+.game-banner-row-1,
+.game-banner-row-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.bridge-fullscreen-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (max-width: 960px) {
+  .game-banner-row-1,
+  .game-banner-row-2 {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
 }
 
 .game-callsign-wrap {
@@ -6255,18 +6273,86 @@ select option,
   background: var(--bg-panel);
 }
 
-.game-panel-trust-bar {
-  height: 24px;
-  min-height: 24px;
-  padding: 0 12px;
-  display: flex;
+.bridge-fullscreen-btn {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  background: var(--bg-elevated);
-  border-bottom: 1px solid var(--border-subtle);
-  user-select: none;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: var(--accent-cyan, #7dd3fc);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.bridge-fullscreen-btn:hover {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: rgba(56, 189, 248, 0.65);
+}
+
+:root[data-theme="light"] .bridge-fullscreen-btn {
+  background: rgba(2, 132, 199, 0.10);
+  border-color: rgba(3, 105, 161, 0.35);
+  color: #0369a1;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .bridge-fullscreen-btn {
+    background: rgba(2, 132, 199, 0.10);
+    border-color: rgba(3, 105, 161, 0.35);
+    color: #0369a1;
+  }
+}
+
+.bridge-fullscreen-btn.is-fullscreen {
+  position: fixed;
+  top: 8px;
+  right: 14px;
+  z-index: 9600;
+  background: rgba(15, 23, 42, 0.90);
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fca5a5;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+
+.bridge-fullscreen-btn.is-fullscreen:hover {
+  background: rgba(127, 29, 29, 0.85);
+  border-color: rgba(248, 113, 113, 0.85);
+  color: #fee2e2;
+}
+
+body.bridge-fullscreen-active {
+  overflow: hidden !important;
+}
+
+body.bridge-fullscreen-active .hud-header,
+body.bridge-fullscreen-active .hud-footer,
+body.bridge-fullscreen-active .games-sidebar,
+body.bridge-fullscreen-active #game-active-banner {
+  display: none !important;
+}
+
+#game-sandboxed-panel-container.bridge-fullscreen {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  min-height: 100vh !important;
+  z-index: 9500 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+#game-sandboxed-panel-container.bridge-fullscreen .game-custom-panel-frame-host {
+  width: 100%;
+  height: 100%;
+  flex: 1 1 0%;
+  min-height: 0;
 }
 
 .game-custom-panel-frame-host {

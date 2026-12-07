@@ -507,7 +507,9 @@ class TestEDJournalIndexer(unittest.TestCase):
             try:
                 dispatcher = ToolDispatcher()
                 added = ext.register_tools(dispatcher, mock_gm)
-                self.assertEqual(added, ["query_commander_history"])
+                self.assertIn("query_commander_history", added)
+                self.assertIn("manage_commander_bookmarks", added)
+                self.assertIn("manage_engineering_shopping_list", added)
                 tool_fn = dispatcher._custom_handlers["query_commander_history"]
 
                 # Test summary, system (exact + LIKE), station, npc, ship, top_* and exobiology

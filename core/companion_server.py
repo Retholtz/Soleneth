@@ -11,6 +11,7 @@ import hmac
 import io
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -32,7 +33,7 @@ logger = get_logger("CompanionServer")
 
 COMPANION_COOKIE_NAME = "soleneth_companion_session"
 COMPANION_PENDING_2FA_COOKIE = "soleneth_companion_pending_2fa"
-COMPANION_UI_VERSION = 15
+COMPANION_UI_VERSION = 18
 NO_CACHE_HEADERS = {
     "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
     "Pragma": "no-cache",
@@ -56,6 +57,9 @@ ALLOWED_ACTIONS = frozenset(
         "trigger_bind",
         "toggle_chitchat",
         "sync_document_to_drive",
+        "extension_action",
+        "preview_game_module",
+        "exit_game_preview",
     }
 )
 DEBOUNCED_EVENTS = frozenset(
@@ -1005,7 +1009,10 @@ class CompanionServer:
         if request.scheme == "https":
             return True
         proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
-        return proto == "https"
+        if proto == "https":
+            return True
+        cf_visitor = request.headers.get("CF-Visitor", "").lower()
+        return "https" in cf_visitor
 
     def _set_session_cookie(
         self,
@@ -1115,8 +1122,13 @@ class CompanionServer:
         raw = self._read_static_file("companion.html")
         if raw is None:
             return web.Response(status=404, text="Companion UI not found.")
+        html_text = re.sub(
+            r"(companion\.(?:css|js)\?v=)\d+",
+            rf"\g<1>{COMPANION_UI_VERSION}",
+            raw.decode("utf-8"),
+        )
         return web.Response(
-            body=raw,
+            body=html_text.encode("utf-8"),
             content_type="text/html",
             charset="utf-8",
             headers=NO_CACHE_HEADERS,
@@ -1435,6 +1447,13 @@ class CompanionServer:
             return web.json_response({"ok": False, "error": f"Action '{action}' is not allowed"}, status=400)
 
         payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+        if action == "preview_game_module":
+            mid = str(payload.get("module_id") or payload.get("game_id") or "").strip()
+            res = await self._enter_preview_mode(mid)
+            return web.json_response(res)
+        if action == "exit_game_preview":
+            res = await self._exit_preview_mode()
+            return web.json_response(res)
         if action in ("trigger_macro", "trigger_bind") and (payload.get("preview_mode") or (self._preview_module_id and not self._live_game_active)):
             return web.json_response(
                 {"ok": False, "preview_mode": True, "error": "Preview Mode — desktop macro not sent"},
@@ -1999,6 +2018,75 @@ class CompanionServer:
             return web.json_response(res, status=500)
         return web.json_response({"success": True, "queued": True})
 
+    async def _enter_preview_mode(self, mid: str) -> Dict[str, Any]:
+        clean_mid = str(mid or "").strip()
+        mod = None
+        resolved_id = ""
+        if callable(self._mode_switch_handler) and clean_mid:
+            try:
+                gres = await asyncio.to_thread(self._mode_switch_handler, "resolve_game", {"game_id": clean_mid})
+                if isinstance(gres, dict) and gres.get("ok") and isinstance(gres.get("game"), dict):
+                    ginfo = gres["game"]
+                    resolved_id = str(ginfo.get("id") or clean_mid)
+                    mod_id_hint = str(ginfo.get("module_id") or resolved_id)
+                    if self._module_manager:
+                        mod = self._module_manager.get_local_module(mod_id_hint) or self._module_manager.get_local_module(resolved_id)
+                    if mod is None:
+                        mod = {
+                            "id": resolved_id,
+                            "name": str(ginfo.get("name") or resolved_id),
+                            "version": "1.0.0",
+                            "description": "",
+                            "hud_schema": {"module_id": mod_id_hint, "display_name": str(ginfo.get("name") or resolved_id), "companion_tabs": [], "macros": []},
+                        }
+            except Exception:
+                pass
+        if not resolved_id and self._module_manager and clean_mid:
+            mod = self._module_manager.get_local_module(clean_mid)
+            if isinstance(mod, dict):
+                resolved_id = mod["id"]
+        if not resolved_id:
+            return {"ok": False, "error": f"Module '{clean_mid}' not found"}
+
+        # Set _preview_module_id BEFORE calling set_mode so any tabs_updated broadcast
+        # emitted inside set_mode already reflects preview mode and the custom panel.
+        self._preview_module_id = resolved_id
+        if callable(self._mode_switch_handler):
+            try:
+                await asyncio.to_thread(self._mode_switch_handler, "set_mode", {"mode": "game_preview"})
+            except Exception:
+                pass
+
+        ctx = self._build_context_response()
+        snap = None
+        try:
+            snap = self._snapshot_provider()
+            if isinstance(snap, dict):
+                snap["context"] = ctx
+                snap.setdefault("ui_version", COMPANION_UI_VERSION)
+        except Exception:
+            snap = None
+        self.broadcast("context_updated", ctx)
+        if snap is not None:
+            self.broadcast("full_snapshot", snap)
+        return {"ok": True, "context": ctx, "snapshot": snap, "module": mod}
+
+    async def _exit_preview_mode(self) -> Dict[str, Any]:
+        self._preview_module_id = None
+        ctx = self._build_context_response()
+        snap = None
+        try:
+            snap = self._snapshot_provider()
+            if isinstance(snap, dict):
+                snap["context"] = ctx
+                snap.setdefault("ui_version", COMPANION_UI_VERSION)
+        except Exception:
+            snap = None
+        self.broadcast("context_updated", ctx)
+        if snap is not None:
+            self.broadcast("full_snapshot", snap)
+        return {"ok": True, "context": ctx, "snapshot": snap}
+
     async def _handle_ws(self, request: web.Request) -> web.StreamResponse:
         # Must reject BEFORE ws.prepare(request) so unauthenticated upgrade returns HTTP 401
         if not self._is_authenticated(request):
@@ -2130,60 +2218,11 @@ class CompanionServer:
                         await ws.send_str(json.dumps({"type": "read_aloud_ack", **res}, default=str))
                     elif mtype == "preview_game_module":
                         mid = str(parsed.get("module_id") or parsed.get("game_id") or "").strip()
-                        mod = None
-                        resolved_id = ""
-                        if callable(self._mode_switch_handler) and mid:
-                            try:
-                                gres = await asyncio.to_thread(self._mode_switch_handler, "resolve_game", {"game_id": mid})
-                                if isinstance(gres, dict) and gres.get("ok") and isinstance(gres.get("game"), dict):
-                                    ginfo = gres["game"]
-                                    resolved_id = str(ginfo.get("id") or mid)
-                                    mod_id_hint = str(ginfo.get("module_id") or resolved_id)
-                                    if self._module_manager:
-                                        mod = self._module_manager.get_local_module(mod_id_hint) or self._module_manager.get_local_module(resolved_id)
-                                    if mod is None:
-                                        mod = {
-                                            "id": resolved_id,
-                                            "name": str(ginfo.get("name") or resolved_id),
-                                            "version": "1.0.0",
-                                            "description": "",
-                                            "hud_schema": {"module_id": mod_id_hint, "display_name": str(ginfo.get("name") or resolved_id), "companion_tabs": [], "macros": []},
-                                        }
-                            except Exception:
-                                pass
-                        if not resolved_id and self._module_manager and mid:
-                            mod = self._module_manager.get_local_module(mid)
-                            if isinstance(mod, dict):
-                                resolved_id = mod["id"]
-                        if not resolved_id:
-                            await ws.send_str(json.dumps({"type": "preview_ack", "ok": False, "error": f"Module '{mid}' not found"}))
-                        else:
-                            if callable(self._mode_switch_handler):
-                                try:
-                                    await asyncio.to_thread(self._mode_switch_handler, "set_mode", {"mode": "game_preview"})
-                                except Exception:
-                                    pass
-                            self._preview_module_id = resolved_id
-                            ctx = self._build_context_response()
-                            self.broadcast("context_updated", ctx)
-                            snap = None
-                            try:
-                                snap = self._snapshot_provider()
-                                self.broadcast("full_snapshot", snap)
-                            except Exception:
-                                pass
-                            await ws.send_str(json.dumps({"type": "preview_ack", "ok": True, "context": ctx, "snapshot": snap, "module": mod}, default=str))
+                        res = await self._enter_preview_mode(mid)
+                        await ws.send_str(json.dumps({"type": "preview_ack", **res}, default=str))
                     elif mtype == "exit_game_preview":
-                        self._preview_module_id = None
-                        ctx = self._build_context_response()
-                        self.broadcast("context_updated", ctx)
-                        snap = None
-                        try:
-                            snap = self._snapshot_provider()
-                            self.broadcast("full_snapshot", snap)
-                        except Exception:
-                            pass
-                        await ws.send_str(json.dumps({"type": "preview_ack", "ok": True, "context": ctx, "snapshot": snap}, default=str))
+                        res = await self._exit_preview_mode()
+                        await ws.send_str(json.dumps({"type": "preview_ack", **res}, default=str))
                     elif mtype == "trigger_macro":
                         is_prev = bool(parsed.get("preview_mode")) or bool(self._preview_module_id and not self._live_game_active)
                         if is_prev:

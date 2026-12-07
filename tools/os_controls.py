@@ -474,6 +474,14 @@ def focus_window(app_name: Any, auto_launch: bool = True) -> dict:
     If the window is not currently open and auto_launch=True (for string queries), attempts
     to launch it and waits for its window to appear before bringing it to the foreground.
     """
+    from core.display_power import should_suppress_desktop_wake
+
+    if should_suppress_desktop_wake(require_companion_turn=True):
+        return {
+            "status": "blocked_display_asleep",
+            "message": "PC display is asleep — skipped window focus to keep screen off.",
+        }
+
     ensure_thread_desktop()
     if not win32gui or not win32con:
         return {"status": "error", "message": "Win32 window management is only supported on Windows."}
@@ -1558,6 +1566,8 @@ SCANCODE_MAP = {
     "numpad4": 0x4B, "numpad5": 0x4C, "numpad6": 0x4D,
     "numpad1": 0x4F, "numpad2": 0x50, "numpad3": 0x51,
     "numpad0": 0x52,
+    "numpadadd": 0x4E, "numpadsubtract": 0x4A, "numpadmultiply": 0x37,
+    "numpaddivide": (0x35, True), "numpaddecimal": 0x53, "numpadenter": (0x1C, True),
 }
 
 # Win32 C Structs
@@ -1619,6 +1629,11 @@ def send_directinput_key(key_name: str, duration_sec: float = 0.08) -> bool:
     Sends a DirectInput hardware scancode pulse. 
     Maintains a hold duration (default 80ms) so 3D game engines register the frame tick.
     """
+    from core.display_power import should_suppress_desktop_wake
+
+    if should_suppress_desktop_wake(require_companion_turn=True):
+        return False
+
     normalized = key_name.lower().strip()
     mapping = SCANCODE_MAP.get(normalized)
     if not mapping:
@@ -1641,6 +1656,11 @@ def send_directinput_key(key_name: str, duration_sec: float = 0.08) -> bool:
 
 def send_directinput_combo(modifiers: list[str], key_name: str, hold_duration: float = 0.08) -> bool:
     """Executes a modifier combo (e.g., Shift + Delete) using DirectInput scancodes."""
+    from core.display_power import should_suppress_desktop_wake
+
+    if should_suppress_desktop_wake(require_companion_turn=True):
+        return False
+
     active_mods = []
     try:
         # Press all modifiers down

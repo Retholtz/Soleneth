@@ -119,6 +119,7 @@ html, body {
 
 .wake-btn,
 .audio-route-btn,
+.theme-cycle-btn,
 .install-app-btn {
   display: inline-flex;
   align-items: center;
@@ -201,6 +202,11 @@ html, body {
   border-color: var(--emerald);
   color: var(--emerald);
   background: rgba(52, 211, 153, 0.14);
+}
+.theme-cycle-btn.active {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: rgba(56, 189, 248, 0.14);
 }
 .stop-speech-btn {
   display: inline-flex;
@@ -1829,6 +1835,7 @@ html, body {
 }
 .nav-drawer-footer .audio-route-btn,
 .nav-drawer-footer .wake-btn,
+.nav-drawer-footer .theme-cycle-btn,
 .nav-drawer-footer .install-app-btn {
   width: 100%;
   justify-content: center;
@@ -2262,3 +2269,139 @@ body.custom-panel-active .main-content {
   display: block;
   background: transparent;
 }
+
+/* Light Mode Support (matches Phone System Setting or explicit Drawer Toggle) */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f1f5f9;
+  --surface: #ffffff;
+  --surface-2: #e2e8f0;
+  --border: #cbd5e1;
+  --text: #0f172a;
+  --text-dim: #475569;
+  --cyan: #0369a1;
+  --emerald: #047857;
+  --amber: #b45309;
+  --rose: #b91c1c;
+  --violet: #6d28d9;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --bg: #f1f5f9;
+    --surface: #ffffff;
+    --surface-2: #e2e8f0;
+    --border: #cbd5e1;
+    --text: #0f172a;
+    --text-dim: #475569;
+    --cyan: #0369a1;
+    --emerald: #047857;
+    --amber: #b45309;
+    --rose: #b91c1c;
+    --violet: #6d28d9;
+  }
+}
+
+:root[data-theme="light"] .top-bar,
+:root[data-theme="light"] .hud-control-bar,
+:root[data-theme="light"] .bottom-nav {
+  background: rgba(248, 250, 252, 0.94);
+}
+:root[data-theme="light"] .nav-hamburger-btn {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+:root[data-theme="light"] .context-pill {
+  background: rgba(3, 105, 161, 0.12);
+  border-color: rgba(3, 105, 161, 0.35);
+  color: #0369a1;
+}
+:root[data-theme="light"] .nav-drawer {
+  background: #f8fafc;
+  border-right-color: #cbd5e1;
+  box-shadow: 8px 0 28px rgba(15, 23, 42, 0.18);
+}
+:root[data-theme="light"] .nav-drawer-backdrop {
+  background: rgba(15, 23, 42, 0.38);
+}
+:root[data-theme="light"] .nav-drawer-title {
+  color: #0369a1;
+}
+:root[data-theme="light"] .nav-drawer-item {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+:root[data-theme="light"] .nav-drawer-subitem {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #1e293b;
+}
+:root[data-theme="light"] .nav-drawer-footer {
+  background: #f1f5f9;
+  border-top-color: #cbd5e1;
+}
+:root[data-theme="light"] .pin-modal {
+  background: rgba(241, 245, 249, 0.94);
+}
+:root[data-theme="light"] .install-help-steps,
+:root[data-theme="light"] .mod-card,
+:root[data-theme="light"] .segmented-toggle,
+:root[data-theme="light"] .ttrpg-quick-bar,
+:root[data-theme="light"] .cs-section,
+:root[data-theme="light"] .cs-stat-box,
+:root[data-theme="light"] .cs-pill {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+:root[data-theme="light"] .seg-btn { color: #475569; }
+:root[data-theme="light"] .seg-btn.active { background: rgba(3, 105, 161, 0.14); color: #0369a1; }
+:root[data-theme="light"] .mod-card-title,
+:root[data-theme="light"] .char-sheet-title,
+:root[data-theme="light"] .cs-stat-val,
+:root[data-theme="light"] .cs-row-main,
+:root[data-theme="light"] .ttrpg-quick-party {
+  color: #0f172a;
+}
+:root[data-theme="light"] .char-sheet-header {
+  background: #f8fafc;
+  border-bottom-color: #cbd5e1;
+}
+:root[data-theme="light"] .cs-section-title,
+:root[data-theme="light"] .cs-stat-mod { color: #0369a1; }
+:root[data-theme="light"] .cs-pill.highlight {
+  background: rgba(3, 105, 161, 0.12);
+  border-color: rgba(3, 105, 161, 0.35);
+  color: #0369a1;
+}
+:root[data-theme="light"] .preview-mode-banner {
+  background: rgba(217, 119, 6, 0.12);
+  border-color: rgba(180, 83, 9, 0.38);
+  color: #92400e;
+}
+:root[data-theme="light"] .mod-installed-badge {
+  color: #047857;
+}
+:root[data-theme="light"] .control-deck-btn {
+  background: rgba(217, 119, 6, 0.09);
+  border-color: rgba(180, 83, 9, 0.34);
+  color: #92400e;
+  box-shadow: 0 1px 0 rgba(15, 23, 42, 0.12);
+}
+:root[data-theme="light"] .control-deck-btn.active-toggle {
+  background: rgba(2, 132, 199, 0.14);
+  border-color: rgba(3, 105, 161, 0.65);
+  color: #0c4a6e;
+  box-shadow: inset 0 1px 4px rgba(15, 23, 42, 0.14);
+}
+:root[data-theme="light"] .control-deck-btn.warn.active-toggle {
+  background: rgba(220, 38, 38, 0.12);
+  border-color: rgba(185, 28, 28, 0.68);
+  color: #991b1b;
+}
+:root[data-theme="light"] .control-state-pill.on { color: #047857; }
+:root[data-theme="light"] .control-deck-btn.warn .control-state-pill.on { color: #991b1b; }
+:root[data-theme="light"] .control-state-pill.off { color: #475569; }

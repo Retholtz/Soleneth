@@ -327,24 +327,35 @@ def _resolve_bind_entry(phrase: str, profile: Dict[str, Any], allow_fuzzy: bool 
     clean = str(phrase or "").lower().strip()
     if not clean:
         return None
-    actions = profile.get("actions", {})
-    keybinds = profile.get("keybinds", {})
+    actions = profile.get("actions", {}) or {}
+    keybinds = profile.get("keybinds", {}) or {}
+    tp_keybinds = profile.get("third_party_keybinds", {}) or {}
+
     entry = actions.get(clean) or keybinds.get(clean)
     if entry:
         return entry
+    if isinstance(tp_keybinds, dict) and clean in tp_keybinds and isinstance(tp_keybinds[clean], dict):
+        return {**tp_keybinds[clean], "_is_third_party": True}
+
     alias_map: Dict[str, Any] = {}
-    for name, item in {**actions, **keybinds}.items():
+    combined_items: List[Tuple[str, Any, bool]] = [
+        *((k, v, False) for k, v in actions.items()),
+        *((k, v, False) for k, v in keybinds.items()),
+        *((k, v, True) for k, v in (tp_keybinds.items() if isinstance(tp_keybinds, dict) else ())),
+    ]
+    for name, item, is_tp in combined_items:
         if not isinstance(item, dict):
             continue
+        tagged_item = {**item, "_is_third_party": True} if is_tp else item
         n_low = str(name).lower().strip()
-        alias_map[n_low] = item
+        alias_map[n_low] = tagged_item
         aliases = [str(a).lower().strip() for a in (item.get("aliases") or [])]
         for a in aliases:
             if a:
-                alias_map[a] = item
+                alias_map[a] = tagged_item
         act_id = str(item.get("action_id") or "").lower().strip()
         if clean == n_low or clean in aliases or (act_id and clean == act_id):
-            return item
+            return tagged_item
     if not allow_fuzzy:
         return None
     fuzzy = _fuzzy_match_phrase(clean, alias_map, threshold=0.80)
@@ -353,6 +364,34 @@ def _resolve_bind_entry(phrase: str, profile: Dict[str, Any], allow_fuzzy: bool 
         logger.info(f"[MACRO FUZZY] Matched '{clean}' -> keybind '{matched_k}' (score={score:.2f})")
         return matched_item
     return None
+
+
+def _resolve_third_party_focus_policy(profile: Dict[str, Any], action_def: Dict[str, Any]) -> Tuple[bool, str]:
+    """
+    Returns (keep_game_focused, focus_target) for a 3rd-party keybind entry.
+    Defaults to keep_game_focused=True for Global hotkeys or when the linked app has it enabled.
+    """
+    app_ref = str(action_def.get("app") or "Global").strip()
+    if not app_ref or app_ref.lower() == "global":
+        return True, ""
+    apps = profile.get("companion_apps")
+    if isinstance(apps, dict):
+        apps_iter = [{"id": k, **(v if isinstance(v, dict) else {})} for k, v in apps.items()]
+    elif isinstance(apps, list):
+        apps_iter = [a for a in apps if isinstance(a, dict)]
+    else:
+        apps_iter = []
+    ref_low = app_ref.lower()
+    for app in apps_iter:
+        if (
+            str(app.get("id") or "").lower() == ref_low
+            or str(app.get("name") or "").lower() == ref_low
+            or str(app.get("executable") or "").lower() == ref_low
+        ):
+            keep_focused = bool(app.get("keep_game_focused", True))
+            target = str(app.get("executable") or app.get("name") or app_ref).strip()
+            return keep_focused, target
+    return True, app_ref
 
 
 class MacroRunner:
@@ -503,6 +542,16 @@ class MacroRunner:
         modifiers = action_def.get("modifiers", [])
         ack = action_def.get("ack") or action_def.get("description") or f"Executed {phrase}"
         game_title = profile.get("display_name", "")
+        is_tp_bind = bool(action_def.get("_is_third_party"))
+        keep_game_focused = True
+        tp_focus_target = ""
+        if is_tp_bind:
+            keep_game_focused, tp_focus_target = _resolve_third_party_focus_policy(profile, action_def)
+            if not keep_game_focused and tp_focus_target:
+                try:
+                    os_controls.focus_window(tp_focus_target, auto_launch=False)
+                except Exception as exc:
+                    logger.debug("[MACRO] 3rd-party focus_window('%s') failed: %s", tp_focus_target, exc)
 
         mouse_map = {
             "mouse_left": "left",
@@ -521,6 +570,9 @@ class MacroRunner:
                 "type": "mouse",
                 "device": "mouse",
                 "ack": ack,
+                "is_third_party": is_tp_bind,
+                "keep_game_focused": keep_game_focused,
+                "app": action_def.get("app", "Global") if is_tp_bind else "",
                 "message": f"Successfully triggered '{phrase}'."
             }
 
@@ -544,6 +596,9 @@ class MacroRunner:
             "ack": ack,
             "type": "keyboard",
             "device": "keyboard",
+            "is_third_party": is_tp_bind,
+            "keep_game_focused": keep_game_focused,
+            "app": action_def.get("app", "Global") if is_tp_bind else "",
             "message": f"Successfully triggered '{phrase}'." if success else f"Failed sending input for '{phrase}'."
         }
 

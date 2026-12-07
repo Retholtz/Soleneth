@@ -3276,9 +3276,12 @@ handleDesktopNotification: function(notif) {
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
     let senderLabel = "SYSTEM";
-    const resolvedSpeaker = (item.speaker_name && item.speaker_position && item.speaker_name.toLowerCase() !== item.speaker_position.toLowerCase())
-      ? `${item.speaker_name} — ${item.speaker_position}`
-      : (item.speaker_name || item.agent_name || this.agentName || "SOLENETH");
+    const explicitLabel = String(item.speaker_label || "").trim();
+    const resolvedSpeaker = explicitLabel
+      ? explicitLabel
+      : ((item.speaker_name && item.speaker_position && item.speaker_name.toLowerCase() !== item.speaker_position.toLowerCase())
+          ? `${item.speaker_name} — ${item.speaker_position}`
+          : (item.speaker_name || item.agent_name || this.agentName || "SOLENETH"));
     const agentLabel = resolvedSpeaker.toUpperCase();
 
     if (item.type === "user") {

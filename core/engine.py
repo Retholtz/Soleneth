@@ -3174,7 +3174,7 @@ class SolenethEngine:
             self.settings = settings_dict
         save_settings(self.settings)
 
-    def post_proactive_event(self, alert_text: str, source: str = "Background Job"):
+    def post_proactive_event(self, alert_text: str, source: str = "Background Job", speaker_label: Optional[str] = None):
         """
         Public entrypoint for background monitors and Reflexion to alert the user.
         Gated by active conversation state.
@@ -3206,16 +3206,27 @@ class SolenethEngine:
             if self.config_getter:
                 agent_name = self.config_getter().get("api", {}).get("agent_name", "Soleneth")
             logger.info(f"[PROACTIVE EVENT] [{source}] {alert_text}")
-            content_text = (
-                f"🔔 [{source}] {alert_text}"
-                if source and source != "Background Job" and not str(alert_text).startswith(f"[{source}]")
-                else f"🔔 {alert_text}"
-            )
-            self.notify("chat_event", {
-                "type": "assistant",
-                "agent_name": agent_name,
-                "content": content_text
-            })
+            clean_speaker = str(speaker_label or "").strip()
+            if clean_speaker:
+                self.notify("chat_event", {
+                    "type": "assistant",
+                    "agent_name": clean_speaker,
+                    "speaker_name": clean_speaker,
+                    "speaker_label": clean_speaker,
+                    "proactive": True,
+                    "content": alert_text,
+                })
+            else:
+                content_text = (
+                    f"🔔 [{source}] {alert_text}"
+                    if source and source != "Background Job" and not str(alert_text).startswith(f"[{source}]")
+                    else f"🔔 {alert_text}"
+                )
+                self.notify("chat_event", {
+                    "type": "assistant",
+                    "agent_name": agent_name,
+                    "content": content_text
+                })
         except Exception as e:
             logger.error(f"[PROACTIVE EVENT ERROR] {e}")
 
@@ -3709,6 +3720,7 @@ class SolenethEngine:
                     resolved_accent = voice_accent if idx == 0 else None
                     resolved_pace = None
                     speaker_source = "Co-Pilot"
+                    speaker_label = ""
 
                     if roster_enabled:
                         roster_char = gm.resolve_roster_character(
@@ -3725,12 +3737,15 @@ class SolenethEngine:
                                 resolved_pace = normalize_voice_pace(roster_char.get("voice_pace"), default="natural")
                             s_name = str(roster_char.get("name") or "").strip()
                             s_pos = str(roster_char.get("position") or "").strip()
-                            if s_name and s_pos and s_name.lower() != s_pos.lower():
-                                speaker_source = f"{s_name} — {s_pos}"
-                            elif s_name or s_pos:
-                                speaker_source = s_name or s_pos
+                            speaker_label = s_name or s_pos
+                            if speaker_label:
+                                speaker_source = speaker_label
 
-                    self.post_proactive_event(alert_text=seg_text, source=speaker_source)
+                    self.post_proactive_event(
+                        alert_text=seg_text,
+                        source=speaker_source,
+                        speaker_label=(speaker_label or None),
+                    )
                     await self._speak_feedback(
                         seg_text,
                         voice_name=resolved_voice,
@@ -4031,6 +4046,15 @@ class SolenethEngine:
             if srv is not None and callable(getattr(srv, "broadcast_tts_control", None)):
                 srv.broadcast_tts_control("tts_end", all_clients=True)
 
+        from core.display_power import should_suppress_desktop_wake
+
+        if should_suppress_desktop_wake(require_companion_turn=True):
+            if not getattr(self, "_display_sleep_audio_logged", False):
+                self._display_sleep_audio_logged = True
+                logger.info("[DISPLAY_POWER] Suppressed PC TTS audio while display is asleep (Phone Companion headless mode).")
+            return False
+
+        self._display_sleep_audio_logged = False
         if hasattr(self, "audio_player") and self.audio_player:
             self.audio_player.enqueue_chunk(chunk)
         if self.audio:
@@ -4039,6 +4063,7 @@ class SolenethEngine:
 
     def _finish_tts_output(self) -> None:
         """Flushes desktop audio output or emits tts_end to Companion phone clients."""
+        self._display_sleep_audio_logged = False
         if getattr(self, "_phone_tts_utterance_active", False):
             self._phone_tts_utterance_active = False
             srv = getattr(self, "_companion_server", None)
@@ -7038,6 +7063,7 @@ class SolenethEngine:
                         else None
                     )
 
+                    combined_display_parts = []
                     if ttrpg_active and isinstance(ttrpg_voices, dict):
                         combined_spoken_parts, queued_speech_items = self._resolve_ttrpg_turn_segments(
                             assistant_text=assistant_text,
@@ -7069,6 +7095,7 @@ class SolenethEngine:
                             turn_voice_pace = voice_pace
                             speaker_name = None
                             speaker_position = None
+                            speaker_label = ""
                             event_agent_name = agent_name
 
                             if roster_on:
@@ -7084,12 +7111,11 @@ class SolenethEngine:
                                         turn_voice_accent = roster_char.get("accent") or voice_accent
                                         if roster_char.get("voice_pace"):
                                             turn_voice_pace = normalize_voice_pace(roster_char.get("voice_pace"), default="natural")
-                                        speaker_name = roster_char.get("name") or ""
-                                        speaker_position = roster_char.get("position") or ""
-                                        if speaker_name and speaker_position and speaker_name.lower() != speaker_position.lower():
-                                            event_agent_name = f"{speaker_name} — {speaker_position}"
-                                        elif speaker_name or speaker_position:
-                                            event_agent_name = speaker_name or speaker_position
+                                        speaker_name = (roster_char.get("name") or "").strip()
+                                        speaker_position = (roster_char.get("position") or "").strip()
+                                        speaker_label = speaker_name or speaker_position
+                                        if speaker_label:
+                                            event_agent_name = speaker_label
                                 except Exception:
                                     pass
 
@@ -7099,22 +7125,27 @@ class SolenethEngine:
                                 "content": seg_text,
                                 "workspace_type": getattr(self, "active_workspace_type", "general"),
                                 "context_id": getattr(self, "active_workspace_context_id", "default"),
+                                "turn_segment_index": seg_idx,
+                                "turn_segment_count": len(segments),
                             }
                             if speaker_name:
                                 chat_evt_payload["speaker_name"] = speaker_name
                             if speaker_position:
                                 chat_evt_payload["speaker_position"] = speaker_position
+                            if speaker_label:
+                                chat_evt_payload["speaker_label"] = speaker_label
                             self.notify("chat_event", chat_evt_payload)
                             combined_spoken_parts.append(seg_text)
+                            combined_display_parts.append(f"[{speaker_label}] {seg_text}" if speaker_label else seg_text)
                             queued_speech_items.append((seg_text, turn_voice_name, turn_voice_accent, turn_voice_pace, seg_style))
 
                     combined_spoken = "\n".join(combined_spoken_parts).strip() or assistant_text
+                    hud_display_text = "\n".join(combined_display_parts).strip() or combined_spoken
                     assistant_text = combined_spoken
 
                     # 5. Synthesize & Stream Cohesive Speech on Pre-Warmed Clean TTS Session
                     self._last_spoken_response_text = combined_spoken
                     self._current_assistant_speech_text = combined_spoken
-                    self.notify("agent_speech_chunk", {"chunk": combined_spoken})
                     await _ensure_stream_playback_started()
                     for sp_item in queued_speech_items:
                         await tts_sentence_queue.put(sp_item)
@@ -7366,7 +7397,10 @@ class SolenethEngine:
                     "tts_ms": round(tts_ms),
                     "total_ms": round(total_turn_ms)
                 })
-                self.notify("agent_turn_complete", {"content": assistant_text})
+                self.notify("agent_turn_complete", {
+                    "content": hud_display_text,
+                    "has_speaker_segments": bool(combined_display_parts),
+                })
 
                 if self.audio:
                     self.audio.clear_output_buffer()

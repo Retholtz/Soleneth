@@ -300,6 +300,7 @@ class AmbientAudioItem:
     apply_bandpass: bool = True
     sender: str = ""
     channel: str = "ambient"
+    on_play_start: Optional[Callable[[], Any]] = None
 
 
 class TTSManager:
@@ -386,6 +387,7 @@ class TTSManager:
         channel: str = "ambient",
         priority: int = PRIORITY_AMBIENT,
         start_worker: bool = True,
+        on_play_start: Optional[Callable[[], Any]] = None,
     ) -> bool:
         """
         Queues ambient radio PCM at PRIORITY_AMBIENT.
@@ -414,6 +416,7 @@ class TTSManager:
             apply_bandpass=apply_bandpass,
             sender=sender,
             channel=channel,
+            on_play_start=on_play_start,
         )
 
         with self._lock:
@@ -498,6 +501,12 @@ class TTSManager:
         with self._lock:
             self._ambient_playing = True
             self._cancel_event.clear()
+
+        if callable(item.on_play_start):
+            try:
+                item.on_play_start()
+            except Exception:
+                pass
 
         try:
             offset = 0

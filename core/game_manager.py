@@ -873,7 +873,8 @@ class GameManager:
             },
             "scratchpad_raw": "",
             "copilot_log": [],
-            "keybinds": keybinds if keybinds is not None else {}
+            "keybinds": keybinds if keybinds is not None else {},
+            "third_party_keybinds": {},
         }
         if bindings_dir:
             profile["bindings_dir"] = bindings_dir
@@ -1210,6 +1211,7 @@ class GameManager:
                 "quiet_when_running": bool(entry.get("quiet_when_running", False)),
                 "prompt_to_launch": bool(entry.get("prompt_to_launch", True)),
                 "syncs_eddn": bool(entry.get("syncs_eddn", False)),
+                "keep_game_focused": bool(entry.get("keep_game_focused", True)),
             }
             if entry.get("url"):
                 norm["url"] = str(entry["url"]).strip()
@@ -1367,6 +1369,7 @@ class GameManager:
         prompt_to_launch: bool = True,
         quiet_when_running: bool = False,
         syncs_eddn: bool = False,
+        keep_game_focused: bool = True,
     ) -> dict:
         """Links a 3rd-party companion program to a game profile."""
         profile = self.get_profile(game_id)
@@ -1405,6 +1408,7 @@ class GameManager:
             "quiet_when_running": bool(quiet_when_running),
             "prompt_to_launch": bool(prompt_to_launch),
             "syncs_eddn": bool(syncs_eddn),
+            "keep_game_focused": bool(keep_game_focused),
         }
         if existing_idx is not None:
             apps[existing_idx] = entry
@@ -1459,6 +1463,8 @@ class GameManager:
                 target["prompt_to_launch"] = bool(updates["prompt_to_launch"])
             if "syncs_eddn" in updates:
                 target["syncs_eddn"] = bool(updates["syncs_eddn"])
+            if "keep_game_focused" in updates:
+                target["keep_game_focused"] = bool(updates["keep_game_focused"])
 
         profile["companion_apps"] = apps
         if self._is_elite_dangerous_game(game_id, profile) and any(a.get("syncs_eddn") for a in apps):
@@ -2004,6 +2010,26 @@ class GameManager:
                 + "\n".join(macro_lines)
             )
 
+        tp_keybinds = profile.get("third_party_keybinds") or {}
+        if isinstance(tp_keybinds, dict) and tp_keybinds:
+            tp_ordered = sorted(tp_keybinds.items(), key=lambda kv: str(kv[0]).lower())
+            tp_shown = tp_ordered[:25]
+            tp_lines = [
+                f'- "{phrase}" [{(data.get("app") or "Global")}] -> {data.get("description", phrase)}'
+                for phrase, data in tp_shown
+                if isinstance(data, dict)
+            ]
+            tp_overflow = len(tp_ordered) - len(tp_shown)
+            if tp_overflow > 0:
+                tp_lines.append(
+                    f"...plus {tp_overflow} additional 3rd-party keybinds triggerable via `trigger_game_action`."
+                )
+            if tp_lines:
+                parts.append(
+                    f"AVAILABLE 3RD-PARTY APP HOTKEYS ({len(tp_ordered)} total — trigger via `trigger_game_action`):\n"
+                    + "\n".join(tp_lines)
+                )
+
         # Saved Multi-Step / Visual Macros (profile overrides + module defaults)
         merged_seqs: Dict[str, Any] = {}
         try:
@@ -2368,9 +2394,17 @@ class GameManager:
             profile = self.get_profile(game_id)
             if not profile:
                 return {"success": False, "error": f"Game profile '{game_id}' not found."}
-            profile["economy_mode"] = bool(enabled)
+            econ_bool = bool(enabled)
+            profile["economy_mode"] = econ_bool
+            if not econ_bool and profile.get("character_roster_crew_banter"):
+                profile["character_roster_crew_banter"] = False
             self._save_profiles(self.data, target_game_id=game_id)
-            return {"success": True, "game_id": game_id, "economy_mode": bool(enabled)}
+            return {
+                "success": True,
+                "game_id": game_id,
+                "economy_mode": econ_bool,
+                "crew_banter_enabled": bool(profile.get("character_roster_crew_banter", False)),
+            }
 
     def get_local_stt_enabled(self, game_id: Optional[str] = None) -> bool:
         """Returns whether Local Fast-Path STT (Parakeet CPU) is enabled for `game_id` (defaults to True)."""
@@ -3046,6 +3080,189 @@ class GameManager:
         self._save_profiles(self.data)
         return True
 
+    def get_third_party_keybinds(self, game_id: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+        """Returns private per-game 3rd-party companion/trainer keybinds."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return {}
+        profile = self.get_profile(gid) or {}
+        tp = profile.get("third_party_keybinds")
+        return dict(tp) if isinstance(tp, dict) else {}
+
+    def set_third_party_keybind(
+        self,
+        game_id: str,
+        phrase: str,
+        key: str,
+        modifiers: Optional[List[str]] = None,
+        description: str = "",
+        app: str = "Global",
+        source: str = "manual",
+    ) -> Dict[str, Any]:
+        """Adds or updates a private 3rd-party app keybind for a specific game."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": "Profile not found"}
+        clean_phrase = str(phrase or "").lower().strip()
+        clean_key = str(key or "").strip()
+        if not clean_phrase or not clean_key:
+            return {"success": False, "error": "Voice phrase and key are required."}
+        tp_map = profile.setdefault("third_party_keybinds", {})
+        if not isinstance(tp_map, dict):
+            tp_map = {}
+            profile["third_party_keybinds"] = tp_map
+        tp_map[clean_phrase] = {
+            "key": clean_key.lower(),
+            "modifiers": [str(m).lower().strip() for m in (modifiers or []) if isinstance(m, str) and m.strip() and str(m).strip().lower() != "none"],
+            "description": str(description or "").strip() or clean_phrase.title(),
+            "app": str(app or "Global").strip() or "Global",
+            "source": str(source or "manual").strip() or "manual",
+        }
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {"success": True, "third_party_keybinds": profile["third_party_keybinds"]}
+
+    def delete_third_party_keybind(self, game_id: str, phrase: str) -> Dict[str, Any]:
+        """Deletes a private 3rd-party app keybind from a game profile."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": "Profile not found"}
+        tp_map = profile.get("third_party_keybinds")
+        clean_phrase = str(phrase or "").lower().strip()
+        target_key = None
+        if isinstance(tp_map, dict):
+            if phrase in tp_map:
+                target_key = phrase
+            elif clean_phrase in tp_map:
+                target_key = clean_phrase
+            else:
+                for k in list(tp_map.keys()):
+                    if str(k).lower().strip() == clean_phrase:
+                        target_key = k
+                        break
+        if target_key is not None:
+            del tp_map[target_key]
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "third_party_keybinds": tp_map}
+        return {"success": False, "error": "Binding not found"}
+
+    def import_keybinds_smart_merge(
+        self,
+        game_id: str,
+        scope: str,
+        rows: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        Applies Smart Merge import for Vision-captured keybinds:
+          - Remapped rows (matching `existing_phrase`) update in place (or rename if phrase edited).
+          - New rows append to `keybinds` (scope='game') or `third_party_keybinds` (scope='third_party').
+        """
+        from core.vision_keybinds import parse_key_combo
+
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": "Profile not found"}
+
+        is_tp = str(scope or "game").strip().lower() == "third_party"
+        field_name = "third_party_keybinds" if is_tp else "keybinds"
+        target_map = profile.setdefault(field_name, {})
+        if not isinstance(target_map, dict):
+            target_map = {}
+            profile[field_name] = target_map
+
+        added = 0
+        updated = 0
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            clean_phrase = re.sub(r"\s+", " ", str(row.get("voice_phrase") or row.get("phrase") or "").strip()).lower()
+            mods, norm_key = parse_key_combo(row.get("key", ""), row.get("modifiers"))
+            if not clean_phrase or not norm_key:
+                continue
+
+            existing_phrase = str(row.get("existing_phrase") or "").strip()
+            existing_match_key = None
+            if existing_phrase:
+                if existing_phrase in target_map:
+                    existing_match_key = existing_phrase
+                else:
+                    ex_low = existing_phrase.lower()
+                    for k in target_map.keys():
+                        if str(k).lower().strip() == ex_low:
+                            existing_match_key = k
+                            break
+
+            prev_entry: Dict[str, Any] = {}
+            if existing_match_key is not None:
+                prev_entry = dict(target_map.get(existing_match_key) or {})
+                if existing_match_key != clean_phrase:
+                    del target_map[existing_match_key]
+                updated += 1
+            elif clean_phrase in target_map:
+                prev_entry = dict(target_map.get(clean_phrase) or {})
+                updated += 1
+            else:
+                added += 1
+
+            new_entry: Dict[str, Any] = {
+                **prev_entry,
+                "key": norm_key.lower(),
+                "modifiers": [m.lower() for m in mods],
+                "description": str(row.get("description") or "").strip() or clean_phrase.title(),
+                "source": "vision_capture",
+            }
+            if is_tp:
+                new_entry["app"] = str(row.get("app") or prev_entry.get("app") or "Global").strip() or "Global"
+            else:
+                new_entry.pop("app", None)
+            target_map[clean_phrase] = new_entry
+
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {
+            "success": True,
+            "scope": "third_party" if is_tp else "game",
+            "added": added,
+            "updated": updated,
+            field_name: target_map,
+        }
+
+    def is_third_party_bind_keep_focused(self, game_id: Optional[str], phrase: str) -> Tuple[bool, bool]:
+        """
+        Returns (is_third_party_bind, keep_game_focused) for a phrase on `game_id`.
+        If the phrase belongs to `third_party_keybinds`, resolves its linked app's
+        `keep_game_focused` setting (default True for 'Global' or unset).
+        """
+        gid = game_id or self.data.get("active_profile")
+        profile = self.get_profile(gid) if gid else None
+        if not isinstance(profile, dict):
+            return False, True
+        tp_map = profile.get("third_party_keybinds")
+        if not isinstance(tp_map, dict) or not tp_map:
+            return False, True
+        clean = str(phrase or "").lower().strip()
+        matched = tp_map.get(clean)
+        if not isinstance(matched, dict):
+            for k, v in tp_map.items():
+                if str(k).lower().strip() == clean and isinstance(v, dict):
+                    matched = v
+                    break
+        if not isinstance(matched, dict):
+            return False, True
+
+        app_ref = str(matched.get("app") or "Global").strip()
+        if not app_ref or app_ref.lower() == "global":
+            return True, True
+
+        apps = self._normalize_companion_apps(profile.get("companion_apps"))
+        ref_low = app_ref.lower()
+        for app in apps:
+            if (
+                str(app.get("id") or "").lower() == ref_low
+                or str(app.get("name") or "").lower() == ref_low
+                or str(app.get("executable") or "").lower() == ref_low
+            ):
+                return True, bool(app.get("keep_game_focused", True))
+        return True, True
+
     def update_scratchpad(self, game_id: str, section: str, item: Any) -> bool:
         """Appends an entry into a scratchpad section (e.g. quests, notes)."""
         profile = self.get_profile(game_id)
@@ -3280,9 +3497,11 @@ class GameManager:
         return bool(profile.get("character_roster_crew_banter", False))
 
     def is_crew_banter_enabled(self, game_id: Optional[str] = None) -> bool:
-        """Returns True only when Character Roster is enabled, Crew Banter is enabled, and >= 2 enabled characters exist."""
+        """Returns True only when Character Roster, Economy Mode, and Crew Banter are enabled with >= 2 enabled characters."""
         gid = game_id or self.data.get("active_profile")
         if not gid or not self.is_character_roster_enabled(gid):
+            return False
+        if not self.get_economy_mode(gid):
             return False
         if not self.get_crew_banter_flag(gid):
             return False
@@ -3290,17 +3509,22 @@ class GameManager:
         return len(enabled_chars) >= 2
 
     def set_crew_banter_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
-        """Persists the per-game Crew Banter toggle on `game_id`."""
-        profile = self.get_profile(game_id)
-        if not profile:
-            return {"success": False, "error": f"Game profile '{game_id}' not found."}
-        profile["character_roster_crew_banter"] = bool(enabled)
-        self._save_profiles(self.data, target_game_id=game_id)
-        return {
-            "success": True,
-            "game_id": game_id,
-            "crew_banter_enabled": bool(enabled),
-        }
+        """Persists Crew Banter for `game_id`; enabling Crew Banter also enables Economy Mode for multi-voice TTS."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            banter_bool = bool(enabled)
+            profile["character_roster_crew_banter"] = banter_bool
+            if banter_bool:
+                profile["economy_mode"] = True
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {
+                "success": True,
+                "game_id": game_id,
+                "crew_banter_enabled": banter_bool,
+                "economy_mode": bool(profile.get("economy_mode", False)),
+            }
 
     def get_character_roster(self, game_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """
@@ -4912,6 +5136,50 @@ class GameManager:
         self._save_profiles(self.data, target_game_id=game_id)
         return {"success": True, "game_id": game_id, **cur}
 
+    # --- Declarative Module Callout Toggles (100% Game-Agnostic Persistence) ---
+
+    def get_module_callout_settings(
+        self,
+        game_id: str,
+        schema: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, bool]:
+        """Returns persisted per-game module callout toggle states from data/games/<game_id>.json."""
+        profile = self.get_profile(game_id) if game_id else None
+        raw = profile.get("module_callouts") if isinstance(profile, dict) else None
+        merged: Dict[str, bool] = {}
+        if isinstance(schema, list):
+            for item in schema:
+                if isinstance(item, dict) and item.get("key"):
+                    k = str(item["key"]).strip()
+                    if k:
+                        merged[k] = bool(item.get("default", True))
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                key_s = str(k or "").strip()
+                if key_s:
+                    merged[key_s] = bool(v)
+        return merged
+
+    def set_module_callout_settings(
+        self,
+        game_id: str,
+        settings: Optional[Dict[str, Any]] = None,
+        schema: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Persists per-game module callout toggle states in data/games/<game_id>.json."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        cur = self.get_module_callout_settings(game_id, schema=schema)
+        if isinstance(settings, dict):
+            for k, v in settings.items():
+                key_s = str(k or "").strip()
+                if key_s:
+                    cur[key_s] = bool(v)
+        profile["module_callouts"] = dict(cur)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {"success": True, "game_id": game_id, "settings": dict(cur)}
+
     # --- Event Triggers (When / If -> Then) CRUD (100% Game-Agnostic) ---
 
     def get_trigger_events(self, game_id: str) -> List[Dict[str, str]]:
@@ -5298,18 +5566,32 @@ Format strictly as valid JSON.
             zoom_viewport,
             send_gamepad_button,
             send_gamepad_trigger,
+            send_directinput_combo,
+            send_directinput_key,
         )
 
         keybinds = profile.get("keybinds", {})
+        tp_keybinds = profile.get("third_party_keybinds", {})
         phrase_clean = phrase.lower().strip()
 
         # Match trigger phrase (exact or normalized)
         action = keybinds.get(phrase_clean)
+        is_tp = False
         if not action:
             for k, val in keybinds.items():
                 if phrase_clean == k.lower().strip():
                     action = val
                     break
+        if not action and isinstance(tp_keybinds, dict):
+            action = tp_keybinds.get(phrase_clean)
+            if action:
+                is_tp = True
+            else:
+                for k, val in tp_keybinds.items():
+                    if phrase_clean == str(k).lower().strip():
+                        action = val
+                        is_tp = True
+                        break
         if not action:
             return {"status": "ignored", "message": f"No macro mapped to '{phrase}' in {profile['display_name']}."}
 

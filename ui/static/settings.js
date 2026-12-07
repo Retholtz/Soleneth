@@ -1950,6 +1950,7 @@ function normalizeCompanionModeUi(rawMode) {
 function renderCompanionDeckStatus(status) {
   if (!status || typeof status !== 'object') return;
   const chk = document.getElementById('chk-companion-enabled');
+  const keepSleepChk = document.getElementById('chk-companion-keep-screen-asleep');
   const modeSel = document.getElementById('select-companion-mode');
   const namedPanel = document.getElementById('companion-named-tunnel-panel');
   const namedUrlInp = document.getElementById('input-companion-named-url');
@@ -1977,6 +1978,7 @@ function renderCompanionDeckStatus(status) {
   const tun = (status.tunnel && typeof status.tunnel === 'object') ? status.tunnel : {};
 
   if (chk) chk.checked = Boolean(status.enabled);
+  if (keepSleepChk) keepSleepChk.checked = status.keep_screen_asleep !== false;
   if (modeSel) modeSel.value = mode;
   if (portInp && status.port) portInp.value = String(status.port);
   if (ttlSel && status.session_ttl_hours) ttlSel.value = String(status.session_ttl_hours);
@@ -2177,6 +2179,7 @@ function wireGeminiKeyGuideModal() {
 
 function wireCompanionDeckControls() {
   const chk = document.getElementById('chk-companion-enabled');
+  const keepSleepChk = document.getElementById('chk-companion-keep-screen-asleep');
   const modeSel = document.getElementById('select-companion-mode');
   const portInp = document.getElementById('input-companion-port');
   const ttlSel = document.getElementById('select-companion-ttl');
@@ -2214,6 +2217,15 @@ function wireCompanionDeckControls() {
   if (chk && chk.dataset.wired !== "true") {
     chk.dataset.wired = "true";
     chk.addEventListener("change", applyCompanionConfig);
+  }
+
+  if (keepSleepChk && keepSleepChk.dataset.wired !== "true") {
+    keepSleepChk.dataset.wired = "true";
+    keepSleepChk.addEventListener("change", async () => {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.set_companion_keep_screen_asleep) return;
+      const res = await window.pywebview.api.set_companion_keep_screen_asleep(Boolean(keepSleepChk.checked));
+      if (res && res.status) renderCompanionDeckStatus(res.status);
+    });
   }
 
   if (modeSel && modeSel.dataset.wired !== "true") {

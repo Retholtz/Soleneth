@@ -38,7 +38,7 @@ function isEliteDangerousProfile(gameId, profile = null, uiCaps = null) {
 window.isEliteDangerousProfile = isEliteDangerousProfile;
 
 function switchGameSubtab(tabKey) {
-    const valid = ['settings', 'intel', 'plotter', 'controls', 'memory', 'lexicon', 'vr'];
+    const valid = ['settings', 'intel', 'plotter', 'controls', 'memory', 'lexicon', 'vr', 'third_party'];
     const isED = activeGameId ? isEliteDangerousProfile(activeGameId) : false;
     let target = valid.includes(tabKey) ? tabKey : 'settings';
     if (target === 'plotter' && !isED) {
@@ -65,6 +65,14 @@ function switchGameSubtab(tabKey) {
     }
     if (target === 'vr' && activeGameId) {
         refreshGameVrTab(activeGameId);
+    }
+    if (target === 'third_party' && activeGameId) {
+        const prof = currentGamesData?.profiles?.[activeGameId];
+        if (prof) {
+            renderCompanionAppsList(Array.isArray(prof.companion_apps) ? prof.companion_apps : []);
+            renderThirdPartyKeybindsTable(prof);
+        }
+        refreshCompanionAppsStatus(activeGameId);
     }
     updateGamesAccordionToolbarVisibility(target);
 }
@@ -859,7 +867,14 @@ function renderActiveGameDetail() {
             try {
                 const res = await window.pywebview.api.set_game_economy_mode(activeGameId, enabled);
                 if (res && res.success) {
-                    profile.economy_mode = enabled;
+                    const effEcon = res.economy_mode !== undefined ? Boolean(res.economy_mode) : enabled;
+                    profile.economy_mode = effEcon;
+                    econChk.checked = effEcon;
+                    if (res.crew_banter_enabled !== undefined) {
+                        currentGameCrewBanterEnabled = Boolean(res.crew_banter_enabled);
+                        const banterChkEl = document.getElementById('chk-game-crew-banter');
+                        if (banterChkEl) banterChkEl.checked = currentGameCrewBanterEnabled;
+                    }
                 }
             } catch (err) {
                 console.error("Failed setting game Economy Mode:", err);
@@ -1036,8 +1051,9 @@ function renderActiveGameDetail() {
     wireGameMemoriesControls();
     refreshModuleProfileToggles(activeGameId);
 
-    // Keybinds Table (with live filter + count badge)
+    // Keybinds Tables (with live filter + count badge)
     renderKeybindsTable(profile);
+    renderThirdPartyKeybindsTable(profile);
 
     // Co-Pilot Vibe & Custom Free-Text Personality
     const vibeSelect = document.getElementById('select-game-copilot-vibe');
@@ -1134,8 +1150,12 @@ function renderActiveGameDetail() {
     // Custom Visual & Multi-Step Macros Table
     refreshGameMacrosTable(activeGameId, profile);
 
-    // Points of Interest & Saved Locations Table
+    // Points of Interest & Saved Locations Table + Module POI Extension Slot
     refreshGamePoisTable(activeGameId);
+    refreshModulePoiExtraSection(activeGameId);
+
+    // Declarative Module Callouts Row (populated dynamically from active extension)
+    loadModuleCalloutToggles(activeGameId);
 
     // Scratchpad
     const pad = document.getElementById('game-scratchpad-input');
@@ -1223,6 +1243,71 @@ function renderKeybindsTable(profile) {
             delBtn.style.marginLeft = '4px';
             delBtn.textContent = 'Delete';
             delBtn.onclick = () => deleteMacro(phrase);
+
+            actionsCell.appendChild(testBtn);
+            actionsCell.appendChild(delBtn);
+        }
+        tbody.appendChild(tr);
+    });
+}
+
+function renderThirdPartyKeybindsTable(profile) {
+    const tbody = document.getElementById('tbody-third-party-binds');
+    const countBadge = document.getElementById('badge-third-party-keybinds-count');
+    const filterInput = document.getElementById('input-filter-third-party-keybinds');
+    if (!tbody) return;
+
+    tbody.innerHTML = '';
+    const tpBinds = (profile && profile.third_party_keybinds) ? profile.third_party_keybinds : {};
+    const allPhrases = Object.keys(tpBinds);
+    if (countBadge) countBadge.textContent = String(allPhrases.length);
+
+    const q = (filterInput && filterInput.value ? filterInput.value : '').trim().toLowerCase();
+    const phrases = q
+        ? allPhrases.filter(ph => {
+            const b = tpBinds[ph] || {};
+            return ph.toLowerCase().includes(q)
+                || String(b.app || 'Global').toLowerCase().includes(q)
+                || String(b.key || '').toLowerCase().includes(q)
+                || String(b.description || '').toLowerCase().includes(q);
+        })
+        : allPhrases;
+
+    if (phrases.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 20px;">${allPhrases.length === 0 ? 'No 3rd-party keybinds configured yet. Click <strong>📸 Screen Capture Keybinds</strong> or <strong>+ Add Keybind</strong>.' : 'No 3rd-party keybinds match your filter.'}</td></tr>`;
+        return;
+    }
+
+    phrases.forEach(phrase => {
+        const bind = tpBinds[phrase] || {};
+        const tr = document.createElement('tr');
+
+        const appLabel = String(bind.app || 'Global').trim() || 'Global';
+        const modsText = (bind.modifiers && bind.modifiers.length > 0) ? bind.modifiers.join(' + ').toUpperCase() : 'None';
+        const keyText = (bind.key || '').toUpperCase();
+
+        tr.innerHTML = `
+            <td><strong>"${escapeGameHtml(phrase)}"</strong></td>
+            <td><span class="badge-status" style="font-size: 0.7rem; padding: 2px 7px;">${escapeGameHtml(appLabel)}</span></td>
+            <td><code>${escapeGameHtml(modsText)}</code></td>
+            <td><code>${escapeGameHtml(keyText)}</code></td>
+            <td>${escapeGameHtml(bind.description || '')}</td>
+            <td class="macro-actions-cell"></td>
+        `;
+        const actionsCell = tr.querySelector('.macro-actions-cell');
+        if (actionsCell) {
+            const testBtn = document.createElement('button');
+            testBtn.type = 'button';
+            testBtn.className = 'btn-secondary-sm';
+            testBtn.textContent = 'Test';
+            testBtn.onclick = () => testMacro(phrase);
+
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn-danger-sm';
+            delBtn.style.marginLeft = '4px';
+            delBtn.textContent = 'Delete';
+            delBtn.onclick = () => deleteThirdPartyKeybind(phrase);
 
             actionsCell.appendChild(testBtn);
             actionsCell.appendChild(delBtn);
@@ -1681,6 +1766,447 @@ async function deleteGamePoi(poiId, poiName) {
         }
     } catch (e) {
         console.error("delete_game_poi error:", e);
+    }
+}
+
+// =========================================================================
+// Game-Agnostic POI Extension Slot & Custom Bookmarks Card
+// =========================================================================
+
+let poiExtraSectionSpec = null;
+let poiBookmarksState = {
+    bookmarks: [],
+    folders: [],
+    defaultFolders: ['Mining', 'Exobiology', 'Farming', 'Trade', 'Scenic', 'Settlements', 'Stations', 'General'],
+    activeFolder: 'All',
+    search: '',
+    collapsed: false,
+    currentSystem: '',
+    currentBodyOrStation: '',
+};
+
+async function refreshModulePoiExtraSection(gameId) {
+    const slot = document.getElementById('module-poi-extra-section');
+    if (!slot) return;
+    if (!gameId || !window.pywebview?.api?.get_game_poi_extra_section) {
+        poiExtraSectionSpec = null;
+        slot.classList.add('hidden');
+        slot.innerHTML = '';
+        return;
+    }
+
+    try {
+        const res = await window.pywebview.api.get_game_poi_extra_section(gameId);
+        if (gameId !== activeGameId) return;
+        const spec = (res && res.success) ? res.section : null;
+        poiExtraSectionSpec = spec || null;
+
+        if (!spec || spec.type !== 'bookmarks') {
+            slot.classList.add('hidden');
+            slot.innerHTML = '';
+            return;
+        }
+
+        if (Array.isArray(spec.default_folders) && spec.default_folders.length > 0) {
+            poiBookmarksState.defaultFolders = spec.default_folders;
+        }
+        slot.classList.remove('hidden');
+        _ensureCustomBookmarksCardMounted(slot, spec);
+        await loadModuleBookmarks(gameId);
+    } catch (err) {
+        console.error("refreshModulePoiExtraSection error:", err);
+        slot.classList.add('hidden');
+    }
+}
+
+function _ensureCustomBookmarksCardMounted(slot, spec) {
+    if (document.getElementById('card-module-custom-bookmarks')) return;
+    const title = escapeGameHtml(spec.title || 'CUSTOM BOOKMARKS');
+    const icon = escapeGameHtml(spec.icon || '🔖');
+    const subtitle = escapeGameHtml(spec.subtitle || 'Categorized bookmarks stored in module history.');
+
+    slot.innerHTML = `
+      <section class="game-card plotter-accordion" id="card-module-custom-bookmarks" data-game-section="intel_custom_bookmarks">
+        <div class="plotter-accordion-header" id="header-module-bookmarks" role="button" tabindex="0" aria-expanded="true">
+          <div class="plotter-header-left">
+            <span class="plotter-accordion-chevron" id="chevron-module-bookmarks">▾</span>
+            <div>
+              <div class="plotter-title-row">
+                <h3 style="margin: 0;">${icon} ${title}</h3>
+                <span class="plotter-subtitle" id="bookmarks-count-pill">0 saved</span>
+              </div>
+              <div class="plotter-summary-pill" style="margin-top: 2px;">${subtitle}</div>
+            </div>
+          </div>
+          <div class="plotter-header-actions" style="display: flex; align-items: center; gap: 8px;" onclick="event.stopPropagation();">
+            <button type="button" id="btn-bookmark-current" class="btn-secondary-sm" title="Bookmark your current live star system and body/station">📍 Bookmark Current</button>
+            <button type="button" id="btn-add-bookmark" class="btn-primary-sm btn-primary-blue">+ Add Bookmark</button>
+          </div>
+        </div>
+        <div class="plotter-accordion-body" id="body-module-bookmarks">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px;">
+            <div id="bookmark-folder-pills" style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px;"></div>
+            <input type="text" id="input-bookmark-search" class="modal-input" style="width: 220px; padding: 5px 10px; font-size: 0.8rem;" placeholder="Search bookmarks..." autocomplete="off" />
+          </div>
+
+          <div id="bookmark-editor-panel" class="hidden" style="margin-bottom: 14px; padding: 12px; border-radius: 8px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(56, 189, 248, 0.25);">
+            <input type="hidden" id="input-bm-id" value="" />
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px;">
+              <div>
+                <label class="modal-label" for="input-bm-name" style="font-size: 0.74rem;">Bookmark Name *</label>
+                <input type="text" id="input-bm-name" class="modal-input" placeholder="e.g. Platinum Hotspot" autocomplete="off" />
+              </div>
+              <div>
+                <label class="modal-label" for="select-bm-folder" style="font-size: 0.74rem;">Folder</label>
+                <select id="select-bm-folder" class="hud-select" style="width: 100%;"></select>
+                <input type="text" id="input-bm-custom-folder" class="modal-input hidden" style="margin-top: 6px;" placeholder="Enter custom folder name..." autocomplete="off" />
+              </div>
+              <div>
+                <label class="modal-label" for="input-bm-system" style="font-size: 0.74rem;">Star System *</label>
+                <input type="text" id="input-bm-system" class="modal-input" placeholder="e.g. Omicron Capricorni B" autocomplete="off" />
+              </div>
+              <div>
+                <label class="modal-label" for="input-bm-body" style="font-size: 0.74rem;">Body / Station (Optional)</label>
+                <input type="text" id="input-bm-body" class="modal-input" placeholder="e.g. B 1 A Ring" autocomplete="off" />
+              </div>
+            </div>
+            <div style="margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+              <input type="text" id="input-bm-notes" class="modal-input" style="flex: 1; min-width: 200px;" placeholder="Notes (e.g. Double Platinum overlap, Stratum Tectonicas site...)" autocomplete="off" />
+              <button type="button" id="btn-bm-save" class="btn-primary-sm">Save Bookmark</button>
+              <button type="button" id="btn-bm-cancel" class="btn-secondary-sm">Cancel</button>
+            </div>
+            <div id="bm-editor-error" class="field-hint hidden" style="color: #f87171; margin-top: 6px;"></div>
+          </div>
+
+          <table class="game-table" id="table-module-bookmarks">
+            <thead>
+              <tr>
+                <th>NAME</th>
+                <th>FOLDER</th>
+                <th>SYSTEM / BODY</th>
+                <th>NOTES</th>
+                <th style="width: 175px;">ACTIONS</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-module-bookmarks"></tbody>
+          </table>
+        </div>
+      </section>
+    `;
+
+    const card = document.getElementById('card-module-custom-bookmarks');
+    const header = document.getElementById('header-module-bookmarks');
+    const chevron = document.getElementById('chevron-module-bookmarks');
+    const toggleCollapse = () => {
+        poiBookmarksState.collapsed = !poiBookmarksState.collapsed;
+        card?.classList.toggle('collapsed', poiBookmarksState.collapsed);
+        if (header) header.setAttribute('aria-expanded', poiBookmarksState.collapsed ? 'false' : 'true');
+        if (chevron) chevron.textContent = poiBookmarksState.collapsed ? '▸' : '▾';
+    };
+    header?.addEventListener('click', toggleCollapse);
+    header?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggleCollapse();
+        }
+    });
+
+    document.getElementById('btn-bookmark-current')?.addEventListener('click', () => {
+        if (poiBookmarksState.collapsed) toggleCollapse();
+        openModuleBookmarkEditor(null, true);
+    });
+    document.getElementById('btn-add-bookmark')?.addEventListener('click', () => {
+        if (poiBookmarksState.collapsed) toggleCollapse();
+        openModuleBookmarkEditor(null, false);
+    });
+    document.getElementById('btn-bm-cancel')?.addEventListener('click', closeModuleBookmarkEditor);
+    document.getElementById('btn-bm-save')?.addEventListener('click', saveModuleBookmarkFromEditor);
+    document.getElementById('select-bm-folder')?.addEventListener('change', (e) => {
+        const customInput = document.getElementById('input-bm-custom-folder');
+        if (!customInput) return;
+        const isCustom = (e.target?.value === '__custom__');
+        customInput.classList.toggle('hidden', !isCustom);
+        if (isCustom) customInput.focus();
+    });
+    document.getElementById('input-bookmark-search')?.addEventListener('input', (e) => {
+        poiBookmarksState.search = (e.target?.value || '').trim();
+        renderModuleBookmarksTable();
+    });
+}
+
+async function loadModuleBookmarks(gameId) {
+    if (!gameId || !window.pywebview?.api?.dispatch_game_extension_action) return;
+    try {
+        const res = await window.pywebview.api.dispatch_game_extension_action(gameId, 'list_bookmarks', {});
+        if (gameId !== activeGameId) return;
+        if (res && res.success) {
+            poiBookmarksState.bookmarks = Array.isArray(res.bookmarks) ? res.bookmarks : [];
+            poiBookmarksState.folders = Array.isArray(res.folders) ? res.folders : [];
+            if (Array.isArray(res.default_folders) && res.default_folders.length > 0) {
+                poiBookmarksState.defaultFolders = res.default_folders;
+            }
+            poiBookmarksState.currentSystem = res.current_system || '';
+            poiBookmarksState.currentBodyOrStation = res.current_body_or_station || '';
+            renderModuleBookmarkFolders();
+            renderModuleBookmarksTable();
+        }
+    } catch (err) {
+        console.error("loadModuleBookmarks error:", err);
+    }
+}
+
+function _getMergedBookmarkFolders() {
+    const merged = [];
+    const seen = new Set();
+    [...poiBookmarksState.defaultFolders, ...poiBookmarksState.folders].forEach((f) => {
+        const clean = String(f || '').trim();
+        if (!clean || seen.has(clean.toLowerCase())) return;
+        seen.add(clean.toLowerCase());
+        merged.push(clean);
+    });
+    return { merged, seen };
+}
+
+function renderModuleBookmarkFolders() {
+    const pillsWrap = document.getElementById('bookmark-folder-pills');
+    const folderSelect = document.getElementById('select-bm-folder');
+    const { merged, seen } = _getMergedBookmarkFolders();
+
+    if (folderSelect) {
+        const prevVal = folderSelect.value;
+        folderSelect.innerHTML = merged
+            .map((f) => `<option value="${escapeGameHtml(f)}">${escapeGameHtml(f)}</option>`)
+            .join('') + `<option value="__custom__">+ Custom folder…</option>`;
+        if (prevVal && (prevVal === '__custom__' || merged.some((f) => f === prevVal))) {
+            folderSelect.value = prevVal;
+        }
+    }
+    if (!pillsWrap) return;
+
+    const pillNames = ['All', ...merged];
+    if (poiBookmarksState.activeFolder !== 'All' && !seen.has(poiBookmarksState.activeFolder.toLowerCase())) {
+        poiBookmarksState.activeFolder = 'All';
+    }
+    pillsWrap.innerHTML = '';
+    pillNames.forEach((folderName) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'repo-filter-pill' + (poiBookmarksState.activeFolder.toLowerCase() === folderName.toLowerCase() ? ' active' : '');
+        btn.textContent = folderName;
+        btn.addEventListener('click', () => {
+            poiBookmarksState.activeFolder = folderName;
+            renderModuleBookmarkFolders();
+            renderModuleBookmarksTable();
+        });
+        pillsWrap.appendChild(btn);
+    });
+}
+
+function renderModuleBookmarksTable() {
+    const tbody = document.getElementById('tbody-module-bookmarks');
+    const countPill = document.getElementById('bookmarks-count-pill');
+    if (!tbody) return;
+
+    const all = Array.isArray(poiBookmarksState.bookmarks) ? poiBookmarksState.bookmarks : [];
+    if (countPill) countPill.textContent = `${all.length} saved`;
+
+    const folderFilter = (poiBookmarksState.activeFolder || 'All').toLowerCase();
+    const q = (poiBookmarksState.search || '').toLowerCase();
+
+    const filtered = all.filter((bm) => {
+        if (folderFilter !== 'all' && String(bm.folder || 'General').toLowerCase() !== folderFilter) {
+            return false;
+        }
+        if (q) {
+            const hay = `${bm.name || ''} ${bm.folder || ''} ${bm.system_name || ''} ${bm.body_or_station || ''} ${bm.notes || ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+        }
+        return true;
+    });
+
+    tbody.innerHTML = '';
+    if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 18px;">No bookmarks match this view. Click <strong>📍 Bookmark Current</strong> or <strong>+ Add Bookmark</strong>, or tell Soleneth to bookmark a system.</td></tr>`;
+        return;
+    }
+
+    filtered.forEach((bm) => {
+        const tr = document.createElement('tr');
+        const locHtml = bm.body_or_station
+            ? `<code>${escapeGameHtml(bm.system_name || '')}</code><div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 2px;">${escapeGameHtml(bm.body_or_station)}</div>`
+            : `<code>${escapeGameHtml(bm.system_name || '')}</code>`;
+        const notesHtml = bm.notes
+            ? `<span style="font-size: 0.8rem; color: var(--text-main);">${escapeGameHtml(bm.notes)}</span>`
+            : `<span style="color: var(--text-dim);">—</span>`;
+
+        tr.innerHTML = `
+          <td><strong>${escapeGameHtml(bm.name || '')}</strong></td>
+          <td><span class="badge-status badge-info" style="font-size: 0.68rem;">${escapeGameHtml(bm.folder || 'General')}</span></td>
+          <td>${locHtml}</td>
+          <td>${notesHtml}</td>
+          <td class="bm-actions-cell" style="white-space: nowrap;"></td>
+        `;
+
+        const cell = tr.querySelector('.bm-actions-cell');
+        if (cell) {
+            const plotBtn = document.createElement('button');
+            plotBtn.type = 'button';
+            plotBtn.className = 'btn-primary-sm';
+            plotBtn.textContent = 'Plot';
+            plotBtn.title = `Copy ${bm.system_name} to clipboard for Galaxy Map plotting`;
+            plotBtn.onclick = () => plotModuleBookmark(bm);
+            cell.appendChild(plotBtn);
+
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'btn-secondary-sm';
+            editBtn.style.marginLeft = '4px';
+            editBtn.textContent = 'Edit';
+            editBtn.onclick = () => openModuleBookmarkEditor(bm, false);
+            cell.appendChild(editBtn);
+
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn-danger-sm';
+            delBtn.style.marginLeft = '4px';
+            delBtn.textContent = 'Delete';
+            delBtn.onclick = () => deleteModuleBookmark(bm);
+            cell.appendChild(delBtn);
+        }
+        tbody.appendChild(tr);
+    });
+}
+
+function _setBookmarkEditorFolder(targetFolder) {
+    const folderSelect = document.getElementById('select-bm-folder');
+    const customInput = document.getElementById('input-bm-custom-folder');
+    const clean = String(targetFolder || '').trim() || 'General';
+    if (!folderSelect) return;
+
+    const { merged } = _getMergedBookmarkFolders();
+    const matched = merged.find((f) => f.toLowerCase() === clean.toLowerCase());
+    if (matched) {
+        folderSelect.value = matched;
+        if (customInput) {
+            customInput.value = '';
+            customInput.classList.add('hidden');
+        }
+    } else {
+        folderSelect.value = '__custom__';
+        if (customInput) {
+            customInput.value = clean;
+            customInput.classList.remove('hidden');
+        }
+    }
+}
+
+function openModuleBookmarkEditor(bm = null, useCurrentLocation = false) {
+    const panel = document.getElementById('bookmark-editor-panel');
+    const idEl = document.getElementById('input-bm-id');
+    const nameEl = document.getElementById('input-bm-name');
+    const sysEl = document.getElementById('input-bm-system');
+    const bodyEl = document.getElementById('input-bm-body');
+    const notesEl = document.getElementById('input-bm-notes');
+    const errEl = document.getElementById('bm-editor-error');
+    if (!panel) return;
+
+    renderModuleBookmarkFolders();
+    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    if (bm) {
+        if (idEl) idEl.value = String(bm.id || '');
+        if (nameEl) nameEl.value = bm.name || '';
+        _setBookmarkEditorFolder(bm.folder || 'General');
+        if (sysEl) sysEl.value = bm.system_name || '';
+        if (bodyEl) bodyEl.value = bm.body_or_station || '';
+        if (notesEl) notesEl.value = bm.notes || '';
+    } else {
+        if (idEl) idEl.value = '';
+        _setBookmarkEditorFolder(poiBookmarksState.activeFolder !== 'All' ? poiBookmarksState.activeFolder : 'General');
+        const curSys = useCurrentLocation ? (poiBookmarksState.currentSystem || '') : '';
+        const curBody = useCurrentLocation ? (poiBookmarksState.currentBodyOrStation || '') : '';
+        if (sysEl) sysEl.value = curSys;
+        if (bodyEl) bodyEl.value = curBody;
+        if (nameEl) nameEl.value = curSys ? (curBody ? `${curSys} — ${curBody}` : curSys) : '';
+        if (notesEl) notesEl.value = '';
+    }
+
+    panel.classList.remove('hidden');
+    if (nameEl) nameEl.focus();
+}
+
+function closeModuleBookmarkEditor() {
+    const panel = document.getElementById('bookmark-editor-panel');
+    if (panel) panel.classList.add('hidden');
+}
+
+async function saveModuleBookmarkFromEditor() {
+    if (!activeGameId || !window.pywebview?.api?.dispatch_game_extension_action) return;
+    const idVal = (document.getElementById('input-bm-id')?.value || '').trim();
+    const name = (document.getElementById('input-bm-name')?.value || '').trim();
+    const folderSelVal = (document.getElementById('select-bm-folder')?.value || '').trim();
+    const customFolderVal = (document.getElementById('input-bm-custom-folder')?.value || '').trim();
+    const folder = (folderSelVal === '__custom__' ? customFolderVal : folderSelVal) || 'General';
+    const systemName = (document.getElementById('input-bm-system')?.value || '').trim();
+    const bodyOrStation = (document.getElementById('input-bm-body')?.value || '').trim();
+    const notes = (document.getElementById('input-bm-notes')?.value || '').trim();
+    const errEl = document.getElementById('bm-editor-error');
+
+    if (!name || !systemName) {
+        if (errEl) {
+            errEl.textContent = 'Bookmark Name and Star System are required.';
+            errEl.classList.remove('hidden');
+        }
+        return;
+    }
+
+    try {
+        const res = await window.pywebview.api.dispatch_game_extension_action(activeGameId, 'save_bookmark', {
+            bookmark_id: idVal ? Number(idVal) : null,
+            name,
+            folder,
+            system_name: systemName,
+            body_or_station: bodyOrStation,
+            notes,
+        });
+        if (res && res.success) {
+            closeModuleBookmarkEditor();
+            await loadModuleBookmarks(activeGameId);
+        } else if (errEl) {
+            errEl.textContent = (res && res.error) || 'Failed saving bookmark.';
+            errEl.classList.remove('hidden');
+        }
+    } catch (err) {
+        console.error("save_bookmark error:", err);
+    }
+}
+
+async function deleteModuleBookmark(bm) {
+    if (!activeGameId || !bm?.id || !window.pywebview?.api?.dispatch_game_extension_action) return;
+    if (!confirm(`Delete bookmark "${bm.name || bm.system_name}"?`)) return;
+    try {
+        const res = await window.pywebview.api.dispatch_game_extension_action(activeGameId, 'delete_bookmark', {
+            bookmark_id: bm.id,
+        });
+        if (res && res.success) {
+            await loadModuleBookmarks(activeGameId);
+        }
+    } catch (err) {
+        console.error("delete_bookmark error:", err);
+    }
+}
+
+async function plotModuleBookmark(bm) {
+    if (!activeGameId || !window.pywebview?.api?.dispatch_game_extension_action) return;
+    try {
+        const res = await window.pywebview.api.dispatch_game_extension_action(activeGameId, 'plot_bookmark', {
+            bookmark_id: bm.id,
+            system_name: bm.system_name,
+        });
+        if (res && res.success && window.solenethUI?.showToast) {
+            window.solenethUI.showToast(res.message || `Copied ${bm.system_name} to clipboard.`);
+        }
+    } catch (err) {
+        console.error("plot_bookmark error:", err);
     }
 }
 
@@ -2421,21 +2947,49 @@ async function handleConfirmAddGame() {
 }
 
 // Add Keybind Modal Handlers
-function openAddKeybindModal() {
+let addKeybindScope = 'game';
+
+function _populateAppSelectOptions(selectEl, selectedVal = 'Global') {
+    if (!selectEl) return;
+    const prof = currentGamesData?.profiles?.[activeGameId];
+    const apps = Array.isArray(prof?.companion_apps) ? prof.companion_apps : [];
+    const names = ['Global'];
+    apps.forEach(app => {
+        const label = String(app?.name || app?.id || '').trim();
+        if (label && !names.includes(label)) names.push(label);
+    });
+    selectEl.innerHTML = '';
+    names.forEach(n => {
+        const opt = document.createElement('option');
+        opt.value = n;
+        opt.textContent = n;
+        selectEl.appendChild(opt);
+    });
+    selectEl.value = names.includes(selectedVal) ? selectedVal : 'Global';
+}
+
+function openAddKeybindModal(scope = 'game') {
     if (!activeGameId) {
         alert("Please select or add a game first.");
         return;
     }
+    addKeybindScope = (scope === 'third_party') ? 'third_party' : 'game';
     const modal = document.getElementById('modal-add-keybind');
     if (!modal) return;
     const p = document.getElementById('input-bind-phrase');
     const k = document.getElementById('input-bind-key');
     const m = document.getElementById('input-bind-mods');
     const d = document.getElementById('input-bind-desc');
+    const appField = document.getElementById('field-bind-app');
+    const appSel = document.getElementById('select-bind-app');
     if (p) { p.value = ''; p.style.borderColor = ''; }
     if (k) { k.value = ''; k.style.borderColor = ''; }
     if (m) m.value = '';
     if (d) d.value = '';
+    if (appField) appField.classList.toggle('hidden', addKeybindScope !== 'third_party');
+    if (appSel && addKeybindScope === 'third_party') {
+        _populateAppSelectOptions(appSel, 'Global');
+    }
     modal.classList.remove('hidden');
     if (p) p.focus();
 }
@@ -2450,6 +3004,7 @@ async function handleConfirmAddKeybind() {
     const k = document.getElementById('input-bind-key');
     const m = document.getElementById('input-bind-mods');
     const d = document.getElementById('input-bind-desc');
+    const appSel = document.getElementById('select-bind-app');
 
     const phrase = (p?.value || '').trim();
     const key = (k?.value || '').trim();
@@ -2467,14 +3022,24 @@ async function handleConfirmAddKeybind() {
     }
 
     try {
-        const res = await window.pywebview.api.save_game_keybind(activeGameId, phrase, key, modifiers, desc);
-        if (res && res.success) {
-            currentGamesData.profiles[activeGameId].keybinds = res.keybinds;
-            closeAddKeybindModal();
-            renderActiveGameDetail();
+        if (addKeybindScope === 'third_party') {
+            const appName = (appSel?.value || 'Global').trim() || 'Global';
+            const res = await window.pywebview.api.save_third_party_keybind(activeGameId, phrase, key, modifiers, desc, appName);
+            if (res && res.success) {
+                currentGamesData.profiles[activeGameId].third_party_keybinds = res.third_party_keybinds;
+                closeAddKeybindModal();
+                renderActiveGameDetail();
+            }
+        } else {
+            const res = await window.pywebview.api.save_game_keybind(activeGameId, phrase, key, modifiers, desc);
+            if (res && res.success) {
+                currentGamesData.profiles[activeGameId].keybinds = res.keybinds;
+                closeAddKeybindModal();
+                renderActiveGameDetail();
+            }
         }
     } catch (e) {
-        console.error("save_game_keybind error:", e);
+        console.error("save keybind error:", e);
     }
 }
 
@@ -2527,6 +3092,19 @@ async function deleteMacro(phrase) {
         }
     } catch (e) {
         console.error("deleteMacro error:", e);
+    }
+}
+
+async function deleteThirdPartyKeybind(phrase) {
+    if (!confirm(`Delete 3rd-party voice trigger "${phrase}"?`)) return;
+    try {
+        const res = await window.pywebview.api.delete_third_party_keybind(activeGameId, phrase);
+        if (res && res.success) {
+            currentGamesData.profiles[activeGameId].third_party_keybinds = res.third_party_keybinds;
+            renderActiveGameDetail();
+        }
+    } catch (e) {
+        console.error("deleteThirdPartyKeybind error:", e);
     }
 }
 
@@ -3066,9 +3644,21 @@ function initGamesTabEvents() {
         if (e.target.id === 'modal-edit-poi') closePoiModal();
     });
 
-    // Game View Mode toggle (<Module Label> | Settings)
+    // Game View Mode toggle (<Module Label> | Settings) & Bridge Fullscreen
     document.getElementById('btn-game-view-panel')?.addEventListener('click', () => setGameViewMode('panel'));
     document.getElementById('btn-game-view-settings')?.addEventListener('click', () => setGameViewMode('settings'));
+    document.getElementById('btn-bridge-fullscreen')?.addEventListener('click', () => {
+        setBridgeFullscreen(!bridgeFullscreenActive);
+    });
+    if (!window._solenethBridgeFullscreenEscBound) {
+        window._solenethBridgeFullscreenEscBound = true;
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && bridgeFullscreenActive) {
+                e.preventDefault();
+                setBridgeFullscreen(false);
+            }
+        });
+    }
 
     // Add Game buttons & Community Repo Modules modal buttons
     document.getElementById('btn-add-game')?.addEventListener('click', openAddGameModal);
@@ -3111,14 +3701,37 @@ function initGamesTabEvents() {
     document.getElementById('btn-add-game-use-repo-module')?.addEventListener('click', handleUseAddGameRepoModule);
     document.getElementById('btn-add-game-ignore-repo-match')?.addEventListener('click', handleIgnoreAddGameRepoMatch);
 
-    // Modal Add Keybind actions
-    document.getElementById('btn-add-keybind')?.addEventListener('click', openAddKeybindModal);
+    // Modal Add Keybind & 3rd-Party Keybind + Vision Capture actions
+    document.getElementById('btn-add-keybind')?.addEventListener('click', () => openAddKeybindModal('game'));
+    document.getElementById('btn-add-third-party-keybind')?.addEventListener('click', () => openAddKeybindModal('third_party'));
     document.getElementById('btn-close-add-keybind-modal')?.addEventListener('click', closeAddKeybindModal);
     document.getElementById('btn-cancel-add-keybind')?.addEventListener('click', closeAddKeybindModal);
     document.getElementById('btn-confirm-add-keybind')?.addEventListener('click', handleConfirmAddKeybind);
     document.getElementById('input-filter-keybinds')?.addEventListener('input', () => {
         const prof = currentGamesData?.profiles?.[activeGameId];
         if (prof) renderKeybindsTable(prof);
+    });
+    document.getElementById('input-filter-third-party-keybinds')?.addEventListener('input', () => {
+        const prof = currentGamesData?.profiles?.[activeGameId];
+        if (prof) renderThirdPartyKeybindsTable(prof);
+    });
+
+    // Vision Screen Capture Keybinds Modal
+    document.getElementById('btn-capture-game-keybinds')?.addEventListener('click', () => openVisionKeybindsModal('game'));
+    document.getElementById('btn-capture-third-party-keybinds')?.addEventListener('click', () => openVisionKeybindsModal('third_party'));
+    document.getElementById('btn-close-vision-keybinds-modal')?.addEventListener('click', closeVisionKeybindsModal);
+    document.getElementById('btn-cancel-vision-keybinds')?.addEventListener('click', closeVisionKeybindsModal);
+    document.getElementById('btn-refresh-vision-windows')?.addEventListener('click', refreshVisionWindowList);
+    document.getElementById('btn-run-vision-capture-now')?.addEventListener('click', () => runVisionCaptureKeybinds(false));
+    document.getElementById('btn-run-vision-capture-delay')?.addEventListener('click', () => runVisionCaptureKeybinds(true));
+    document.getElementById('btn-vision-retake')?.addEventListener('click', showVisionPickerStep);
+    document.getElementById('btn-vision-select-all')?.addEventListener('click', () => setVisionReviewAllChecked(true));
+    document.getElementById('btn-vision-select-none')?.addEventListener('click', () => setVisionReviewAllChecked(false));
+    document.getElementById('chk-vision-toggle-all')?.addEventListener('change', (e) => setVisionReviewAllChecked(Boolean(e.target.checked)));
+    document.getElementById('select-vision-default-app')?.addEventListener('change', (e) => applyVisionDefaultApp(e.target.value));
+    document.getElementById('btn-import-vision-keybinds')?.addEventListener('click', importSelectedVisionKeybinds);
+    document.getElementById('modal-vision-keybinds')?.addEventListener('click', (e) => {
+        if (e.target && e.target.id === 'modal-vision-keybinds') closeVisionKeybindsModal();
     });
 
     // Modal Add / Edit Custom Macro actions
@@ -3656,6 +4269,17 @@ function renderCompanionAppsList(apps) {
         quietLabel.appendChild(quietChk);
         quietLabel.appendChild(document.createTextNode('Quiet When Running'));
 
+        // Global Hotkey (Keep Game Focused) toggle
+        const keepFocusLabel = document.createElement('label');
+        keepFocusLabel.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; font-size: 0.76rem; color: var(--text-secondary); cursor: pointer;';
+        keepFocusLabel.title = 'Fire hotkeys via SendInput without Alt-Tabbing or stealing window focus from the active game';
+        const keepFocusChk = document.createElement('input');
+        keepFocusChk.type = 'checkbox';
+        keepFocusChk.checked = app.keep_game_focused !== false;
+        keepFocusChk.onchange = () => toggleCompanionAppFlag(app.id, 'keep_game_focused', keepFocusChk.checked);
+        keepFocusLabel.appendChild(keepFocusChk);
+        keepFocusLabel.appendChild(document.createTextNode('Global Hotkey (Keep Game Focused)'));
+
         // Launch button
         const launchBtn = document.createElement('button');
         launchBtn.type = 'button';
@@ -3675,6 +4299,7 @@ function renderCompanionAppsList(apps) {
         rightDiv.appendChild(promptLabel);
         rightDiv.appendChild(muteLabel);
         rightDiv.appendChild(quietLabel);
+        rightDiv.appendChild(keepFocusLabel);
         if (isEliteDangerousProfile(activeGameId)) {
             const eddnLabel = document.createElement('label');
             eddnLabel.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; font-size: 0.76rem; color: var(--text-secondary); cursor: pointer;';
@@ -3768,6 +4393,7 @@ function openAddCompanionAppModal() {
     const promptChk = document.getElementById('chk-companion-prompt-launch');
     const muteChk = document.getElementById('chk-companion-mute-alerts');
     const quietChk = document.getElementById('chk-companion-quiet-running');
+    const keepFocusChk = document.getElementById('chk-companion-keep-focused');
     const eddnLbl = document.getElementById('lbl-companion-syncs-eddn');
     const eddnChk = document.getElementById('chk-companion-syncs-eddn');
     const procPanel = document.getElementById('panel-companion-running-processes');
@@ -3783,6 +4409,7 @@ function openAddCompanionAppModal() {
     if (promptChk) promptChk.checked = true;
     if (muteChk) muteChk.checked = false;
     if (quietChk) quietChk.checked = false;
+    if (keepFocusChk) keepFocusChk.checked = true;
     if (eddnChk) eddnChk.checked = false;
     if (eddnLbl) eddnLbl.classList.toggle('hidden', !isEliteDangerousProfile(activeGameId));
     if (procPanel) procPanel.classList.add('hidden');
@@ -3923,6 +4550,7 @@ async function confirmAddCompanionApp() {
     const promptChk = document.getElementById('chk-companion-prompt-launch');
     const muteChk = document.getElementById('chk-companion-mute-alerts');
     const quietChk = document.getElementById('chk-companion-quiet-running');
+    const keepFocusChk = document.getElementById('chk-companion-keep-focused');
     const eddnChk = document.getElementById('chk-companion-syncs-eddn');
 
     const name = (nameInput?.value || '').trim();
@@ -3931,6 +4559,7 @@ async function confirmAddCompanionApp() {
     const promptToLaunch = promptChk ? Boolean(promptChk.checked) : true;
     const muteAlerts = muteChk ? Boolean(muteChk.checked) : false;
     const quietWhenRunning = quietChk ? Boolean(quietChk.checked) : false;
+    const keepGameFocused = keepFocusChk ? Boolean(keepFocusChk.checked) : true;
     const syncsEddn = (eddnChk && isEliteDangerousProfile(activeGameId)) ? Boolean(eddnChk.checked) : false;
 
     if (!name && !procOrPath) {
@@ -3950,7 +4579,8 @@ async function confirmAddCompanionApp() {
             muteAlerts,
             promptToLaunch,
             quietWhenRunning,
-            syncsEddn
+            syncsEddn,
+            keepGameFocused
         );
         if (res && res.success) {
             const prof = currentGamesData?.profiles?.[activeGameId];
@@ -4949,6 +5579,10 @@ async function loadCharacterRoster(gameId) {
             currentGameRoster = Array.isArray(res.roster) ? res.roster : [];
             currentGameRosterEnabled = Boolean(res.enabled);
             currentGameCrewBanterEnabled = Boolean(res.crew_banter_enabled);
+            if (res.economy_mode !== undefined) {
+                const econChkEl = document.getElementById('chk-game-economy-mode');
+                if (econChkEl) econChkEl.checked = Boolean(res.economy_mode);
+            }
             renderCharacterRoster(currentGameRoster, currentGameRosterEnabled, currentGameCrewBanterEnabled);
         }
     } catch (err) {
@@ -5335,6 +5969,12 @@ function initCharacterRosterEvents() {
             const res = await window.pywebview.api.set_game_crew_banter_enabled(activeGameId, enabled);
             if (res && res.success) {
                 currentGameCrewBanterEnabled = Boolean(res.crew_banter_enabled);
+                if (res.economy_mode !== undefined) {
+                    const econChkEl = document.getElementById('chk-game-economy-mode');
+                    if (econChkEl) econChkEl.checked = Boolean(res.economy_mode);
+                    const prof = (typeof currentGamesData === 'object' && currentGamesData?.profiles) ? currentGamesData.profiles[activeGameId] : null;
+                    if (prof) prof.economy_mode = Boolean(res.economy_mode);
+                }
             }
         } catch (err) {
             console.error("set_game_crew_banter_enabled error:", err);
@@ -5382,6 +6022,96 @@ function initCharacterRosterEvents() {
         const acc = getModalEffectiveAccent();
         handleTestRosterVoice(v, acc, getModalRosterVoicePace());
     });
+}
+
+// =========================================================================
+// Game-Agnostic Declarative Module Callouts Row
+// =========================================================================
+
+async function loadModuleCalloutToggles(gameId) {
+    const row = document.getElementById('game-module-callouts-row');
+    const container = document.getElementById('game-module-callouts-toggles');
+    const statusEl = document.getElementById('module-callouts-save-status');
+    if (!row || !container) return;
+
+    if (!gameId || !window.pywebview?.api?.get_game_callout_toggles) {
+        row.classList.add('hidden');
+        container.innerHTML = '';
+        return;
+    }
+
+    try {
+        const res = await window.pywebview.api.get_game_callout_toggles(gameId);
+        if (gameId !== activeGameId) return;
+        const toggles = (res && res.success && Array.isArray(res.toggles)) ? res.toggles : [];
+        const settings = (res && res.settings && typeof res.settings === 'object') ? res.settings : {};
+
+        if (toggles.length === 0) {
+            row.classList.add('hidden');
+            container.innerHTML = '';
+            return;
+        }
+
+        container.innerHTML = '';
+        if (statusEl) statusEl.textContent = '';
+
+        toggles.forEach((item) => {
+            if (!item || !item.key) return;
+            const key = String(item.key).trim();
+            const label = String(item.label || key).trim();
+            const icon = String(item.icon || '').trim();
+            const desc = String(item.description || '').trim();
+            const defVal = item.default !== false;
+            const checked = Object.prototype.hasOwnProperty.call(settings, key) ? Boolean(settings[key]) : defVal;
+
+            const lblEl = document.createElement('label');
+            lblEl.className = 'game-multi-char-label';
+            const inputId = `chk-module-callout-${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+            lblEl.setAttribute('for', inputId);
+            if (desc) lblEl.title = desc;
+
+            const chk = document.createElement('input');
+            chk.type = 'checkbox';
+            chk.id = inputId;
+            chk.checked = checked;
+            chk.dataset.calloutKey = key;
+
+            chk.addEventListener('change', async () => {
+                if (!activeGameId || !window.pywebview?.api?.set_game_callout_toggles) return;
+                const payload = {};
+                container.querySelectorAll('input[type="checkbox"][data-callout-key]').forEach((el) => {
+                    payload[el.dataset.calloutKey] = Boolean(el.checked);
+                });
+                try {
+                    const saveRes = await window.pywebview.api.set_game_callout_toggles(activeGameId, payload);
+                    if (saveRes && saveRes.success) {
+                        const prof = currentGamesData?.profiles?.[activeGameId];
+                        if (prof) {
+                            prof.module_callouts = { ...(saveRes.settings || payload) };
+                        }
+                        if (statusEl) {
+                            statusEl.textContent = 'Saved';
+                            setTimeout(() => { if (statusEl && statusEl.textContent === 'Saved') statusEl.textContent = ''; }, 1800);
+                        }
+                    }
+                } catch (err) {
+                    console.error("set_game_callout_toggles error:", err);
+                }
+            });
+
+            const span = document.createElement('span');
+            span.textContent = icon ? `${icon} ${label}` : label;
+
+            lblEl.appendChild(chk);
+            lblEl.appendChild(span);
+            container.appendChild(lblEl);
+        });
+
+        row.classList.remove('hidden');
+    } catch (err) {
+        console.error("loadModuleCalloutToggles error:", err);
+        row.classList.add('hidden');
+    }
 }
 
 // =========================================================================
@@ -6461,6 +7191,7 @@ function mountSandboxedPanel(gameId, html) {
         if (mountedPanelIframe === iframe && iframe.contentWindow) {
             try {
                 iframe.contentWindow.postMessage({ type: 'soleneth:theme', theme: _getResolvedDesktopTheme() }, '*');
+                iframe.contentWindow.postMessage({ type: 'soleneth:fullscreen', fullscreen: bridgeFullscreenActive }, '*');
             } catch (_) {}
         }
         if (pendingPanelSwitchTab && mountedPanelIframe === iframe && iframe.contentWindow) {
@@ -6478,11 +7209,64 @@ function mountSandboxedPanel(gameId, html) {
     _startPanelFastTelemetryPoll();
 }
 
+let bridgeFullscreenActive = false;
+
+function setBridgeFullscreen(enabled) {
+    const wantFs = Boolean(enabled) && activeGameViewMode === 'panel' && Boolean(activePanelInfo?.has_panel && activePanelInfo?.html);
+    const btn = document.getElementById('btn-bridge-fullscreen');
+    const panelWrap = document.getElementById('game-sandboxed-panel-container');
+    const slotWrap = document.getElementById('bridge-fullscreen-slot');
+
+    bridgeFullscreenActive = wantFs;
+    document.body.classList.toggle('bridge-fullscreen-active', wantFs);
+    if (panelWrap) {
+        panelWrap.classList.toggle('bridge-fullscreen', wantFs);
+    }
+
+    if (btn) {
+        if (wantFs) {
+            if (btn.parentElement !== document.body) {
+                document.body.appendChild(btn);
+            }
+            btn.classList.remove('hidden');
+            btn.classList.add('is-fullscreen');
+            btn.textContent = '✕ Exit Fullscreen';
+            btn.setAttribute('aria-pressed', 'true');
+        } else {
+            if (slotWrap && btn.parentElement !== slotWrap) {
+                slotWrap.appendChild(btn);
+            }
+            btn.classList.remove('is-fullscreen');
+            btn.textContent = '⛶ Enter Fullscreen';
+            btn.setAttribute('aria-pressed', 'false');
+            btn.classList.toggle('hidden', activeGameViewMode !== 'panel');
+        }
+    }
+
+    if (mountedPanelIframe && mountedPanelIframe.contentWindow) {
+        try {
+            mountedPanelIframe.contentWindow.postMessage({ type: 'soleneth:fullscreen', fullscreen: wantFs }, '*');
+        } catch (_) {}
+    }
+
+    requestAnimationFrame(() => {
+        try {
+            window.dispatchEvent(new Event('resize'));
+        } catch (_) {}
+        if (mountedPanelIframe && mountedPanelIframe.contentWindow) {
+            try {
+                mountedPanelIframe.contentWindow.dispatchEvent(new Event('resize'));
+            } catch (_) {}
+        }
+    });
+}
+
 function setGameViewMode(mode, persist = true) {
     const detailsEl = document.getElementById('game-details-content');
     const panelWrap = document.getElementById('game-sandboxed-panel-container');
     const panelBtn = document.getElementById('btn-game-view-panel');
     const settingsBtn = document.getElementById('btn-game-view-settings');
+    const fsBtn = document.getElementById('btn-bridge-fullscreen');
 
     const wantPanel = (mode === 'panel') && Boolean(activePanelInfo?.has_panel && activePanelInfo?.html);
     activeGameViewMode = wantPanel ? 'panel' : 'settings';
@@ -6499,6 +7283,7 @@ function setGameViewMode(mode, persist = true) {
     if (wantPanel) {
         if (detailsEl) detailsEl.classList.add('hidden');
         if (panelWrap) panelWrap.classList.remove('hidden');
+        if (fsBtn && !bridgeFullscreenActive) fsBtn.classList.remove('hidden');
         if (window.solenethSidebars?.setTemporaryCollapse) {
             window.solenethSidebars.setTemporaryCollapse('games', true);
         }
@@ -6507,6 +7292,10 @@ function setGameViewMode(mode, persist = true) {
         }
         if (persist && activeGameId) _writeSavedGameViewMode(activeGameId, 'panel');
     } else {
+        if (bridgeFullscreenActive) {
+            setBridgeFullscreen(false);
+        }
+        if (fsBtn) fsBtn.classList.add('hidden');
         unmountSandboxedPanel();
         if (panelWrap) panelWrap.classList.add('hidden');
         if (detailsEl) detailsEl.classList.remove('hidden');
@@ -6556,6 +7345,9 @@ async function refreshCustomPanelForActiveGame(gameId) {
 }
 
 window.onGamesTabHidden = function () {
+    if (bridgeFullscreenActive) {
+        setBridgeFullscreen(false);
+    }
     unmountSandboxedPanel();
 };
 
@@ -6596,6 +7388,9 @@ const DESKTOP_PANEL_ALLOWED_ACTIONS = new Set([
     'skip_plotter_hop',
     'clear_plotter_route',
     'refresh_snapshot',
+    'exit_fullscreen',
+    'fullscreen_inline_ack',
+    'extension_action',
 ]);
 
 window.addEventListener('message', async (event) => {
@@ -6655,13 +7450,24 @@ window.addEventListener('message', async (event) => {
                 }
                 return;
             }
+            if (action === 'exit_fullscreen') {
+                setBridgeFullscreen(false);
+                return;
+            }
+            if (action === 'fullscreen_inline_ack') {
+                const fsBtn = document.getElementById('btn-bridge-fullscreen');
+                if (fsBtn && bridgeFullscreenActive && payload.active) {
+                    fsBtn.classList.add('hidden');
+                }
+                return;
+            }
             if (activeGameId && !payload.game_id) {
                 payload.game_id = activeGameId;
             }
             let res = { ok: false, status: 'unavailable', message: 'Desktop bridge unavailable.' };
             if (window.pywebview?.api?.panel_companion_action) {
                 res = await window.pywebview.api.panel_companion_action(action, payload);
-                if (['skip_plotter_hop', 'clear_plotter_route', 'set_active_plotter_route', 'toggle_chitchat'].includes(action)) {
+                if (['skip_plotter_hop', 'clear_plotter_route', 'set_active_plotter_route', 'toggle_chitchat', 'extension_action'].includes(action)) {
                     if (typeof renderEdPlotterState === 'function' && res?.plotter) {
                         renderEdPlotterState(res.plotter);
                     }
@@ -6712,3 +7518,337 @@ window.addEventListener('message', async (event) => {
         console.warn('[PANEL] postMessage action execution failed:', msgType, err);
     }
 });
+
+// =========================================================================
+// Vision Screen Capture Keybinds Modal Controller
+// =========================================================================
+
+let visionCaptureScope = 'game';
+let visionExtractedRows = [];
+let visionCaptureBusy = false;
+
+async function openVisionKeybindsModal(scope = 'game') {
+    if (!activeGameId) {
+        alert("Please select or add a game first.");
+        return;
+    }
+    visionCaptureScope = (scope === 'third_party') ? 'third_party' : 'game';
+    visionExtractedRows = [];
+    const modal = document.getElementById('modal-vision-keybinds');
+    if (!modal) return;
+
+    const titleEl = document.getElementById('vision-keybinds-modal-title');
+    if (titleEl) {
+        titleEl.textContent = visionCaptureScope === 'third_party'
+            ? 'Screen Capture 3rd-Party Keybinds'
+            : 'Screen Capture Game Keybinds';
+    }
+
+    const defaultAppWrap = document.getElementById('vision-review-default-app-wrap');
+    const defaultAppSel = document.getElementById('select-vision-default-app');
+    if (defaultAppWrap) defaultAppWrap.classList.toggle('hidden', visionCaptureScope !== 'third_party');
+    if (defaultAppSel && visionCaptureScope === 'third_party') {
+        _populateAppSelectOptions(defaultAppSel, 'Global');
+    }
+
+    showVisionPickerStep();
+    modal.classList.remove('hidden');
+    await refreshVisionWindowList();
+}
+
+function closeVisionKeybindsModal() {
+    if (visionCaptureBusy) return;
+    const modal = document.getElementById('modal-vision-keybinds');
+    if (modal) modal.classList.add('hidden');
+}
+
+function showVisionPickerStep() {
+    document.getElementById('vision-capture-picker-step')?.classList.remove('hidden');
+    document.getElementById('vision-capture-review-step')?.classList.add('hidden');
+    document.getElementById('btn-vision-retake')?.classList.add('hidden');
+    document.getElementById('btn-import-vision-keybinds')?.classList.add('hidden');
+    const statusEl = document.getElementById('vision-capture-status');
+    if (statusEl) statusEl.textContent = '';
+}
+
+function showVisionReviewStep() {
+    document.getElementById('vision-capture-picker-step')?.classList.add('hidden');
+    document.getElementById('vision-capture-review-step')?.classList.remove('hidden');
+    document.getElementById('btn-vision-retake')?.classList.remove('hidden');
+    document.getElementById('btn-import-vision-keybinds')?.classList.remove('hidden');
+}
+
+async function refreshVisionWindowList() {
+    const sel = document.getElementById('select-vision-target-window');
+    if (!sel || !window.pywebview?.api?.list_vision_capture_windows) return;
+    sel.innerHTML = '<option value="0">Scanning open windows...</option>';
+    try {
+        const res = await window.pywebview.api.list_vision_capture_windows(activeGameId || '', visionCaptureScope);
+        const windows = (res && res.success && Array.isArray(res.windows)) ? res.windows : [];
+        const defHwnd = Number(res?.default_hwnd || 0);
+        sel.innerHTML = '';
+
+        const primaryOpt = document.createElement('option');
+        primaryOpt.value = '0';
+        primaryOpt.textContent = 'Active Monitor / Foreground Window';
+        sel.appendChild(primaryOpt);
+
+        windows.forEach(w => {
+            const opt = document.createElement('option');
+            opt.value = String(w.hwnd);
+            const procTag = w.process_name ? ` [${w.process_name}]` : '';
+            const minTag = w.is_minimized ? ' (Minimized)' : '';
+            opt.textContent = `${w.title}${procTag}${minTag}`;
+            sel.appendChild(opt);
+        });
+
+        if (defHwnd && windows.some(w => Number(w.hwnd) === defHwnd)) {
+            sel.value = String(defHwnd);
+        } else {
+            sel.value = '0';
+        }
+    } catch (err) {
+        console.error("Failed listing vision capture windows:", err);
+        sel.innerHTML = '<option value="0">Active Monitor / Foreground Window</option>';
+    }
+}
+
+async function runVisionCaptureKeybinds(useDelay) {
+    if (visionCaptureBusy || !activeGameId || !window.pywebview?.api?.capture_and_extract_keybinds) return;
+    const statusEl = document.getElementById('vision-capture-status');
+    const btnNow = document.getElementById('btn-run-vision-capture-now');
+    const btnDelay = document.getElementById('btn-run-vision-capture-delay');
+    const sel = document.getElementById('select-vision-target-window');
+
+    visionCaptureBusy = true;
+    if (btnNow) btnNow.disabled = true;
+    if (btnDelay) btnDelay.disabled = true;
+
+    try {
+        let hwnd = Number(sel?.value || 0);
+        if (useDelay) {
+            hwnd = 0; // After countdown, capture whichever window the user focused
+            for (let sec = 3; sec >= 1; sec--) {
+                if (statusEl) statusEl.textContent = `Switch to your game/trainer window... capturing in ${sec}s`;
+                await new Promise(r => setTimeout(r, 1000));
+            }
+        }
+        if (statusEl) statusEl.textContent = 'Capturing window & extracting keybinds via Gemini Vision...';
+        const res = await window.pywebview.api.capture_and_extract_keybinds(activeGameId, visionCaptureScope, hwnd, 0);
+        if (!res || !res.success) {
+            if (statusEl) statusEl.textContent = '';
+            alert((res && res.error) || 'Failed to extract keybinds from screenshot.');
+            return;
+        }
+
+        const defaultApp = (document.getElementById('select-vision-default-app')?.value || 'Global').trim() || 'Global';
+        visionExtractedRows = (Array.isArray(res.rows) ? res.rows : []).map((r, idx) => ({
+            _idx: idx,
+            checked: Boolean(r.checked_default),
+            merge_status: r.merge_status || 'new',
+            existing_phrase: r.existing_phrase || '',
+            diff_label: r.diff_label || '',
+            voice_phrase: r.voice_phrase || '',
+            modifiers: Array.isArray(r.modifiers) ? r.modifiers.join(', ') : String(r.modifiers || ''),
+            key: r.key || '',
+            description: r.description || '',
+            app: defaultApp,
+        }));
+
+        renderVisionReviewTable();
+        showVisionReviewStep();
+    } catch (err) {
+        console.error("Vision keybind capture failed:", err);
+        alert('Screen capture keybind extraction failed.');
+    } finally {
+        visionCaptureBusy = false;
+        if (btnNow) btnNow.disabled = false;
+        if (btnDelay) btnDelay.disabled = false;
+    }
+}
+
+function renderVisionReviewTable() {
+    const tbody = document.getElementById('tbody-vision-review');
+    const summaryEl = document.getElementById('vision-review-summary');
+    const toggleAllChk = document.getElementById('chk-vision-toggle-all');
+    if (!tbody) return;
+
+    const isTp = visionCaptureScope === 'third_party';
+    document.querySelectorAll('#modal-vision-keybinds .vision-col-app').forEach(el => {
+        el.classList.toggle('hidden', !isTp);
+    });
+
+    tbody.innerHTML = '';
+    if (visionExtractedRows.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="${isTp ? 7 : 6}" style="text-align: center; color: var(--text-muted); padding: 20px;">No keybinds were detected in the screenshot. Click <strong>← Retake</strong> to try another window.</td></tr>`;
+        if (summaryEl) summaryEl.textContent = '0 keybinds extracted';
+        if (toggleAllChk) toggleAllChk.checked = false;
+        return;
+    }
+
+    let countNew = 0;
+    let countRemapped = 0;
+    let countSynced = 0;
+    visionExtractedRows.forEach(r => {
+        if (r.merge_status === 'synced') countSynced += 1;
+        else if (r.merge_status === 'remapped') countRemapped += 1;
+        else countNew += 1;
+    });
+    if (summaryEl) {
+        summaryEl.textContent = `${visionExtractedRows.length} extracted (${countNew} new, ${countRemapped} remapped, ${countSynced} already synced)`;
+    }
+    if (toggleAllChk) {
+        toggleAllChk.checked = visionExtractedRows.length > 0 && visionExtractedRows.every(r => r.checked);
+    }
+
+    const prof = currentGamesData?.profiles?.[activeGameId];
+    const apps = Array.isArray(prof?.companion_apps) ? prof.companion_apps : [];
+    const appChoices = ['Global'];
+    apps.forEach(a => {
+        const label = String(a?.name || a?.id || '').trim();
+        if (label && !appChoices.includes(label)) appChoices.push(label);
+    });
+
+    visionExtractedRows.forEach(row => {
+        const tr = document.createElement('tr');
+
+        let statusHtml = '<span class="badge-status badge-online" style="font-size: 0.68rem; padding: 2px 6px;">New</span>';
+        if (row.merge_status === 'synced') {
+            statusHtml = '<span class="badge-status badge-offline" style="font-size: 0.68rem; padding: 2px 6px;" title="Already exists with identical key">Already Synced</span>';
+        } else if (row.merge_status === 'remapped') {
+            const diffTxt = escapeGameHtml(row.diff_label || 'Updated');
+            statusHtml = `<span class="badge-status" style="font-size: 0.68rem; padding: 2px 6px; background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35);" title="Updates existing binding in place">${diffTxt}</span>`;
+        }
+
+        const tdChk = document.createElement('td');
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.checked = Boolean(row.checked);
+        chk.onchange = () => {
+            row.checked = chk.checked;
+            if (toggleAllChk) {
+                toggleAllChk.checked = visionExtractedRows.every(r => r.checked);
+            }
+        };
+        tdChk.appendChild(chk);
+
+        const tdStatus = document.createElement('td');
+        tdStatus.innerHTML = statusHtml;
+
+        const tdPhrase = document.createElement('td');
+        const inpPhrase = document.createElement('input');
+        inpPhrase.type = 'text';
+        inpPhrase.className = 'modal-input';
+        inpPhrase.style.cssText = 'padding: 4px 7px; font-size: 0.78rem;';
+        inpPhrase.value = row.voice_phrase;
+        inpPhrase.oninput = () => { row.voice_phrase = inpPhrase.value; };
+        tdPhrase.appendChild(inpPhrase);
+
+        const tdApp = document.createElement('td');
+        tdApp.className = `vision-col-app${isTp ? '' : ' hidden'}`;
+        if (isTp) {
+            const selApp = document.createElement('select');
+            selApp.className = 'modal-input';
+            selApp.style.cssText = 'padding: 4px 6px; font-size: 0.76rem;';
+            appChoices.forEach(name => {
+                const o = document.createElement('option');
+                o.value = name;
+                o.textContent = name;
+                selApp.appendChild(o);
+            });
+            selApp.value = appChoices.includes(row.app) ? row.app : 'Global';
+            selApp.onchange = () => { row.app = selApp.value; };
+            tdApp.appendChild(selApp);
+        }
+
+        const tdMods = document.createElement('td');
+        const inpMods = document.createElement('input');
+        inpMods.type = 'text';
+        inpMods.className = 'modal-input';
+        inpMods.style.cssText = 'padding: 4px 7px; font-size: 0.78rem;';
+        inpMods.placeholder = 'None';
+        inpMods.value = row.modifiers;
+        inpMods.oninput = () => { row.modifiers = inpMods.value; };
+        tdMods.appendChild(inpMods);
+
+        const tdKey = document.createElement('td');
+        const inpKey = document.createElement('input');
+        inpKey.type = 'text';
+        inpKey.className = 'modal-input';
+        inpKey.style.cssText = 'padding: 4px 7px; font-size: 0.78rem;';
+        inpKey.value = row.key;
+        inpKey.oninput = () => { row.key = inpKey.value; };
+        tdKey.appendChild(inpKey);
+
+        const tdDesc = document.createElement('td');
+        const inpDesc = document.createElement('input');
+        inpDesc.type = 'text';
+        inpDesc.className = 'modal-input';
+        inpDesc.style.cssText = 'padding: 4px 7px; font-size: 0.78rem;';
+        inpDesc.value = row.description;
+        inpDesc.oninput = () => { row.description = inpDesc.value; };
+        tdDesc.appendChild(inpDesc);
+
+        tr.appendChild(tdChk);
+        tr.appendChild(tdStatus);
+        tr.appendChild(tdPhrase);
+        tr.appendChild(tdApp);
+        tr.appendChild(tdMods);
+        tr.appendChild(tdKey);
+        tr.appendChild(tdDesc);
+        tbody.appendChild(tr);
+    });
+}
+
+function setVisionReviewAllChecked(checked) {
+    visionExtractedRows.forEach(r => { r.checked = Boolean(checked); });
+    renderVisionReviewTable();
+}
+
+function applyVisionDefaultApp(appName) {
+    const clean = String(appName || 'Global').trim() || 'Global';
+    visionExtractedRows.forEach(r => { r.app = clean; });
+    renderVisionReviewTable();
+}
+
+async function importSelectedVisionKeybinds() {
+    if (!activeGameId || !window.pywebview?.api?.import_vision_keybinds) return;
+    const selected = visionExtractedRows
+        .filter(r => r.checked && String(r.voice_phrase || '').trim() && String(r.key || '').trim())
+        .map(r => ({
+            voice_phrase: String(r.voice_phrase || '').trim(),
+            modifiers: String(r.modifiers || '').split(',').map(s => s.trim()).filter(Boolean),
+            key: String(r.key || '').trim(),
+            description: String(r.description || '').trim(),
+            existing_phrase: r.existing_phrase || '',
+            app: r.app || 'Global',
+        }));
+
+    if (selected.length === 0) {
+        alert('Select at least one keybind row to import.');
+        return;
+    }
+
+    try {
+        const res = await window.pywebview.api.import_vision_keybinds(activeGameId, visionCaptureScope, selected);
+        if (res && res.success) {
+            const prof = currentGamesData?.profiles?.[activeGameId];
+            if (prof) {
+                if (visionCaptureScope === 'third_party' && res.third_party_keybinds) {
+                    prof.third_party_keybinds = res.third_party_keybinds;
+                } else if (res.keybinds) {
+                    prof.keybinds = res.keybinds;
+                }
+            }
+            closeVisionKeybindsModal();
+            renderActiveGameDetail();
+            if (window.solenethUI?.showToast) {
+                window.solenethUI.showToast(`Imported ${res.added || 0} new and updated ${res.updated || 0} keybind(s).`);
+            }
+        } else {
+            alert((res && res.error) || 'Failed to import keybinds.');
+        }
+    } catch (err) {
+        console.error("Failed importing vision keybinds:", err);
+    }
+}

@@ -654,7 +654,9 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                         else:
                             self.state[fname] = self.flags[fname]
 
+                prev_status_vals: Dict[str, Any] = {}
                 if isinstance(status_fields, dict):
+                    prev_status_vals = {k: self.state.get(k) for k in status_fields}
                     for state_key, spec in status_fields.items():
                         if isinstance(spec, str):
                             val = _extract_path(data, spec)
@@ -752,6 +754,21 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                     triggered_thresholds.append(
                         ("StatusFlagsChanged", {"event": "StatusFlagsChanged", "flags": dict(self.flags)}, dict(self.state))
                     )
+
+                if prev_status_vals:
+                    changed_status = {
+                        k: self.state.get(k)
+                        for k in prev_status_vals
+                        if self.state.get(k) != prev_status_vals.get(k)
+                    }
+                    if changed_status:
+                        triggered_thresholds.append(
+                            (
+                                "StatusUpdate",
+                                {"event": "StatusUpdate", "changed": changed_status, "raw_status": data},
+                                dict(self.state),
+                            )
+                        )
 
             on_event_cb = getattr(self, "on_event", None)
             if callable(on_event_cb):

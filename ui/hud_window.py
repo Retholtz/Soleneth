@@ -790,8 +790,12 @@ class HUDBridge:
         clean = str(text or "").strip()
         if not clean:
             return
-        prefix = f"{speaker}: " if speaker else ""
-        line = f"{prefix}{clean}"
+        sp = str(speaker or "").strip()
+        if sp.startswith("[") and sp.endswith("]"):
+            line = clean if clean.startswith(sp) else f"{sp} {clean}"
+        else:
+            prefix = f"{sp}: " if sp else ""
+            line = f"{prefix}{clean}"
         if not self._vr_hud_captions or self._vr_hud_captions[-1] != line:
             self._vr_hud_captions.append(line)
             if len(self._vr_hud_captions) > 12:
@@ -1871,6 +1875,27 @@ class HudWindow:
         # Hook Windows session/shutdown events so minimize_to_tray never blocks OS shutdown/logoff
         if sys.platform == "win32":
             self._register_windows_shutdown_hooks()
+            try:
+                from core.display_power import get_display_power_monitor
+
+                disp_mon = get_display_power_monitor()
+                keep_asleep = bool((raw_cfg.get("companion_deck") or {}).get("keep_screen_asleep", True))
+                disp_mon.set_keep_screen_asleep(keep_asleep)
+
+                def _restore_deferred_overlay_on_wake():
+                    if getattr(self.bridge, "_deferred_overlay_show", False):
+                        self.bridge._deferred_overlay_show = False
+                        try:
+                            self.bridge.show_overlay()
+                        except Exception:
+                            pass
+
+                disp_mon.register_on_display_on(_restore_deferred_overlay_on_wake)
+                if hasattr(self.bridge, "handle_companion_system_resume"):
+                    disp_mon.register_on_system_resume(self.bridge.handle_companion_system_resume)
+                disp_mon.start()
+            except Exception as exc:
+                print(f"[HUD] DisplayPowerMonitor init skipped: {exc}")
 
     def _register_windows_shutdown_hooks(self):
         """Registers WinForms FormClosing & SystemEvents.SessionEnding hooks to allow clean OS shutdown."""
@@ -1950,6 +1975,12 @@ class HudWindow:
         try:
             if getattr(self, "hud_bridge", None) and hasattr(self.hud_bridge, "destroy_dot"):
                 self.hud_bridge.destroy_dot()
+        except Exception:
+            pass
+        try:
+            from core.display_power import get_display_power_monitor
+
+            get_display_power_monitor().stop()
         except Exception:
             pass
         try:

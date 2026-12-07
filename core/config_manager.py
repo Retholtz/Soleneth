@@ -753,6 +753,7 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
         cd_cfg = {}
         cfg["companion_deck"] = cd_cfg
     cd_cfg["enabled"] = bool(cd_cfg.get("enabled", False))
+    cd_cfg["keep_screen_asleep"] = bool(cd_cfg.get("keep_screen_asleep", True))
     try:
         cd_port = int(cd_cfg.get("port", 8765))
         if cd_port < 1024 or cd_port > 65535:

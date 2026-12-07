@@ -944,6 +944,15 @@ class GameEngine:
                 "for Neutron Superhighway, Cargo Vector trade routes, and Xeno-Survey exobiology routes — they automatically "
                 "use current ship/system telemetry and populate the Plotter tab & next-hop clipboard.\n"
             )
+        if active_id:
+            for ext in getattr(self, "active_extensions", {}).values():
+                try:
+                    if hasattr(ext, "matches_game") and ext.matches_game(active_id, prof) and hasattr(ext, "get_system_prompt_hint"):
+                        hint = ext.get_system_prompt_hint(active_id, prof)
+                        if isinstance(hint, str) and hint.strip():
+                            immersion_banner += f"{hint.strip()}\n"
+                except Exception as exc:
+                    logger.debug("[GAME_ENGINE] Extension prompt hint skipped: %s", exc)
         game_context = self.manager.get_active_game_context(include_personality=False, include_live_telemetry=include_live_telemetry)
         return f"{immersion_banner}\n\n{game_context}"
 

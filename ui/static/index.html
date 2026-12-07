@@ -164,8 +164,8 @@
           <main class="games-main-panel">
             <!-- Pinned Active Game Status Banner -->
             <div class="game-banner" id="game-active-banner">
-              <!-- Line 1: Editable Game Title (left) & Delete Game (right) -->
-              <div class="game-banner-row game-banner-row-1" style="justify-content: space-between; align-items: center;">
+              <!-- Line 1: Editable Game Title (left), View Mode Pill (center) & Delete Game (right) -->
+              <div class="game-banner-row game-banner-row-1">
                 <div class="game-title-edit-wrap" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                   <button type="button" class="btn-sidebar-reopen hidden" data-sidebar-reopen="games" title="Show Linked Games sidebar">»</button>
                   <h2 id="game-active-title" style="margin: 0;">No Game Selected</h2>
@@ -180,18 +180,23 @@
                   <button type="button" id="btn-game-view-panel" class="game-view-pill-btn" data-game-view="panel" role="tab" aria-selected="false">Dashboard</button>
                   <button type="button" id="btn-game-view-settings" class="game-view-pill-btn active" data-game-view="settings" role="tab" aria-selected="true">Settings</button>
                 </div>
-                <button type="button" id="btn-delete-game" class="btn-danger-sm" title="Delete current game profile">
-                  <span class="icon">🗑️</span> Delete Game
-                </button>
+                <div id="bridge-header-actions" style="display: flex; align-items: center; justify-content: flex-end; gap: 8px;">
+                  <button type="button" id="btn-delete-game" class="btn-danger-sm" title="Delete current game profile">
+                    <span class="icon">🗑️</span> Delete Game
+                  </button>
+                </div>
               </div>
 
-              <!-- Line 2: Compact Live Status Badges (left) & Live Toggles (right) -->
-              <div class="game-banner-row" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px;">
+              <!-- Line 2: Compact Live Status Badges (left), Centered Enter Fullscreen (center) & Live Toggles (right) -->
+              <div class="game-banner-row game-banner-row-2" style="margin-top: 8px;">
                 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
                   <span id="game-process-indicator" class="badge-status badge-offline">Process Inactive</span>
                   <span id="game-mode-indicator" class="badge-status badge-online" style="cursor: pointer;" title="Click to toggle Game Mode focus">🎮 Game Mode: ON</span>
                 </div>
-                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+                <div id="bridge-fullscreen-slot" class="bridge-fullscreen-slot">
+                  <button type="button" id="btn-bridge-fullscreen" class="bridge-fullscreen-btn hidden" title="Expand panel to fullscreen (Esc to exit)" aria-pressed="false">⛶ Enter Fullscreen</button>
+                </div>
+                <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px;">
                   <button type="button" id="fps-toggle-btn" class="fps-pill-btn active" onclick="handleToggleFpsMonitoring(event)" title="Toggle PresentMon FPS tracking for this game">
                     <span class="pill-icon">⚡</span>
                     <span class="pill-text">FPS: ON</span>
@@ -207,9 +212,6 @@
 
             <!-- Sandboxed Per-Game Custom Panel View (<Module Label> mode) -->
             <div id="game-sandboxed-panel-container" class="game-sandboxed-panel-container hidden">
-              <div class="game-panel-trust-bar">
-                <span>🔒 Sandboxed Panel — Read-only telemetry &amp; whitelisted keybind triggers</span>
-              </div>
               <div id="game-custom-panel-frame-host" class="game-custom-panel-frame-host"></div>
             </div>
 
@@ -249,6 +251,9 @@
                 </button>
                 <button type="button" class="game-subtab-btn" data-game-subtab="vr" role="tab" aria-selected="false">
                   🥽 VR HUD
+                </button>
+                <button type="button" class="game-subtab-btn" data-game-subtab="third_party" role="tab" aria-selected="false">
+                  🧩 3rd-Party Apps
                 </button>
                 <div id="games-accordion-toolbar" style="margin-left: auto; display: flex; align-items: center; gap: 6px;">
                   <button type="button" id="btn-games-expand-all" class="hud-btn-ghost sm" title="Expand all sections in this tab">EXPAND ALL</button>
@@ -504,6 +509,12 @@
                       </label>
                       <span id="ambient-radio-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
                     </div>
+                    <!-- Declarative Module Callouts Row (populated dynamically from active game extension) -->
+                    <div id="game-module-callouts-row" class="hidden" style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 6px; padding-top: 8px; border-top: 1px dashed rgba(148, 163, 184, 0.14); width: 100%;">
+                      <span class="game-setting-label" style="min-width: auto;" title="Module-specific crew-routed callout engines for the active game.">Module Callouts:</span>
+                      <div id="game-module-callouts-toggles" style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px;"></div>
+                      <span id="module-callouts-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
+                    </div>
                   </div>
 
                   <!-- Single-Voice Co-Pilot Vibe & Custom Personality (active when Character Roster is OFF) -->
@@ -540,7 +551,7 @@
                           <input type="checkbox" id="chk-game-character-roster-enabled" />
                           <span>Enable Roster</span>
                         </label>
-                        <label class="game-multi-char-label eddn-option-disabled" id="lbl-game-crew-banter" for="chk-game-crew-banter" title="Allow crew members to chime in on each other's callouts, lore, or political remarks.">
+                        <label class="game-multi-char-label eddn-option-disabled" id="lbl-game-crew-banter" for="chk-game-crew-banter" title="Allow crew members to chime in on each other's callouts, lore, or political remarks. Enabling Crew Banter automatically enables Economy Mode.">
                           <input type="checkbox" id="chk-game-crew-banter" disabled />
                           <span>💬 Crew Banter</span>
                         </label>
@@ -548,8 +559,9 @@
                       </div>
                     </div>
                     <div class="plotter-accordion-body" id="roster-body-characters">
-                      <div class="plotter-meta-strip" id="roster-meta-characters">
+                      <div class="plotter-meta-strip" id="roster-meta-characters" style="display: flex; flex-direction: column; gap: 4px;">
                         <span>Address any character by name or position, or let Soleneth route automatically by topic.</span>
+                        <span id="roster-economy-voice-note" style="color: var(--text-muted); font-size: 0.78rem;">💡 <strong>Voice Routing Note:</strong> When Economy Mode is OFF, Live Mode speaks exclusively in your <strong>★ Primary</strong> character's voice. Multi-voice character switching and Crew Banter require Economy Mode (enabling Crew Banter turns Economy Mode ON automatically).</span>
                       </div>
                       <table class="game-table plotter-table" id="table-character-roster">
                         <thead>
@@ -690,22 +702,6 @@
                   </div>
                   <textarea id="textarea-game-special-instructions" class="modal-input" rows="5" style="width: 100%; margin-top: 8px; resize: vertical; font-size: 0.82rem; line-height: 1.45;" placeholder="Add game-specific setup instructions, keybind notes, or special reminders..."></textarea>
                 </section>
-
-                <!-- 3rd-Party Companion Apps Card -->
-                <section class="game-card" id="card-game-companion-apps" data-game-section="settings_companion_apps" style="margin-top: 16px;">
-                  <div class="game-card-header card-header-flex">
-                    <div>
-                      <h3>3RD-PARTY COMPANION APPS</h3>
-                      <p class="subtitle field-hint">Link helper tools such as external maps, telemetry loggers, overlays, or companion apps. Soleneth tracks whether they are running, can offer to launch inactive ones with your game, and mutes duplicate callouts when toggled.</p>
-                    </div>
-                    <div class="header-action-group card-header-actions">
-                      <button type="button" id="btn-add-companion-app" class="btn-primary-sm btn-primary-blue" title="Link a 3rd-party helper program to this game">+ Add 3rd-Party Program</button>
-                    </div>
-                  </div>
-                  <div id="game-companion-apps-list" style="display: flex; flex-direction: column; gap: 8px; margin-top: 8px;">
-                    <!-- Dynamically rendered by games_tab.js -->
-                  </div>
-                </section>
               </div>
 
               <!-- ========================================================= -->
@@ -768,6 +764,9 @@
                     </tbody>
                   </table>
                 </section>
+
+                <!-- 4. Game-Agnostic POI Extension Slot (e.g., Custom Bookmarks) -->
+                <div id="module-poi-extra-section" class="hidden" style="margin-top: 16px;"></div>
               </div>
 
               <!-- ========================================================= -->
@@ -1013,6 +1012,9 @@
                     </div>
                     <div class="header-action-group card-header-actions">
                       <input type="text" id="input-filter-keybinds" class="modal-input" placeholder="Filter keybinds..." style="width: 170px; padding: 5px 10px; font-size: 0.78rem;" autocomplete="off" />
+                      <button type="button" id="btn-capture-game-keybinds" class="btn-secondary-sm btn-secondary-pill" title="Capture a controls menu screenshot and extract keybinds with Gemini Vision">
+                        <span class="icon">📸</span> Screen Capture Keybinds
+                      </button>
                       <button type="button" id="btn-scan-keybinds" class="btn-secondary-sm btn-secondary-pill" title="Scan local files for keybinds">
                         <span class="icon">🔍</span> Scan / Sync Keybinds
                       </button>
@@ -1326,6 +1328,65 @@
                         <input type="range" id="gameVrWristSmoothingSlider" class="hud-slider" min="0" max="95" step="5" value="60">
                       </div>
                     </div>
+                  </div>
+                </section>
+              </div>
+
+              <!-- ========================================================= -->
+              <!-- SUB-TAB 8: 3RD-PARTY APPS & PRIVATE 3RD-PARTY KEYBINDS    -->
+              <!-- ========================================================= -->
+              <div id="game-subtab-third_party" class="game-subtab-pane hidden">
+                <!-- 1. 3rd-Party Companion Apps Card -->
+                <section class="game-card" id="card-game-companion-apps" data-game-section="third_party_apps" data-default-open="true">
+                  <div class="game-card-header card-header-flex">
+                    <div>
+                      <h3>3RD-PARTY COMPANION APPS</h3>
+                      <p class="subtitle field-hint">Link helper tools such as trainers, external maps, telemetry loggers, overlays, or companion apps. Soleneth tracks whether they are running, can offer to launch inactive ones with your game, and mutes duplicate callouts when toggled.</p>
+                    </div>
+                    <div class="header-action-group card-header-actions">
+                      <button type="button" id="btn-add-companion-app" class="btn-primary-sm btn-primary-blue" title="Link a 3rd-party helper program to this game">+ Add 3rd-Party Program</button>
+                    </div>
+                  </div>
+                  <div id="game-companion-apps-list" style="display: flex; flex-direction: column; gap: 8px; margin-top: 8px;">
+                    <!-- Dynamically rendered by games_tab.js -->
+                  </div>
+                </section>
+
+                <!-- 2. 3rd-Party Keybinds Card -->
+                <section class="game-card" id="card-third-party-keybinds" data-game-section="third_party_keybinds" data-default-open="true" style="margin-top: 16px;">
+                  <div class="game-card-header card-header-flex">
+                    <div>
+                      <div style="display: flex; align-items: center; gap: 8px;">
+                        <h3 style="margin: 0;">3RD-PARTY KEYBINDS</h3>
+                        <span id="badge-third-party-keybinds-count" class="badge-count">0</span>
+                      </div>
+                      <p class="subtitle field-hint">Private per-game hotkeys for trainers, overlays, OBS, or Discord (never included when exporting a community module).</p>
+                    </div>
+                    <div class="header-action-group card-header-actions">
+                      <input type="text" id="input-filter-third-party-keybinds" class="modal-input" placeholder="Filter keybinds..." style="width: 170px; padding: 5px 10px; font-size: 0.78rem;" autocomplete="off" />
+                      <button type="button" id="btn-capture-third-party-keybinds" class="btn-secondary-sm btn-secondary-pill" title="Capture a 3rd-party app or trainer window and extract keybinds with Gemini Vision">
+                        <span class="icon">📸</span> Screen Capture Keybinds
+                      </button>
+                      <button type="button" id="btn-add-third-party-keybind" class="btn-primary-sm btn-primary-blue">+ Add Keybind</button>
+                    </div>
+                  </div>
+
+                  <div style="max-height: 320px; overflow-y: auto; border: 1px solid rgba(255,255,255,0.06); border-radius: 6px;">
+                    <table class="game-table" id="table-third-party-binds" style="margin: 0;">
+                      <thead>
+                        <tr>
+                          <th>Voice Trigger Phrase</th>
+                          <th>App</th>
+                          <th>Modifier(s)</th>
+                          <th>Key</th>
+                          <th>Action Description</th>
+                          <th style="width: 140px;">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-third-party-binds">
+                        <!-- Dynamically populated -->
+                      </tbody>
+                    </table>
                   </div>
                 </section>
               </div>
@@ -4072,6 +4133,14 @@
                 </div>
 
                 <div class="form-group">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="chk-companion-keep-screen-asleep" checked />
+                    <span>Keep PC Screen Asleep During Phone Companion Use (Headless Mode)</span>
+                  </label>
+                  <span class="input-hint">When your PC monitor is turned off, Phone Companion suppresses desktop overlay popups, PC HDMI/speaker audio, and desktop focus/key input so only physical keyboard/mouse wakes the screen.</span>
+                </div>
+
+                <div class="form-group">
                   <label for="select-companion-mode">Access Mode</label>
                   <select id="select-companion-mode" class="hud-select">
                     <option value="lan_only">LAN Only — Local Wi-Fi (Direct IP)</option>
@@ -4736,6 +4805,10 @@
             <input type="checkbox" id="chk-companion-quiet-running" />
             <span>Quiet when running (stay passive and only speak when directly addressed)</span>
           </label>
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.84rem; color: var(--text-main);">
+            <input type="checkbox" id="chk-companion-keep-focused" checked />
+            <span>Global Hotkey (Keep Game Focused)</span>
+          </label>
           <label id="lbl-companion-syncs-eddn" class="hidden" style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.84rem; color: var(--text-main);">
             <input type="checkbox" id="chk-companion-syncs-eddn" />
             <span>Syncs telemetry to EDDN</span>
@@ -4788,6 +4861,14 @@
           <span class="modal-hint">What you say to Soleneth to trigger this command.</span>
         </div>
 
+        <div id="field-bind-app" class="modal-field hidden">
+          <label for="select-bind-app" class="modal-label">Target 3rd-Party App</label>
+          <select id="select-bind-app" class="modal-input">
+            <option value="Global">Global</option>
+          </select>
+          <span class="modal-hint">Tag a linked 3rd-party app or leave as Global.</span>
+        </div>
+
         <div class="modal-field">
           <label for="input-bind-key" class="modal-label">Primary Key <span style="color: #ef4444;">*</span></label>
           <input type="text" id="input-bind-key" class="modal-input" placeholder="e.g. v, i, space, delete, f1" autocomplete="off" />
@@ -4807,6 +4888,84 @@
       <div class="modal-footer">
         <button type="button" id="btn-cancel-add-keybind" class="btn-secondary-sm" style="padding: 7px 16px;">Cancel</button>
         <button type="button" id="btn-confirm-add-keybind" class="btn-primary-sm" style="padding: 7px 18px;">Save Keybind</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Vision Screen Capture Keybinds -->
+  <div id="modal-vision-keybinds" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width: 920px; width: 95%;">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span style="font-size: 1.2rem;">📸</span>
+          <h3 id="vision-keybinds-modal-title" style="margin: 0; font-size: 1rem; color: var(--text-main);">Screen Capture Keybinds</h3>
+        </div>
+        <button type="button" class="modal-close-btn" id="btn-close-vision-keybinds-modal" title="Close">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
+        <!-- Step 1: Capture Picker -->
+        <div id="vision-capture-picker-step" style="display: flex; flex-direction: column; gap: 12px;">
+          <p class="field-hint" style="margin: 0;">
+            Select an open window (or use 3-Second Delay Capture to switch to a fullscreen game/trainer), then let Gemini Vision extract every visible keybind for your review.
+          </p>
+          <div class="modal-field" style="margin: 0;">
+            <label for="select-vision-target-window" class="modal-label">Target Window (Recommended)</label>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <select id="select-vision-target-window" class="modal-input" style="flex: 1;"></select>
+              <button type="button" id="btn-refresh-vision-windows" class="btn-secondary-sm" title="Refresh open desktop windows">🔄 Refresh</button>
+            </div>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+            <button type="button" id="btn-run-vision-capture-now" class="btn-primary-sm" style="padding: 8px 16px;">📸 Capture Selected Window</button>
+            <button type="button" id="btn-run-vision-capture-delay" class="btn-secondary-sm" style="padding: 8px 16px;">⏱️ 3-Second Delay Capture</button>
+            <span id="vision-capture-status" class="field-hint" style="margin: 0;"></span>
+          </div>
+        </div>
+
+        <!-- Step 2: Review & Smart-Merge Table -->
+        <div id="vision-capture-review-step" class="hidden" style="display: flex; flex-direction: column; gap: 10px;">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span id="vision-review-summary" style="font-size: 0.82rem; color: var(--text-secondary);"></span>
+              <button type="button" id="btn-vision-select-all" class="btn-secondary-sm" style="padding: 3px 10px; font-size: 0.74rem;">Select All</button>
+              <button type="button" id="btn-vision-select-none" class="btn-secondary-sm" style="padding: 3px 10px; font-size: 0.74rem;">Select None</button>
+            </div>
+            <div id="vision-review-default-app-wrap" class="hidden" style="display: flex; align-items: center; gap: 6px;">
+              <label for="select-vision-default-app" style="font-size: 0.78rem; color: var(--text-muted);">Tag App:</label>
+              <select id="select-vision-default-app" class="modal-input" style="width: auto; min-width: 140px; padding: 4px 8px; font-size: 0.78rem;">
+                <option value="Global">Global</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="max-height: 360px; overflow-y: auto; border: 1px solid rgba(255,255,255,0.08); border-radius: 6px;">
+            <table class="game-table" style="margin: 0;">
+              <thead>
+                <tr>
+                  <th style="width: 34px;"><input type="checkbox" id="chk-vision-toggle-all" title="Toggle all" /></th>
+                  <th style="width: 120px;">Status</th>
+                  <th>Voice Trigger Phrase</th>
+                  <th class="vision-col-app hidden">App</th>
+                  <th style="width: 130px;">Modifier(s)</th>
+                  <th style="width: 110px;">Key</th>
+                  <th>Action Description</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-vision-review">
+                <!-- Populated by games_tab.js -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content: space-between;">
+        <div>
+          <button type="button" id="btn-vision-retake" class="btn-secondary-sm hidden" style="padding: 7px 14px;">← Retake</button>
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <button type="button" id="btn-cancel-vision-keybinds" class="btn-secondary-sm" style="padding: 7px 16px;">Cancel</button>
+          <button type="button" id="btn-import-vision-keybinds" class="btn-primary-sm hidden" style="padding: 7px 18px;">Import Selected</button>
+        </div>
       </div>
     </div>
   </div>
@@ -6940,12 +7099,6 @@
           <button type="button" class="btn-weapon-prop-pill cyber-btn-small" style="font-size: 0.65rem; padding: 1px 6px;" data-prop="Versatile">+ Versatile</button>
           <button type="button" class="btn-weapon-prop-pill cyber-btn-small" style="font-size: 0.65rem; padding: 1px 6px;" data-prop="Two-Handed">+ Two-Handed</button>
           <button type="button" class="btn-weapon-prop-pill cyber-btn-small" style="font-size: 0.65rem; padding: 1px 6px;" data-prop="Thrown (20/60)">+ Thrown</button>
-          <button type="button" class="btn-weapon-prop-pill cyber-btn-small" style="font-size: 0.65rem; padding: 1px 6px;" data-prop="Range (80/320)">+ Range</button>
-          <button type="button" class="btn-weapon-prop-pill cyber-btn-small" style="font-size: 0.65rem; padding: 1px 6px;" data-prop="Loading">+ Loading</button>
-          <button type="button" class="btn-weapon-prop-pill cyber-btn-small" style="font-size: 0.65rem; padding: 1px 6px;" data-prop="Reach">+ Reach</button>
-        </div>
-
-        <!-- Formatted Live Preview -->
         <div style="background: var(--bg-deep); border: 1px solid rgba(100, 116, 139, 0.3); border-radius: 6px; padding: 6px 10px; font-size: 0.75rem; color: var(--text-secondary);">
           <strong style="color: var(--text-muted);">Formatted Preview: </strong>
           <span id="preview-weapon-formatted" style="color: var(--accent-cyan); font-weight: 600;">Longsword (+0, 1d4 Slashing)</span>
@@ -8413,7 +8566,7 @@
 
   <script src="voice_library_modal.js?v=p3"></script>
   <script src="settings.js?v=p16"></script>
-  <script src="games_tab.js?v=p16"></script>
+  <script src="games_tab.js?v=p17"></script>
   <script src="programs_tab.js?v=p11"></script>
   <script src="projects.js?v=p12"></script>
   <script src="edit_character_modal.js?v=p11"></script>

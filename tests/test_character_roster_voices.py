@@ -295,7 +295,18 @@ class TestCharacterRosterVoices(unittest.TestCase):
         res_cb = bridge.set_game_crew_banter_enabled("elite_dangerous", True)
         self.assertTrue(res_cb["success"])
         self.assertTrue(res_cb["crew_banter_enabled"])
-        self.assertTrue(bridge.get_game_character_roster("elite_dangerous")["crew_banter_enabled"])
+        self.assertTrue(res_cb["economy_mode"])
+        roster_state = bridge.get_game_character_roster("elite_dangerous")
+        self.assertTrue(roster_state["crew_banter_enabled"])
+        self.assertTrue(roster_state["economy_mode"])
+
+        # Turning Economy Mode OFF disables Crew Banter while keeping Character Roster enabled
+        res_ec_off = bridge.set_game_economy_mode("elite_dangerous", False)
+        self.assertTrue(res_ec_off["success"])
+        self.assertFalse(res_ec_off["economy_mode"])
+        self.assertFalse(res_ec_off["crew_banter_enabled"])
+        self.assertTrue(self.gm.is_character_roster_enabled("elite_dangerous"))
+        self.assertFalse(self.gm.is_crew_banter_enabled("elite_dangerous"))
 
     def test_crew_banter_toggle_and_multi_segment_parsing(self):
         # Default False; requires roster enabled + >= 2 enabled characters
@@ -312,6 +323,11 @@ class TestCharacterRosterVoices(unittest.TestCase):
         self.gm.set_crew_banter_enabled("elite_dangerous", False)
         directive_off = self.gm.build_character_roster_directive("elite_dangerous")
         self.assertNotIn("CREW BANTER (ENABLED)", directive_off)
+
+        # Inline voice-routing note exists in UI
+        from pathlib import Path
+        html = Path("ui/static/index.html").read_text(encoding="utf-8")
+        self.assertIn('id="roster-economy-voice-note"', html)
 
         # Multi-speaker banter parsing + distinct voice/accent resolution
         sample_lore = (

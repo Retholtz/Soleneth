@@ -1543,6 +1543,183 @@ class TestCompanionDeck(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_preview_mode_ws_http_and_ui_version_headers(self):
+        from core.companion_server import COMPANION_UI_VERSION
+
+        # Ensure game isn't marked live so preview mode is active, and seed elite_dangerous_64 profile
+        self.dummy_game_mgr.game_mode_enabled = False
+        self.dummy_game_mgr.data["profiles"]["elite_dangerous_64"] = {
+            **self.dummy_game_mgr.data["profiles"]["elite_dangerous"],
+            "module_id": "elite_dangerous",
+        }
+        self.dummy_game_mgr.data["active_profile"] = "elite_dangerous_64"
+
+        port = _find_free_port()
+        status = self.bridge.set_companion_deck_enabled(True, port=port)
+        base = f"http://127.0.0.1:{status['port']}"
+        ws_url = f"ws://127.0.0.1:{status['port']}/ws/companion"
+        pin = self.bridge._config["companion_deck"]["pin"]
+
+        async def _run():
+            jar = aiohttp.CookieJar(unsafe=True)
+            async with aiohttp.ClientSession(cookie_jar=jar) as session:
+                async with session.post(f"{base}/api/companion/auth", json={"pin": pin}) as r_auth:
+                    self.assertEqual(r_auth.status, 200)
+
+                # 1. Served HTML rewrites companion.css and companion.js query params to COMPANION_UI_VERSION
+                async with session.get(f"{base}/companion") as r_html:
+                    self.assertEqual(r_html.status, 200)
+                    html_txt = await r_html.text()
+                    self.assertIn(f"companion.css?v={COMPANION_UI_VERSION}", html_txt)
+                    self.assertIn(f"companion.js?v={COMPANION_UI_VERSION}", html_txt)
+
+                # 2. WS preview_game_module sets game_preview in both context & snapshot (no clobber to chat)
+                async with session.ws_connect(ws_url) as ws:
+                    init_msg = json.loads(await asyncio.wait_for(ws.receive_str(), timeout=1.0))
+                    self.assertEqual(init_msg["type"], "full_snapshot")
+
+                    await ws.send_str(json.dumps({
+                        "type": "preview_game_module",
+                        "module_id": "elite_dangerous_64",
+                        "game_id": "elite_dangerous_64",
+                    }))
+
+                    seen = {}
+                    for _ in range(6):
+                        try:
+                            pkt = json.loads(await asyncio.wait_for(ws.receive_str(), timeout=0.5))
+                        except asyncio.TimeoutError:
+                            break
+                        seen[pkt["type"]] = pkt
+                        if "preview_ack" in seen and "full_snapshot" in seen:
+                            break
+
+                    self.assertIn("preview_ack", seen)
+                    ack = seen["preview_ack"]
+                    self.assertTrue(ack["ok"])
+                    self.assertEqual(ack["context"]["mode"], "game_preview")
+                    self.assertTrue(ack["context"]["preview_mode"])
+                    self.assertEqual(ack["snapshot"]["context"]["mode"], "game_preview")
+                    self.assertEqual(
+                        ack["snapshot"]["companion_panel"],
+                        {"has_panel": True, "game_id": "elite_dangerous_64", "panel_label": "Bridge"},
+                    )
+                    if "full_snapshot" in seen:
+                        self.assertEqual(seen["full_snapshot"]["data"]["context"]["mode"], "game_preview")
+                        self.assertTrue(seen["full_snapshot"]["data"]["companion_panel"]["has_panel"])
+
+                    # Exit preview via WS
+                    await ws.send_str(json.dumps({"type": "exit_game_preview"}))
+                    exit_ack = None
+                    for _ in range(5):
+                        pkt = json.loads(await asyncio.wait_for(ws.receive_str(), timeout=1.0))
+                        if pkt["type"] == "preview_ack":
+                            exit_ack = pkt
+                            break
+                    self.assertIsNotNone(exit_ack)
+                    self.assertTrue(exit_ack["ok"])
+                    self.assertFalse(exit_ack["context"]["preview_mode"])
+                    self.assertEqual(exit_ack["context"]["mode"], "chat")
+
+                # 3. HTTP fallback via /api/companion/action works for both preview enter and exit
+                async with session.post(
+                    f"{base}/api/companion/action",
+                    json={"action": "preview_game_module", "payload": {"module_id": "elite_dangerous_64"}},
+                ) as r_prev:
+                    self.assertEqual(r_prev.status, 200)
+                    pdata = await r_prev.json()
+                    self.assertTrue(pdata["ok"])
+                    self.assertEqual(pdata["context"]["mode"], "game_preview")
+                    self.assertEqual(pdata["snapshot"]["context"]["mode"], "game_preview")
+                    self.assertTrue(pdata["snapshot"]["companion_panel"]["has_panel"])
+
+                async with session.post(
+                    f"{base}/api/companion/action",
+                    json={"action": "exit_game_preview", "payload": {}},
+                ) as r_exit:
+                    self.assertEqual(r_exit.status, 200)
+                    edata = await r_exit.json()
+                    self.assertTrue(edata["ok"])
+                    self.assertFalse(edata["context"]["preview_mode"])
+                    self.assertEqual(edata["context"]["mode"], "chat")
+
+        asyncio.run(_run())
+
+    def test_named_tunnel_auto_reconnect_and_system_resume_wake(self):
+        from core.companion_tunnel import CompanionTunnelManager
+
+        # 1. Unexpected exit auto-reconnects via backoff supervisor
+        tun = CompanionTunnelManager(reconnect_base_delay=0.05, reconnect_max_delay=0.2)
+        calls = {"n": 0}
+
+        class _ProcAttempt:
+            def __init__(self, attempt_idx: int):
+                self.attempt_idx = attempt_idx
+                self._terminated = False
+                if attempt_idx == 1:
+                    self.stdout = iter(["ERR connection closed\n"])
+                else:
+                    self.stdout = iter(["INF Registered tunnel connection connIndex=0\n"])
+
+            def poll(self):
+                if self._terminated:
+                    return 0
+                # Attempt 1 exits immediately after stdout ends; attempt 2 stays alive
+                return 1 if self.attempt_idx == 1 else None
+
+            def terminate(self):
+                self._terminated = True
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                self._terminated = True
+
+        def _fake_popen(*_a, **_kw):
+            calls["n"] += 1
+            return _ProcAttempt(calls["n"])
+
+        try:
+            with patch.object(tun, "ensure_binary", return_value=("cloudflared.exe", None)), \
+                 patch("core.companion_tunnel.subprocess.Popen", side_effect=_fake_popen):
+                tun.start_named_async("tok_reconnect_test", "https://deck.example.com")
+                deadline = time.monotonic() + 3.0
+                while (calls["n"] < 2 or tun.status != "running") and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertGreaterEqual(calls["n"], 2)
+                self.assertEqual(tun.status, "running")
+        finally:
+            tun.stop()
+
+        # 2. notify_system_resume wakes a long backoff immediately (<0.5s) and stop() exits fast
+        tun2 = CompanionTunnelManager(reconnect_base_delay=60.0, reconnect_max_delay=60.0)
+        calls2 = {"n": 0}
+        try:
+            with patch.object(tun2, "ensure_binary", return_value=("cloudflared.exe", None)), \
+                 patch("core.companion_tunnel.subprocess.Popen", side_effect=lambda *_a, **_kw: (calls2.__setitem__("n", calls2["n"] + 1) or _ProcAttempt(calls2["n"]))):
+                tun2.start_named_async("tok_wake_test", "https://deck.example.com")
+                deadline = time.monotonic() + 2.0
+                while (calls2["n"] < 1 or tun2._reconnect_attempts < 1) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(calls2["n"], 1)
+                self.assertEqual(tun2.status, "starting")
+
+                t0 = time.monotonic()
+                woke = tun2.notify_system_resume()
+                self.assertTrue(woke)
+                deadline2 = time.monotonic() + 2.0
+                while (calls2["n"] < 2 or tun2.status != "running") and time.monotonic() < deadline2:
+                    time.sleep(0.02)
+                elapsed = time.monotonic() - t0
+                self.assertEqual(calls2["n"], 2)
+                self.assertEqual(tun2.status, "running")
+                self.assertLess(elapsed, 0.8)
+        finally:
+            t_stop = time.monotonic()
+            tun2.stop()
+            self.assertLess(time.monotonic() - t_stop, 1.5)
+
 
 if __name__ == "__main__":
     unittest.main()

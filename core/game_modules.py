@@ -927,10 +927,12 @@ def import_game_module(
                         inc_exe_low = os.path.basename(str(incoming.get("executable") or "")).lower()
                         match_id = inc_id if inc_id in by_id else by_exe.get(inc_exe_low)
                         if match_id and match_id in by_id:
-                            # Preserve user's local .exe path while merging module metadata
+                            # Preserve user's local .exe path & private focus preference while merging module metadata
                             merged_app = dict(incoming)
                             merged_app["id"] = match_id
                             merged_app["path"] = by_id[match_id].get("path", "")
+                            if "keep_game_focused" in by_id[match_id]:
+                                merged_app["keep_game_focused"] = by_id[match_id]["keep_game_focused"]
                             by_id[match_id] = merged_app
                         elif inc_id:
                             new_app = dict(incoming)
@@ -1031,6 +1033,10 @@ def export_game_module(game_id: str, game_manager=None) -> Dict[str, Any]:
     ok, clean_mod, msg = validate_game_module(raw_export)
     if not ok or not clean_mod:
         return {"success": False, "error": msg}
+
+    # Private 3rd-party setups & hotkeys must never leak into exported modules
+    clean_mod.pop("third_party_keybinds", None)
+    clean_mod.pop("third_party_apps", None)
 
     return {"success": True, "module_id": norm_id, "module": clean_mod}
 

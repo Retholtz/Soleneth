@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0f19" />
+  <meta id="metaThemeColor" name="theme-color" content="#0b0f19" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Soleneth Deck" />
@@ -12,7 +12,7 @@
   <link rel="manifest" href="/companion/manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="/companion/icon-192.png" />
   <link rel="apple-touch-icon" sizes="192x192" href="/companion/icon-192.png" />
-  <link rel="stylesheet" href="/companion/companion.css?v=14" />
+  <link rel="stylesheet" href="/companion/companion.css?v=18" />
 </head>
 <body>
   <!-- PIN & 2FA Authentication Modal -->
@@ -48,12 +48,12 @@
       <span id="activeContextPill" class="context-pill" title="Active Workspace Context">💬 Chat</span>
       <span id="connLabel" class="conn-label hidden">Connecting</span>
     </div>
-    <div id="hudStateBadge" class="hud-state-badge" role="status" aria-live="polite">
-      <span id="hudStateDot" class="hud-state-dot" aria-hidden="true"></span>
-      <span id="hudStateBadgeText">Standby</span>
-    </div>
     <div class="top-actions">
       <button id="stopSpeechBtn" type="button" class="stop-speech-btn hidden" title="Stop Soleneth Speaking" aria-label="Stop Speaking">⏹️</button>
+      <div id="hudStateBadge" class="hud-state-badge" role="status" aria-live="polite">
+        <span id="hudStateDot" class="hud-state-dot" aria-hidden="true"></span>
+        <span id="hudStateBadgeText">Standby</span>
+      </div>
     </div>
   </header>
 
@@ -131,6 +131,10 @@
           <span id="wakeText">Awake: Off</span>
         </button>
       </div>
+      <button id="companionThemeBtn" type="button" class="theme-cycle-btn" title="Switch Theme (Auto matches phone setting)">
+        <span id="companionThemeIcon">🌓</span>
+        <span id="companionThemeText">Theme: Auto</span>
+      </button>
       <button id="installAppBtn" type="button" class="install-app-btn" title="Install App / Add Shortcut with Icon">
         <span>📲</span>
         <span id="installAppText">Add Shortcut</span>
@@ -486,6 +490,6 @@
   </div>
 
   <div id="toastBanner" class="toast hidden" role="status"></div>
-  <script src="/companion/companion.js?v=14"></script>
+  <script src="/companion/companion.js?v=18"></script>
 </body>
 </html>

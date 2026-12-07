@@ -870,6 +870,8 @@ class GuiBridge:
                     "type": str(data.get("type") or "assistant"),
                     "speaker_name": str(data.get("speaker_name") or ""),
                     "speaker_position": str(data.get("speaker_position") or ""),
+                    "speaker_label": str(data.get("speaker_label") or ""),
+                    "ambient_radio": bool(data.get("ambient_radio", False)),
                     "agent_name": str(data.get("agent_name") or ""),
                     "text": str(data.get("content") or data.get("text") or ""),
                     "timestamp": data.get("timestamp") or time.time(),
@@ -878,6 +880,16 @@ class GuiBridge:
                     self._companion_recent_transcript.append(entry)
                 if getattr(self, "_companion_server", None) is not None:
                     self._companion_server.broadcast("chat_event", entry)
+                hud_b = getattr(self, "_hud_bridge", None)
+                if hud_b is not None and hasattr(hud_b, "append_vr_caption") and entry["text"]:
+                    try:
+                        if entry["type"] == "user":
+                            hud_b.append_vr_caption("You", entry["text"])
+                        elif entry["type"] == "assistant":
+                            vr_lbl = entry["speaker_label"] or entry["speaker_name"] or entry["agent_name"]
+                            hud_b.append_vr_caption(f"[{vr_lbl}]" if vr_lbl else "", entry["text"])
+                    except Exception:
+                        pass
 
             if event_type in ("transcript", "ai_response", "user_speech", "assistant_response", "caption") and isinstance(data, dict):
                 hud_b = getattr(self, "_hud_bridge", None)
@@ -3634,7 +3646,14 @@ class GuiBridge:
         """Explicitly displays the floating overlay (circular WinForms Dot in dot mode, or WebView2 card in mini/normal/max)."""
 
         try:
+            from core.display_power import should_suppress_desktop_wake
 
+            if should_suppress_desktop_wake(require_companion_turn=False):
+                self._deferred_overlay_show = True
+                logger.info("[DISPLAY_POWER] Suppressed show_overlay() while PC display is asleep.")
+                return {"success": True, "deferred": True, "reason": "display_asleep"}
+
+            self._deferred_overlay_show = False
             cur_mode = getattr(self, "_current_hud_mode", "normal")
             overlay_win = getattr(self, "_overlay_window", None)
             hud_b = getattr(self, "_hud_bridge", None)
@@ -3926,15 +3945,20 @@ class GuiBridge:
                 pass
 
         if is_vis and overlay_win:
-            if self._hud_bridge and hasattr(self._hud_bridge, "prepare_overlay_bounds_before_show"):
+            from core.display_power import should_suppress_desktop_wake
+
+            if should_suppress_desktop_wake(require_companion_turn=False):
+                self._deferred_overlay_show = True
+            else:
+                if self._hud_bridge and hasattr(self._hud_bridge, "prepare_overlay_bounds_before_show"):
+                    try:
+                        self._hud_bridge.prepare_overlay_bounds_before_show(mode)
+                    except Exception:
+                        pass
                 try:
-                    self._hud_bridge.prepare_overlay_bounds_before_show(mode)
+                    overlay_win.show()
                 except Exception:
                     pass
-            try:
-                overlay_win.show()
-            except Exception:
-                pass
 
         # Delegate resize/positioning to hud_bridge if registered, or direct to overlay_window
         if self._hud_bridge:
@@ -4806,6 +4830,7 @@ class GuiBridge:
                 "game_id": gid,
                 "enabled": self.game_mgr.is_character_roster_enabled(gid),
                 "crew_banter_enabled": self.game_mgr.get_crew_banter_flag(gid),
+                "economy_mode": self.game_mgr.get_economy_mode(gid),
                 "roster": self.game_mgr.get_character_roster(gid),
             }
         except Exception as e:
@@ -4858,11 +4883,11 @@ class GuiBridge:
             return {"success": False, "error": str(e)}
 
     def set_game_crew_banter_enabled(self, game_id: str, enabled: bool) -> dict:
-        """Enables or disables Crew Banter for `game_id`."""
+        """Enables or disables Crew Banter for `game_id` (syncing Economy Mode ON when enabled)."""
         try:
             res = self.game_mgr.set_crew_banter_enabled(game_id, bool(enabled))
             if res.get("success") and getattr(self, "engine", None) and hasattr(self.engine, "request_pipeline_sync"):
-                if getattr(self.engine, "is_running", False) and self.game_mgr.is_character_roster_enabled(game_id):
+                if getattr(self.engine, "is_running", False):
                     self.engine.request_pipeline_sync(
                         reason=f"Crew Banter {'ON' if enabled else 'OFF'}"
                     )
@@ -4966,6 +4991,93 @@ class GuiBridge:
                 carrier_enabled=bool(carrier_enabled),
                 bandpass_filter=bool(bandpass_filter),
             )
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def _get_active_extension_for_game(self, game_id: str) -> Any:
+        gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+        if not gid:
+            return None
+        prof = self.game_mgr.get_profile(gid) if hasattr(self.game_mgr, "get_profile") else None
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        ge = getattr(eng, "game_engine", None) if eng is not None else None
+        exts = getattr(ge, "active_extensions", None) if ge is not None else None
+        if not isinstance(exts, dict) or not exts:
+            try:
+                from core.game_extensions import load_all_active_extensions
+                exts = load_all_active_extensions()
+            except Exception:
+                exts = {}
+        for ext in exts.values():
+            try:
+                if ext is not None and hasattr(ext, "matches_game") and ext.matches_game(gid, prof):
+                    return ext
+            except Exception:
+                continue
+        return None
+
+    def get_game_callout_toggles(self, game_id: str = "") -> dict:
+        """Returns declarative module callout toggles and persisted user states for `game_id`."""
+        try:
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            if not gid:
+                return {"success": True, "game_id": "", "toggles": [], "settings": {}}
+            ext = self._get_active_extension_for_game(gid)
+            toggles = ext.get_callout_toggles() if (ext is not None and hasattr(ext, "get_callout_toggles")) else []
+            if not isinstance(toggles, list):
+                toggles = []
+            settings = self.game_mgr.get_module_callout_settings(gid, schema=toggles)
+            return {"success": True, "game_id": gid, "toggles": toggles, "settings": settings}
+        except Exception as e:
+            return {"success": False, "error": str(e), "toggles": [], "settings": {}}
+
+    def set_game_callout_toggles(self, game_id: str, settings: Optional[dict] = None) -> dict:
+        """Persists module callout toggle states in private user data and notifies the active extension."""
+        try:
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            if not gid:
+                return {"success": False, "error": "No active game profile."}
+            ext = self._get_active_extension_for_game(gid)
+            toggles = ext.get_callout_toggles() if (ext is not None and hasattr(ext, "get_callout_toggles")) else []
+            res = self.game_mgr.set_module_callout_settings(gid, settings=settings or {}, schema=toggles)
+            if res.get("success") and ext is not None and hasattr(ext, "on_callout_settings_changed"):
+                try:
+                    ext.on_callout_settings_changed(gid, res.get("settings") or {})
+                except Exception:
+                    pass
+            return res
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def get_game_poi_extra_section(self, game_id: str = "") -> dict:
+        """Returns optional extension section descriptor to render beneath POIs & Saved Locations."""
+        try:
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            if not gid:
+                return {"success": True, "game_id": "", "section": None}
+            ext = self._get_active_extension_for_game(gid)
+            spec = ext.get_poi_extra_section(gid) if (ext is not None and hasattr(ext, "get_poi_extra_section")) else None
+            return {"success": True, "game_id": gid, "section": spec}
+        except Exception as e:
+            return {"success": False, "error": str(e), "section": None}
+
+    def dispatch_game_extension_action(self, game_id: str, action: str, payload: Optional[dict] = None) -> dict:
+        """Dispatches a game-agnostic bridge action to the active game extension."""
+        try:
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            ext = self._get_active_extension_for_game(gid)
+            if ext is None or not hasattr(ext, "handle_bridge_action"):
+                return {"success": False, "error": "No active extension found for this game."}
+            eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+            res = ext.handle_bridge_action(
+                str(action or "").strip(),
+                dict(payload or {}),
+                game_manager=self.game_mgr,
+                engine=eng,
+            )
+            if res is None:
+                return {"success": False, "error": f"Unsupported extension action '{action}'."}
+            return res
         except Exception as e:
             return {"success": False, "error": str(e)}
 
@@ -6134,6 +6246,151 @@ class GuiBridge:
 
         return {"success": False, "error": "Binding not found"}
 
+    def save_third_party_keybind(
+        self,
+        game_id: str,
+        phrase: str,
+        key: str,
+        modifiers: list,
+        description: str = "",
+        app: str = "Global",
+    ) -> dict:
+        """Adds or updates a private 3rd-party app keybind on a game profile."""
+        res = self.game_mgr.set_third_party_keybind(
+            game_id=game_id,
+            phrase=phrase,
+            key=key,
+            modifiers=modifiers,
+            description=description,
+            app=app,
+            source="manual",
+        )
+        if res.get("success"):
+            eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+            if eng is not None:
+                eng._reset_context_flag = True
+                if hasattr(eng, "invalidate_live_session"):
+                    eng.invalidate_live_session(reason="3rd-Party Keybind Saved")
+        return res
+
+    def delete_third_party_keybind(self, game_id: str, phrase: str) -> dict:
+        """Removes a private 3rd-party app keybind from a game profile."""
+        res = self.game_mgr.delete_third_party_keybind(game_id=game_id, phrase=phrase)
+        if res.get("success"):
+            eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+            if eng is not None:
+                eng._reset_context_flag = True
+                if hasattr(eng, "invalidate_live_session"):
+                    eng.invalidate_live_session(reason="3rd-Party Keybind Deleted")
+        return res
+
+    def list_vision_capture_windows(self, game_id: str = "", scope: str = "game") -> dict:
+        """Lists visible desktop windows and suggests the default target window for Vision capture."""
+        from core.vision_keybinds import list_visible_windows, pick_default_window_hwnd
+
+        windows = list_visible_windows()
+        gid = str(game_id or (self.game_mgr.data.get("active_profile") if getattr(self, "game_mgr", None) else "") or "").strip()
+        prof = self.game_mgr.get_profile(gid) if (gid and getattr(self, "game_mgr", None)) else None
+        default_hwnd = pick_default_window_hwnd(windows, scope=scope, profile=prof)
+        return {"success": True, "windows": windows, "default_hwnd": default_hwnd}
+
+    def capture_and_extract_keybinds(
+        self,
+        game_id: str,
+        scope: str = "game",
+        hwnd: int = 0,
+        delay_sec: float = 0.0,
+    ) -> dict:
+        """
+        Captures a screenshot of the selected window (or foreground after delay) and runs
+        Gemini Vision keybind extraction + smart-merge diff classification without saving to disk.
+        """
+        from core.vision_keybinds import (
+            capture_target_window_jpeg,
+            classify_vision_keybinds,
+            extract_keybinds_from_image,
+        )
+        from core.model_discovery import get_configured_game_model
+
+        gid = str(game_id or (self.game_mgr.data.get("active_profile") if getattr(self, "game_mgr", None) else "") or "").strip()
+        profile = self.game_mgr.get_profile(gid) if (gid and getattr(self, "game_mgr", None)) else None
+        if not profile:
+            return {"success": False, "error": "Active game profile not found.", "rows": []}
+
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        client = (getattr(eng, "genai_client", None) or getattr(eng, "client", None)) if eng is not None else None
+        cfg = self.get_raw_config() if hasattr(self, "get_raw_config") else (getattr(self, "_config", None) or {})
+        if client is None:
+            api_key = str((cfg.get("api_key") if isinstance(cfg, dict) else "") or os.getenv("GEMINI_API_KEY", "")).strip()
+            if api_key:
+                try:
+                    from google import genai
+                    client = genai.Client(api_key=api_key)
+                except Exception as exc:
+                    logger.warning("[VISION_KEYBINDS] Could not initialize GenAI client: %s", exc)
+
+        if client is None:
+            return {
+                "success": False,
+                "error": "Gemini API key not configured. Add your Gemini API key in Settings or start Soleneth.",
+                "rows": [],
+            }
+
+        try:
+            base_m, _lvl = get_configured_game_model(cfg if isinstance(cfg, dict) else None, prefer_fast=True)
+            model_ep = base_m or "gemini-3.8-flash"
+        except Exception:
+            model_ep = "gemini-3.8-flash"
+
+        try:
+            img_bytes, capture_meta = capture_target_window_jpeg(hwnd=int(hwnd or 0), delay_sec=float(delay_sec or 0.0))
+        except Exception as exc:
+            return {"success": False, "error": f"Screen capture failed: {exc}", "rows": []}
+
+        is_tp = str(scope or "game").strip().lower() == "third_party"
+        context_hint = (
+            f"3rd-party trainer/companion hotkeys for {profile.get('display_name', gid)}"
+            if is_tp
+            else f"In-game controls/keybindings for {profile.get('display_name', gid)}"
+        )
+        extracted = extract_keybinds_from_image(
+            img_bytes=img_bytes,
+            genai_client=client,
+            model_endpoint=model_ep,
+            context_hint=context_hint,
+        )
+        if not extracted.get("success"):
+            return {"success": False, "error": extracted.get("error", "Extraction failed."), "rows": []}
+
+        existing_map = (
+            profile.get("third_party_keybinds", {})
+            if is_tp
+            else profile.get("keybinds", {})
+        )
+        rows = classify_vision_keybinds(extracted.get("keybinds", []), existing_map)
+        return {
+            "success": True,
+            "scope": "third_party" if is_tp else "game",
+            "rows": rows,
+            "count": len(rows),
+            "capture_meta": capture_meta,
+        }
+
+    def import_vision_keybinds(self, game_id: str, scope: str = "game", rows: Optional[list] = None) -> dict:
+        """Applies user-approved Vision keybind rows (Smart Merge) into private game profile storage."""
+        res = self.game_mgr.import_keybinds_smart_merge(
+            game_id=game_id,
+            scope=scope,
+            rows=rows if isinstance(rows, list) else [],
+        )
+        if res.get("success"):
+            eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+            if eng is not None:
+                eng._reset_context_flag = True
+                if hasattr(eng, "invalidate_live_session"):
+                    eng.invalidate_live_session(reason="Vision Keybinds Imported")
+        return res
+
     def get_game_callsign(self, game_id: Optional[str] = None) -> dict:
         """Returns the configured player callsign(s) and multi-character mode for a game profile."""
         gid = game_id or self.game_mgr.data.get("active_profile", "")
@@ -6580,6 +6837,7 @@ class GuiBridge:
         prompt_to_launch: bool = True,
         quiet_when_running: bool = False,
         syncs_eddn: bool = False,
+        keep_game_focused: bool = True,
     ) -> dict:
         """Links a 3rd-party companion program to a game profile."""
         res = self.game_mgr.add_companion_app(
@@ -6591,6 +6849,7 @@ class GuiBridge:
             prompt_to_launch=bool(prompt_to_launch),
             quiet_when_running=bool(quiet_when_running),
             syncs_eddn=bool(syncs_eddn),
+            keep_game_focused=bool(keep_game_focused),
         )
         if res.get("success"):
             self._sync_telemetry_profile_override(game_id)
@@ -7116,6 +7375,14 @@ class GuiBridge:
         except Exception:
             pass
         res["local_profile_panels"] = self._get_cached_panel_local_profile(active_id)
+        try:
+            ext = self._get_active_extension_for_game(active_id)
+            if ext is not None and hasattr(ext, "enrich_panel_telemetry"):
+                extra = ext.enrich_panel_telemetry(active_id, res, game_manager=self.game_mgr)
+                if isinstance(extra, dict):
+                    res.update(extra)
+        except Exception:
+            pass
         return res
 
     def get_game_telemetry(self) -> dict:
@@ -12457,8 +12724,9 @@ class GuiBridge:
                                 game_id=game_id,
                                 adapter_state=state_snapshot,
                             )
-                    if tab_updates:
-                        san = self._sanitize_companion_telemetry(state_snapshot)
+                    san = self._sanitize_companion_telemetry(state_snapshot)
+                    ext_extra = self._attach_companion_extension_telemetry(san, game_id)
+                    if tab_updates or ext_extra:
                         srv.broadcast("game_telemetry_update", {
                             "game_id": game_id,
                             "event_type": event_type,
@@ -12731,6 +12999,8 @@ class GuiBridge:
                     adapter_state = None
         san = self._sanitize_companion_telemetry(adapter_state) if active_game.get("mode") in ("game", "game_preview") else {"telemetry": {}, "flags": {}, "status": "standby"}
         self._attach_companion_ed_system_intel(san, active_game, gid, adapter_state)
+        if active_game.get("mode") in ("game", "game_preview"):
+            self._attach_companion_extension_telemetry(san, gid)
         return {
             "active_game": active_game,
             "companion_tabs": tabs,
@@ -12762,6 +13032,24 @@ class GuiBridge:
                         )
         except Exception:
             pass
+
+    def _attach_companion_extension_telemetry(self, san: dict, gid: str) -> bool:
+        """Attaches extension-provided telemetry blocks to companion snapshots in a game-agnostic manner."""
+        if not gid or not isinstance(san, dict):
+            return False
+        tele_d = san.get("telemetry")
+        if not isinstance(tele_d, dict):
+            return False
+        try:
+            ext = self._get_active_extension_for_game(gid)
+            if ext is not None and hasattr(ext, "enrich_panel_telemetry"):
+                extra = ext.enrich_panel_telemetry(gid, tele_d, game_manager=self.game_mgr)
+                if isinstance(extra, dict) and extra:
+                    tele_d.update(extra)
+                    return True
+        except Exception:
+            pass
+        return False
 
     def _broadcast_companion_tabs_updated(self) -> None:
         srv = getattr(self, "_companion_server", None)
@@ -13138,6 +13426,8 @@ class GuiBridge:
         tab_data = self._build_companion_tab_data(companion_tabs, gid, adapter_state=adapter_state)
         san = self._sanitize_companion_telemetry(adapter_state) if active_game.get("mode") in ("game", "game_preview") else {"telemetry": {}, "flags": {}, "status": "standby"}
         self._attach_companion_ed_system_intel(san, active_game, gid, adapter_state)
+        if active_game.get("mode") in ("game", "game_preview"):
+            self._attach_companion_extension_telemetry(san, gid)
 
         from core.companion_server import COMPANION_UI_VERSION
         return {
@@ -13422,6 +13712,17 @@ class GuiBridge:
         if not getattr(self, "game_mgr", None):
             return {"ok": False, "error": "GameManager unavailable."}
         try:
+            from core.display_power import should_suppress_desktop_wake
+
+            if should_suppress_desktop_wake(require_companion_turn=True):
+                logger.info("[DISPLAY_POWER] Skipped panel_trigger_bind('%s') while PC display is asleep.", clean_phrase)
+                return {
+                    "ok": False,
+                    "focused": False,
+                    "status": "display_asleep",
+                    "error": "PC display is asleep — desktop keybind skipped to keep screen off.",
+                }
+
             active_id = str(game_id or self.game_mgr.data.get("active_profile") or "").strip()
             if active_id and hasattr(self.game_mgr, "get_input_mode"):
                 if self.game_mgr.get_input_mode(active_id) == "spotter_only":
@@ -13434,7 +13735,21 @@ class GuiBridge:
                     "result": plot_res,
                     "error": None if plot_res.get("ok") else plot_res.get("message"),
                 }
-            focused = self._focus_active_game_window(active_id) if active_id else False
+            tp_res = (
+                self.game_mgr.is_third_party_bind_keep_focused(active_id, clean_phrase)
+                if active_id and hasattr(self.game_mgr, "is_third_party_bind_keep_focused")
+                else (False, True)
+            )
+            is_tp_bind, keep_game_focused = (
+                (bool(tp_res[0]), bool(tp_res[1]))
+                if isinstance(tp_res, (tuple, list)) and len(tp_res) == 2
+                else (False, True)
+            )
+            focused = (
+                False
+                if (is_tp_bind and keep_game_focused)
+                else (self._focus_active_game_window(active_id) if active_id else False)
+            )
             eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
             vis_client = getattr(eng, "genai_client", None) if eng else None
             res = self.game_mgr.trigger_action(clean_phrase, vision_client=vis_client)
@@ -13492,6 +13807,20 @@ class GuiBridge:
             ok = bool(res.get("ok", res.get("success", True))) if isinstance(res, dict) else True
             msg = (res.get("error") if isinstance(res, dict) else "") or "Sent."
             return {"ok": ok, "status": "executed" if ok else "error", "message": msg, **(res if isinstance(res, dict) else {})}
+        if act == "extension_action":
+            ext_action = str(pl.get("ext_action") or pl.get("action") or "").strip()
+            ext_data = pl.get("data") if isinstance(pl.get("data"), dict) else {}
+            gid = str(pl.get("game_id") or "")
+            res = self.dispatch_game_extension_action(gid, ext_action, ext_data)
+            if isinstance(res, dict):
+                ok = bool(res.get("success", res.get("ok", False)))
+                return {
+                    "ok": ok,
+                    "status": "executed" if ok else "error",
+                    "message": res.get("message") or res.get("error") or ("OK" if ok else "Action failed."),
+                    **res,
+                }
+            return {"ok": False, "status": "error", "message": "Extension action failed."}
         if act in ("trigger_bind", "toggle_chitchat", "set_active_plotter_route", "copy_next_system", "skip_plotter_hop", "clear_plotter_route", "refresh_snapshot"):
             res = self._handle_companion_action(act, pl)
             if isinstance(res, dict):
@@ -13529,8 +13858,14 @@ class GuiBridge:
         srv = getattr(self, "_companion_server", None)
         preview_gid = str(getattr(srv, "_preview_module_id", "") or "").strip() if srv is not None else ""
         if preview_gid:
+            pname = self._resolve_preview_game_display_name(preview_gid)
+            ctx["mode"] = "game_preview"
+            ctx["context_id"] = preview_gid
+            ctx["title"] = f"Preview: {pname}"
+            ctx["preview_mode"] = True
             ctx["preview_module_id"] = preview_gid
-            ctx["preview_module_name"] = self._resolve_preview_game_display_name(preview_gid)
+            ctx["preview_module_name"] = pname
+            return ctx
         if ws_type == "campaign" and getattr(self, "ttrpg_service", None) is not None:
             cid = ws_ctx_id if ws_ctx_id != "default" else (self.ttrpg_service.manifest.get("active_campaign") or "")
             meta = (self.ttrpg_service.manifest.get("campaigns") or {}).get(cid, {}) if cid else {}
@@ -13595,6 +13930,8 @@ class GuiBridge:
         return ctx
 
     def _handle_companion_mode_switch(self, action: str, payload: dict) -> dict:
+        from core.display_power import mark_companion_activity
+        mark_companion_activity(35.0)
         eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
         if action == "list_campaigns":
             if getattr(self, "ttrpg_service", None) is None:
@@ -13974,6 +14311,8 @@ class GuiBridge:
 
     def _handle_companion_action(self, action: str, payload: dict) -> dict:
         """Executes a whitelisted safe UI action requested from a connected companion device."""
+        from core.display_power import mark_companion_activity
+        mark_companion_activity(35.0)
         if action == "refresh_snapshot":
             return {"ok": True, "snapshot": self._build_companion_snapshot()}
 
@@ -14071,10 +14410,31 @@ class GuiBridge:
                         pass
             return {"ok": bool(res.get("success")), **res}
 
+        if action == "extension_action":
+            if not getattr(self, "game_mgr", None):
+                return {"ok": False, "error": "GameManager unavailable."}
+            gid = str(payload.get("game_id") or self.game_mgr.data.get("active_profile") or "").strip()
+            ext_action = str(payload.get("ext_action") or "").strip()
+            ext_data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            if not gid or not ext_action:
+                return {"ok": False, "error": "Missing game_id or ext_action."}
+            res = self.dispatch_game_extension_action(gid, ext_action, ext_data)
+            if not isinstance(res, dict):
+                return {"ok": False, "error": f"Extension action '{ext_action}' unavailable."}
+            out = {"ok": bool(res.get("success", False)), **res}
+            if out["ok"]:
+                try:
+                    out["snapshot"] = self._build_companion_snapshot()
+                except Exception:
+                    pass
+            return out
+
         return {"ok": False, "error": f"Unsupported action: {action}"}
 
     def _handle_companion_text_command(self, text: str) -> dict:
         """Thread-safely routes a remote text command from the phone HUD into SolenethEngine.send_text."""
+        from core.display_power import mark_companion_activity
+        mark_companion_activity(35.0)
         clean_text = str(text or "").strip()
         if not clean_text:
             return {"success": False, "error": "Text command cannot be empty."}
@@ -14099,6 +14459,8 @@ class GuiBridge:
 
     def _handle_companion_voice_command(self, wav_bytes: bytes) -> dict:
         """Routes a normalized 16 kHz 16-bit mono WAV utterance into SolenethEngine voice pipeline."""
+        from core.display_power import mark_companion_activity
+        mark_companion_activity(35.0)
         if not wav_bytes or len(wav_bytes) < 44:
             return {"success": False, "queued": False, "error": "Invalid WAV audio."}
         eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
@@ -14187,8 +14549,15 @@ class GuiBridge:
                 logger.warning(f"[COMPANION] QR SVG generation failed: {exc}")
 
         is_tunnel_mode = mode in ("cloudflare_quick", "cloudflare_named")
+        from core.display_power import get_display_power_monitor
+        disp_mon = get_display_power_monitor()
+        keep_asleep = bool(cd_cfg.get("keep_screen_asleep", True))
+        disp_mon.set_keep_screen_asleep(keep_asleep)
         return {
             "enabled": enabled,
+            "keep_screen_asleep": keep_asleep,
+            "system_keep_awake": disp_mon.is_system_keep_awake(),
+            "display_state": disp_mon.get_display_state(),
             "running": running,
             "connection_mode": mode,
             "named_tunnel_url": named_url,
@@ -14300,8 +14669,25 @@ class GuiBridge:
         """Returns LAN Companion Deck server status, URL, PIN, offline QR SVG, and connected count."""
         return self._build_companion_status_dict()
 
+    def set_companion_keep_screen_asleep(self, enabled: bool) -> dict:
+        """Enables or disables Headless Phone Companion screen-sleep preservation."""
+        from core.display_power import set_keep_screen_asleep_enabled
+
+        flag = bool(enabled)
+        with self._config_lock:
+            self._config.setdefault("companion_deck", {})["keep_screen_asleep"] = flag
+            save_config_atomic(self._config, self._config_path)
+        set_keep_screen_asleep_enabled(flag)
+        return {
+            "success": True,
+            "keep_screen_asleep": flag,
+            "status": self._build_companion_status_dict(),
+        }
+
     def _apply_companion_runtime_state(self) -> None:
         """Reconciles running CompanionServer + Cloudflare tunnel state from current config & vault."""
+        from core.display_power import set_system_keep_awake
+
         srv = getattr(self, "_companion_server", None)
         tun = getattr(self, "_companion_tunnel", None)
         vault = getattr(self, "_companion_vault", None)
@@ -14319,6 +14705,7 @@ class GuiBridge:
             return
 
         if not enabled:
+            set_system_keep_awake(False)
             if tun is not None:
                 tun.stop()
             srv.stop()
@@ -14334,11 +14721,15 @@ class GuiBridge:
         if not srv.is_running:
             ok, err = srv.start(port=new_port, host=target_host)
             if not ok:
+                set_system_keep_awake(False)
                 self._companion_last_error = err
                 with self._config_lock:
                     self._config.setdefault("companion_deck", {})["enabled"] = False
                     save_config_atomic(self._config, self._config_path)
                 return
+
+        # Keep Windows execution/system awake (never display) while Companion Deck runs
+        set_system_keep_awake(True)
 
         actual_port = srv.bound_port or new_port
         if tun is None:
@@ -14620,8 +15011,33 @@ class GuiBridge:
             self._apply_companion_runtime_state()
         return {"success": True, "status": self._build_companion_status_dict()}
 
+    def handle_companion_system_resume(self) -> None:
+        """Re-checks/wakes Cloudflare tunnel after Windows resumes from sleep/standby."""
+        try:
+            with self._config_lock:
+                cd_cfg = dict(self._config.get("companion_deck") or {})
+            if not bool(cd_cfg.get("enabled", False)):
+                return
+            mode = normalize_companion_connection_mode(cd_cfg.get("connection_mode"))
+            tun = getattr(self, "_companion_tunnel", None)
+            if tun is not None and hasattr(tun, "notify_system_resume"):
+                tun.notify_system_resume()
+            if mode in ("cloudflare_quick", "cloudflare_named"):
+                if tun is None or (
+                    not getattr(tun, "is_running", False)
+                    and getattr(tun, "status", "") not in ("downloading", "starting")
+                ):
+                    self._apply_companion_runtime_state()
+        except Exception as exc:
+            logger.debug(f"[COMPANION_TUNNEL] handle_companion_system_resume error: {exc}")
+
     def stop_companion_deck(self) -> None:
         """Cleanly shuts down the HTTPS Tunnel and Companion Deck server."""
+        try:
+            from core.display_power import set_system_keep_awake
+            set_system_keep_awake(False)
+        except Exception:
+            pass
         tun = getattr(self, "_companion_tunnel", None)
         if tun is not None:
             tun.stop()

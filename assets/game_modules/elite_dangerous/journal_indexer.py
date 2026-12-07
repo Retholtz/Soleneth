@@ -221,6 +221,27 @@ class JournalIndexer:
                     key TEXT PRIMARY KEY,
                     value TEXT
                 );
+                CREATE TABLE IF NOT EXISTS bookmarks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    system_name TEXT NOT NULL,
+                    body_or_station TEXT DEFAULT '',
+                    folder TEXT DEFAULT 'General',
+                    notes TEXT DEFAULT '',
+                    created_at TEXT,
+                    updated_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS shopping_list (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    engineer_name TEXT DEFAULT '',
+                    module_name TEXT NOT NULL,
+                    blueprint_name TEXT NOT NULL,
+                    grade_from INTEGER DEFAULT 1,
+                    grade_to INTEGER DEFAULT 5,
+                    experimental_effect TEXT DEFAULT '',
+                    category TEXT DEFAULT 'ship',
+                    created_at TEXT
+                );
                 """
             )
             conn.commit()
@@ -1212,3 +1233,264 @@ class JournalIndexer:
                 "success": False,
                 "error": f"Unsupported query_type '{query_type}'.",
             }
+
+    # ------------------------------------------------------------------
+    # Custom Bookmarks CRUD (backed by history.db)
+    # ------------------------------------------------------------------
+
+    def list_bookmarks(
+        self,
+        folder: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Lists Custom Bookmarks filtered optionally by folder and/or search query."""
+        with self._lock:
+            if self._conn is None:
+                return {"success": False, "error": "Journal indexer database is closed.", "bookmarks": [], "folders": []}
+            conn = self._conn
+
+            clauses: List[str] = []
+            params: List[Any] = []
+
+            fld = str(folder or "").strip()
+            if fld and fld.lower() != "all":
+                clauses.append("LOWER(folder) = LOWER(?)")
+                params.append(fld)
+
+            q = str(search or "").strip()
+            if q:
+                clauses.append(
+                    "(LOWER(name) LIKE LOWER(?) OR LOWER(system_name) LIKE LOWER(?) "
+                    "OR LOWER(body_or_station) LIKE LOWER(?) OR LOWER(notes) LIKE LOWER(?) OR LOWER(folder) LIKE LOWER(?))"
+                )
+                like_q = f"%{q}%"
+                params.extend([like_q, like_q, like_q, like_q, like_q])
+
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            rows = conn.execute(
+                f"SELECT id, name, system_name, body_or_station, folder, notes, created_at, updated_at "
+                f"FROM bookmarks {where_sql} ORDER BY updated_at DESC, id DESC",
+                tuple(params),
+            ).fetchall()
+
+            folder_rows = conn.execute(
+                "SELECT DISTINCT folder FROM bookmarks WHERE folder IS NOT NULL AND TRIM(folder) != '' ORDER BY folder ASC"
+            ).fetchall()
+            folders = [str(r["folder"]).strip() for r in folder_rows if str(r["folder"] or "").strip()]
+
+            return {
+                "success": True,
+                "bookmarks": [dict(r) for r in rows],
+                "folders": folders,
+            }
+
+    def save_bookmark(
+        self,
+        name: str,
+        system_name: str,
+        body_or_station: str = "",
+        folder: str = "General",
+        notes: str = "",
+        bookmark_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Creates or updates a Custom Bookmark in history.db."""
+        clean_name = str(name or "").strip()
+        clean_sys = str(system_name or "").strip()
+        if not clean_name:
+            return {"success": False, "error": "Bookmark name is required."}
+        if not clean_sys:
+            return {"success": False, "error": "System name is required."}
+
+        clean_body = str(body_or_station or "").strip()
+        clean_folder = str(folder or "").strip() or "General"
+        clean_notes = str(notes or "").strip()
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        with self._lock:
+            if self._conn is None:
+                return {"success": False, "error": "Journal indexer database is closed."}
+            conn = self._conn
+
+            bid: Optional[int] = None
+            if bookmark_id is not None and str(bookmark_id).strip() != "":
+                try:
+                    bid = int(bookmark_id)
+                except (TypeError, ValueError):
+                    return {"success": False, "error": "Invalid bookmark ID."}
+
+            if bid is not None and bid > 0:
+                existing = conn.execute("SELECT id FROM bookmarks WHERE id = ?", (bid,)).fetchone()
+                if not existing:
+                    return {"success": False, "error": f"Bookmark #{bid} not found."}
+                conn.execute(
+                    """
+                    UPDATE bookmarks
+                    SET name = ?, system_name = ?, body_or_station = ?, folder = ?, notes = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (clean_name, clean_sys, clean_body, clean_folder, clean_notes, now_iso, bid),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT id, name, system_name, body_or_station, folder, notes, created_at, updated_at "
+                    "FROM bookmarks WHERE id = ?",
+                    (bid,),
+                ).fetchone()
+                return {"success": True, "bookmark": dict(row), "updated": True}
+
+            cur = conn.execute(
+                """
+                INSERT INTO bookmarks (name, system_name, body_or_station, folder, notes, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (clean_name, clean_sys, clean_body, clean_folder, clean_notes, now_iso, now_iso),
+            )
+            conn.commit()
+            new_id = int(cur.lastrowid)
+            row = conn.execute(
+                "SELECT id, name, system_name, body_or_station, folder, notes, created_at, updated_at "
+                "FROM bookmarks WHERE id = ?",
+                (new_id,),
+            ).fetchone()
+            return {"success": True, "bookmark": dict(row), "updated": False}
+
+    def delete_bookmark(self, bookmark_id: int) -> Dict[str, Any]:
+        """Deletes a Custom Bookmark by ID."""
+        try:
+            bid = int(bookmark_id)
+        except (TypeError, ValueError):
+            return {"success": False, "error": "Invalid bookmark ID."}
+
+        with self._lock:
+            if self._conn is None:
+                return {"success": False, "error": "Journal indexer database is closed."}
+            conn = self._conn
+            cur = conn.execute("DELETE FROM bookmarks WHERE id = ?", (bid,))
+            conn.commit()
+            if cur.rowcount <= 0:
+                return {"success": False, "error": f"Bookmark #{bid} not found."}
+            return {"success": True, "deleted_id": bid}
+
+    def find_bookmark(self, query: str) -> Optional[Dict[str, Any]]:
+        """Finds the closest matching Custom Bookmark by exact/partial name or system."""
+        q = str(query or "").strip()
+        if not q:
+            return None
+        with self._lock:
+            if self._conn is None:
+                return None
+            conn = self._conn
+            row = conn.execute(
+                "SELECT id, name, system_name, body_or_station, folder, notes, created_at, updated_at "
+                "FROM bookmarks WHERE LOWER(name) = LOWER(?) LIMIT 1",
+                (q,),
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT id, name, system_name, body_or_station, folder, notes, created_at, updated_at "
+                    "FROM bookmarks WHERE LOWER(name) LIKE LOWER(?) OR LOWER(system_name) LIKE LOWER(?) "
+                    "ORDER BY updated_at DESC, id DESC LIMIT 1",
+                    (f"%{q}%", f"%{q}%"),
+                ).fetchone()
+            return dict(row) if row else None
+
+    # ------------------------------------------------------------------
+    # Engineering Shopping List CRUD (backed by history.db)
+    # ------------------------------------------------------------------
+
+    def list_shopping_list_items(self) -> List[Dict[str, Any]]:
+        """Lists all pinned blueprints in the Commander's Engineering Shopping List."""
+        with self._lock:
+            if self._conn is None:
+                return []
+            conn = self._conn
+            rows = conn.execute(
+                "SELECT id, engineer_name, module_name, blueprint_name, grade_from, grade_to, "
+                "experimental_effect, category, created_at "
+                "FROM shopping_list ORDER BY id ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def add_shopping_list_item(
+        self,
+        module_name: str,
+        blueprint_name: str,
+        grade_from: int = 1,
+        grade_to: int = 5,
+        experimental_effect: str = "",
+        engineer_name: str = "",
+        category: str = "ship",
+    ) -> Dict[str, Any]:
+        """Pins a blueprint + grade range + optional experimental effect to shopping_list."""
+        mod_clean = str(module_name or "").strip()
+        bp_clean = str(blueprint_name or "").strip()
+        if not mod_clean:
+            return {"success": False, "error": "module_name is required."}
+        if not bp_clean:
+            return {"success": False, "error": "blueprint_name is required."}
+
+        try:
+            g_from = max(1, min(5, int(grade_from)))
+        except (TypeError, ValueError):
+            g_from = 1
+        try:
+            g_to = max(g_from, min(5, int(grade_to)))
+        except (TypeError, ValueError):
+            g_to = 5
+
+        exp_clean = str(experimental_effect or "").strip()
+        eng_clean = str(engineer_name or "").strip()
+        cat_clean = str(category or "ship").strip().lower()
+        if cat_clean not in ("ship", "suit", "weapon"):
+            cat_clean = "ship"
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        with self._lock:
+            if self._conn is None:
+                return {"success": False, "error": "Journal indexer database is closed."}
+            conn = self._conn
+            cur = conn.execute(
+                """
+                INSERT INTO shopping_list (
+                    engineer_name, module_name, blueprint_name, grade_from, grade_to,
+                    experimental_effect, category, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (eng_clean, mod_clean, bp_clean, g_from, g_to, exp_clean, cat_clean, now_iso),
+            )
+            conn.commit()
+            new_id = int(cur.lastrowid)
+            row = conn.execute(
+                "SELECT id, engineer_name, module_name, blueprint_name, grade_from, grade_to, "
+                "experimental_effect, category, created_at FROM shopping_list WHERE id = ?",
+                (new_id,),
+            ).fetchone()
+            return {"success": True, "item": dict(row)}
+
+    def remove_shopping_list_item(self, item_id: int) -> Dict[str, Any]:
+        """Removes a pinned blueprint from shopping_list by ID."""
+        try:
+            iid = int(item_id)
+        except (TypeError, ValueError):
+            return {"success": False, "error": "Invalid shopping list item ID."}
+
+        with self._lock:
+            if self._conn is None:
+                return {"success": False, "error": "Journal indexer database is closed."}
+            conn = self._conn
+            cur = conn.execute("DELETE FROM shopping_list WHERE id = ?", (iid,))
+            conn.commit()
+            if cur.rowcount <= 0:
+                return {"success": False, "error": f"Shopping list item #{iid} not found."}
+            return {"success": True, "removed_id": iid}
+
+    def clear_shopping_list(self) -> Dict[str, Any]:
+        """Clears all pinned items from shopping_list."""
+        with self._lock:
+            if self._conn is None:
+                return {"success": False, "error": "Journal indexer database is closed."}
+            conn = self._conn
+            cur = conn.execute("DELETE FROM shopping_list")
+            conn.commit()
+            return {"success": True, "cleared_count": int(cur.rowcount or 0)}

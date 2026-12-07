@@ -237,6 +237,69 @@
       box-shadow: 0 0 10px rgba(245, 158, 11, 0.14);
     }
 
+    .panel-exit-fs-btn {
+      margin-left: auto;
+      padding: 5px 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(248, 113, 113, 0.50);
+      background: rgba(239, 68, 68, 0.14);
+      color: var(--tone-crimson-text);
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+
+    .panel-exit-fs-btn:hover {
+      background: rgba(239, 68, 68, 0.26);
+      border-color: rgba(248, 113, 113, 0.85);
+      color: var(--tone-crimson-bright);
+    }
+
+    /* Fullscreen viewport expansion: fill all available vertical space without short 380-460px caps */
+    html.is-fullscreen,
+    body.is-fullscreen {
+      height: 100%;
+      overflow: hidden;
+    }
+
+    body.is-fullscreen .bridge-shell {
+      height: 100vh;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+
+    body.is-fullscreen .tab-view:not(.hidden) {
+      flex: 1 1 0%;
+      min-height: 0;
+      overflow-y: auto;
+    }
+
+    body.is-fullscreen .two-col-grid,
+    body.is-fullscreen .sys-explorer-grid {
+      flex: 1 1 0%;
+      min-height: 0;
+      align-items: stretch;
+    }
+
+    body.is-fullscreen .two-col-grid > .panel-card,
+    body.is-fullscreen .sys-explorer-grid > .panel-card,
+    body.is-fullscreen #pane-construction > .panel-card,
+    body.is-fullscreen #pane-route > .panel-card {
+      min-height: 0;
+      height: 100%;
+    }
+
+    body.is-fullscreen .scroll-list,
+    body.is-fullscreen .sys-list-scroll,
+    body.is-fullscreen .sys-inspector-box,
+    body.is-fullscreen .plotter-table-wrap {
+      flex: 1 1 0%;
+      min-height: 220px;
+      max-height: none !important;
+    }
+
     .tab-view {
       display: flex;
       flex-direction: column;
@@ -1111,6 +1174,319 @@
       border-color: rgba(56, 189, 248, 0.42);
       background: rgba(56, 189, 248, 0.12);
     }
+
+    /* ---- ENGINEERING SHOPPING LIST ---- */
+    .mat-right-col {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 0;
+    }
+
+    body.is-fullscreen .mat-right-col {
+      height: 100%;
+    }
+
+    .shop-add-btn {
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 0.68rem;
+      font-weight: 700;
+      border: 1px solid rgba(56, 189, 248, 0.42);
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--tone-cyan-text);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .shop-add-btn:hover {
+      background: rgba(56, 189, 248, 0.24);
+    }
+
+    .shop-picker {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 9px;
+      margin: 2px 0 6px 0;
+      border-radius: 6px;
+      background: var(--bg-inset);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      font-size: 0.72rem;
+    }
+
+    .shop-picker select {
+      padding: 3px 6px;
+      border-radius: 5px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: var(--bg-panel);
+      color: var(--text-main);
+      font-size: 0.72rem;
+    }
+
+    .shop-chips-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-bottom: 6px;
+    }
+
+    .shop-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.69rem;
+      font-weight: 600;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.38);
+      color: var(--tone-amber-text);
+    }
+
+    .shop-chip-rm {
+      background: transparent;
+      border: none;
+      color: var(--tone-crimson-text);
+      font-weight: 700;
+      cursor: pointer;
+      padding: 0 2px;
+      font-size: 0.74rem;
+    }
+
+    .shop-mat-row {
+      padding: 6px 9px;
+      border-radius: 7px;
+      background: var(--bg-inset);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.78rem;
+    }
+
+    .shop-mat-row.missing {
+      cursor: pointer;
+      border-color: rgba(245, 158, 11, 0.28);
+    }
+
+    .shop-mat-row.missing:hover {
+      background: rgba(56, 189, 248, 0.08);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+
+    .shop-count-pill {
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .shop-count-pill.ok {
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: var(--tone-emerald-text);
+    }
+
+    .shop-count-pill.short {
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: var(--tone-crimson-text);
+    }
+
+    .shop-view-btn {
+      padding: 3px 8px;
+      border-radius: 5px;
+      font-size: 0.69rem;
+      font-weight: 700;
+      border: 1px solid rgba(56, 189, 248, 0.38);
+      background: rgba(56, 189, 248, 0.1);
+      color: var(--tone-cyan-text);
+      cursor: pointer;
+    }
+
+    .shop-view-btn:hover {
+      background: rgba(56, 189, 248, 0.2);
+    }
+
+    .shop-bp-accordion {
+      background: var(--bg-inset);
+      border: 1px solid rgba(245, 158, 11, 0.28);
+      border-radius: 8px;
+      padding: 7px 10px;
+    }
+
+    .shop-bp-summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+
+    .shop-bp-summary::-webkit-details-marker { display: none; }
+
+    .shop-bp-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .shop-bp-idx {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 0.67rem;
+      font-weight: 800;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.38);
+      color: var(--tone-cyan-text);
+      flex-shrink: 0;
+    }
+
+    .shop-bp-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .shop-bp-status {
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 0.67rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .shop-bp-status.ok {
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: var(--tone-emerald-text);
+    }
+
+    .shop-bp-status.short {
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      color: var(--amber-bright);
+    }
+
+    .shop-bp-chev {
+      transition: transform 0.15s ease;
+      color: var(--text-dim);
+      font-size: 0.75rem;
+    }
+
+    .shop-bp-accordion[open] .shop-bp-chev {
+      transform: rotate(180deg);
+    }
+
+    .shop-bp-body {
+      margin-top: 7px;
+      padding-top: 7px;
+      border-top: 1px solid rgba(148, 163, 184, 0.14);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    /* ---- BGS & POWERPLAY 2.0 ---- */
+    .pp-stance-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 0.69rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      color: var(--text-dim);
+      background: var(--bg-inset);
+    }
+
+    .pp-stance-pill.friendly {
+      border-color: rgba(16, 185, 129, 0.55);
+      background: rgba(16, 185, 129, 0.15);
+      color: var(--tone-emerald-text);
+    }
+
+    .pp-stance-pill.hostile {
+      border-color: rgba(239, 68, 68, 0.6);
+      background: rgba(239, 68, 68, 0.16);
+      color: var(--tone-crimson-text);
+    }
+
+    .pp-stance-pill.contested {
+      border-color: rgba(245, 158, 11, 0.55);
+      background: rgba(245, 158, 11, 0.15);
+      color: var(--amber-bright);
+    }
+
+    .bgs-tick-pill {
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.38);
+      color: var(--tone-cyan-text);
+    }
+
+    .bgs-conflict-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .bgs-conflict-card {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(239, 68, 68, 0.08);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      font-size: 0.75rem;
+    }
+
+    .bgs-state-badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 0.65rem;
+      font-weight: 700;
+      margin: 1px 2px 1px 0;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(148, 163, 184, 0.10);
+      color: var(--text-main);
+    }
+
+    .bgs-state-badge.conflict {
+      border-color: rgba(239, 68, 68, 0.55);
+      background: rgba(239, 68, 68, 0.14);
+      color: var(--tone-crimson-text);
+    }
+
+    .bgs-state-badge.boom {
+      border-color: rgba(16, 185, 129, 0.5);
+      background: rgba(16, 185, 129, 0.14);
+      color: var(--tone-emerald-text);
+    }
+
+    .bgs-state-badge.pending {
+      border-style: dashed;
+      color: var(--tone-amber-text);
+      border-color: rgba(245, 158, 11, 0.45);
+    }
   </style>
 </head>
 <body>
@@ -1151,6 +1527,8 @@
       <button type="button" class="icarus-tab-btn" data-tab="engineering">Engineers</button>
       <button type="button" class="icarus-tab-btn" data-tab="materials">Materials</button>
       <button type="button" class="icarus-tab-btn" data-tab="construction">Construction</button>
+      <button type="button" class="icarus-tab-btn" data-tab="bgs_pp">BGS / PP</button>
+      <button type="button" id="btnPanelExitFullscreen" class="panel-exit-fs-btn hidden" title="Exit Fullscreen (Esc)">✕ Exit Fullscreen</button>
     </nav>
 
     <!-- TAB 1: BRIDGE -->
@@ -1469,37 +1847,62 @@
           </div>
         </div>
 
-        <div class="panel-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <h3 class="card-title" style="border:none;padding:0;">Nearby Material Traders</h3>
-            <span id="traderSourcePill" class="sys-source-pill">STANDBY</span>
-          </div>
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0;">
-            <div class="filter-row" style="gap:5px;">
-              <button type="button" class="trader-filter-pill active" data-trader-type="all">All</button>
-              <button type="button" class="trader-filter-pill" data-trader-type="raw">Raw</button>
-              <button type="button" class="trader-filter-pill" data-trader-type="manufactured">Manufactured</button>
-              <button type="button" class="trader-filter-pill" data-trader-type="encoded">Encoded</button>
+        <div class="mat-right-col">
+          <div class="panel-card" id="shoppingListCard">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" id="btnToggleShopCollapse" style="background:transparent;border:none;color:var(--cyan);font-size:0.74rem;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;padding:0;display:inline-flex;align-items:center;gap:6px;">
+                <span id="shopCollapseChev">▾</span>
+                <span>🛒 Engineering Shopping List</span>
+                <span id="shopSummaryPill" class="sys-source-pill">0 PINNED</span>
+              </button>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <button type="button" id="btnShopViewMode" class="shop-view-btn">View: By Blueprint</button>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:0.71rem;color:var(--text-dim);cursor:pointer;">
+                  <input type="checkbox" id="chkShopHideFulfilled" /> Hide Fulfilled
+                </label>
+                <button type="button" id="btnShopClearAll" class="plotter-btn danger" style="padding:3px 8px;font-size:0.69rem;">Clear All</button>
+              </div>
             </div>
-            <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.72rem;color:var(--text-dim);cursor:pointer;">
-              <input type="checkbox" id="chkTraderLargePad" /> Large Pad Only
-            </label>
+            <div id="shoppingListBody" style="display:flex;flex-direction:column;gap:6px;min-height:0;">
+              <div id="shopPinnedChips" class="shop-chips-strip hidden"></div>
+              <div id="shopMaterialList" class="scroll-list" style="max-height:360px;">
+                <div class="empty-msg">Pin blueprints in the Engineers tab to calculate missing materials.</div>
+              </div>
+            </div>
           </div>
-          <div class="plotter-table-wrap" style="max-height:395px;">
-            <table class="plotter-table">
-              <thead>
-                <tr>
-                  <th>Type</th>
-                  <th>Station</th>
-                  <th>Star System</th>
-                  <th>St. Dist</th>
-                  <th>Dist (Ly)</th>
-                </tr>
-              </thead>
-              <tbody id="matTraderList">
-                <tr><td colspan="5" class="empty-msg">Searching nearest Material Traders...</td></tr>
-              </tbody>
-            </table>
+
+          <div class="panel-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h3 class="card-title" style="border:none;padding:0;">Nearby Material Traders</h3>
+              <span id="traderSourcePill" class="sys-source-pill">STANDBY</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0;">
+              <div class="filter-row" style="gap:5px;">
+                <button type="button" class="trader-filter-pill active" data-trader-type="all">All</button>
+                <button type="button" class="trader-filter-pill" data-trader-type="raw">Raw</button>
+                <button type="button" class="trader-filter-pill" data-trader-type="manufactured">Manufactured</button>
+                <button type="button" class="trader-filter-pill" data-trader-type="encoded">Encoded</button>
+              </div>
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.72rem;color:var(--text-dim);cursor:pointer;">
+                <input type="checkbox" id="chkTraderLargePad" /> Large Pad Only
+              </label>
+            </div>
+            <div class="plotter-table-wrap" style="max-height:260px;">
+              <table class="plotter-table">
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>Station</th>
+                    <th>Star System</th>
+                    <th>St. Dist</th>
+                    <th>Dist (Ly)</th>
+                  </tr>
+                </thead>
+                <tbody id="matTraderList">
+                  <tr><td colspan="5" class="empty-msg">Searching nearest Material Traders...</td></tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
@@ -1511,6 +1914,56 @@
         <h3 class="card-title">Colonisation Construction Projects</h3>
         <div id="constructionAccordionList" class="scroll-list" style="max-height: 460px;">
           <div class="empty-msg">No active construction projects detected.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 8: BGS & POWERPLAY 2.0 -->
+    <div id="pane-bgs_pp" class="tab-view hidden">
+      <div class="two-col-grid">
+        <!-- Left Column: Powerplay 2.0 -->
+        <div style="display:flex;flex-direction:column;gap:10px;min-height:0;">
+          <div class="panel-card" id="ppPledgeCard">
+            <h3 class="card-title">Commander Powerplay 2.0 Pledge</h3>
+            <div id="ppPledgeBody">
+              <div class="empty-msg">Not pledged to a Powerplay figure yet.</div>
+            </div>
+          </div>
+
+          <div class="panel-card" id="ppSystemCard">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h3 class="card-title" style="border:none;padding:0;">Current System Powerplay</h3>
+              <span id="ppSystemStancePill" class="pp-stance-pill">Neutral</span>
+            </div>
+            <div id="ppSystemBody">
+              <div class="empty-msg">Waiting for system Powerplay telemetry...</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Column: System BGS & Conflicts -->
+        <div class="panel-card" style="min-height:0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3 class="card-title" style="border:none;padding:0;">System BGS &amp; Conflicts — <span id="bgsSystemName" style="color:var(--amber);">—</span></h3>
+            <span id="bgsTickPill" class="bgs-tick-pill">BGS Tick: —</span>
+          </div>
+          <div id="bgsConflictsWrap" class="hidden"></div>
+          <div class="plotter-table-wrap" style="max-height:420px;">
+            <table class="plotter-table">
+              <thead>
+                <tr>
+                  <th>Minor Faction</th>
+                  <th>Influence</th>
+                  <th>Allegiance</th>
+                  <th>States</th>
+                  <th>Reputation</th>
+                </tr>
+              </thead>
+              <tbody id="bgsFactionsBody">
+                <tr><td colspan="5" class="empty-msg">Waiting for FSDJump or Location faction data...</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>
@@ -1530,6 +1983,13 @@
       let engCatFilter = 'all';
       let engSearchText = '';
       let selectedEngineerName = null;
+      let openEngPickerKey = '';
+      let engFlashMsgKey = '';
+      let shopHideFulfilled = false;
+      let shopCollapsed = false;
+      let shopViewMode = 'blueprint';
+      const shopExpandedIds = new Set();
+      let shopExpandedSeeded = false;
       let sysFilterMode = 'all';
       let sysSearchText = '';
       let selectedSysEntityId = null;
@@ -1561,7 +2021,11 @@
         materials: 'materials',
         traders: 'materials',
         construction: 'construction',
-        projects: 'construction'
+        projects: 'construction',
+        bgs_pp: 'bgs_pp',
+        bgs: 'bgs_pp',
+        powerplay: 'bgs_pp',
+        bgspp: 'bgs_pp'
       };
 
       const SHIP_TITLE_MAP = {
@@ -1614,7 +2078,7 @@
         document.querySelectorAll('.icarus-tab-btn').forEach((btn) => {
           btn.classList.toggle('active', btn.getAttribute('data-tab') === key);
         });
-        ['bridge', 'ship', 'system', 'route', 'engineering', 'materials', 'construction'].forEach((id) => {
+        ['bridge', 'ship', 'system', 'route', 'engineering', 'materials', 'construction', 'bgs_pp'].forEach((id) => {
           const el = document.getElementById(`pane-${id}`);
           if (el) el.classList.toggle('hidden', id !== key);
         });
@@ -2984,6 +3448,32 @@
         setHtmlIfChanged(bar, html);
       }
 
+      const EXP_EFFECTS_BY_MOD = {
+        'frame shift drive': ['Mass Manager', 'Deep Charge', 'Thermal Spread'],
+        'thrusters': ['Drag Drives', 'Drive Distributors', 'Thermal Spread'],
+        'power plant': ['Thermal Spread', 'Monstered'],
+        'power distributor': ['Super Conduits', 'Cluster Capacitors'],
+        'shield generator': ['Hi-Cap', 'Fast Charge', 'Lo-Draw'],
+        'shield booster': ['Super Capacitors', 'Thermo Block'],
+        'armour': ['Deep Plating'],
+        'hull reinforcement': ['Deep Plating'],
+        'multi-cannon': ['Corrosive Shell', 'Incendiary Rounds', 'Auto Loader', 'Oversized'],
+        'fragment cannon': ['Corrosive Shell', 'Incendiary Rounds'],
+        'beam laser': ['Thermal Vent', 'Oversized'],
+        'pulse laser': ['Oversized'],
+        'burst laser': ['Oversized'],
+        'rail gun': ['Super Penetrator', 'Feedback Cascade', 'Oversized'],
+        'cannon': ['Auto Loader', 'Oversized']
+      };
+
+      function getExperimentalOptionsForModule(modName) {
+        const low = String(modName || '').toLowerCase();
+        for (const [k, list] of Object.entries(EXP_EFFECTS_BY_MOD)) {
+          if (low.includes(k)) return list;
+        }
+        return [];
+      }
+
       function renderEngineerInspector(eng, liveInfo) {
         const hdr = document.getElementById('engInspectorHeader');
         const insp = document.getElementById('engInspectorPane');
@@ -2996,15 +3486,49 @@
         const badgeCls = statusLow === 'unlocked' ? 'unlocked' : ((statusLow === 'known' || statusLow === 'invited') ? 'known' : '');
         const gradeTxt = (liveInfo && liveInfo.grade != null && liveInfo.grade > 0) ? ` • G${liveInfo.grade}` : '';
 
-        const bpsHtml = (eng.blueprints || []).map((bp) => `
-          <div class="eng-bp-row">
-            <div>
-              <div style="font-weight:700;color:var(--text-main);">${esc(bp.module)}</div>
-              <div style="font-size:0.69rem;color:var(--text-dim);">${esc(bp.mod)}</div>
+        const bpsHtml = (eng.blueprints || []).map((bp, bpIdx) => {
+          const pKey = `${eng.name}::${bpIdx}`;
+          const isOpen = openEngPickerKey === pKey;
+          const isFlashed = engFlashMsgKey === pKey;
+          const modOptions = String(bp.mod || '').split(/\s*[\/&]\s*/).map((s) => s.trim()).filter(Boolean);
+          const maxG = Math.max(1, Math.min(5, Number(bp.maxGrade || 5)));
+          const gradeOpts = Array.from({ length: maxG }, (_, i) => i + 1)
+            .map((g) => `<option value="${g}">G${g}</option>`).join('');
+          const gradeToOpts = Array.from({ length: maxG }, (_, i) => i + 1)
+            .map((g) => `<option value="${g}" ${g === maxG ? 'selected' : ''}>G${g}</option>`).join('');
+          const expOpts = eng.type === 'ship' ? getExperimentalOptionsForModule(bp.module) : [];
+          const expHtml = expOpts.length
+            ? `<select class="shop-pick-exp"><option value="">No Experimental</option>${expOpts.map((e) => `<option value="${esc(e)}">${esc(e)}</option>`).join('')}</select>`
+            : '';
+
+          const pickerHtml = isOpen ? `
+            <div class="shop-picker" data-picker-key="${esc(pKey)}" data-eng-name="${esc(eng.name)}" data-eng-type="${esc(eng.type || 'ship')}" data-bp-module="${esc(bp.module)}">
+              <select class="shop-pick-bp">
+                ${(modOptions.length ? modOptions : [bp.mod]).map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('')}
+              </select>
+              ${eng.type === 'suit' ? '<span style="color:var(--text-dim);">G1 Odyssey Mod</span>' : `<span>G</span><select class="shop-pick-gfrom">${gradeOpts}</select><span>→</span><select class="shop-pick-gto">${gradeToOpts}</select>`}
+              ${expHtml}
+              <button type="button" class="shop-add-btn" data-shop-confirm="1">Add</button>
+              <button type="button" class="plotter-btn" style="padding:2px 8px;font-size:0.68rem;" data-shop-cancel="1">Cancel</button>
             </div>
-            ${renderGradePips(bp.maxGrade)}
-          </div>
-        `).join('');
+          ` : '';
+
+          return `
+            <div>
+              <div class="eng-bp-row">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-weight:700;color:var(--text-main);">${esc(bp.module)}</div>
+                  <div style="font-size:0.69rem;color:var(--text-dim);">${esc(bp.mod)}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                  ${renderGradePips(bp.maxGrade)}
+                  <button type="button" class="shop-add-btn" data-shop-open="${esc(pKey)}">${isFlashed ? '✓ Added' : '+ Shopping List'}</button>
+                </div>
+              </div>
+              ${pickerHtml}
+            </div>
+          `;
+        }).join('');
 
         setHtmlIfChanged(insp, `
           <div>
@@ -3158,6 +3682,8 @@
             : `<div class="empty-msg">${(q || matFilterGrade !== 'all') ? 'No matching materials.' : 'No materials indexed yet.'}</div>`);
         }
 
+        renderShoppingListSection(t);
+
         const mt = (t && t.material_traders) || {};
         const pillEl = document.getElementById('traderSourcePill');
         const tbodyEl = document.getElementById('matTraderList');
@@ -3257,6 +3783,279 @@
         });
       }
 
+      function renderShoppingMatRowHtml(m) {
+        const catLow = String(m.category || '').toLowerCase();
+        const isShort = !m.fulfilled;
+        const canFilterTrader = isShort && (catLow === 'raw' || catLow === 'manufactured' || catLow === 'encoded');
+        const filterAttr = canFilterTrader ? `data-shop-trader-cat="${esc(catLow)}" title="Click to filter Material Traders to ${esc(m.category)}"` : '';
+        const gradeBadge = m.grade ? `<span class="mat-grade-badge g${m.grade}">G${m.grade}</span>` : '';
+        return `
+          <div class="shop-mat-row ${isShort ? 'missing' : 'fulfilled'}" ${filterAttr}>
+            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              <span style="color:var(--text-dim);">[${esc(m.category)}]</span> ${esc(m.name)}
+            </span>
+            <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+              ${gradeBadge}
+              <span class="shop-count-pill ${isShort ? 'short' : 'ok'}">${Number(m.have || 0)} / ${Number(m.need || 0)}</span>
+            </span>
+          </div>
+        `;
+      }
+
+      function formatShoppingBpLabel(it) {
+        const gLabel = it.category === 'suit' || it.category === 'weapon'
+          ? 'G1'
+          : `G${it.grade_from || 1}–G${it.grade_to || 5}`;
+        const expTag = it.experimental_effect ? ` + ${it.experimental_effect}` : '';
+        return `${it.module_name} • ${it.blueprint_name} ${gLabel}${expTag}`;
+      }
+
+      function renderShoppingListSection(t) {
+        const sl = (t && t.shopping_list) || {};
+        const items = Array.isArray(sl.items) ? sl.items : [];
+        const mats = Array.isArray(sl.materials) ? sl.materials : [];
+        const pillEl = document.getElementById('shopSummaryPill');
+        const chipsEl = document.getElementById('shopPinnedChips');
+        const listEl = document.getElementById('shopMaterialList');
+        const viewBtn = document.getElementById('btnShopViewMode');
+
+        if (viewBtn) {
+          viewBtn.textContent = shopViewMode === 'combined' ? 'View: Combined' : 'View: By Blueprint';
+        }
+        if (pillEl) {
+          const miss = mats.filter((m) => !m.fulfilled).length;
+          pillEl.textContent = items.length
+            ? `${items.length} PINNED • ${miss} SHORT`
+            : '0 PINNED';
+        }
+        if (chipsEl) {
+          chipsEl.classList.toggle('hidden', shopViewMode !== 'combined' || !items.length);
+          chipsEl.innerHTML = shopViewMode === 'combined'
+            ? items.map((it) => `
+                <span class="shop-chip">
+                  <span>${esc(formatShoppingBpLabel(it))}</span>
+                  <button type="button" class="shop-chip-rm" data-shop-rm="${esc(it.id)}" title="Remove from shopping list">✕</button>
+                </span>
+              `).join('')
+            : '';
+        }
+        if (!listEl) return;
+        if (!items.length) {
+          shopExpandedIds.clear();
+          shopExpandedSeeded = false;
+          setHtmlIfChanged(listEl, '<div class="empty-msg">Pin blueprints in the Engineers tab to calculate missing materials.</div>');
+          return;
+        }
+
+        if (shopViewMode === 'combined') {
+          const visible = shopHideFulfilled ? mats.filter((m) => !m.fulfilled) : mats;
+          if (!visible.length) {
+            setHtmlIfChanged(listEl, '<div class="empty-msg" style="color:var(--tone-emerald-text);">All shopping list materials fulfilled!</div>');
+            return;
+          }
+          setHtmlIfChanged(listEl, visible.map(renderShoppingMatRowHtml).join(''));
+          return;
+        }
+
+        const activeIds = new Set(items.map((it, idx) => String(it.id != null ? it.id : idx)));
+        Array.from(shopExpandedIds).forEach((id) => {
+          if (!activeIds.has(id)) shopExpandedIds.delete(id);
+        });
+        if (!shopExpandedSeeded) {
+          shopExpandedSeeded = true;
+          if (items.length === 1) {
+            const firstId = String(items[0].id != null ? items[0].id : 0);
+            shopExpandedIds.add(firstId);
+          }
+        }
+
+        const bpHtml = items.map((it, idx) => {
+          const bpId = String(it.id != null ? it.id : idx);
+          const bpMats = Array.isArray(it.materials) ? it.materials : mats;
+          const bpShort = bpMats.filter((m) => !m.fulfilled).length;
+          const visibleBpMats = shopHideFulfilled ? bpMats.filter((m) => !m.fulfilled) : bpMats;
+          const isOpen = shopExpandedIds.has(bpId);
+          const rowsHtml = visibleBpMats.length
+            ? visibleBpMats.map(renderShoppingMatRowHtml).join('')
+            : '<div class="empty-msg" style="padding:6px;color:var(--tone-emerald-text);">All materials fulfilled for this blueprint!</div>';
+          return `
+            <details class="shop-bp-accordion" data-shop-bp-id="${esc(bpId)}" ${isOpen ? 'open' : ''}>
+              <summary class="shop-bp-summary">
+                <span class="shop-bp-title">
+                  <span class="shop-bp-idx">#${idx + 1}</span>
+                  <span style="overflow:hidden;text-overflow:ellipsis;">${esc(formatShoppingBpLabel(it))}</span>
+                </span>
+                <span class="shop-bp-right">
+                  <span class="shop-bp-status ${bpShort > 0 ? 'short' : 'ok'}">${bpShort > 0 ? `${bpShort} SHORT` : 'READY'}</span>
+                  <button type="button" class="shop-chip-rm" data-shop-rm="${esc(it.id)}" title="Remove blueprint">✕</button>
+                  <span class="shop-bp-chev" aria-hidden="true">▾</span>
+                </span>
+              </summary>
+              <div class="shop-bp-body">${rowsHtml}</div>
+            </details>
+          `;
+        }).join('');
+
+        if (setHtmlIfChanged(listEl, bpHtml)) {
+          listEl.querySelectorAll('.shop-bp-accordion').forEach((det) => {
+            det.addEventListener('toggle', () => {
+              const bid = det.getAttribute('data-shop-bp-id');
+              if (!bid) return;
+              if (det.open) shopExpandedIds.add(bid);
+              else shopExpandedIds.delete(bid);
+            });
+          });
+        }
+      }
+
+      function renderBgsPowerplayTab(t) {
+        const bp = (t && t.bgs_powerplay) || {};
+        const pledge = bp.pledge || {};
+        const sysPp = bp.system_powerplay || {};
+        const bgs = bp.bgs || {};
+        const tick = bp.tick || {};
+
+        const pledgeBody = document.getElementById('ppPledgeBody');
+        if (pledgeBody) {
+          if (!pledge.power) {
+            setHtmlIfChanged(pledgeBody, '<div class="empty-msg">Not pledged to a Powerplay figure yet.</div>');
+          } else {
+            const allegBadge = pledge.allegiance ? `<span class="sys-mini-tag">${esc(pledge.allegiance)}</span>` : '';
+            setHtmlIfChanged(pledgeBody, `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                <strong style="font-size:1.0rem;color:var(--amber-bright);">${esc(pledge.power)}</strong>
+                ${allegBadge}
+              </div>
+              <div class="sys-insp-kv">
+                <div class="stat-box"><span class="cell-label">Rank</span><span class="cell-value">${Number(pledge.rank || 0)}</span></div>
+                <div class="stat-box"><span class="cell-label">Total Merits</span><span class="cell-value">${Number(pledge.total_merits || 0).toLocaleString()}</span></div>
+                <div class="stat-box"><span class="cell-label">Session Merits</span><span class="cell-value" style="color:var(--tone-emerald-text);">+${Number(pledge.session_merits || 0).toLocaleString()}</span></div>
+              </div>
+            `);
+          }
+        }
+
+        const stancePill = document.getElementById('ppSystemStancePill');
+        const stanceRaw = String(sysPp.stance || 'Neutral');
+        const stanceCls = stanceRaw.toLowerCase();
+        if (stancePill) {
+          stancePill.textContent = stanceRaw;
+          stancePill.className = `pp-stance-pill ${stanceCls}`;
+        }
+
+        const sysPpBody = document.getElementById('ppSystemBody');
+        if (sysPpBody) {
+          const ctrlPow = sysPp.controlling_power || ((sysPp.powers && sysPp.powers.length) ? sysPp.powers.join(', ') : 'None');
+          const ppState = sysPp.powerplay_state || 'Unoccupied';
+          let barsHtml = '';
+          if (sysPp.control_progress != null) {
+            const pct = Math.max(0, Math.min(100, Number(sysPp.control_progress) * 100));
+            barsHtml += `
+              <div class="vital-row" style="margin-top:8px;">
+                <div class="vital-meta"><span>Control Progress</span><strong>${pct.toFixed(1)}%</strong></div>
+                <div class="progress-track"><div class="progress-fill fill-fuel" style="width:${pct}%;"></div></div>
+              </div>`;
+          }
+          if (sysPp.reinforcement != null || sysPp.undermining != null) {
+            const reinf = Number(sysPp.reinforcement || 0);
+            const under = Number(sysPp.undermining || 0);
+            const total = Math.max(1, reinf + under);
+            barsHtml += `
+              <div class="vital-row" style="margin-top:6px;">
+                <div class="vital-meta"><span>Reinforcement vs Undermining</span><strong>${reinf.toLocaleString()} / ${under.toLocaleString()}</strong></div>
+                <div class="progress-track"><div class="progress-fill fill-emerald" style="width:${Math.round((reinf / total) * 100)}%;"></div></div>
+              </div>`;
+          }
+          setHtmlIfChanged(sysPpBody, `
+            <div class="sys-insp-kv">
+              <div class="stat-box"><span class="cell-label">Controlling Power</span><span class="cell-value">${esc(ctrlPow)}</span></div>
+              <div class="stat-box"><span class="cell-label">Powerplay State</span><span class="cell-value">${esc(ppState)}</span></div>
+            </div>
+            ${barsHtml}
+          `);
+        }
+
+        const bgsSysEl = document.getElementById('bgsSystemName');
+        if (bgsSysEl) bgsSysEl.textContent = bgs.star_system || t.star_system || '—';
+
+        const tickPill = document.getElementById('bgsTickPill');
+        if (tickPill) {
+          tickPill.textContent = tick.tick_countdown_label
+            ? `BGS Tick: ${tick.tick_countdown_label} (14:00 UTC)`
+            : 'BGS Tick: 14:00 UTC';
+        }
+
+        const confWrap = document.getElementById('bgsConflictsWrap');
+        const conflicts = Array.isArray(bgs.conflicts) ? bgs.conflicts : [];
+        if (confWrap) {
+          if (!conflicts.length) {
+            confWrap.classList.add('hidden');
+            setHtmlIfChanged(confWrap, '');
+          } else {
+            confWrap.classList.remove('hidden');
+            const confHtml = conflicts.map((c) => {
+              const f1 = c.faction1 || {};
+              const f2 = c.faction2 || {};
+              const wt = String(c.war_type || 'war').toUpperCase();
+              return `
+                <div class="bgs-conflict-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                    <span class="bgs-state-badge conflict">${esc(wt)}</span>
+                    <span style="font-size:0.68rem;color:var(--text-dim);">${esc(c.status || 'Active')}</span>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
+                    <div style="min-width:0;flex:1;"><strong>${esc(f1.name)}</strong><div style="font-size:0.68rem;color:var(--text-dim);">${esc(f1.stake || '—')}</div></div>
+                    <strong style="color:var(--amber-bright);white-space:nowrap;">${Number(f1.won_days || 0)} – ${Number(f2.won_days || 0)}</strong>
+                    <div style="min-width:0;flex:1;text-align:right;"><strong>${esc(f2.name)}</strong><div style="font-size:0.68rem;color:var(--text-dim);">${esc(f2.stake || '—')}</div></div>
+                  </div>
+                </div>
+              `;
+            }).join('');
+            setHtmlIfChanged(confWrap, `<div class="bgs-conflict-grid">${confHtml}</div>`);
+          }
+        }
+
+        const facBody = document.getElementById('bgsFactionsBody');
+        if (facBody) {
+          const factions = Array.isArray(bgs.factions) ? bgs.factions : [];
+          if (!factions.length) {
+            setHtmlIfChanged(facBody, '<tr><td colspan="5" class="empty-msg">Waiting for FSDJump or Location faction data...</td></tr>');
+          } else {
+            const rowsHtml = factions.map((f) => {
+              const inf = Number(f.influence_pct || 0);
+              const ctrlTag = f.is_controlling ? ' <span class="sys-mini-tag" title="Controlling Faction">★ CTRL</span>' : '';
+              const activeBadges = (f.active_states || []).map((s) => {
+                const sl = s.toLowerCase();
+                const cls = (sl.includes('war') || sl.includes('lockdown') || sl.includes('retreat') || sl.includes('outbreak'))
+                  ? 'conflict'
+                  : ((sl.includes('boom') || sl.includes('expansion') || sl.includes('investment')) ? 'boom' : '');
+                return `<span class="bgs-state-badge ${cls}">${esc(s)}</span>`;
+              }).join('');
+              const pendBadges = (f.pending_states || []).map((s) => `<span class="bgs-state-badge pending" title="Pending">${esc(s)}</span>`).join('');
+              const statesHtml = (activeBadges || pendBadges) ? `${activeBadges}${pendBadges}` : '<span style="color:var(--text-dim);">None</span>';
+              const rep = Number(f.my_reputation || 0);
+              const repPct = Math.max(0, Math.min(100, (rep + 100) / 2));
+              return `
+                <tr>
+                  <td><strong>${esc(f.name)}</strong>${ctrlTag}<div style="font-size:0.68rem;color:var(--text-dim);">${esc(f.government || '')}</div></td>
+                  <td style="min-width:95px;">
+                    <div style="font-weight:700;">${inf.toFixed(1)}%</div>
+                    <div class="progress-track" style="height:5px;margin-top:2px;"><div class="progress-fill fill-hull" style="width:${Math.min(100, inf)}%;"></div></div>
+                  </td>
+                  <td>${esc(f.allegiance || 'Independent')}</td>
+                  <td>${statesHtml}</td>
+                  <td style="min-width:85px;">
+                    <div style="font-size:0.71rem;">${rep > 0 ? `+${rep.toFixed(0)}` : rep.toFixed(0)}</div>
+                    <div class="progress-track" style="height:5px;margin-top:2px;"><div class="progress-fill fill-emerald" style="width:${repPct}%;"></div></div>
+                  </td>
+                </tr>
+              `;
+            }).join('');
+            setHtmlIfChanged(facBody, rowsHtml);
+          }
+        }
+      }
+
       function renderActiveSecondaryTab() {
         const t = (latestStateMsg && latestStateMsg.telemetry) || {};
         if (activeTab === 'ship') renderShipTab(t);
@@ -3265,6 +4064,7 @@
         else if (activeTab === 'engineering') renderEngineersTab(t);
         else if (activeTab === 'materials') renderMaterialsTab(t);
         else if (activeTab === 'construction') renderConstructionTab(t);
+        else if (activeTab === 'bgs_pp') renderBgsPowerplayTab(t);
       }
 
       function applyPanelTheme(rawTheme) {
@@ -3382,6 +4182,21 @@
         renderActiveSecondaryTab();
       }
 
+      function setInlineFullscreenState(enabled) {
+        const isFs = Boolean(enabled);
+        document.documentElement.classList.toggle('is-fullscreen', isFs);
+        document.body.classList.toggle('is-fullscreen', isFs);
+        const exitBtn = document.getElementById('btnPanelExitFullscreen');
+        if (exitBtn) exitBtn.classList.toggle('hidden', !isFs);
+        try {
+          window.parent.postMessage({
+            type: 'soleneth:action',
+            action: 'fullscreen_inline_ack',
+            payload: { active: isFs },
+          }, '*');
+        } catch (_) {}
+      }
+
       window.addEventListener('message', (event) => {
         const msg = event.data;
         if (!msg || typeof msg !== 'object') return;
@@ -3389,6 +4204,8 @@
           applyState(msg);
         } else if (msg.type === 'soleneth:theme') {
           applyPanelTheme(msg.theme);
+        } else if (msg.type === 'soleneth:fullscreen') {
+          setInlineFullscreenState(msg.fullscreen);
         } else if (msg.type === 'soleneth:switch_panel_tab') {
           if (msg.tab) switchPanelTab(msg.tab);
         } else if (msg.type === 'soleneth:action_result') {
@@ -3397,6 +4214,25 @@
             latestStateMsg.telemetry.plotter = res.plotter;
             if (activeTab === 'route') renderRouteTab(latestStateMsg.telemetry);
           }
+          if (Array.isArray(res.items) && Array.isArray(res.materials) && latestStateMsg && latestStateMsg.telemetry) {
+            latestStateMsg.telemetry.shopping_list = res;
+            if (activeTab === 'materials') renderMaterialsTab(latestStateMsg.telemetry);
+          }
+        }
+      });
+
+      document.getElementById('btnPanelExitFullscreen')?.addEventListener('click', () => {
+        try {
+          window.parent.postMessage({ type: 'soleneth:action', action: 'exit_fullscreen', payload: {} }, '*');
+        } catch (_) {}
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && document.body.classList.contains('is-fullscreen')) {
+          e.preventDefault();
+          try {
+            window.parent.postMessage({ type: 'soleneth:action', action: 'exit_fullscreen', payload: {} }, '*');
+          } catch (_) {}
         }
       });
 
@@ -3581,15 +4417,117 @@
       const engInspEl = document.getElementById('engInspectorPane');
       if (engInspEl) {
         engInspEl.addEventListener('click', (event) => {
-          const btn = event.target && event.target.closest ? event.target.closest('[data-copy-sys]') : null;
-          if (!btn) return;
-          const sys = btn.getAttribute('data-copy-sys') || '';
-          if (!sys) return;
-          postAction('copy_next_system', { system_name: sys });
-          btn.textContent = 'Copied!';
-          setTimeout(() => { btn.textContent = 'Copy'; }, 900);
+          const target = event.target && event.target.closest ? event.target : null;
+          if (!target) return;
+
+          const copyBtn = target.closest('[data-copy-sys]');
+          if (copyBtn) {
+            const sys = copyBtn.getAttribute('data-copy-sys') || '';
+            if (!sys) return;
+            postAction('copy_next_system', { system_name: sys });
+            copyBtn.textContent = 'Copied!';
+            setTimeout(() => { copyBtn.textContent = 'Copy'; }, 900);
+            return;
+          }
+
+          const openBtn = target.closest('[data-shop-open]');
+          if (openBtn) {
+            const pKey = openBtn.getAttribute('data-shop-open') || '';
+            openEngPickerKey = (openEngPickerKey === pKey) ? '' : pKey;
+            renderEngineersTab((latestStateMsg && latestStateMsg.telemetry) || {});
+            return;
+          }
+
+          if (target.closest('[data-shop-cancel]')) {
+            openEngPickerKey = '';
+            renderEngineersTab((latestStateMsg && latestStateMsg.telemetry) || {});
+            return;
+          }
+
+          if (target.closest('[data-shop-confirm]')) {
+            const picker = target.closest('.shop-picker');
+            if (!picker) return;
+            const pKey = picker.getAttribute('data-picker-key') || '';
+            const bpSel = picker.querySelector('.shop-pick-bp');
+            const gfSel = picker.querySelector('.shop-pick-gfrom');
+            const gtSel = picker.querySelector('.shop-pick-gto');
+            const expSel = picker.querySelector('.shop-pick-exp');
+            postAction('extension_action', {
+              ext_action: 'add_shopping_list_item',
+              data: {
+                engineer_name: picker.getAttribute('data-eng-name') || '',
+                module_name: picker.getAttribute('data-bp-module') || '',
+                blueprint_name: bpSel ? bpSel.value : '',
+                grade_from: gfSel ? Number(gfSel.value) : 1,
+                grade_to: gtSel ? Number(gtSel.value) : 1,
+                experimental_effect: expSel ? expSel.value : '',
+                category: picker.getAttribute('data-eng-type') || 'ship'
+              }
+            });
+            openEngPickerKey = '';
+            engFlashMsgKey = pKey;
+            renderEngineersTab((latestStateMsg && latestStateMsg.telemetry) || {});
+            setTimeout(() => {
+              if (engFlashMsgKey === pKey) {
+                engFlashMsgKey = '';
+                renderEngineersTab((latestStateMsg && latestStateMsg.telemetry) || {});
+              }
+            }, 1200);
+          }
         });
       }
+
+      document.getElementById('btnToggleShopCollapse')?.addEventListener('click', () => {
+        shopCollapsed = !shopCollapsed;
+        const body = document.getElementById('shoppingListBody');
+        const chev = document.getElementById('shopCollapseChev');
+        if (body) body.classList.toggle('hidden', shopCollapsed);
+        if (chev) chev.textContent = shopCollapsed ? '▸' : '▾';
+      });
+
+      document.getElementById('btnShopViewMode')?.addEventListener('click', () => {
+        shopViewMode = shopViewMode === 'combined' ? 'blueprint' : 'combined';
+        renderShoppingListSection((latestStateMsg && latestStateMsg.telemetry) || {});
+      });
+
+      document.getElementById('chkShopHideFulfilled')?.addEventListener('change', (e) => {
+        shopHideFulfilled = Boolean(e.target && e.target.checked);
+        renderShoppingListSection((latestStateMsg && latestStateMsg.telemetry) || {});
+      });
+
+      document.getElementById('btnShopClearAll')?.addEventListener('click', () => {
+        postAction('extension_action', { ext_action: 'clear_shopping_list', data: {} });
+      });
+
+      document.getElementById('shopPinnedChips')?.addEventListener('click', (event) => {
+        const rmBtn = event.target && event.target.closest ? event.target.closest('[data-shop-rm]') : null;
+        if (!rmBtn) return;
+        const iid = Number(rmBtn.getAttribute('data-shop-rm') || 0);
+        if (!iid) return;
+        postAction('extension_action', { ext_action: 'remove_shopping_list_item', data: { item_id: iid } });
+      });
+
+      document.getElementById('shopMaterialList')?.addEventListener('click', (event) => {
+        const rmBtn = event.target && event.target.closest ? event.target.closest('[data-shop-rm]') : null;
+        if (rmBtn) {
+          event.preventDefault();
+          event.stopPropagation();
+          const iid = Number(rmBtn.getAttribute('data-shop-rm') || 0);
+          if (iid) {
+            postAction('extension_action', { ext_action: 'remove_shopping_list_item', data: { item_id: iid } });
+          }
+          return;
+        }
+        const row = event.target && event.target.closest ? event.target.closest('[data-shop-trader-cat]') : null;
+        if (!row) return;
+        const cat = row.getAttribute('data-shop-trader-cat') || '';
+        if (!cat) return;
+        traderTypeFilter = cat;
+        document.querySelectorAll('.trader-filter-pill[data-trader-type]').forEach((tb) => {
+          tb.classList.toggle('active', tb.getAttribute('data-trader-type') === traderTypeFilter);
+        });
+        renderMaterialsTab((latestStateMsg && latestStateMsg.telemetry) || {});
+      });
 
       document.querySelectorAll('.deck-btn').forEach((btn) => {
         btn.addEventListener('click', () => {

@@ -119,6 +119,35 @@ class GameExtension:
         """Optional generic bridge dispatcher for game-specific UI/panel actions."""
         return None
 
+    def get_callout_toggles(self) -> List[Dict[str, Any]]:
+        """Return module-specific callout toggles: [{"key": str, "label": str, "icon": str, "default": bool, "description": str}]."""
+        return []
+
+    def on_callout_settings_changed(self, game_id: str, settings: Dict[str, bool]) -> None:
+        """Optional hook called when per-game module callout toggles are updated."""
+        return None
+
+    def get_poi_extra_section(self, game_id: str) -> Optional[Dict[str, Any]]:
+        """Optional descriptor for a game-specific extension section rendered beneath POIs & Saved Locations."""
+        return None
+
+    def enrich_panel_telemetry(
+        self,
+        game_id: str,
+        telemetry: Dict[str, Any],
+        game_manager: Any = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Optional hook allowing an active extension to attach extra read-only telemetry blocks for the custom panel."""
+        return None
+
+    def get_system_prompt_hint(
+        self,
+        game_id: str,
+        profile: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Optional extra in-character tool/workflow guidance appended to the Game Mode system prompt."""
+        return ""
+
 
 def get_extensions_dir(base_dir: Optional[str] = None) -> str:
     path = base_dir or user_data_path("data", "game_extensions")

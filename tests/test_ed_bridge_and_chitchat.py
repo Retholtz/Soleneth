@@ -1072,6 +1072,42 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
             self.assertFalse(legacy_queue.exists())
             self.assertEqual(len(eu.exobio_queue), 1)
 
+    def test_phone_companion_matches_device_theme_and_has_drawer_toggle(self):
+        shell_html = Path("ui/static/companion.html").read_text(encoding="utf-8")
+        shell_css = Path("ui/static/companion.css").read_text(encoding="utf-8")
+        shell_js = Path("ui/static/companion.js").read_text(encoding="utf-8")
+        deck_html = Path("assets/game_modules/elite_dangerous/companion.html").read_text(encoding="utf-8")
+
+        self.assertIn('id="companionThemeBtn"', shell_html)
+        self.assertIn('id="metaThemeColor"', shell_html)
+        # Toggle placed after wakeLockBtn / audioRouteBtn in drawer footer
+        self.assertTrue(shell_html.index('id="wakeLockBtn"') < shell_html.index('id="companionThemeBtn"'))
+
+        for expected_css in (
+            ':root[data-theme="light"]',
+            "@media (prefers-color-scheme: light)",
+            ".theme-cycle-btn",
+        ):
+            self.assertIn(expected_css, shell_css)
+
+        for expected_js in (
+            "prefers-color-scheme: light",
+            "applyCompanionTheme",
+            "postCompanionTheme",
+            "soleneth:theme",
+            "soleneth_companion_theme_pref",
+        ):
+            self.assertIn(expected_js, shell_js)
+
+        for expected_deck in (
+            ':root[data-theme="light"]',
+            ':root[data-theme="dark"]',
+            "@media (prefers-color-scheme: light)",
+            "applyDeckTheme",
+            "soleneth:theme",
+        ):
+            self.assertIn(expected_deck, deck_html)
+
 
 if __name__ == "__main__":
     unittest.main()

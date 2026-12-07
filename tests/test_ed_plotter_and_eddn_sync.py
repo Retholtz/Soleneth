@@ -63,6 +63,7 @@ class TestElitePlotterIsolation(unittest.TestCase):
 
             dispatcher = ToolDispatcher()
             ge = GameEngine(dispatcher=dispatcher, profiles_path=prof_path)
+            ge.manager.data["active_profile"] = "crimson_desert"
             try:
                 cd_tools = ge.get_allowed_tool_names()
                 self.assertNotIn("plot_neutron_route", cd_tools)
@@ -523,6 +524,7 @@ class TestToolsAndGameManagerIntegration(unittest.TestCase):
 
             dispatcher = ToolDispatcher()
             ge = GameEngine(dispatcher=dispatcher, profiles_path=prof_path)
+            ge.manager.data["active_profile"] = "crimson_desert"
             try:
                 ge.manager.ed_plotter = ElitePlotterManager(
                     state_path=os.path.join(tmpdir, "plotter.json"),

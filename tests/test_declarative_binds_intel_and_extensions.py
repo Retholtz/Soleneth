@@ -1102,9 +1102,10 @@ class TestTypedMacroSchemaAndAdHocSequenceTool(unittest.TestCase):
             tog = mgr.toggle_trigger(gid, "auto_deploy_weapons", True)
             self.assertTrue(tog["success"])
 
+            mgr.is_game_running = lambda _gid=None: True
             te = GameTriggerEngine(mgr, engine=None)
-            # Condition fails when hardpoints already deployed -> 0 enqueued
-            self.assertEqual(te.handle_event(gid, "UnderAttack", {}, {"hardpoints_deployed": True}), 0)
+            # Condition fails when hardpoints already deployed & docked -> 0 enqueued
+            self.assertEqual(te.handle_event(gid, "UnderAttack", {}, {"hardpoints_deployed": True, "docked": True}), 0)
 
             # Spotter-Only blocks synthetic keybind triggers
             mgr.set_input_mode(gid, "spotter_only")

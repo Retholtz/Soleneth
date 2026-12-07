@@ -1264,7 +1264,7 @@
 
         // 3. Update any existing agent turns in transcript
         if (transcriptPane) {
-          transcriptPane.querySelectorAll(".turn-speaker.agent").forEach(el => {
+          transcriptPane.querySelectorAll(".turn-speaker.agent:not([data-custom-speaker='true'])").forEach(el => {
             el.innerText = agentName.toUpperCase();
           });
         }
@@ -1828,6 +1828,18 @@
       let normalTurnState = "idle"; // "idle" | "listening" | "answering" | "done"
       let normalAgentHasChunk = false;
 
+      function resolveSpeakerLabel(data) {
+        return String((data && (data.speaker_label || data.speaker_name)) || "").trim();
+      }
+
+      function formatBracketedSpeech(text, speakerLabel) {
+        const raw = String(text || "").trim();
+        const lbl = String(speakerLabel || "").trim();
+        if (!lbl || !raw) return raw;
+        if (raw.startsWith("[" + lbl + "]")) return raw;
+        return `[${lbl}] ${raw}`;
+      }
+
       function resetNormalTurn(userText) {
         normalTurnState = "listening";
         normalAgentHasChunk = false;
@@ -1861,13 +1873,20 @@
         }
       }
 
-      function setNormalAgentResponse(text) {
+      function setNormalAgentResponse(text, speakerLabel, appendSegment) {
         if (!text) return;
-        normalAgentResponse = text;
+        if (normalAgentTag) {
+          normalAgentTag.innerText = (speakerLabel || agentName).toUpperCase();
+        }
+        if (appendSegment && normalAgentResponse) {
+          normalAgentResponse = normalAgentResponse + "\n" + text;
+        } else {
+          normalAgentResponse = text;
+        }
         normalTurnState = "answering";
         normalAgentHasChunk = true;
         if (normalAgentText) {
-          normalAgentText.innerHTML = renderMarkdown(text);
+          normalAgentText.innerHTML = renderMarkdown(normalAgentResponse);
           normalAgentText.classList.remove("interrupted");
           normalAgentText.scrollTop = normalAgentText.scrollHeight;
         }
@@ -1897,10 +1916,14 @@
       function completeNormalTurn(finalContent) {
         normalTurnState = "done";
         if (finalContent) {
-          normalAgentResponse = finalContent;
-          if (normalAgentText) {
-            normalAgentText.innerHTML = renderMarkdown(finalContent);
-            normalAgentText.scrollTop = normalAgentText.scrollHeight;
+          const hasExistingBracket = /^\s*\[[^\]]+\]\s+/.test(normalAgentResponse || "");
+          const finalHasBracket = /^\s*\[[^\]]+\]\s+/.test(String(finalContent));
+          if (!normalAgentResponse || !hasExistingBracket || finalHasBracket) {
+            normalAgentResponse = finalContent;
+            if (normalAgentText) {
+              normalAgentText.innerHTML = renderMarkdown(finalContent);
+              normalAgentText.scrollTop = normalAgentText.scrollHeight;
+            }
           }
         }
       }
@@ -1921,7 +1944,7 @@
       // =========================================================================
       // Max Mode Teleprompter Transcript Logic
       // =========================================================================
-      function startNewAgentTurn(initialText) {
+      function startNewAgentTurn(initialText, speakerLabel) {
         if (!transcriptPane) return;
 
         // Dim older turns to opacity: 0.5
@@ -1939,7 +1962,13 @@
 
         const speakerTag = document.createElement("span");
         speakerTag.className = "turn-speaker agent";
-        speakerTag.innerText = agentName.toUpperCase();
+        const cleanSpeaker = String(speakerLabel || "").trim();
+        if (cleanSpeaker) {
+          speakerTag.innerText = `[${cleanSpeaker}]`;
+          speakerTag.setAttribute("data-custom-speaker", "true");
+        } else {
+          speakerTag.innerText = agentName.toUpperCase();
+        }
         headerDiv.appendChild(speakerTag);
 
         const bodyDiv = document.createElement("div");
@@ -1957,14 +1986,22 @@
         transcriptPane.scrollTo({ top: transcriptPane.scrollHeight, behavior: 'smooth' });
       }
 
-      function setMaxAgentResponse(text) {
+      function setMaxAgentResponse(text, speakerLabel, forceNewTurn) {
         if (!text) return;
         const pane = document.getElementById("transcript-pane");
         if (!pane) return;
 
+        if (forceNewTurn && currentTurnDiv) {
+          currentTurnDiv.classList.remove("active");
+          currentTurnDiv.classList.add("dimmed");
+          currentTurnSpan = null;
+          currentTurnDiv = null;
+          currentTurnRawText = "";
+        }
+
         currentTurnRawText = text;
         if (!currentTurnSpan) {
-          startNewAgentTurn(text);
+          startNewAgentTurn(text, speakerLabel);
         } else {
           currentTurnSpan.innerHTML = renderMarkdown(text);
         }
@@ -1993,13 +2030,17 @@
         }
       }
 
-      function completeAgentTurn(finalContent) {
-        if (finalContent) {
-          currentTurnRawText = finalContent;
-          if (currentTurnSpan) {
-            currentTurnSpan.innerHTML = renderMarkdown(finalContent);
-          } else {
-            startNewAgentTurn(finalContent);
+      function completeAgentTurn(finalContent, hasSpeakerSegments) {
+        if (finalContent && !(hasSpeakerSegments && currentTurnDiv)) {
+          const hasExistingBracket = /^\s*\[[^\]]+\]\s+/.test(currentTurnRawText || "");
+          const finalHasBracket = /^\s*\[[^\]]+\]\s+/.test(String(finalContent));
+          if (!currentTurnSpan || !hasExistingBracket || finalHasBracket) {
+            currentTurnRawText = finalContent;
+            if (currentTurnSpan) {
+              currentTurnSpan.innerHTML = renderMarkdown(finalContent);
+            } else {
+              startNewAgentTurn(finalContent);
+            }
           }
         }
         if (currentTurnDiv) {
@@ -2105,7 +2146,7 @@
             }
           } else if (type === "agent_turn_complete") {
             completeNormalTurn(data.content);
-            completeAgentTurn(data.content);
+            completeAgentTurn(data.content, !!data.has_speaker_segments);
           } else if (type === "agent_turn_interrupted") {
             interruptNormalTurn();
             interruptAgentTurn();
@@ -2120,10 +2161,14 @@
               agentActionText.innerText = `${data.name || "Tool"}: ${data.content || ""}`;
             } else if (data.type === "assistant") {
               actionIcon.innerText = "🔊";
+              const speakerLabel = resolveSpeakerLabel(data);
+              const formatted = formatBracketedSpeech(data.content || "", speakerLabel);
+              const isContinuation = Number(data.turn_segment_index || 0) > 0;
               const cleanSummary = (data.content || '').replace(/\s+/g, ' ').trim();
-              agentActionText.innerText = `${agentName}: ${cleanSummary.slice(0, 60)}${cleanSummary.length > 60 ? '...' : ''}`;
-              setNormalAgentResponse(data.content);
-              setMaxAgentResponse(data.content);
+              const actionSpeaker = speakerLabel ? `[${speakerLabel}]` : agentName;
+              agentActionText.innerText = `${actionSpeaker} ${cleanSummary.slice(0, 60)}${cleanSummary.length > 60 ? '...' : ''}`;
+              setNormalAgentResponse(formatted, speakerLabel, isContinuation);
+              setMaxAgentResponse(formatted, speakerLabel, true);
             } else if (data.type === "system") {
               actionIcon.innerText = "🎬";
               const cleanSummary = (data.content || '').replace(/\s+/g, ' ').trim();

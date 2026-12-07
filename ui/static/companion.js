@@ -1,7 +1,8 @@
 (() => {
   'use strict';
 
-  const CLIENT_UI_VERSION = 15;
+  const CLIENT_UI_VERSION = 18;
+  const THEME_STORAGE_KEY = 'soleneth_companion_theme_pref';
 
   const COMPANION_PANEL_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; connect-src \'none\';">';
   const COMPANION_ACTION_WINDOW_MS = 2000;
@@ -12,6 +13,7 @@
     'set_active_plotter_route',
     'copy_next_system',
     'refresh_snapshot',
+    'extension_action',
   ]);
 
   const HUD_STATE_META = {
@@ -118,6 +120,7 @@
     mountedCompanionGameId: '',
     companionPanelLoadSeq: 0,
     pendingCompanionSwitchTab: '',
+    themePref: 'auto',
     companionPanelActionTimestamps: [],
   };
 
@@ -142,11 +145,12 @@
   function setConnectionStatus(status) {
     const dot = document.getElementById('connDot');
     const lbl = document.getElementById('connLabel');
-    if (!dot || !lbl) return;
-    dot.className = 'conn-dot ' + status;
-    if (status === 'connected') lbl.textContent = 'Connected';
-    else if (status === 'reconnecting') lbl.textContent = 'Reconnecting';
-    else lbl.textContent = 'Disconnected';
+    if (dot) dot.className = 'conn-dot ' + status;
+    if (lbl) {
+      if (status === 'connected') lbl.textContent = 'Connected';
+      else if (status === 'reconnecting') lbl.textContent = 'Reconnecting';
+      else lbl.textContent = 'Disconnected';
+    }
   }
 
   function clearLockoutCountdown() {
@@ -419,8 +423,18 @@
     const ctxMode = String(
       (state.context && state.context.mode) || (state.activeGame && state.activeGame.mode) || 'chat'
     ).toLowerCase();
+    const activeGameMode = String((state.activeGame && state.activeGame.mode) || '').toLowerCase();
+    const hasCustomPanel = Boolean(state.companionPanel && state.companionPanel.has_panel && state.companionPanel.game_id);
+    const isGameOrPreview =
+      ctxMode === 'game_live' ||
+      ctxMode === 'game_preview' ||
+      ctxMode === 'game' ||
+      activeGameMode === 'game' ||
+      activeGameMode === 'game_preview' ||
+      Boolean(state.context && state.context.preview_mode) ||
+      hasCustomPanel;
     const docsVisible = isPaneActive('pane-widget-documents');
-    const hideInPlainChat = ctxMode === 'chat' && state.uiMode === 'chat' && !docsVisible;
+    const hideInPlainChat = !isGameOrPreview && ctxMode === 'chat' && state.uiMode === 'chat' && !docsVisible;
     document.body.classList.toggle('no-bottom-tabs', hideInPlainChat);
   }
 
@@ -550,12 +564,65 @@
     document.body.classList.remove('custom-panel-active');
   }
 
+  function getCompanionThemePref() {
+    try {
+      const saved = String(localStorage.getItem(THEME_STORAGE_KEY) || 'auto').trim().toLowerCase();
+      if (saved === 'light' || saved === 'dark' || saved === 'auto') return saved;
+    } catch (_) {}
+    return 'auto';
+  }
+
+  function resolveCompanionTheme(pref) {
+    const clean = String(pref || state.themePref || getCompanionThemePref()).trim().toLowerCase();
+    if (clean === 'light' || clean === 'dark') return clean;
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) return 'light';
+    return 'dark';
+  }
+
+  function postCompanionTheme(resolvedTheme) {
+    const iframe = state.mountedCompanionIframe;
+    if (!iframe || !iframe.contentWindow) return;
+    try {
+      iframe.contentWindow.postMessage({ type: 'soleneth:theme', theme: resolvedTheme }, '*');
+    } catch (_) {}
+  }
+
+  function applyCompanionTheme(pref, persist = false) {
+    const clean = (pref === 'light' || pref === 'dark' || pref === 'auto') ? pref : 'auto';
+    state.themePref = clean;
+    if (persist) {
+      try { localStorage.setItem(THEME_STORAGE_KEY, clean); } catch (_) {}
+    }
+    const resolved = resolveCompanionTheme(clean);
+    document.documentElement.setAttribute('data-theme', resolved);
+    document.documentElement.style.colorScheme = resolved;
+    const metaTheme = document.getElementById('metaThemeColor');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', resolved === 'light' ? '#f1f5f9' : '#0b0f19');
+    }
+    const btn = document.getElementById('companionThemeBtn');
+    const icon = document.getElementById('companionThemeIcon');
+    const txt = document.getElementById('companionThemeText');
+    const labels = {
+      auto: { icon: '🌓', text: 'Theme: Auto' },
+      light: { icon: '☀️', text: 'Theme: Light' },
+      dark: { icon: '🌙', text: 'Theme: Dark' },
+    };
+    const meta = labels[clean] || labels.auto;
+    if (icon) icon.textContent = meta.icon;
+    if (txt) txt.textContent = meta.text;
+    if (btn) btn.classList.toggle('active', clean !== 'auto');
+    postCompanionTheme(resolved);
+    return resolved;
+  }
+
   function pushCompanionPanelState() {
     const iframe = state.mountedCompanionIframe;
     if (!iframe || !iframe.contentWindow) return;
     try {
       iframe.contentWindow.postMessage({
         type: 'soleneth:state',
+        theme: resolveCompanionTheme(),
         game_id: state.companionPanel?.game_id || state.activeGame?.game_id || '',
         active_game: state.activeGame || {},
         tab_data: state.tabData || {},
@@ -639,6 +706,7 @@
       iframe.referrerPolicy = 'no-referrer';
       iframe.addEventListener('load', () => {
         if (state.mountedCompanionIframe !== iframe) return;
+        postCompanionTheme(resolveCompanionTheme());
         pushCompanionPanelState();
         if (state.pendingCompanionSwitchTab) {
           postCompanionSwitchTab(state.pendingCompanionSwitchTab);
@@ -779,15 +847,25 @@
     }
   }
 
+  function resolveSpeakerName(item) {
+    if (item && item.type === 'user') return 'You';
+    return String((item && (item.speaker_label || item.speaker_name || item.agent_name)) || 'Soleneth').trim() || 'Soleneth';
+  }
+
   function formatSpeakerBadge(item) {
-    const name = String(item.speaker_name || '').trim();
-    const pos = String(item.speaker_position || '').trim();
-    if (name && pos && name.toLowerCase() !== pos.toLowerCase()) {
-      return `${name} • ${pos}`;
+    if (item && item.type === 'user') return 'You';
+    return `[${resolveSpeakerName(item)}]`;
+  }
+
+  function formatTranscriptBody(item) {
+    const raw = String((item && (item.text || item.content)) || '').trim();
+    if (!raw || (item && item.type === 'user')) return raw;
+    const hasExplicitSpeaker = Boolean(String((item && (item.speaker_label || item.speaker_name)) || '').trim());
+    if (hasExplicitSpeaker) {
+      const badge = formatSpeakerBadge(item);
+      return raw.startsWith(badge) ? raw : `${badge} ${raw}`;
     }
-    if (name || pos) return name || pos;
-    if (item.agent_name) return String(item.agent_name);
-    return item.type === 'user' ? 'You' : 'Soleneth';
+    return raw;
   }
 
   function renderTranscript(items) {
@@ -804,9 +882,9 @@
       return;
     }
 
-    const latestSpoken = [...items].reverse().find((x) => x.type === 'assistant' && x.text) || items[items.length - 1];
+    const latestSpoken = [...items].reverse().find((x) => x.type === 'assistant' && (x.text || x.content)) || items[items.length - 1];
     if (latestSpoken && liveEl) {
-      liveEl.textContent = latestSpoken.text || '';
+      liveEl.textContent = formatTranscriptBody(latestSpoken);
       liveEl.classList.remove('muted');
       if (badgeEl) {
         badgeEl.textContent = formatSpeakerBadge(latestSpoken);
@@ -820,7 +898,7 @@
         .map((it) => {
           const kind = it.type === 'user' ? 'user' : 'assistant';
           const speaker = escapeHtml(formatSpeakerBadge(it));
-          const text = escapeHtml(it.text || '');
+          const text = escapeHtml(formatTranscriptBody(it));
           return `
             <div class="transcript-item ${kind}">
               <div class="transcript-meta">
@@ -1979,7 +2057,7 @@
   }
 
   function applySnapshot(snap) {
-    if (!snap || typeof snap !== 'object') return;
+    if (!snap || typeof snap !== 'object') return false;
     const srvUiVer = Number(snap.ui_version || 0);
     if (srvUiVer > CLIENT_UI_VERSION) {
       const reloadKey = `soleneth_reloaded_v${srvUiVer}`;
@@ -1987,7 +2065,7 @@
         if (!sessionStorage.getItem(reloadKey)) {
           sessionStorage.setItem(reloadKey, '1');
           window.location.reload();
-          return;
+          return true;
         }
       } catch (_) {}
     }
@@ -2012,6 +2090,8 @@
         if (state.activeTabId === docsTab.id) renderDocumentsWidget(state.tabData[docsTab.id]);
       }
     }
+    syncBottomTabBarVisibility();
+    return false;
   }
 
   function updateAudioRouteUi() {
@@ -2176,6 +2256,31 @@
     }
   }
 
+  function applyPreviewAckPayload(res) {
+    if (!res || typeof res !== 'object') return;
+    const data = res.data || {};
+    const snap = res.snapshot || data.snapshot;
+    const ctx = res.context || data.context;
+    const okFlag = typeof res.ok === 'boolean' ? res.ok : Boolean(data && data.ok);
+    if (snap) {
+      applySnapshot(snap);
+    }
+    if (ctx) {
+      applyContextUpdate(ctx);
+    }
+    if (okFlag && ctx && ctx.preview_mode) {
+      state.previewModule = res.module || data.module || { id: ctx.preview_module_id, name: ctx.preview_module_name };
+      if (Array.isArray(state.companionTabs) && state.companionTabs.length > 1) {
+        switchTab(state.companionTabs[1].id);
+      } else if (!snap) {
+        showCompanionViewPane('pane-hud');
+      }
+    } else if (ctx && !ctx.preview_mode) {
+      state.previewModule = null;
+    }
+    syncBottomTabBarVisibility();
+  }
+
   function handleWsEvent(msg) {
     if (!msg || typeof msg !== 'object') return;
     const type = msg.type;
@@ -2285,25 +2390,7 @@
         showToast(`📦 Installed ${data.module.name}`);
       }
     } else if (type === 'preview_ack') {
-      const snap = msg.snapshot || data.snapshot;
-      const ctx = msg.context || data.context;
-      const okFlag = typeof msg.ok === 'boolean' ? msg.ok : Boolean(data && data.ok);
-      if (snap) {
-        applySnapshot(snap);
-      }
-      if (ctx) {
-        applyContextUpdate(ctx);
-      }
-      if (okFlag && ctx && ctx.preview_mode) {
-        state.previewModule = msg.module || data.module || { id: ctx.preview_module_id, name: ctx.preview_module_name };
-        if (Array.isArray(state.companionTabs) && state.companionTabs.length > 1) {
-          switchTab(state.companionTabs[1].id);
-        } else if (!snap) {
-          showCompanionViewPane('pane-hud');
-        }
-      } else if (ctx && !ctx.preview_mode) {
-        state.previewModule = null;
-      }
+      applyPreviewAckPayload(msg);
     } else if (type === 'macro_ack') {
       if (data && data.preview_mode) {
         showToast('Preview Mode — desktop macro not sent');
@@ -2386,9 +2473,11 @@
     const ws = new WebSocket(wsUrl);
     ws.binaryType = 'arraybuffer';
     state.ws = ws;
+    let opened = false;
 
     ws.onopen = () => {
       if (state.ws !== ws) return;
+      opened = true;
       state.reconnectDelayMs = 1000;
       setConnectionStatus('connected');
       const wasDisconnected = state.hadWsDisconnect;
@@ -2425,6 +2514,9 @@
 
     ws.onmessage = (evt) => {
       if (state.ws !== ws) return;
+      if (ws.readyState === WebSocket.OPEN) {
+        setConnectionStatus('connected');
+      }
       if (evt.data instanceof ArrayBuffer) {
         enqueuePcmChunk(evt.data);
         return;
@@ -2443,6 +2535,9 @@
       flushPhoneAudio();
       updateAudioRouteUi();
       setConnectionStatus('reconnecting');
+      if (!opened && isPinModalHidden()) {
+        apiFetch('/api/companion/snapshot').catch(() => {});
+      }
       const delay = state.reconnectDelayMs;
       state.reconnectDelayMs = Math.min(15000, Math.round(delay * 1.6));
       state.reconnectTimer = setTimeout(connectWebSocket, delay);
@@ -2462,8 +2557,15 @@
       if (resp.ok) {
         const snap = await resp.json();
         showPinModal(false);
-        applySnapshot(snap);
-        connectWebSocket();
+        let reloading = false;
+        try {
+          reloading = Boolean(applySnapshot(snap));
+        } catch (err) {
+          console.error('[Companion] applySnapshot error:', err);
+        }
+        if (!reloading) {
+          connectWebSocket();
+        }
       }
     } catch (_) {
       // 401 opens PIN modal
@@ -3059,6 +3161,8 @@
     const mode = String(state.context.mode || 'chat').toLowerCase();
     if (mode === 'project') {
       state.uiMode = 'project';
+    } else if (mode === 'chat' && (state.uiMode === 'game_preview' || state.uiMode === 'game_live')) {
+      state.uiMode = 'chat';
     } else if (mode !== 'chat') {
       state.uiMode = mode;
     }
@@ -3204,7 +3308,11 @@
         btn.addEventListener('click', () => {
           const gid = btn.getAttribute('data-game-id');
           const mid = btn.getAttribute('data-mod-id') || gid;
-          sendWsJson({ type: 'preview_game_module', module_id: gid, game_id: gid, module_hint: mid });
+          if (!sendWsJson({ type: 'preview_game_module', module_id: gid, game_id: gid, module_hint: mid })) {
+            postAction('preview_game_module', { module_id: gid, game_id: gid, module_hint: mid }).then((res) => {
+              if (res && res.ok) applyPreviewAckPayload(res);
+            });
+          }
           closeNavDrawer();
           showCompanionViewPane('pane-hud');
           showToast(`👁️ Previewing ${btn.textContent.replace('🎮', '').trim()}…`);
@@ -3762,7 +3870,11 @@
   });
 
   document.getElementById('previewBackToGamesBtn')?.addEventListener('click', () => {
-    sendWsJson({ type: 'exit_game_preview' });
+    if (!sendWsJson({ type: 'exit_game_preview' })) {
+      postAction('exit_game_preview', {}).then((res) => {
+        if (res && res.ok) applyPreviewAckPayload(res);
+      });
+    }
     state.previewModule = null;
     showCompanionViewPane('pane-hud');
   });
@@ -3912,4 +4024,26 @@
   document.getElementById('compProjPreviewBackBtn')?.addEventListener('click', () => {
     renderProjectFilesWidget(state.activeProjectData);
   });
+
+  // Companion Phone Theme (Auto matches phone setting / Light / Dark)
+  applyCompanionTheme(getCompanionThemePref(), false);
+  const themeBtn = document.getElementById('companionThemeBtn');
+  if (themeBtn) {
+    themeBtn.addEventListener('click', () => {
+      const order = ['auto', 'light', 'dark'];
+      const cur = state.themePref || getCompanionThemePref();
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      applyCompanionTheme(next, true);
+    });
+  }
+  if (window.matchMedia) {
+    try {
+      const mq = window.matchMedia('(prefers-color-scheme: light)');
+      mq.addEventListener('change', () => {
+        if ((state.themePref || getCompanionThemePref()) === 'auto') {
+          applyCompanionTheme('auto', false);
+        }
+      });
+    } catch (_) {}
+  }
 })();

@@ -2491,6 +2491,22 @@
       "destination_name": {
         "path": "Destination.Name",
         "allow_none": true
+      },
+      "latitude": {
+        "path": "Latitude",
+        "allow_none": true
+      },
+      "longitude": {
+        "path": "Longitude",
+        "allow_none": true
+      },
+      "planet_radius": {
+        "path": "PlanetRadius",
+        "allow_none": true
+      },
+      "status_body_name": {
+        "path": "BodyName",
+        "allow_none": true
       }
     },
     "computed_ratios": {

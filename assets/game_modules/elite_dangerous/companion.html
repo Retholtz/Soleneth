@@ -5,11 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <title>Elite Dangerous — Companion Deck</title>
   <style>
-    :root {
+    :root,
+    :root[data-theme="dark"] {
+      color-scheme: dark;
       --bg: #070b14;
       --surface: #0d1525;
       --surface-2: #121d33;
       --inset: #080d18;
+      --deck-header-bg: rgba(9, 14, 26, 0.96);
       --border: rgba(56, 189, 248, 0.22);
       --border-amber: rgba(245, 158, 11, 0.34);
       --amber: #f59e0b;
@@ -19,6 +22,77 @@
       --crimson: #f87171;
       --text: #e2e8f0;
       --dim: #94a3b8;
+      --tone-amber-text: #fde68a;
+      --tone-cyan-text: #7dd3fc;
+      --tone-cyan-bright: #e0f2fe;
+      --tone-emerald-text: #6ee7b7;
+      --tone-crimson-text: #fecaca;
+      --tone-crimson-bright: #fee2e2;
+      --btn-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+      --btn-active-bg: linear-gradient(180deg, rgba(14, 116, 144, 0.44), rgba(56, 189, 248, 0.2));
+      --btn-active-shadow: inset 0 2px 7px rgba(0, 0, 0, 0.55), 0 0 10px rgba(56, 189, 248, 0.2);
+      --btn-warn-active-bg: linear-gradient(180deg, rgba(153, 27, 27, 0.48), rgba(248, 113, 113, 0.22));
+      --btn-warn-active-shadow: inset 0 2px 7px rgba(0, 0, 0, 0.55), 0 0 10px rgba(248, 113, 113, 0.22);
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-2: #e2e8f0;
+      --inset: #f8fafc;
+      --deck-header-bg: rgba(248, 250, 252, 0.96);
+      --border: rgba(3, 105, 161, 0.22);
+      --border-amber: rgba(180, 83, 9, 0.34);
+      --amber: #b45309;
+      --amber-bright: #92400e;
+      --cyan: #0369a1;
+      --emerald: #047857;
+      --crimson: #b91c1c;
+      --text: #0f172a;
+      --dim: #475569;
+      --tone-amber-text: #92400e;
+      --tone-cyan-text: #0369a1;
+      --tone-cyan-bright: #0c4a6e;
+      --tone-emerald-text: #047857;
+      --tone-crimson-text: #991b1b;
+      --tone-crimson-bright: #7f1d1d;
+      --btn-shadow: 0 1px 0 rgba(15, 23, 42, 0.12);
+      --btn-active-bg: rgba(2, 132, 199, 0.14);
+      --btn-active-shadow: inset 0 1px 4px rgba(15, 23, 42, 0.14);
+      --btn-warn-active-bg: rgba(220, 38, 38, 0.12);
+      --btn-warn-active-shadow: inset 0 1px 4px rgba(15, 23, 42, 0.14);
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme="dark"]) {
+        color-scheme: light;
+        --bg: #f1f5f9;
+        --surface: #ffffff;
+        --surface-2: #e2e8f0;
+        --inset: #f8fafc;
+        --deck-header-bg: rgba(248, 250, 252, 0.96);
+        --border: rgba(3, 105, 161, 0.22);
+        --border-amber: rgba(180, 83, 9, 0.34);
+        --amber: #b45309;
+        --amber-bright: #92400e;
+        --cyan: #0369a1;
+        --emerald: #047857;
+        --crimson: #b91c1c;
+        --text: #0f172a;
+        --dim: #475569;
+        --tone-amber-text: #92400e;
+        --tone-cyan-text: #0369a1;
+        --tone-cyan-bright: #0c4a6e;
+        --tone-emerald-text: #047857;
+        --tone-crimson-text: #991b1b;
+        --tone-crimson-bright: #7f1d1d;
+        --btn-shadow: 0 1px 0 rgba(15, 23, 42, 0.12);
+        --btn-active-bg: rgba(2, 132, 199, 0.14);
+        --btn-active-shadow: inset 0 1px 4px rgba(15, 23, 42, 0.14);
+        --btn-warn-active-bg: rgba(220, 38, 38, 0.12);
+        --btn-warn-active-shadow: inset 0 1px 4px rgba(15, 23, 42, 0.14);
+      }
     }
 
     * {
@@ -47,7 +121,7 @@
     /* Top Telemetry Strip + Sub-Tabs */
     .deck-header {
       flex-shrink: 0;
-      background: rgba(9, 14, 26, 0.96);
+      background: var(--deck-header-bg);
       border-bottom: 1px solid var(--border);
       padding: 8px 12px 0;
     }
@@ -112,7 +186,7 @@
     .subtab-btn.active {
       border-color: rgba(245, 158, 11, 0.75);
       background: rgba(245, 158, 11, 0.16);
-      color: #fde68a;
+      color: var(--tone-amber-text);
       box-shadow: 0 0 10px rgba(245, 158, 11, 0.16);
     }
 
@@ -175,7 +249,7 @@
       border-radius: 10px;
       border: 1px solid rgba(248, 113, 113, 0.5);
       background: rgba(248, 113, 113, 0.16);
-      color: #fecaca;
+      color: var(--tone-crimson-text);
       font-size: 0.78rem;
       font-weight: 700;
       cursor: pointer;
@@ -184,7 +258,7 @@
     .chitchat-btn.is-muted {
       border-color: rgba(52, 211, 153, 0.55);
       background: rgba(52, 211, 153, 0.16);
-      color: #6ee7b7;
+      color: var(--tone-emerald-text);
     }
 
     /* Controls Grid — scales cleanly to phone viewport without vertical scroll */
@@ -240,12 +314,12 @@
       border-radius: 10px;
       border: 1px solid var(--border-amber);
       background: rgba(245, 158, 11, 0.09);
-      color: #fde68a;
+      color: var(--tone-amber-text);
       font-size: clamp(0.82rem, 3.3vw, 0.92rem);
       font-weight: 700;
       text-align: left;
       cursor: pointer;
-      box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+      box-shadow: var(--btn-shadow);
       transition: transform 0.1s ease, background 0.14s ease, border-color 0.14s ease;
     }
     .ctrl-btn-main {
@@ -263,15 +337,15 @@
     .ctrl-btn.active-toggle {
       transform: translateY(1px);
       border-color: rgba(56, 189, 248, 0.85);
-      background: linear-gradient(180deg, rgba(14, 116, 144, 0.44), rgba(56, 189, 248, 0.2));
-      color: #e0f2fe;
-      box-shadow: inset 0 2px 7px rgba(0, 0, 0, 0.55), 0 0 10px rgba(56, 189, 248, 0.2);
+      background: var(--btn-active-bg);
+      color: var(--tone-cyan-bright);
+      box-shadow: var(--btn-active-shadow);
     }
     .ctrl-btn.warn.active-toggle {
       border-color: rgba(248, 113, 113, 0.88);
-      background: linear-gradient(180deg, rgba(153, 27, 27, 0.48), rgba(248, 113, 113, 0.22));
-      color: #fee2e2;
-      box-shadow: inset 0 2px 7px rgba(0, 0, 0, 0.55), 0 0 10px rgba(248, 113, 113, 0.22);
+      background: var(--btn-warn-active-bg);
+      color: var(--tone-crimson-bright);
+      box-shadow: var(--btn-warn-active-shadow);
     }
 
     .state-pill {
@@ -285,12 +359,12 @@
     .state-pill.on {
       background: rgba(16, 185, 129, 0.22);
       border: 1px solid rgba(52, 211, 153, 0.7);
-      color: #6ee7b7;
+      color: var(--tone-emerald-text);
     }
     .ctrl-btn.warn .state-pill.on {
       background: rgba(248, 113, 113, 0.22);
       border-color: rgba(248, 113, 113, 0.7);
-      color: #fecaca;
+      color: var(--tone-crimson-text);
     }
     .state-pill.off {
       background: rgba(148, 163, 184, 0.1);
@@ -377,12 +451,12 @@
     .shield-pill.online {
       border-color: rgba(56, 189, 248, 0.65);
       background: rgba(56, 189, 248, 0.16);
-      color: #7dd3fc;
+      color: var(--tone-cyan-text);
     }
     .shield-pill.offline {
       border-color: rgba(248, 113, 113, 0.65);
       background: rgba(248, 113, 113, 0.16);
-      color: #fecaca;
+      color: var(--tone-crimson-text);
     }
 
     .pips-grid {
@@ -437,12 +511,12 @@
     .flag-chip.active {
       border-color: rgba(56, 189, 248, 0.7);
       background: rgba(56, 189, 248, 0.18);
-      color: #e0f2fe;
+      color: var(--tone-cyan-bright);
     }
     .flag-chip.warn.active {
       border-color: rgba(248, 113, 113, 0.75);
       background: rgba(248, 113, 113, 0.2);
-      color: #fecaca;
+      color: var(--tone-crimson-text);
     }
 
     /* Cargo */
@@ -511,7 +585,7 @@
     .route-pill.active {
       border-color: rgba(56, 189, 248, 0.78);
       background: rgba(56, 189, 248, 0.16);
-      color: #e0f2fe;
+      color: var(--tone-cyan-bright);
     }
     .next-hop-sys {
       font-size: 1.06rem;
@@ -535,7 +609,7 @@
       border-radius: 8px;
       border: 1px solid var(--border-amber);
       background: rgba(245, 158, 11, 0.14);
-      color: #fde68a;
+      color: var(--tone-amber-text);
       font-size: 0.76rem;
       font-weight: 700;
       cursor: pointer;
@@ -543,7 +617,7 @@
     .btn-action.primary {
       border-color: rgba(56, 189, 248, 0.65);
       background: rgba(56, 189, 248, 0.18);
-      color: #e0f2fe;
+      color: var(--tone-cyan-bright);
     }
     .hop-row {
       display: flex;
@@ -650,7 +724,7 @@
     .sys-filter-pill.active {
       border-color: rgba(245, 158, 11, 0.78);
       background: rgba(245, 158, 11, 0.16);
-      color: #fde68a;
+      color: var(--tone-amber-text);
     }
     .sys-entity-btn {
       width: 100%;
@@ -682,7 +756,7 @@
       background: rgba(56, 189, 248, 0.1);
       color: var(--cyan);
     }
-    .sys-mini-tag.bio { border-color: rgba(52, 211, 153, 0.45); color: #6ee7b7; background: rgba(52, 211, 153, 0.12); }
+    .sys-mini-tag.bio { border-color: rgba(52, 211, 153, 0.45); color: var(--tone-emerald-text); background: rgba(52, 211, 153, 0.12); }
     .sys-mini-tag.geo { border-color: rgba(245, 158, 11, 0.45); color: var(--amber-bright); background: rgba(245, 158, 11, 0.12); }
     .sys-inline-detail {
       margin-top: -2px;
@@ -706,6 +780,192 @@
       border: 1px solid rgba(148, 163, 184, 0.22);
       color: var(--text);
     }
+
+    /* Engineering Shopping Cart (Phone) */
+    .shop-controls-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .shop-bp-accordion {
+      background: var(--surface);
+      border: 1px solid rgba(245, 158, 11, 0.34);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+    .shop-bp-accordion > summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .shop-bp-accordion > summary::-webkit-details-marker { display: none; }
+    .shop-bp-accordion[open] .proj-chev { transform: rotate(180deg); }
+    .shop-bp-idx {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 0.66rem;
+      font-weight: 800;
+      background: rgba(56, 189, 248, 0.16);
+      border: 1px solid rgba(56, 189, 248, 0.42);
+      color: var(--tone-cyan-text);
+      margin-right: 5px;
+    }
+    .shop-bp-status {
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 0.66rem;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
+    .shop-bp-status.ok {
+      background: rgba(16, 185, 129, 0.16);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: var(--tone-emerald-text);
+    }
+    .shop-bp-status.short {
+      background: rgba(245, 158, 11, 0.16);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      color: var(--amber-bright);
+    }
+    .shop-rm-btn {
+      background: rgba(248, 113, 113, 0.14);
+      border: 1px solid rgba(248, 113, 113, 0.4);
+      border-radius: 6px;
+      color: var(--tone-crimson-text);
+      font-size: 0.72rem;
+      font-weight: 800;
+      padding: 2px 7px;
+      cursor: pointer;
+    }
+    .shop-mat-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: var(--inset);
+      border: 1px solid rgba(148, 163, 184, 0.15);
+      font-size: 0.78rem;
+    }
+    .shop-mat-row.fulfilled { opacity: 0.65; }
+    .shop-count-pill {
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 0.71rem;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+    .shop-count-pill.ok {
+      background: rgba(16, 185, 129, 0.16);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: var(--tone-emerald-text);
+    }
+    .shop-count-pill.short {
+      background: rgba(239, 68, 68, 0.16);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: var(--tone-crimson-text);
+    }
+    .mat-grade-badge {
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 0.64rem;
+      font-weight: 800;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      color: var(--dim);
+    }
+
+    /* BGS & Powerplay 2.0 (Phone) */
+    .pp-stance-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      color: var(--dim);
+      background: var(--inset);
+    }
+    .pp-stance-pill.friendly {
+      border-color: rgba(16, 185, 129, 0.55);
+      background: rgba(16, 185, 129, 0.16);
+      color: var(--tone-emerald-text);
+    }
+    .pp-stance-pill.hostile {
+      border-color: rgba(239, 68, 68, 0.6);
+      background: rgba(239, 68, 68, 0.18);
+      color: var(--tone-crimson-text);
+    }
+    .pp-stance-pill.contested {
+      border-color: rgba(245, 158, 11, 0.55);
+      background: rgba(245, 158, 11, 0.16);
+      color: var(--amber-bright);
+    }
+    .bgs-conflict-card {
+      padding: 8px 10px;
+      border-radius: 9px;
+      border: 1px solid rgba(239, 68, 68, 0.38);
+      background: rgba(239, 68, 68, 0.08);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 0.78rem;
+    }
+    .bgs-faction-row {
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--inset);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 0.78rem;
+    }
+    .bgs-faction-row.controlling {
+      border-color: rgba(245, 158, 11, 0.52);
+      background: rgba(245, 158, 11, 0.08);
+    }
+    .bgs-bar-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.18);
+      overflow: hidden;
+    }
+    .bgs-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--cyan), var(--amber-bright));
+    }
+    .bgs-state-tag {
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 0.64rem;
+      font-weight: 700;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: var(--surface-2);
+      color: var(--dim);
+    }
+    .bgs-state-tag.conflict {
+      border-color: rgba(239, 68, 68, 0.5);
+      color: var(--tone-crimson-text);
+      background: rgba(239, 68, 68, 0.14);
+    }
+    .bgs-state-tag.boom {
+      border-color: rgba(16, 185, 129, 0.45);
+      color: var(--tone-emerald-text);
+      background: rgba(16, 185, 129, 0.14);
+    }
   </style>
 </head>
 <body>
@@ -721,6 +981,8 @@
       <button type="button" class="subtab-btn" data-subtab="system">🪐 System</button>
       <button type="button" class="subtab-btn" data-subtab="route">🗺️ Route</button>
       <button type="button" class="subtab-btn" data-subtab="construction">🏗️ Construction</button>
+      <button type="button" class="subtab-btn" data-subtab="shopping">🛒 Cart</button>
+      <button type="button" class="subtab-btn" data-subtab="bgs_pp">⚔️ BGS / PP</button>
     </nav>
   </header>
 
@@ -784,6 +1046,48 @@
     <section id="pane-construction" class="deck-pane hidden">
       <div id="constructionList" class="item-list"></div>
     </section>
+
+    <section id="pane-shopping" class="deck-pane hidden">
+      <div class="card">
+        <div class="shop-controls-row" style="margin-bottom:8px;">
+          <span class="card-title" style="margin:0;">Engineering Shopping Cart</span>
+          <span id="phoneShopSummaryPill" class="sys-mini-tag">0 PINNED</span>
+        </div>
+        <div class="shop-controls-row">
+          <button type="button" id="btnPhoneShopViewMode" class="btn-sm">View: By Blueprint</button>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.74rem;color:var(--dim);cursor:pointer;">
+            <input type="checkbox" id="chkPhoneShopHideFulfilled" /> Hide Fulfilled
+          </label>
+          <button type="button" id="btnPhoneShopClearAll" class="shop-rm-btn">Clear All</button>
+        </div>
+      </div>
+      <div id="phoneShopList" class="item-list"></div>
+    </section>
+
+    <section id="pane-bgs_pp" class="deck-pane hidden">
+      <div class="card">
+        <div class="card-title">Powerplay 2.0 Pledge</div>
+        <div id="phonePpPledgeBody"><div class="empty-state">Not pledged to a Powerplay figure yet.</div></div>
+      </div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <span class="card-title" style="margin:0;">System Powerplay</span>
+          <span id="phonePpStancePill" class="pp-stance-pill">Neutral</span>
+        </div>
+        <div id="phonePpSystemBody"><div class="empty-state">Jump or scan a system to load Powerplay telemetry.</div></div>
+      </div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <span class="card-title" style="margin:0;">System BGS &amp; Conflicts</span>
+            <div id="phoneBgsSysName" style="font-size:0.72rem;color:var(--dim);">—</div>
+          </div>
+          <span id="phoneBgsTickPill" class="sys-mini-tag">BGS Tick: 14:00 UTC</span>
+        </div>
+        <div id="phoneBgsConflicts" class="item-list" style="margin-bottom:8px;"></div>
+        <div id="phoneBgsFactions" class="item-list"></div>
+      </div>
+    </section>
   </main>
 
   <script>
@@ -823,7 +1127,16 @@
         nav: 'system',
         navigation: 'system',
         construction: 'construction',
-        projects: 'construction'
+        projects: 'construction',
+        shopping: 'shopping',
+        cart: 'shopping',
+        blueprints: 'shopping',
+        engineering: 'shopping',
+        materials: 'shopping',
+        bgs_pp: 'bgs_pp',
+        bgs: 'bgs_pp',
+        powerplay: 'bgs_pp',
+        pp: 'bgs_pp'
       };
 
       const deckState = {
@@ -835,6 +1148,10 @@
         sysSearch: '',
         expandedSysId: null,
         expandedProjectIds: new Set(),
+        expandedShopIds: new Set(),
+        shopExpandedSeeded: false,
+        shopHideFulfilled: false,
+        shopViewMode: 'blueprint',
         latestMsg: { telemetry: {}, flags: {}, tab_data: {}, status: 'standby', game_id: 'elite_dangerous' }
       };
       const _lastRenderedHtml = new WeakMap();
@@ -877,7 +1194,7 @@
         } catch (_) {}
       }
 
-      const SUBTAB_ORDER = ['controls', 'ship', 'cargo', 'system', 'route', 'construction'];
+      const SUBTAB_ORDER = ['controls', 'ship', 'cargo', 'system', 'route', 'construction', 'shopping', 'bgs_pp'];
 
       function switchSubTab(rawTab) {
         const key = TAB_ALIASES[String(rawTab || '').trim().toLowerCase()] || 'controls';
@@ -1269,7 +1586,7 @@
           <div class="sys-inline-detail">
             <div class="kv-grid">${kv.map(([k, v]) => `<div class="kv-box"><div class="kv-k">${esc(k)}</div><div class="kv-v" style="font-size:0.78rem;">${esc(v)}</div></div>`).join('')}</div>
             ${(Number(b.bio_signals || 0) > 0 || Number(b.geo_signals || 0) > 0) ? `<div><strong>Signals:</strong> ${Number(b.bio_signals || 0)} Bio • ${Number(b.geo_signals || 0)} Geo</div>` : ''}
-            ${bioSp.length ? `<div class="sys-chips">${bioSp.map((sp) => `<span class="sys-chip" style="color:#6ee7b7;">🌱 ${esc(sp)}</span>`).join('')}</div>` : ''}
+            ${bioSp.length ? `<div class="sys-chips">${bioSp.map((sp) => `<span class="sys-chip" style="color:var(--tone-emerald-text);">🌱 ${esc(sp)}</span>`).join('')}</div>` : ''}
             ${mats.length ? `<div class="sys-chips">${mats.slice(0, 6).map((m) => `<span class="sys-chip">${esc(m.name)}: ${Number(m.pct).toFixed(1)}%</span>`).join('')}</div>` : ''}
             ${rings.length ? `<div class="sys-chips">${rings.map((r) => `<span class="sys-chip">◎ ${esc(r.name)} (${esc(r.class)})</span>`).join('')}</div>` : ''}
           </div>`;
@@ -1393,6 +1710,249 @@
           : `<div class="empty-state">${intel.loading ? 'Querying EDSM & Spansh EDDN…' : 'No matching bodies or stations.'}</div>`);
       }
 
+      function formatPhoneBpLabel(it) {
+        const gLabel = it.category === 'suit' || it.category === 'weapon'
+          ? 'G1'
+          : `G${it.grade_from || 1}–G${it.grade_to || 5}`;
+        const expTag = it.experimental_effect ? ` + ${it.experimental_effect}` : '';
+        return `${it.module_name} • ${it.blueprint_name} ${gLabel}${expTag}`;
+      }
+
+      function renderPhoneShopMatRow(m) {
+        const isShort = !m.fulfilled;
+        const gBadge = m.grade ? `<span class="mat-grade-badge">G${m.grade}</span>` : '';
+        return `
+          <div class="shop-mat-row ${isShort ? 'missing' : 'fulfilled'}">
+            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              <span style="color:var(--dim);">[${esc(m.category)}]</span> ${esc(m.name)}
+            </span>
+            <span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0;">
+              ${gBadge}
+              <span class="shop-count-pill ${isShort ? 'short' : 'ok'}">${Number(m.have || 0)} / ${Number(m.need || 0)}</span>
+            </span>
+          </div>`;
+      }
+
+      function renderShopping() {
+        const t = deckState.latestMsg.telemetry || {};
+        const sl = t.shopping_list || {};
+        const items = Array.isArray(sl.items) ? sl.items : [];
+        const mats = Array.isArray(sl.materials) ? sl.materials : [];
+        const pillEl = document.getElementById('phoneShopSummaryPill');
+        const viewBtn = document.getElementById('btnPhoneShopViewMode');
+        const listEl = document.getElementById('phoneShopList');
+
+        if (viewBtn) {
+          viewBtn.textContent = deckState.shopViewMode === 'combined' ? 'View: Combined' : 'View: By Blueprint';
+        }
+        if (pillEl) {
+          const miss = mats.filter((m) => !m.fulfilled).length;
+          pillEl.textContent = items.length ? `${items.length} PINNED • ${miss} SHORT` : '0 PINNED';
+        }
+        if (!listEl) return;
+        if (!items.length) {
+          deckState.expandedShopIds.clear();
+          deckState.shopExpandedSeeded = false;
+          setHtmlIfChanged(listEl, '<div class="empty-state">No blueprints pinned. Pin blueprints from the PC Engineers tab or ask Soleneth by voice.</div>');
+          return;
+        }
+
+        if (deckState.shopViewMode === 'combined') {
+          const chipsHtml = items.map((it) => `
+            <div class="item-row" style="padding:7px 10px;">
+              <span style="font-size:0.78rem;font-weight:700;">${esc(formatPhoneBpLabel(it))}</span>
+              <button type="button" class="shop-rm-btn" data-shop-rm="${esc(it.id)}">✕</button>
+            </div>`).join('');
+          const visible = deckState.shopHideFulfilled ? mats.filter((m) => !m.fulfilled) : mats;
+          const rowsHtml = visible.length
+            ? visible.map(renderPhoneShopMatRow).join('')
+            : '<div class="empty-state" style="color:var(--tone-emerald-text);">All shopping list materials fulfilled!</div>';
+          setHtmlIfChanged(listEl, `${chipsHtml}<div class="item-list" style="margin-top:4px;">${rowsHtml}</div>`);
+          return;
+        }
+
+        const activeIds = new Set(items.map((it, idx) => String(it.id != null ? it.id : idx)));
+        Array.from(deckState.expandedShopIds).forEach((id) => {
+          if (!activeIds.has(id)) deckState.expandedShopIds.delete(id);
+        });
+        if (!deckState.shopExpandedSeeded) {
+          deckState.shopExpandedSeeded = true;
+          if (items.length === 1) {
+            deckState.expandedShopIds.add(String(items[0].id != null ? items[0].id : 0));
+          }
+        }
+
+        const bpHtml = items.map((it, idx) => {
+          const bpId = String(it.id != null ? it.id : idx);
+          const bpMats = Array.isArray(it.materials) ? it.materials : mats;
+          const bpShort = bpMats.filter((m) => !m.fulfilled).length;
+          const visibleBp = deckState.shopHideFulfilled ? bpMats.filter((m) => !m.fulfilled) : bpMats;
+          const isOpen = deckState.expandedShopIds.has(bpId);
+          const rowsHtml = visibleBp.length
+            ? visibleBp.map(renderPhoneShopMatRow).join('')
+            : '<div class="empty-state" style="padding:8px;color:var(--tone-emerald-text);">All materials fulfilled!</div>';
+          return `
+            <details class="shop-bp-accordion" data-shop-bp-id="${esc(bpId)}" ${isOpen ? 'open' : ''}>
+              <summary>
+                <div class="proj-sum-left">
+                  <div class="proj-title" style="font-size:0.84rem;"><span class="shop-bp-idx">#${idx + 1}</span>${esc(formatPhoneBpLabel(it))}</div>
+                </div>
+                <div class="proj-sum-right">
+                  <span class="shop-bp-status ${bpShort > 0 ? 'short' : 'ok'}">${bpShort > 0 ? `${bpShort} SHORT` : 'READY'}</span>
+                  <button type="button" class="shop-rm-btn" data-shop-rm="${esc(it.id)}" title="Remove blueprint">✕</button>
+                  <span class="proj-chev" aria-hidden="true">▾</span>
+                </div>
+              </summary>
+              <div class="proj-body" style="gap:5px;">${rowsHtml}</div>
+            </details>`;
+        }).join('');
+
+        if (setHtmlIfChanged(listEl, bpHtml)) {
+          listEl.querySelectorAll('.shop-bp-accordion').forEach((det) => {
+            det.addEventListener('toggle', () => {
+              const bid = det.getAttribute('data-shop-bp-id');
+              if (!bid) return;
+              if (det.open) deckState.expandedShopIds.add(bid);
+              else deckState.expandedShopIds.delete(bid);
+            });
+          });
+        }
+      }
+
+      function renderBgsPp() {
+        const t = deckState.latestMsg.telemetry || {};
+        const bp = t.bgs_powerplay || {};
+        const pledge = bp.pledge || {};
+        const sysPp = bp.system_powerplay || {};
+        const bgs = bp.bgs || {};
+        const tick = bp.tick || {};
+
+        const pledgeEl = document.getElementById('phonePpPledgeBody');
+        if (pledgeEl) {
+          if (!pledge.power) {
+            setHtmlIfChanged(pledgeEl, '<div class="empty-state">Not pledged to a Powerplay figure yet.</div>');
+          } else {
+            const alleg = pledge.allegiance ? `<span class="sys-mini-tag">${esc(pledge.allegiance)}</span>` : '';
+            setHtmlIfChanged(pledgeEl, `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                <strong style="font-size:0.95rem;color:var(--amber-bright);">${esc(pledge.power)}</strong>
+                ${alleg}
+              </div>
+              <div class="kv-grid">
+                <div class="kv-box"><div class="kv-k">Rank</div><div class="kv-v">${Number(pledge.rank || 0)}</div></div>
+                <div class="kv-box"><div class="kv-k">Total Merits</div><div class="kv-v">${Number(pledge.total_merits || 0).toLocaleString()}</div></div>
+                <div class="kv-box"><div class="kv-k">Session</div><div class="kv-v" style="color:var(--tone-emerald-text);">+${Number(pledge.session_merits || 0).toLocaleString()}</div></div>
+              </div>`);
+          }
+        }
+
+        const stancePill = document.getElementById('phonePpStancePill');
+        const stanceRaw = String(sysPp.stance || 'Neutral');
+        if (stancePill) {
+          stancePill.textContent = stanceRaw;
+          stancePill.className = `pp-stance-pill ${stanceRaw.toLowerCase()}`;
+        }
+
+        const sysEl = document.getElementById('phonePpSystemBody');
+        if (sysEl) {
+          const ctrlPow = sysPp.controlling_power || ((sysPp.powers && sysPp.powers.length) ? sysPp.powers.join(', ') : 'None');
+          const ppState = sysPp.powerplay_state || 'Unoccupied';
+          let bars = '';
+          if (sysPp.control_progress != null) {
+            const pct = Math.max(0, Math.min(100, Number(sysPp.control_progress) * 100));
+            bars += `
+              <div class="vital-row" style="margin-top:8px;">
+                <div class="vital-meta"><span>Control Progress</span><strong>${pct.toFixed(1)}%</strong></div>
+                <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
+              </div>`;
+          }
+          if (sysPp.reinforcement != null || sysPp.undermining != null) {
+            const reinf = Number(sysPp.reinforcement || 0);
+            const under = Number(sysPp.undermining || 0);
+            const tot = Math.max(1, reinf + under);
+            bars += `
+              <div class="vital-row" style="margin-top:6px;">
+                <div class="vital-meta"><span>Reinf / Undermining</span><strong>${reinf.toLocaleString()} / ${under.toLocaleString()}</strong></div>
+                <div class="progress-track"><div class="progress-fill emerald" style="width:${Math.round((reinf / tot) * 100)}%;"></div></div>
+              </div>`;
+          }
+          setHtmlIfChanged(sysEl, `
+            <div class="kv-grid">
+              <div class="kv-box"><div class="kv-k">Controlling Power</div><div class="kv-v" style="font-size:0.84rem;">${esc(ctrlPow)}</div></div>
+              <div class="kv-box"><div class="kv-k">State</div><div class="kv-v" style="font-size:0.84rem;">${esc(ppState)}</div></div>
+            </div>${bars}`);
+        }
+
+        const sysNameEl = document.getElementById('phoneBgsSysName');
+        if (sysNameEl) sysNameEl.textContent = bgs.star_system || t.star_system || '—';
+        const tickEl = document.getElementById('phoneBgsTickPill');
+        if (tickEl) {
+          tickEl.textContent = tick.tick_countdown_label
+            ? `Tick: ${tick.tick_countdown_label} (14:00 UTC)`
+            : 'Tick: 14:00 UTC';
+        }
+
+        const confEl = document.getElementById('phoneBgsConflicts');
+        const conflicts = Array.isArray(bgs.conflicts) ? bgs.conflicts : [];
+        if (confEl) {
+          if (!conflicts.length) {
+            setHtmlIfChanged(confEl, '');
+          } else {
+            setHtmlIfChanged(confEl, conflicts.map((c) => {
+              const f1 = c.faction1 || {};
+              const f2 = c.faction2 || {};
+              return `
+                <div class="bgs-conflict-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <strong style="color:var(--tone-crimson-text);">⚔️ ${esc(c.war_type || 'Conflict')} • ${esc(c.status || 'Active')}</strong>
+                    <span style="font-size:0.72rem;font-weight:800;">${Number(f1.won_days || 0)} – ${Number(f2.won_days || 0)}</span>
+                  </div>
+                  <div><strong>${esc(f1.name || '—')}</strong>${f1.stake ? ` <span style="color:var(--dim);">(${esc(f1.stake)})</span>` : ''}</div>
+                  <div style="color:var(--dim);">vs <strong>${esc(f2.name || '—')}</strong>${f2.stake ? ` (${esc(f2.stake)})` : ''}</div>
+                </div>`;
+            }).join(''));
+          }
+        }
+
+        const facEl = document.getElementById('phoneBgsFactions');
+        const factions = Array.isArray(bgs.factions) ? bgs.factions : [];
+        if (facEl) {
+          if (!factions.length) {
+            setHtmlIfChanged(facEl, '<div class="empty-state">Jump to or scan a system to populate BGS factions.</div>');
+          } else {
+            setHtmlIfChanged(facEl, factions.map((f) => {
+              const infPct = Number(f.influence_pct || 0);
+              const act = Array.isArray(f.active_states) ? f.active_states : [];
+              const pend = Array.isArray(f.pending_states) ? f.pending_states : [];
+              const rec = Array.isArray(f.recovering_states) ? f.recovering_states : [];
+              const tags = [
+                f.state ? { lbl: f.state, kind: 'active' } : null,
+                ...act.filter((s) => s && s !== f.state).map((s) => ({ lbl: s, kind: 'active' })),
+                ...pend.map((s) => ({ lbl: `Pending: ${s}`, kind: 'pending' })),
+                ...rec.map((s) => ({ lbl: `Recovering: ${s}`, kind: 'rec' })),
+              ].filter(Boolean);
+              const tagsHtml = tags.map((tg) => {
+                const low = String(tg.lbl || '').toLowerCase();
+                const cls = (low.includes('war') || low.includes('election') || low.includes('lockdown')) ? 'conflict' : (low.includes('boom') || low.includes('investment') ? 'boom' : '');
+                return `<span class="bgs-state-tag ${cls}">${esc(tg.lbl)}</span>`;
+              }).join('');
+              return `
+                <div class="bgs-faction-row ${f.is_controlling ? 'controlling' : ''}">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <strong style="color:${f.is_controlling ? 'var(--amber-bright)' : 'var(--text)'};">${f.is_controlling ? '★ ' : ''}${esc(f.name)}</strong>
+                    <strong style="color:var(--tone-cyan-text);">${infPct.toFixed(1)}%</strong>
+                  </div>
+                  <div class="bgs-bar-track"><div class="bgs-bar-fill" style="width:${Math.max(0, Math.min(100, infPct))}%;"></div></div>
+                  <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
+                    <span style="font-size:0.68rem;color:var(--dim);">${esc(f.allegiance || '')}${f.government ? ` • ${esc(f.government)}` : ''}</span>
+                    ${tagsHtml}
+                  </div>
+                </div>`;
+            }).join(''));
+          }
+        }
+      }
+
       function renderActiveTab() {
         renderHeader();
         if (deckState.activeTab === 'controls') renderControls();
@@ -1401,6 +1961,8 @@
         else if (deckState.activeTab === 'system') renderSystemPane();
         else if (deckState.activeTab === 'route') renderRoute();
         else if (deckState.activeTab === 'construction') renderConstruction();
+        else if (deckState.activeTab === 'shopping') renderShopping();
+        else if (deckState.activeTab === 'bgs_pp') renderBgsPp();
       }
 
       document.querySelectorAll('.subtab-btn').forEach((btn) => {
@@ -1472,6 +2034,44 @@
         });
       }
 
+      const btnPhoneShopView = document.getElementById('btnPhoneShopViewMode');
+      if (btnPhoneShopView) {
+        btnPhoneShopView.addEventListener('click', () => {
+          deckState.shopViewMode = deckState.shopViewMode === 'combined' ? 'blueprint' : 'combined';
+          renderShopping();
+        });
+      }
+
+      const chkPhoneShopHide = document.getElementById('chkPhoneShopHideFulfilled');
+      if (chkPhoneShopHide) {
+        chkPhoneShopHide.addEventListener('change', () => {
+          deckState.shopHideFulfilled = Boolean(chkPhoneShopHide.checked);
+          renderShopping();
+        });
+      }
+
+      const btnPhoneShopClear = document.getElementById('btnPhoneShopClearAll');
+      if (btnPhoneShopClear) {
+        btnPhoneShopClear.addEventListener('click', () => {
+          const gid = deckState.latestMsg.game_id || 'elite_dangerous';
+          sendAction('extension_action', { game_id: gid, ext_action: 'clear_shopping_list', data: {} });
+        });
+      }
+
+      const phoneShopList = document.getElementById('phoneShopList');
+      if (phoneShopList) {
+        phoneShopList.addEventListener('click', (event) => {
+          const rmBtn = event.target && event.target.closest ? event.target.closest('[data-shop-rm]') : null;
+          if (!rmBtn) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const iid = Number(rmBtn.getAttribute('data-shop-rm') || 0);
+          if (!iid) return;
+          const gid = deckState.latestMsg.game_id || 'elite_dangerous';
+          sendAction('extension_action', { game_id: gid, ext_action: 'remove_shopping_list_item', data: { item_id: iid } });
+        });
+      }
+
       // Horizontal left/right swipe gesture between top sub-tabs
       const deckBodyEl = document.querySelector('.deck-body');
       if (deckBodyEl) {
@@ -1530,10 +2130,20 @@
         }, { passive: true });
       }
 
+      function applyDeckTheme(rawTheme) {
+        const clean = String(rawTheme || '').trim().toLowerCase();
+        if (clean === 'light' || clean === 'dark') {
+          document.documentElement.setAttribute('data-theme', clean);
+        }
+      }
+
       window.addEventListener('message', (event) => {
         const msg = event.data;
         if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'soleneth:state') {
+        if (msg.type === 'soleneth:theme') {
+          applyDeckTheme(msg.theme);
+        } else if (msg.type === 'soleneth:state') {
+          if (msg.theme) applyDeckTheme(msg.theme);
           deckState.latestMsg = msg;
           renderActiveTab();
         } else if (msg.type === 'soleneth:switch_panel_tab') {
