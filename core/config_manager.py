@@ -388,6 +388,18 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     ui_cfg["hud_mode_modifiers"] = list(hud_mode_mods or [])
     cfg["hud_mode_modifiers"] = list(hud_mode_mods or [])
 
+    hud_tab_cycle_hotkey = str(ui_cfg.get("hud_tab_cycle_hotkey") or "").strip()
+    ui_cfg["hud_tab_cycle_hotkey"] = hud_tab_cycle_hotkey
+    ui_cfg["hud_tab_cycle_key_display"] = str(ui_cfg.get("hud_tab_cycle_key_display") or hud_tab_cycle_hotkey).strip()
+    raw_ht_vk = ui_cfg.get("hud_tab_cycle_vk")
+    ui_cfg["hud_tab_cycle_vk"] = int(raw_ht_vk) if raw_ht_vk not in (None, "", 0) else None
+    ht_mods = ui_cfg.get("hud_tab_cycle_modifiers")
+    ui_cfg["hud_tab_cycle_modifiers"] = list(ht_mods) if isinstance(ht_mods, (list, tuple)) else []
+    ui_cfg["hud_tab_cycle_controller_binding"] = str(ui_cfg.get("hud_tab_cycle_controller_binding") or "").strip()
+    ui_cfg["hud_tab_cycle_controller_display"] = str(
+        ui_cfg.get("hud_tab_cycle_controller_display") or ui_cfg["hud_tab_cycle_controller_binding"]
+    ).strip()
+
     # Always-On Listening Sub-Mode:
     # 1) "always_on" -> Continuous Open Mic (wake_word_enabled=False)
     # 2) "wake_word" -> Listen only with Wake Phrase (auto-sleeps after silence)

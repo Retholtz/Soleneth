@@ -38,6 +38,7 @@ VALID_FEATURE_TAGS = frozenset({
     "game_web_inquiry",
     "roleplay_session",
     "script_gen_optimizer",
+    "elite_ambient_radio",
     "unclassified",
 })
 
@@ -110,6 +111,14 @@ def get_model_pricing_per_million(
 
     today = as_of_date or datetime.datetime.now(datetime.timezone.utc).date()
 
+    if "gemini-3.8-flash-lite-tts" in m:
+        if today >= datetime.date(2027, 1, 1):
+            return (1.00, 0.10, 12.00)
+        return (0.50, 0.05, 6.00)
+    if "gemini-3.8-flash-tts" in m:
+        if today >= datetime.date(2027, 1, 1):
+            return (1.00, 0.10, 18.00)
+        return (0.50, 0.05, 9.00)
     if "gemini-3.8-flash" in m:
         if today >= datetime.date(2027, 1, 1):
             return (1.50, 0.15, 7.50)
@@ -143,6 +152,8 @@ def calculate_api_cost_usd(
     thoughts_token_count: int = 0,
     grounding_queries_count: int = 0,
     as_of_date: Optional[datetime.date] = None,
+    prompt_audio_tokens: Optional[int] = None,
+    prompt_image_tokens: Optional[int] = None,
 ) -> float:
     """
     Exact non-double-counted Gemini API cost formula:
@@ -150,6 +161,7 @@ def calculate_api_cost_usd(
       billable_output_tokens = candidates_token_count + thoughts_token_count
       search_cost = grounding_queries_count * $0.014
     """
+    m_low = str(model_name or "").strip().lower()
     in_rate, cached_rate, out_rate = get_model_pricing_per_million(model_name, as_of_date=as_of_date)
     prompt_toks = max(0, int(prompt_token_count or 0))
     cached_toks = max(0, min(prompt_toks, int(cached_content_token_count or 0)))
@@ -160,6 +172,21 @@ def calculate_api_cost_usd(
 
     uncached_input = max(0, prompt_toks - cached_toks) + tool_toks
     billable_output = cand_toks + thought_toks
+
+    if ("gemini-4-live" in m_low or "gemini-3.8-live" in m_low) and prompt_audio_tokens is not None:
+        aud_in = max(0, min(uncached_input, int(prompt_audio_tokens or 0)))
+        img_in = max(0, min(uncached_input - aud_in, int(prompt_image_tokens or 0)))
+        txt_in = max(0, uncached_input - aud_in - img_in)
+        cost = (
+            (txt_in / 1_000_000.0) * 0.75
+            + (cached_toks / 1_000_000.0) * 0.075
+            + (aud_in / 1_000_000.0) * 3.00
+            + (img_in / 1_000_000.0) * 1.00
+            + (cand_toks / 1_000_000.0) * 12.00
+            + (thought_toks / 1_000_000.0) * 4.50
+            + (search_q * GOOGLE_SEARCH_QUERY_COST_USD)
+        )
+        return round(cost, 6)
 
     cost = (
         (uncached_input / 1_000_000.0) * in_rate
@@ -533,6 +560,8 @@ def _finalize_and_log_call(
         candidates_token_count=usage["candidates_token_count"],
         thoughts_token_count=usage["thoughts_token_count"],
         grounding_queries_count=usage["grounding_queries_count"],
+        prompt_audio_tokens=usage["prompt_audio_tokens"],
+        prompt_image_tokens=usage["prompt_image_tokens"],
     )
 
     rec: Dict[str, Any] = {

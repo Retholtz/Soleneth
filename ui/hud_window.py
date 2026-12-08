@@ -1588,6 +1588,42 @@ class HUDBridge:
             return self._bridge.set_input_focused(focused)
         return {"success": False}
 
+    def get_game_hud_panel(self, game_id: str) -> dict:
+        """Discovers and loads optional `hud.html` + declarative `hud_tabs` metadata for `game_id`."""
+        try:
+            from core.game_modules import get_game_hud_panel
+            gm = getattr(self._bridge, "game_mgr", None)
+            prof = gm.get_profile(game_id) if (gm is not None and game_id) else None
+            return get_game_hud_panel(game_id, profile=prof)
+        except Exception as exc:
+            return {
+                "has_panel": False,
+                "panel_label": "HUD",
+                "html": None,
+                "hud_tabs": [],
+                "hud_tab_aliases": {},
+                "voice_commands": {},
+                "error": str(exc),
+            }
+
+    def get_hud_game_telemetry(self, game_id: str = "") -> dict:
+        """Relays enriched game telemetry snapshot on-demand for active non-Chat HUD tabs."""
+        if hasattr(self._bridge, "get_game_telemetry"):
+            try:
+                return self._bridge.get_game_telemetry()
+            except Exception:
+                pass
+        return {}
+
+    def dispatch_hud_panel_action(self, game_id: str, action: str, payload: Optional[dict] = None) -> dict:
+        """Relays allowlisted actions from sandboxed `hud.html` iframe through GuiBridge."""
+        if hasattr(self._bridge, "panel_companion_action"):
+            pl = dict(payload) if isinstance(payload, dict) else {}
+            if game_id and not pl.get("game_id"):
+                pl["game_id"] = game_id
+            return self._bridge.panel_companion_action(action, pl)
+        return {"ok": False, "status": "unavailable", "message": "Bridge unavailable."}
+
 
 class HudWindow:
     """Encapsulates the PyWebView HUD interface, floating overlay, and system tray."""

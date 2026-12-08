@@ -5,6 +5,16 @@
   "version": "1.0.0",
   "author": "Soleneth",
   "panel_label": "Bridge",
+  "hud_panel": "hud.html",
+  "hud_tabs": [
+    { "id": "construction", "label": "Construction", "hide_chat_input": true },
+    { "id": "blueprints", "label": "Blueprints", "hide_chat_input": true }
+  ],
+  "hud_tab_aliases": {
+    "chat": ["hud chat", "overlay chat"],
+    "construction": ["hud construction", "overlay construction"],
+    "blueprints": ["hud blueprint", "hud blueprints", "overlay blueprint", "overlay blueprints"]
+  },
   "description": "Live journal and status telemetry, XML keybind scanner, Spansh/Inara/EDSM intel, voice macros, GalNet news, VR presets, and Companion Deck tabs for Elite Dangerous.",
   "game_ids": [
     "elite_dangerous",
@@ -1536,6 +1546,11 @@
       "LandingGearToggle": {
         "phrase": "deploy landing gear",
         "description": "Toggle Landing Gear",
+        "aliases": [
+          "retract landing gear",
+          "landing gear",
+          "toggle landing gear"
+        ],
         "condition": "!state.landing_gear_down",
         "condition_skip_ack": "Landing gear is already deployed.",
         "variants": [
@@ -1563,6 +1578,11 @@
       "DeployHardpointToggle": {
         "phrase": "deploy hardpoints",
         "description": "Toggle Hardpoints",
+        "aliases": [
+          "retract hardpoints",
+          "toggle hardpoints",
+          "hardpoints"
+        ],
         "condition": "!state.hardpoints_deployed",
         "condition_skip_ack": "Hardpoints are already deployed.",
         "variants": [
@@ -1670,7 +1690,8 @@
         "description": "Target Next System in Route",
         "aliases": [
           "next route system",
-          "next jump"
+          "next jump",
+          "plot next jump"
         ]
       },
       "GalaxyMapOpen": {
@@ -1817,6 +1838,70 @@
         "aliases": [
           "systems panel",
           "internal panel"
+        ]
+      },
+      "OrderRequestDock": {
+        "phrase": "recall fighter",
+        "description": "Order Fighter: Recall / Dock",
+        "aliases": [
+          "dock fighter",
+          "fighter dock",
+          "recall npc fighter",
+          "return fighter",
+          "order request dock"
+        ]
+      },
+      "OrderDefensiveBehaviour": {
+        "phrase": "fighter defensive",
+        "description": "Order Fighter: Defensive",
+        "aliases": [
+          "defensive behaviour",
+          "fighter defend",
+          "order defensive behaviour"
+        ]
+      },
+      "OrderAggressiveBehaviour": {
+        "phrase": "fighter aggressive",
+        "description": "Order Fighter: Aggressive",
+        "aliases": [
+          "fighter attack",
+          "attack at will",
+          "order aggressive behaviour"
+        ]
+      },
+      "OrderFocusTarget": {
+        "phrase": "fighter attack target",
+        "description": "Order Fighter: Attack My Target",
+        "aliases": [
+          "focus target",
+          "fighter focus target",
+          "attack my target",
+          "order focus target"
+        ]
+      },
+      "OrderHoldFire": {
+        "phrase": "fighter hold fire",
+        "description": "Order Fighter: Hold Fire",
+        "aliases": [
+          "hold fire",
+          "order hold fire"
+        ]
+      },
+      "OrderHoldPosition": {
+        "phrase": "fighter hold position",
+        "description": "Order Fighter: Hold Position",
+        "aliases": [
+          "hold position",
+          "order hold position"
+        ]
+      },
+      "OrderFollow": {
+        "phrase": "fighter follow me",
+        "description": "Order Fighter: Follow Me",
+        "aliases": [
+          "fighter follow",
+          "form up",
+          "order follow"
         ]
       }
     }
@@ -2043,6 +2128,27 @@
         }
       ]
     },
+    "recall fighter": {
+      "description": "Order the active Ship-Launched Fighter (or NPC pilot {npc_name}) to return and dock with the mother ship via the synced OrderRequestDock bind",
+      "ack": "Transmitting recall order to the fighter, Commander.",
+      "aliases": [
+        "dock fighter",
+        "fighter dock",
+        "recall npc fighter",
+        "recall {npc_name}",
+        "return fighter",
+        "order fighter dock"
+      ],
+      "sync": true,
+      "steps": [
+        {
+          "action": "trigger_bind",
+          "phrase": "OrderRequestDock",
+          "abort_if_not_found": true,
+          "delay_ms": 150
+        }
+      ]
+    },
     "request docking": {
       "description": "Open the Left Panel, switch to Contacts, select the station/carrier, and request docking clearance (automatically zeros throttle at the end if Autodock Enabled is checked)",
       "condition": "!state.docked and !state.supercruise",
@@ -2061,18 +2167,23 @@
           "goal": "Request Docking",
           "preferred_input": "keyboard",
           "max_steps": 5,
-          "abort_if_not_found": true
+          "abort_if_not_found": true,
+          "verify_on_events": [
+            "DockingRequested",
+            "DockingGranted"
+          ],
+          "cleanup_bind": "nav panel"
         },
         {
           "action": "wait",
-          "ms": 400,
+          "ms": 100,
           "if_profile_flag": "autodock_enabled"
         },
         {
           "action": "trigger_bind",
           "phrase": "all stop",
           "if_profile_flag": "autodock_enabled",
-          "delay_ms": 150
+          "delay_ms": 80
         }
       ]
     }
@@ -2658,7 +2769,8 @@
                 "Name_Localised",
                 "Name"
               ],
-              "count": "Count"
+              "count": "Count",
+              "stolen": "Stolen"
             }
           }
         }

@@ -1367,6 +1367,67 @@ class CompanionChitChatManager:
             f"{profanity_rule}{recent_avoid}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant.{roster_banter_part}"
         )
 
+    @staticmethod
+    def _is_routine_security_scan_chatter(code_low: str, msg_low: str, sender_low: str) -> bool:
+        """Returns True for repetitive local security/police cargo scan & clean-bill broadcasts."""
+        if code_low.startswith(("$police_", "$military_", "$bounty_")):
+            if any(tok in code_low for tok in ("scan", "clean", "clear", "carryon", "movealong", "nothing", "free")):
+                return True
+        scan_phrases = (
+            "scan detected",
+            "scanning your",
+            "submit to a scan",
+            "nothing to see here",
+            "carry on, commander",
+            "all clear",
+            "clean scan",
+            "no bounties",
+            "you are free to go",
+            "proceed, commander",
+            "cargo scan",
+            "ship scan",
+        )
+        return any(p in msg_low for p in scan_phrases)
+
+    def _resolve_cargo_context(self, game_id: str, state_snapshot: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Queries the matching active GameExtension for cargo/inventory value & risk guidance (100% game-agnostic)."""
+        prof = None
+        if self.game_manager and hasattr(self.game_manager, "get_profile"):
+            try:
+                prof = self.game_manager.get_profile(game_id)
+            except Exception:
+                prof = None
+        st = dict(state_snapshot or {})
+        adapter = getattr(self.game_manager, "active_telemetry_adapter", None) if self.game_manager else None
+        if adapter is not None and st.get("cargo_items") is None and st.get("cargo_manifest") is None and hasattr(adapter, "get_state"):
+            try:
+                full_st = adapter.get_state() or {}
+                for k in ("cargo_items", "cargo_manifest", "cargo_count", "cargo_used"):
+                    if st.get(k) is None and full_st.get(k) is not None:
+                        st[k] = full_st.get(k)
+            except Exception:
+                pass
+
+        ext_maps = []
+        gm_exts = getattr(self.game_manager, "active_extensions", None) if self.game_manager else None
+        if isinstance(gm_exts, dict):
+            ext_maps.append(gm_exts)
+        ge = getattr(self.engine, "game_engine", None) if self.engine else None
+        ge_exts = getattr(ge, "active_extensions", None) if ge else None
+        if isinstance(ge_exts, dict) and ge_exts is not gm_exts:
+            ext_maps.append(ge_exts)
+
+        for emap in ext_maps:
+            for ext in emap.values():
+                try:
+                    if hasattr(ext, "matches_game") and ext.matches_game(game_id, prof) and hasattr(ext, "describe_cargo_context"):
+                        res = ext.describe_cargo_context(st)
+                        if isinstance(res, dict):
+                            return res
+                except Exception:
+                    continue
+        return None
+
     def _get_session_scan_id(self, game_id: str) -> str:
         """
         Derives a session key for the temporary scanned-NPC log so it resets automatically
@@ -1480,6 +1541,13 @@ class CompanionChitChatManager:
             or getattr(self.engine, "is_tool_executing", False)
         ):
             return True
+        tts_mgr = getattr(self.engine, "tts_manager", None)
+        if tts_mgr is not None and hasattr(tts_mgr, "has_ambient_activity"):
+            try:
+                if tts_mgr.has_ambient_activity(recent_grace_sec=8.0):
+                    return True
+            except Exception:
+                pass
         lock_fn = getattr(self.engine, "_get_tts_playback_lock", None)
         if callable(lock_fn):
             try:
@@ -1619,6 +1687,24 @@ class CompanionChitChatManager:
                         for k_old in sorted(seen_map, key=seen_map.get)[:40]:
                             seen_map.pop(k_old, None)
 
+            st = dict(state_snapshot or {})
+            if not st and self.game_manager and getattr(self.game_manager, "active_telemetry_adapter", None):
+                try:
+                    st = self.game_manager.active_telemetry_adapter.get_live_state() or {}
+                except Exception:
+                    st = {}
+            cargo_info = self._resolve_cargo_context(game_id, st) if bucket == "npc" else None
+
+            if bucket == "npc" and self._is_routine_security_scan_chatter(code_low, msg_low, raw_sender.lower()):
+                if isinstance(cargo_info, dict) and not cargo_info.get("has_notable_cargo"):
+                    return False
+                scan_cooldown = 180.0 if isinstance(cargo_info, dict) else 600.0
+                with self._lock:
+                    last_scan_ts = float(getattr(self, "_last_security_scan_chatter_ts", 0.0) or 0.0)
+                    if (now - last_scan_ts) < scan_cooldown:
+                        return False
+                    self._last_security_scan_chatter_ts = now
+
             # Short 4s anti-burst gate for live Player/Squadron chat; 60s for NPC commentary, 25s for System/Local
             min_gap = 4.0 if bucket in ("player", "squadron") else (60.0 if bucket == "npc" else 25.0)
             with self._lock:
@@ -1633,14 +1719,8 @@ class CompanionChitChatManager:
                 else ""
             )
             if bucket == "npc":
-                # Attach live cargo/inventory facts so Soleneth NEVER hallucinates an "empty cargo hold" when hauling!
+                # Attach live cargo/inventory facts & value tier guidance so Soleneth matches cargo value cleanly
                 cargo_note = ""
-                st = dict(state_snapshot or {})
-                if not st and self.game_manager and getattr(self.game_manager, "active_telemetry_adapter", None):
-                    try:
-                        st = self.game_manager.active_telemetry_adapter.get_live_state() or {}
-                    except Exception:
-                        st = {}
                 c_items = st.get("cargo_items") or st.get("cargo_manifest")
                 c_count = st.get("cargo_count") if st.get("cargo_count") is not None else st.get("cargo_used")
                 c_cap = st.get("cargo_capacity")
@@ -1670,6 +1750,8 @@ class CompanionChitChatManager:
                         if int(c_count) > 0
                         else f" Live cargo hold: completely empty (0t{cap_part})."
                     )
+                if isinstance(cargo_info, dict) and cargo_info.get("prompt_guidance"):
+                    cargo_note += f" {cargo_info['prompt_guidance']}"
                 chat_prompt = (
                     f"[IN-GAME CHAT RELAY — NPC CHATTER] "
                     f"Background NPC ({sender}) just broadcast: \"{msg_txt}\".{cargo_note} "

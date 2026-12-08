@@ -23,6 +23,9 @@ from core.game_extensions import (
 )
 from core.game_manager import GameManager
 from core.tts_manager import (
+    FLOOR_PRIORITY_AMBIENT,
+    FLOOR_PRIORITY_PROACTIVE,
+    FLOOR_PRIORITY_USER_REPLY,
     PRIORITY_AMBIENT,
     AllegianceVoiceSelector,
     TTSManager,
@@ -32,6 +35,8 @@ from core.tts_manager import (
 _ambient_mod = load_bundled_submodule("elite_dangerous", "ambient_radio")
 AmbientRadioEngine = _ambient_mod.AmbientRadioEngine
 LocalTrafficBuffer = _ambient_mod.LocalTrafficBuffer
+_indexer_mod = load_bundled_submodule("elite_dangerous", "journal_indexer")
+JournalIndexer = _indexer_mod.JournalIndexer
 
 
 def _make_pcm_sine(freq_hz: float, duration_sec: float = 0.25, sample_rate: int = 24000, amp: float = 0.5) -> bytes:
@@ -295,9 +300,9 @@ class TestAmbientRadio(unittest.TestCase):
 
         tts_mgr.stop()
 
-    def test_higher_priority_speech_preempts_and_clears_ambient_playback(self):
+    def test_higher_priority_speech_preempts_and_queues_ambient_playback(self):
         fake_eng = _FakeEngine()
-        tts_mgr = TTSManager(engine=fake_eng, max_ambient_queue=3)
+        tts_mgr = TTSManager(engine=fake_eng, max_ambient_queue=3, post_speech_delay_sec=0.05)
 
         # Enqueue two long ambient clips (~1.2s each)
         long_pcm = _make_pcm_sine(900.0, duration_sec=1.2)
@@ -320,20 +325,124 @@ class TestAmbientRadio(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(tts_mgr.is_ambient_playing())
 
-        # Simulate Co-Pilot speech / PTT preemption
+        # Crew/Co-Pilot speech preempts active clip while preserving freshly queued ambient items
         fake_eng.is_speaking = True
         was_preempted = tts_mgr.preempt_ambient("copilot_speech")
         t.join(timeout=1.5)
 
         self.assertTrue(was_preempted)
         self.assertFalse(tts_mgr.is_ambient_playing())
-        self.assertEqual(tts_mgr.queued_ambient_count(), 0)
+        self.assertEqual(tts_mgr.queued_ambient_count(), 1)
         self.assertEqual(completed_flag, [False])
         self.assertGreaterEqual(fake_eng.audio.cleared, 1)
         self.assertGreaterEqual(fake_eng.audio_player.barge_ins, 1)
 
-        # While higher-priority speech is active, new ambient audio must be rejected
-        self.assertFalse(tts_mgr.enqueue_ambient(long_pcm, apply_bandpass=False, priority=PRIORITY_AMBIENT))
+        # While higher-priority crew speech is active, allow_queue_when_busy=False still rejects...
+        self.assertFalse(
+            tts_mgr.enqueue_ambient(
+                long_pcm,
+                apply_bandpass=False,
+                priority=PRIORITY_AMBIENT,
+                allow_queue_when_busy=False,
+                start_worker=False,
+            )
+        )
+        # ...while default queueing holds it until PTT clears everything or crew finishes
+        self.assertTrue(tts_mgr.enqueue_ambient(long_pcm, apply_bandpass=False, sender="ATC-3", start_worker=False))
+        self.assertEqual(tts_mgr.queued_ambient_count(), 2)
+
+        # Explicit PTT / stop_playback preemption clears the entire queue
+        self.assertTrue(tts_mgr.preempt_ambient("ptt"))
+        self.assertEqual(tts_mgr.queued_ambient_count(), 0)
+        tts_mgr.stop()
+
+    def test_property_is_speaking_does_not_self_preempt_ambient_playback(self):
+        """
+        Regression test: SolenethEngine.is_speaking is a @property that aggregates audio.is_speaking.
+        Writing ambient chunk 1 sets audio.is_speaking=True before the prebuffer drains; TTSManager
+        must NOT treat ambient radio's own audio buffer state as higher-priority speech.
+        """
+        class _PropEngine(_FakeEngine):
+            @property
+            def is_speaking(self):
+                return bool(self._is_speaking or self.audio.is_speaking)
+
+            @is_speaking.setter
+            def is_speaking(self, val):
+                self._is_speaking = bool(val)
+
+            def _emit_tts_pcm_chunk(self, chunk: bytes, sample_rate: int = 24000) -> bool:
+                self.audio.is_speaking = True
+                return super()._emit_tts_pcm_chunk(chunk, sample_rate=sample_rate)
+
+            def _finish_tts_output(self):
+                super()._finish_tts_output()
+                self.audio.is_speaking = False
+
+        prop_eng = _PropEngine()
+        tts_mgr = TTSManager(engine=prop_eng, max_ambient_queue=2)
+        started_events = []
+        pcm = _make_pcm_sine(800.0, duration_sec=0.25)
+        self.assertTrue(
+            tts_mgr.enqueue_ambient(
+                pcm,
+                apply_bandpass=False,
+                sender="LONE WOLF",
+                start_worker=False,
+                on_play_start=lambda: started_events.append("shown_in_hud"),
+            )
+        )
+        item = tts_mgr._queue.popleft()
+        completed = tts_mgr.play_item_blocking(item, realtime_pacing=False)
+        self.assertTrue(completed)
+        self.assertEqual(started_events, ["shown_in_hud"])
+        self.assertGreaterEqual(len(prop_eng.emitted_chunks), 3)
+        self.assertEqual(sum(len(c) for c in prop_eng.emitted_chunks), len(pcm))
+        self.assertEqual(prop_eng.audio.cleared, 0)
+        tts_mgr.stop()
+
+    def test_ambient_queues_behind_crew_speech_and_expires_on_jump(self):
+        fake_eng = _FakeEngine()
+        fake_eng._is_speaking = True
+        tts_mgr = TTSManager(engine=fake_eng, max_ambient_queue=2, post_speech_delay_sec=0.05)
+
+        played = []
+        pcm = _make_pcm_sine(700.0, duration_sec=0.1)
+        self.assertTrue(
+            tts_mgr.enqueue_ambient(
+                pcm,
+                apply_bandpass=False,
+                sender="Hip Control",
+                star_system="HIP 74989",
+                on_play_start=lambda: played.append("Hip Control"),
+            )
+        )
+        # While Seraphina is speaking, clip must wait in queue and NOT play yet
+        time.sleep(0.18)
+        self.assertEqual(played, [])
+        self.assertEqual(tts_mgr.queued_ambient_count(), 1)
+
+        # Jump removes stale system item immediately
+        self.assertEqual(tts_mgr.clear_stale_system_items("Col 285 Sector SJ-Q d5-68"), 1)
+        self.assertEqual(tts_mgr.queued_ambient_count(), 0)
+
+        # Queue a current-system clip while crew is still speaking, then crew finishes
+        self.assertTrue(
+            tts_mgr.enqueue_ambient(
+                pcm,
+                apply_bandpass=False,
+                sender="Wolf Control",
+                star_system="Col 285 Sector SJ-Q d5-68",
+                on_play_start=lambda: played.append("Wolf Control"),
+            )
+        )
+        fake_eng._is_speaking = False
+        fake_eng.is_speaking = False
+
+        deadline = time.time() + 1.5
+        while not played and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(played, ["Wolf Control"])
         tts_mgr.stop()
 
     def test_radio_bandpass_filter_pcm_safety_and_frequency_shaping(self):
@@ -558,6 +667,458 @@ class TestAmbientRadio(unittest.TestCase):
             os.path.join("core", "ambient_radio.py"),
         ):
             self.assertFalse(os.path.exists(os.path.join(repo_root, legacy_rel)), f"Legacy file still in core: {legacy_rel}")
+
+    def test_ambient_radio_uses_flash_lite_and_economy_tts(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        fake_cli = MagicMock()
+        fake_cli.models.generate_content.return_value = SimpleNamespace(text="Clear skies, Commander.")
+
+        fake_eng = MagicMock()
+        fake_eng.client = fake_cli
+        fake_eng.genai_client = fake_cli
+        fake_eng.config_getter = lambda: {"api": {}}
+        fake_eng._loop = None
+        fake_eng.is_game_economy_mode_active = MagicMock(return_value=True)
+        fake_eng._synthesize_speech = AsyncMock(return_value=b"\x01\x00" * 100)
+
+        engine = AmbientRadioEngine(self.gm, engine=fake_eng, start_loop=False)
+        line = engine._generate_radio_line("Write one radio line.")
+        self.assertEqual(line, "Clear skies, Commander.")
+        self.assertEqual(fake_cli.models.generate_content.call_args.kwargs["model"], "gemini-3.1-flash-lite")
+
+        # Economy Mode ON -> gemini-3.8-flash-lite-tts
+        pcm_eco = engine._synthesize_pcm("Clear skies.", "Sulafat", "british", "brisk")
+        self.assertEqual(pcm_eco, b"\x01\x00" * 100)
+        self.assertEqual(fake_eng._synthesize_speech.call_args.kwargs["tts_engine"], "gemini-3.8-flash-lite-tts")
+        self.assertEqual(fake_eng._synthesize_speech.call_args.kwargs["feature_tag"], "elite_ambient_radio")
+
+        # Economy Mode OFF -> gemini_live
+        fake_eng.is_game_economy_mode_active.return_value = False
+        pcm_live = engine._synthesize_pcm("Clear skies.", "Sulafat", "british", "brisk")
+        self.assertEqual(pcm_live, b"\x01\x00" * 100)
+        self.assertEqual(fake_eng._synthesize_speech.call_args.kwargs["tts_engine"], "gemini_live")
+
+    def test_station_and_settlement_entity_registry_prevents_cross_system_npc_bleed(self):
+        db_path = os.path.join(self._tmp_dir.name, "history.db")
+        idx = JournalIndexer(db_path=db_path, journal_dir=self._tmp_dir.name)
+        idx.start()
+        try:
+            fake_eng = _FakeEngine()
+            tts_mgr = TTSManager(engine=fake_eng)
+            radio = AmbientRadioEngine(
+                self.gm,
+                engine=fake_eng,
+                tts_manager=tts_mgr,
+                journal_indexer=idx,
+                start_loop=False,
+            )
+
+            # Arrive in HIP 74989 and dock at outpost "Great Point"
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "Location",
+                {"event": "Location", "StarSystem": "HIP 74989", "SystemAllegiance": "Federation"},
+            )
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "DockingGranted",
+                {"event": "DockingGranted", "StationName": "Great Point", "StationType": "Outpost", "MarketID": 322881},
+            )
+            # Reproduces exact journal bug: ReceiveText from station with $STATION_ / $DockingChatter_ message
+            rt_res = radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "ReceiveText",
+                {
+                    "event": "ReceiveText",
+                    "From": "Great Point",
+                    "Message": "$DockingChatter_Cordial;",
+                    "Channel": "npc",
+                },
+            )
+            self.assertEqual(rt_res["action"], "entity_registered")
+            self.assertEqual(rt_res["entity_type"], "station")
+            self.assertEqual(radio.traffic_buffer.get_entries(), [])
+
+            # Even a generic ReceiveText without $STATION_ prefix is rejected because Great Point is a persisted station
+            self.assertIsNone(
+                radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "ReceiveText",
+                    {
+                        "event": "ReceiveText",
+                        "From": "Great Point",
+                        "Message": "Clear pad four immediately.",
+                        "Channel": "npc",
+                    },
+                )
+            )
+            self.assertEqual(radio.traffic_buffer.get_entries(), [])
+
+            # Settlement and ship both recorded properly; structure cannot downgrade to ship
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "ApproachSettlement",
+                {"event": "ApproachSettlement", "Name": "Farseer Research Base", "MarketID": 445566},
+            )
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "ShipTargetted",
+                {"event": "ShipTargetted", "TargetLocked": True, "PilotName_Localised": "Viper Actual", "Ship_Localised": "Viper MkIII"},
+            )
+            self.assertEqual(idx.lookup_entity("Great Point")["entity_type"], "station")
+            self.assertEqual(idx.lookup_entity("Great Point")["star_system"], "HIP 74989")
+            self.assertEqual(idx.lookup_entity("Farseer Research Base")["entity_type"], "settlement")
+            self.assertEqual(idx.lookup_entity("Viper Actual")["entity_type"], "ship")
+            self.assertEqual(len(radio.traffic_buffer.get_entries()), 1)
+
+            # Jump to Fleet Carrier system -> local traffic buffer from HIP 74989 is cleared
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "FSDJump",
+                {"event": "FSDJump", "StarSystem": "Col 285 Sector SJ-Q d5-68"},
+            )
+            self.assertEqual(radio.traffic_buffer.get_entries(), [])
+            self.assertIsNone(radio.traffic_buffer.pick_vessel(star_system="Col 285 Sector SJ-Q d5-68"))
+        finally:
+            idx.stop()
+
+    def test_speech_floor_takes_turns_without_cutting_off_ambient(self):
+        import asyncio
+
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng, max_ambient_queue=3, post_speech_delay_sec=0.05)
+
+        pcm = _make_pcm_sine(850.0, duration_sec=0.35)
+        events = []
+        sal_finished = threading.Event()
+        second_started = threading.Event()
+
+        self.assertTrue(
+            tts_mgr.enqueue_ambient(
+                pcm,
+                apply_bandpass=False,
+                sender="Sal Mercer",
+                on_play_start=lambda: events.append("sal_start"),
+            )
+        )
+        # Wait until Sal Mercer has actually acquired the floor and started playing
+        deadline = time.time() + 1.5
+        while not tts_mgr.is_ambient_playing() and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(tts_mgr.is_ambient_playing())
+
+        # Queue a second ambient line while Sal is speaking
+        self.assertTrue(
+            tts_mgr.enqueue_ambient(
+                pcm,
+                apply_bandpass=False,
+                sender="Chief Vance",
+                on_play_start=lambda: (events.append("vance_start"), second_started.set()),
+            )
+        )
+
+        # Seraphina (higher-priority direct reply) requests the speech floor politely
+        async def _copilot_turn():
+            tok = await tts_mgr.acquire_speech_floor_async(
+                priority=FLOOR_PRIORITY_USER_REPLY,
+                owner="copilot",
+                timeout=3.0,
+            )
+            self.assertIsNotNone(tok)
+            # Sal MUST have finished cleanly before Seraphina got the floor
+            self.assertFalse(tts_mgr.is_ambient_playing())
+            events.append("seraphina_speak")
+            await asyncio.sleep(0.05)
+            tts_mgr.release_speech_floor(tok)
+
+        asyncio.run(_copilot_turn())
+        self.assertTrue(second_started.wait(timeout=2.0))
+        # Strict turn order: Sal -> Seraphina (jumps ahead of 2nd queued ambient) -> Chief Vance
+        self.assertEqual(events, ["sal_start", "seraphina_speak", "vance_start"])
+        # Hard PTT barge-in still preempts active ambient immediately
+        fake_eng._ptt_active = True
+        tts_mgr.preempt_ambient("ptt")
+        self.assertEqual(tts_mgr.queued_ambient_count(), 0)
+        tts_mgr.stop()
+
+    def test_proactive_callout_canceled_when_ambient_claims_event_first(self):
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+        from core.engine import SolenethEngine
+
+        fake_cli = MagicMock()
+        fake_cli.models.generate_content.return_value = SimpleNamespace(text="Routine docking remark.")
+
+        eng = MagicMock(spec=SolenethEngine)
+        eng.is_running = True
+        eng.is_speaking = False
+        eng._is_speaking = False
+        eng.is_tool_executing = False
+        eng.client = fake_cli
+        eng.genai_client = fake_cli
+        eng.tts_manager = TTSManager(engine=eng, post_speech_delay_sec=0.05)
+        eng._get_tts_playback_lock = lambda: asyncio.Lock()
+        eng._get_active_roster_game_id = lambda: "elite_dangerous_64"
+        eng._get_tier1_fast_model = lambda prefer_fast=True: "gemini-3.8-flash"
+        eng._is_urgent_tactical_alert = SolenethEngine._is_urgent_tactical_alert
+        eng.post_proactive_event = MagicMock()
+        eng._speak_feedback = AsyncMock()
+        eng.game_mgr = None
+        eng.game_engine = None
+
+        # 1. Ambient generation scope claims the docking event -> routine callout canceled before LLM/TTS
+        with eng.tts_manager.ambient_generation_scope():
+            self.assertTrue(eng.tts_manager.has_ambient_activity())
+            asyncio.run(
+                SolenethEngine.inject_tactical_alert(
+                    eng,
+                    "[COMPANION CHIT-CHAT] Smooth docking at Lone Wolf.",
+                )
+            )
+            fake_cli.models.generate_content.assert_not_called()
+            eng._speak_feedback.assert_not_awaited()
+
+            # 2. Urgent tactical alerts bypass ambient suppression!
+            asyncio.run(
+                SolenethEngine.inject_tactical_alert(
+                    eng,
+                    "Warning: shields down, we are taking fire!",
+                )
+            )
+            eng._speak_feedback.assert_awaited_once()
+            self.assertEqual(
+                eng._speak_feedback.call_args.kwargs.get("floor_priority"),
+                90,
+            )
+
+        eng.tts_manager.stop()
+
+    def test_ambient_radio_max_tokens_and_sentence_trim_safeguard(self):
+        # Sentence trim removes truncated trailing fragments while leaving clean lines intact
+        trimmed = AmbientRadioEngine._trim_to_complete_sentence(
+            "All pads are green, Commander. Just keep an eye on",
+            was_truncated=True,
+        )
+        self.assertEqual(trimmed, "All pads are green, Commander.")
+        untouched = AmbientRadioEngine._trim_to_complete_sentence("All pads are green, Commander.")
+        self.assertEqual(untouched, "All pads are green, Commander.")
+
+        seen_max_tokens = []
+
+        def _fake_llm(prompt: str, max_tokens: int) -> str:
+            seen_max_tokens.append(max_tokens)
+            return "Deck crew standing by on pad four, Commander."
+
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng, post_speech_delay_sec=0.05)
+        radio = AmbientRadioEngine(
+            self.gm,
+            engine=fake_eng,
+            tts_manager=tts_mgr,
+            llm_generator=_fake_llm,
+            tts_synthesizer=lambda *a: _make_pcm_sine(900.0, duration_sec=0.05),
+            start_loop=False,
+        )
+        self.gm.set_ambient_radio_settings("elite_dangerous_64", frequency="moderate", station_enabled=True, npc_enabled=True, carrier_enabled=True)
+        self.gm.set_carrier_roster_settings("elite_dangerous_64", "fleet_carrier", enabled=True, identifier="Lone Wolf (T9J-44F)")
+
+        # Carrier welcome uses 300
+        res1 = radio.trigger_carrier_welcome("elite_dangerous_64", "fleet_carrier", "Lone Wolf", dispatch_async=False)
+        self.assertEqual(res1["action"], "carrier_welcome")
+        self.assertEqual(seen_max_tokens[-1], 300)
+        tts_mgr.preempt_ambient("ptt")
+
+        # Normal NPC / Station tick uses 220
+        radio.handle_telemetry_event("elite_dangerous_64", "FSDJump", {"event": "FSDJump", "StarSystem": "HIP 74989"})
+        res2 = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+        self.assertIsNotNone(res2)
+        self.assertEqual(res2["channel"], "npc")
+        self.assertEqual(seen_max_tokens[-1], 220)
+        tts_mgr.preempt_ambient("ptt")
+
+        # Docked at owned Fleet Carrier uses 300
+        radio.handle_telemetry_event("elite_dangerous_64", "Docked", {"event": "Docked", "StationName": "Lone Wolf", "StationType": "FleetCarrier"})
+        res3 = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+        self.assertIsNotNone(res3)
+        self.assertEqual(res3["channel"], "fleet_carrier")
+        self.assertEqual(seen_max_tokens[-1], 300)
+        tts_mgr.stop()
+
+    def test_cargo_classifier_all_seven_tiers(self):
+        cargo_mod = load_bundled_submodule("elite_dangerous", "cargo_classifier")
+        analyze = cargo_mod.analyze_cargo_manifest
+
+        limpets = analyze([{"Name": "drones", "Name_Localised": "Limpet", "Count": 12, "Stolen": 0}], cargo_count=12)
+        self.assertEqual(limpets["highest_tier"], "null_utility")
+        self.assertTrue(limpets["has_only_null_utility"])
+        self.assertFalse(limpets["has_notable_cargo"])
+        self.assertIn("expendable utility supplies", limpets["carrier_context_line"])
+
+        low_v = analyze([{"name": "Fruit and Vegetables", "count": 20}], cargo_count=20)
+        self.assertEqual(low_v["highest_tier"], "low_value")
+        self.assertFalse(low_v["has_notable_cargo"])
+
+        med_v = analyze([{"name": "Gold", "count": 10}], cargo_count=10)
+        self.assertEqual(med_v["highest_tier"], "medium_value")
+        self.assertFalse(med_v["has_notable_cargo"])
+
+        high_v = analyze([{"Name": "LowTemperatureDiamond", "Name_Localised": "Low Temperature Diamonds", "Count": 8}], cargo_count=8)
+        self.assertEqual(high_v["highest_tier"], "high_value")
+        self.assertTrue(high_v["has_notable_cargo"])
+
+        rare_v = analyze([{"name": "Lavian Brandy", "count": 4}], cargo_count=4)
+        self.assertEqual(rare_v["highest_tier"], "rare_goods")
+        self.assertTrue(rare_v["has_notable_cargo"])
+
+        xeno_v = analyze([{"Name": "MetaAlloys", "Name_Localised": "Meta-Alloys", "Count": 2}], cargo_count=2)
+        self.assertEqual(xeno_v["highest_tier"], "alien_xeno")
+        self.assertTrue(xeno_v["has_alien"])
+        self.assertTrue(xeno_v["has_notable_cargo"])
+        self.assertIn("Thargoid", xeno_v["carrier_context_line"])
+
+        stolen_v = analyze([{"name": "Gold", "count": 4, "stolen": 4}], cargo_count=4)
+        self.assertEqual(stolen_v["highest_tier"], "contraband_stolen")
+        self.assertTrue(stolen_v["has_stolen_or_contraband"])
+        self.assertTrue(stolen_v["has_notable_cargo"])
+
+    def test_carrier_prompt_and_member_weight_respect_limpets_vs_xeno(self):
+        limpet_ctx = {
+            "cargo_count": 12,
+            "cargo_items": [{"name": "Limpet", "count": 12, "stolen": 0}],
+        }
+        qm_member = {"position": "Quartermaster", "name": "Kira", "misc": ""}
+        self.assertEqual(AmbientRadioEngine._carrier_member_weight(qm_member, limpet_ctx), 1.0)
+        prompt_limpets = AmbientRadioEngine.build_carrier_storytelling_prompt(
+            "fleet_carrier",
+            qm_member,
+            "Lone Wolf",
+            limpet_ctx,
+        )
+        self.assertIn("Limpet x12", prompt_limpets)
+        self.assertIn("do NOT act eager", prompt_limpets)
+
+        xeno_ctx = {
+            "cargo_count": 2,
+            "cargo_items": [{"name": "Meta-Alloys", "count": 2, "stolen": 0}],
+        }
+        self.assertEqual(AmbientRadioEngine._carrier_member_weight(qm_member, xeno_ctx), 2.0)
+        prompt_xeno = AmbientRadioEngine.build_carrier_storytelling_prompt(
+            "fleet_carrier",
+            qm_member,
+            "Lone Wolf",
+            xeno_ctx,
+        )
+        self.assertIn("Thargoid", prompt_xeno)
+
+    def test_security_scan_chatter_suppressed_for_limpets_but_fires_for_contraband(self):
+        from unittest.mock import patch
+        from core.game_triggers import CompanionChitChatManager
+
+        self.gm.set_game_mode(True, user_explicit=True)
+        prof = self.gm.get_profile("elite_dangerous_64")
+        prof["chitchat_frequency"] = "chatty"
+        prof["chitchat_chat_npc"] = True
+        ext = load_bundled_extension("elite_dangerous")
+        self.gm.active_extensions = {"elite_dangerous": ext}
+
+        fake_eng = _FakeEngine()
+        fake_eng.is_running = True
+        fake_eng.is_tool_executing = False
+        cc = CompanionChitChatManager(self.gm, engine=fake_eng)
+        dispatched = []
+        cc._dispatch_or_defer_chat_prompt = lambda gid, prompt, ttl_sec=15.0: dispatched.append(prompt) or True
+
+        with patch("core.game_triggers._is_game_process_actively_running", return_value=True):
+            # 1. Police scan with 12t Limpets only -> suppressed (no repetitive vacuum joke)
+            res_limpets = cc.on_telemetry_event(
+                "elite_dangerous_64",
+                "ReceiveText",
+                {
+                    "event": "ReceiveText",
+                    "From": "System Authority Vessel",
+                    "Message": "$Police_StartScan;",
+                    "Message_Localised": "Scan detected. Submit to a scan, Commander.",
+                    "Channel": "npc",
+                },
+                {"cargo_count": 12, "cargo_items": [{"name": "Limpet", "count": 12, "stolen": 0}]},
+            )
+            self.assertFalse(res_limpets)
+            self.assertEqual(dispatched, [])
+
+            # 2. Police scan while carrying stolen goods -> fires with smuggling/risk guidance
+            res_hot = cc.on_telemetry_event(
+                "elite_dangerous_64",
+                "ReceiveText",
+                {
+                    "event": "ReceiveText",
+                    "From": "System Authority Vessel",
+                    "Message": "$Police_Clean01;",
+                    "Message_Localised": "All clear, move along Commander.",
+                    "Channel": "npc",
+                },
+                {"cargo_count": 4, "cargo_items": [{"name": "Gold", "count": 4, "stolen": 4}]},
+            )
+            self.assertTrue(res_hot)
+            self.assertEqual(len(dispatched), 1)
+            self.assertIn("STOLEN GOODS", dispatched[0])
+
+    def test_ui_task_telemetry_short_circuit_skips_extra_vision_call(self):
+        from unittest.mock import MagicMock, patch
+        from core.telemetry.base import NoOpTelemetryAdapter
+        from core.game_nav import UniversalGameNavigator
+
+        adapter = NoOpTelemetryAdapter("elite_dangerous_64")
+        nav = UniversalGameNavigator(
+            client=MagicMock(),
+            target_process="",
+            keybinds={"nav panel": {"key": "1", "modifiers": []}},
+        )
+
+        vision_calls = []
+
+        def _fake_capture():
+            return b"fake_png", 1920, 1080
+
+        def _fake_vision_json(frame, prompt, **kwargs):
+            vision_calls.append(kwargs.get("sub_action"))
+            return {
+                "highlighted_now": "Request Docking",
+                "observation": "Request Docking button is highlighted.",
+                "action": "KEYS",
+                "keys": ["space"],
+                "hold_ms": 50,
+                "interval_ms": 100,
+                "wait_ms": 400,
+            }
+
+        nav.capture_viewport = _fake_capture
+        nav._call_vision_json = _fake_vision_json
+
+        def _fake_key(key, duration_sec=0.05):
+            if str(key).lower() == "space":
+                # Simulate game logging DockingGranted right after Space is pressed
+                adapter.record_event_timestamp("DockingGranted")
+            return True
+
+        sent_keys = []
+        with patch("core.game_nav.send_directinput_key", side_effect=lambda k, duration_sec=0.05: sent_keys.append(k) or _fake_key(k, duration_sec)), \
+             patch("tools.os_controls.focus_window", return_value=True):
+            res = nav.complete_ui_task(
+                goal="Request Docking",
+                max_steps=5,
+                preferred_input="keyboard",
+                verify_event_check=lambda since_mono: adapter.has_event_since(["DockingRequested", "DockingGranted"], since_mono),
+                default_cleanup_keys=["1"],
+                verify_event_wait_ms=250,
+            )
+
+        self.assertEqual(res["status"], "verified_done")
+        self.assertEqual(res.get("verified_by_telemetry"), "dockinggranted")
+        # Only 1 Vision call total — skipped the slow verification screenshot/LLM call!
+        self.assertEqual(len(vision_calls), 1)
+        # Immediately ran cleanup key ("1" to close Nav Panel and recenter)
+        self.assertEqual(sent_keys, ["space", "1"])
 
 
 if __name__ == "__main__":

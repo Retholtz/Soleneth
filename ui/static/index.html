@@ -250,7 +250,7 @@
                   🗣️ STT Lexicon
                 </button>
                 <button type="button" class="game-subtab-btn" data-game-subtab="vr" role="tab" aria-selected="false">
-                  🥽 VR HUD
+                  🥽 VR HUD / HUD Settings
                 </button>
                 <button type="button" class="game-subtab-btn" data-game-subtab="third_party" role="tab" aria-selected="false">
                   🧩 3rd-Party Apps
@@ -1328,6 +1328,64 @@
                         <input type="range" id="gameVrWristSmoothingSlider" class="hud-slider" min="0" max="95" step="5" value="60">
                       </div>
                     </div>
+                  </div>
+                </section>
+
+                <!-- 2. Floating HUD Tabs & Input Cycling Card (Always Accessible, Independent of VR Override) -->
+                <section class="game-card" data-game-section="hud_tabs" data-default-open="true" style="margin-top: 14px;">
+                  <div class="game-card-header" style="margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                    <h3>🪟 HUD TABS &amp; CYCLING CONTROLS</h3>
+                    <span class="input-hint">Active in Game Mode (Normal &amp; Max HUD)</span>
+                  </div>
+
+                  <div class="form-grid" style="margin-bottom: 14px;">
+                    <div class="form-group">
+                      <label>Cycle HUD Tab Keybind (Global Hotkey)</label>
+                      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" id="hudTabCycleKeybindBtn" class="hud-btn-secondary sm" title="Click and press any key combination to cycle Floating HUD tabs">
+                          <span id="hudTabCycleKeybindDisplay">Not Set</span>
+                        </button>
+                        <button type="button" id="hudTabCycleKeybindResetBtn" class="hud-btn-ghost sm" title="Clear Cycle HUD Tab keyboard hotkey">CLEAR</button>
+                      </div>
+                      <span class="input-hint" style="display: block; margin-top: 4px;">Global hotkey to cycle HUD tabs while Game Mode is active.</span>
+                    </div>
+
+                    <div class="form-group">
+                      <label>Cycle HUD Tab Controller / HOTAS Binding</label>
+                      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" id="hudTabCycleControllerBindBtn" class="hud-btn-secondary sm" title="Press any Gamepad or HOTAS button to bind to HUD tab cycling">
+                          <span id="hudTabCycleControllerBindDisplay">Not Set</span>
+                        </button>
+                        <button type="button" id="hudTabCycleControllerClearBtn" class="hud-btn-ghost sm" title="Clear Cycle HUD Tab controller/HOTAS binding">CLEAR</button>
+                      </div>
+                      <span class="input-hint" style="display: block; margin-top: 4px;">Supports Xbox gamepads and DirectInput/HOTAS stick &amp; throttle buttons in any voice mode.</span>
+                    </div>
+                  </div>
+
+                  <div style="padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08);">
+                    <div class="game-card-header card-header-flex" style="margin-bottom: 8px;">
+                      <div>
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                          <strong style="font-size: 0.88rem;">Per-Game HUD Tab Voice Commands</strong>
+                          <span id="badge-hud-tabs-count" class="badge-count">0</span>
+                        </div>
+                        <p class="subtitle field-hint" style="margin: 2px 0 0 0;">Spoken phrases that switch HUD tabs hands-free while the game is running (saved per game; survives module updates).</p>
+                      </div>
+                      <div class="header-action-group card-header-actions">
+                        <button type="button" id="btnResetGameHudTabVoice" class="hud-btn-ghost sm">RESET DEFAULTS</button>
+                      </div>
+                    </div>
+                    <table class="game-table" id="table-game-hud-tabs">
+                      <thead>
+                        <tr>
+                          <th style="width: 220px;">HUD Tab</th>
+                          <th>Voice Phrases</th>
+                          <th style="width: 110px;">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-game-hud-tabs"></tbody>
+                    </table>
+                    <span id="gameHudTabVoiceStatus" class="input-hint" style="display: block; margin-top: 6px;"></span>
                   </div>
                 </section>
               </div>
@@ -2821,17 +2879,6 @@
                     <button type="button" id="hudModeKeybindResetBtn" class="hud-btn-ghost sm" title="Reset to default (Ctrl+Space)">RESET</button>
                   </div>
                   <span class="input-hint" id="hudModeKeybindHint">Click the button and press any key or combo (default: Ctrl+Space) to cycle HUD modes (Dot &rarr; Mini &rarr; Normal &rarr; Max) globally across all apps.</span>
-                </div>
-
-                <div class="form-group full" style="margin-top: 6px;">
-                  <label style="display: block; margin-bottom: 5px;">Game Mode Focus Keybind (Global Hotkey)</label>
-                  <div class="keybind-recorder-container">
-                    <button type="button" id="gameModeKeybindBtn" class="hud-btn-keybind" title="Click to assign a keybind">
-                      <span id="gameModeKeybindDisplay">Ctrl+Shift+G</span>
-                    </button>
-                    <button type="button" id="gameModeKeybindResetBtn" class="hud-btn-ghost sm" title="Reset to default (Ctrl+Shift+G)">RESET</button>
-                  </div>
-                  <span class="input-hint" id="gameModeKeybindHint">Click the button and press any key or combo (default: Ctrl+Shift+G) to toggle Game Mode focus on/off globally across all apps.</span>
                 </div>
 
                 <!-- Nested Collapsible: Global VR Overlay Settings (Double-Collapse inside HUD) -->

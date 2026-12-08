@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Elite Dangerous — HUD</title>
+  <style>
+    :root,
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg-card: rgba(15, 23, 42, 0.72);
+      --bg-inset: rgba(8, 13, 24, 0.68);
+      --bg-row: rgba(15, 23, 42, 0.62);
+      --border: rgba(56, 189, 248, 0.24);
+      --border-soft: rgba(255, 255, 255, 0.11);
+      --cyan: #38bdf8;
+      --amber: #fbbf24;
+      --emerald: #34d399;
+      --crimson: #f87171;
+      --text-main: #f1f5f9;
+      --text-dim: #94a3b8;
+      --pill-bg: rgba(56, 189, 248, 0.14);
+      --pill-active: rgba(56, 189, 248, 0.28);
+      --match-bg: rgba(16, 185, 129, 0.14);
+      --match-border: rgba(16, 185, 129, 0.45);
+      --short-bg: rgba(245, 158, 11, 0.14);
+      --short-border: rgba(245, 158, 11, 0.42);
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg-card: rgba(255, 255, 255, 0.90);
+      --bg-inset: rgba(241, 245, 249, 0.92);
+      --bg-row: rgba(248, 250, 252, 0.92);
+      --border: rgba(3, 105, 161, 0.26);
+      --border-soft: rgba(15, 23, 42, 0.14);
+      --cyan: #0284c7;
+      --amber: #b45309;
+      --emerald: #047857;
+      --crimson: #b91c1c;
+      --text-main: #0f172a;
+      --text-dim: #475569;
+      --pill-bg: rgba(2, 132, 199, 0.10);
+      --pill-active: rgba(2, 132, 199, 0.22);
+      --match-bg: rgba(4, 120, 87, 0.10);
+      --match-border: rgba(4, 120, 87, 0.35);
+      --short-bg: rgba(180, 83, 9, 0.10);
+      --short-border: rgba(180, 83, 9, 0.32);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 11.5px;
+      line-height: 1.35;
+      user-select: none;
+    }
+
+    .hud-root {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      overflow: hidden;
+    }
+
+    .view-pane {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .view-pane.active {
+      display: flex;
+    }
+
+    .toolbar-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    .pill-btn, .hud-select {
+      background: var(--pill-bg);
+      border: 1px solid var(--border);
+      color: var(--text-main);
+      border-radius: 5px;
+      padding: 3px 8px;
+      font-family: inherit;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+
+    .pill-btn:hover {
+      border-color: var(--cyan);
+    }
+
+    .pill-btn.active {
+      background: var(--pill-active);
+      border-color: var(--cyan);
+      color: var(--text-main);
+      box-shadow: 0 0 6px rgba(56, 189, 248, 0.22);
+    }
+
+    .pill-btn.station-pill.active {
+      background: var(--match-bg);
+      border-color: var(--match-border);
+      color: var(--emerald);
+    }
+
+    .hud-select {
+      background: var(--bg-inset);
+      flex: 1;
+      min-width: 130px;
+      padding: 3px 6px;
+    }
+
+    .summary-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-soft);
+      font-size: 10.5px;
+      flex-shrink: 0;
+    }
+
+    .summary-metric {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+    }
+
+    .summary-metric strong {
+      color: var(--amber);
+    }
+
+    .status-pill {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--pill-bg);
+      border: 1px solid var(--border);
+      color: var(--cyan);
+      white-space: nowrap;
+    }
+
+    .chk-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10.5px;
+      color: var(--text-dim);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .hud-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-right: 3px;
+    }
+
+    .hud-scroll::-webkit-scrollbar {
+      width: 4px;
+    }
+    .hud-scroll::-webkit-scrollbar-track {
+      background: rgba(255, 255, 255, 0.03);
+      border-radius: 3px;
+    }
+    .hud-scroll::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.22);
+      border-radius: 3px;
+    }
+
+    .item-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 7px;
+      border-radius: 5px;
+      background: var(--bg-row);
+      border: 1px solid var(--border-soft);
+      font-size: 11px;
+    }
+
+    .item-row.market-match {
+      background: var(--match-bg);
+      border-color: var(--match-border);
+    }
+
+    .item-row.fulfilled {
+      opacity: 0.62;
+    }
+
+    .item-left {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .item-title {
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .item-sub {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      font-size: 9.8px;
+      color: var(--text-dim);
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 0 5px;
+      border-radius: 3px;
+      font-size: 9.5px;
+      font-weight: 700;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+
+    .badge-stock {
+      background: var(--match-bg);
+      border: 1px solid var(--match-border);
+      color: var(--emerald);
+    }
+
+    .badge-hold {
+      background: var(--pill-bg);
+      border: 1px solid var(--border);
+      color: var(--cyan);
+    }
+
+    .badge-grade {
+      background: rgba(148, 163, 184, 0.16);
+      border: 1px solid var(--border-soft);
+      color: var(--text-main);
+    }
+
+    .qty-col {
+      flex-shrink: 0;
+      text-align: right;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .qty-short {
+      color: var(--amber);
+    }
+
+    .qty-ok {
+      color: var(--emerald);
+    }
+
+    .bp-card {
+      border-radius: 6px;
+      background: var(--bg-row);
+      border: 1px solid var(--border-soft);
+      padding: 5px 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .bp-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-weight: 700;
+      font-size: 11px;
+    }
+
+    .bp-title {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .bp-mats {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding-left: 6px;
+      border-left: 2px solid var(--border);
+    }
+
+    .bp-mat-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 10.5px;
+    }
+
+    .trader-details {
+      flex-shrink: 0;
+      border-radius: 6px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      padding: 4px 7px;
+      font-size: 10.5px;
+    }
+
+    .trader-details summary {
+      cursor: pointer;
+      font-weight: 700;
+      color: var(--cyan);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .trader-list {
+      margin-top: 5px;
+      max-height: 92px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .trader-step {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: var(--bg-row);
+      font-size: 10px;
+    }
+
+    .empty-state {
+      padding: 16px 10px;
+      text-align: center;
+      color: var(--text-dim);
+      font-size: 11px;
+      border-radius: 6px;
+      background: var(--bg-inset);
+      border: 1px dashed var(--border-soft);
+    }
+  </style>
+</head>
+<body>
+  <div class="hud-root">
+    <!-- VIEW 1: CONSTRUCTION (MULTI-PROJECT COLONISATION) -->
+    <section id="pane-construction" class="view-pane active">
+      <div class="toolbar-row" id="conProjectSelector"></div>
+      <div class="summary-strip" id="conSummaryStrip">
+        <span class="summary-metric">Waiting for construction telemetry...</span>
+      </div>
+      <div class="hud-scroll" id="conCommodityList">
+        <div class="empty-state">No active construction projects detected.</div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: BLUEPRINTS (ENGINEERING SHOPPING LIST) -->
+    <section id="pane-blueprints" class="view-pane">
+      <div class="toolbar-row">
+        <button type="button" class="pill-btn active" id="btnBpViewMode">View: By Blueprint</button>
+        <label class="chk-inline">
+          <input type="checkbox" id="chkBpHideFulfilled" />
+          <span>Hide Fulfilled</span>
+        </label>
+        <span class="status-pill" id="bpSummaryPill" style="margin-left: auto;">0 PINNED</span>
+      </div>
+      <div class="hud-scroll" id="bpListContainer">
+        <div class="empty-state">No pinned blueprints in your shopping list.</div>
+      </div>
+      <details class="trader-details" id="bpTraderDetails" style="display: none;">
+        <summary id="bpTraderSummary">Trader Swaps Available (0)</summary>
+        <div class="trader-list" id="bpTraderList"></div>
+      </details>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      let activeView = "construction";
+      let latestTelemetry = {};
+      let selectedProjectId = "all";
+      let stationOnlyFilter = false;
+      let bpViewMode = "blueprint"; // "blueprint" | "material"
+      let bpHideFulfilled = false;
+      let traderExpanded = false;
+
+      function esc(val) {
+        return String(val == null ? "" : val)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function applyTheme(theme) {
+        const mode = String(theme || "").toLowerCase() === "light" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", mode);
+        document.documentElement.style.colorScheme = mode;
+      }
+
+      function setActiveView(tabId) {
+        const clean = String(tabId || "").trim().toLowerCase();
+        if (clean !== "construction" && clean !== "blueprints") return;
+        activeView = clean;
+        document.getElementById("pane-construction").classList.toggle("active", activeView === "construction");
+        document.getElementById("pane-blueprints").classList.toggle("active", activeView === "blueprints");
+        renderActiveView();
+      }
+
+      function getActiveProjects(t) {
+        const raw = Array.isArray(t.construction_projects) ? t.construction_projects : [];
+        return raw.filter((p) => {
+          if (!p || typeof p !== "object") return false;
+          if (p.complete || p.failed) return false;
+          const req = Number(p.total_required || 0);
+          const rem = Number(p.remaining_total || 0);
+          return !(req > 0 && rem <= 0);
+        });
+      }
+
+      function renderConstruction(t) {
+        const selEl = document.getElementById("conProjectSelector");
+        const sumEl = document.getElementById("conSummaryStrip");
+        const listEl = document.getElementById("conCommodityList");
+        if (!selEl || !sumEl || !listEl) return;
+
+        const projects = getActiveProjects(t);
+        if (!projects.length) {
+          selectedProjectId = "all";
+          stationOnlyFilter = false;
+          selEl.innerHTML = "";
+          sumEl.innerHTML = '<span class="summary-metric"><strong>0 t</strong> remaining</span><span class="status-pill">NO ACTIVE SITES</span>';
+          listEl.innerHTML = '<div class="empty-state">No active construction projects detected.</div>';
+          return;
+        }
+
+        if (selectedProjectId !== "all" && !projects.some((p) => String(p.id) === selectedProjectId)) {
+          selectedProjectId = "all";
+        }
+
+        const mkt = (t.station_project_matches && typeof t.station_project_matches === "object")
+          ? t.station_project_matches
+          : null;
+        const mktItems = (mkt && Array.isArray(mkt.items)) ? mkt.items : [];
+        const mktMap = new Map();
+        mktItems.forEach((mi) => {
+          if (mi && mi.name) mktMap.set(String(mi.name).trim().toLowerCase(), mi);
+        });
+
+        const stillMap = new Map();
+        (Array.isArray(t.project_still_to_buy) ? t.project_still_to_buy : []).forEach((sb) => {
+          if (sb && sb.name) stillMap.set(String(sb.name).trim().toLowerCase(), sb);
+        });
+
+        // Selector bar: pills for <= 3 projects, compact <select> for > 3
+        if (projects.length <= 3) {
+          const btns = [
+            `<button type="button" class="pill-btn ${selectedProjectId === "all" ? "active" : ""}" data-proj-id="all">All Projects (${projects.length})</button>`,
+            ...projects.map((p, idx) => {
+              const pid = String(p.id || `proj_${idx + 1}`);
+              const num = Number(p.site_number || (idx + 1));
+              const pct = Number(p.progress_pct || 0).toFixed(0);
+              const shortName = String(p.name || `Site #${num}`).slice(0, 18);
+              return `<button type="button" class="pill-btn ${selectedProjectId === pid ? "active" : ""}" data-proj-id="${esc(pid)}">#${num} ${esc(shortName)} (${pct}%)</button>`;
+            })
+          ];
+          selEl.innerHTML = btns.join("");
+          selEl.querySelectorAll("[data-proj-id]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              selectedProjectId = btn.getAttribute("data-proj-id") || "all";
+              renderConstruction(latestTelemetry);
+            });
+          });
+        } else {
+          const opts = [
+            `<option value="all" ${selectedProjectId === "all" ? "selected" : ""}>All Projects (${projects.length} active)</option>`,
+            ...projects.map((p, idx) => {
+              const pid = String(p.id || `proj_${idx + 1}`);
+              const num = Number(p.site_number || (idx + 1));
+              const pct = Number(p.progress_pct || 0).toFixed(0);
+              return `<option value="${esc(pid)}" ${selectedProjectId === pid ? "selected" : ""}>#${num} ${esc(p.name || pid)} (${pct}%)</option>`;
+            })
+          ];
+          selEl.innerHTML = `<select class="hud-select" id="conProjSelect">${opts.join("")}</select>`;
+          document.getElementById("conProjSelect")?.addEventListener("change", (ev) => {
+            selectedProjectId = ev.target.value || "all";
+            renderConstruction(latestTelemetry);
+          });
+        }
+
+        const chosenProjects = selectedProjectId === "all"
+          ? projects
+          : projects.filter((p) => String(p.id) === selectedProjectId);
+
+        const aggMap = new Map();
+        let totalRemaining = 0;
+        chosenProjects.forEach((p) => {
+          totalRemaining += Number(p.remaining_total || 0);
+          (Array.isArray(p.resources) ? p.resources : []).forEach((r) => {
+            const rem = Number(r.remaining || 0);
+            if (rem <= 0 || !r.name) return;
+            const k = String(r.name).trim().toLowerCase();
+            const existing = aggMap.get(k);
+            if (existing) {
+              existing.remaining += rem;
+              existing.required += Number(r.required || 0);
+              existing.delivered += Number(r.delivered || 0);
+            } else {
+              aggMap.set(k, {
+                name: String(r.name).trim(),
+                key: k,
+                remaining: rem,
+                required: Number(r.required || 0),
+                delivered: Number(r.delivered || 0),
+              });
+            }
+          });
+        });
+
+        const cargoCap = Number(
+          t.cargo_capacity ?? (t.plotter && t.plotter.telemetry && t.plotter.telemetry.cargo_capacity) ?? 0
+        );
+        let loadsTxt = "— loads";
+        if (chosenProjects.length === 1 && chosenProjects[0].ship_loads_remaining != null) {
+          const ld = Number(chosenProjects[0].ship_loads_remaining);
+          loadsTxt = `${ld} load${ld === 1 ? "" : "s"}`;
+        } else if (cargoCap > 0) {
+          const ld = totalRemaining > 0 ? Math.ceil(totalRemaining / cargoCap) : 0;
+          loadsTxt = `${ld} load${ld === 1 ? "" : "s"}`;
+        }
+
+        const matchCount = mkt ? Number(mkt.matched_count || mktItems.length || 0) : 0;
+        if (matchCount <= 0) stationOnlyFilter = false;
+
+        const stationBtnHtml = matchCount > 0
+          ? `<button type="button" class="pill-btn station-pill ${stationOnlyFilter ? "active" : ""}" id="btnStationFilter">🛒 At This Station (${matchCount})</button>`
+          : "";
+
+        sumEl.innerHTML = `
+          <span class="summary-metric">
+            <strong>${totalRemaining.toLocaleString()} t</strong>
+            <span>(${esc(loadsTxt)})</span>
+          </span>
+          ${stationBtnHtml}
+        `;
+        document.getElementById("btnStationFilter")?.addEventListener("click", () => {
+          stationOnlyFilter = !stationOnlyFilter;
+          renderConstruction(latestTelemetry);
+        });
+
+        let rows = Array.from(aggMap.values()).map((row) => {
+          const mInfo = mktMap.get(row.key) || null;
+          const sInfo = stillMap.get(row.key) || null;
+          const inCargo = sInfo ? Number(sInfo.in_cargo || 0) : 0;
+          const stillBuy = Math.max(0, row.remaining - inCargo);
+          return { ...row, mInfo, inCargo, stillBuy };
+        });
+
+        if (stationOnlyFilter) {
+          rows = rows.filter((r) => Boolean(r.mInfo));
+        }
+
+        rows.sort((a, b) => {
+          const am = a.mInfo ? 0 : 1;
+          const bm = b.mInfo ? 0 : 1;
+          if (am !== bm) return am - bm;
+          return b.remaining - a.remaining;
+        });
+
+        if (!rows.length) {
+          listEl.innerHTML = stationOnlyFilter
+            ? '<div class="empty-state">No docked station market matches for this project selection.</div>'
+            : '<div class="empty-state">All commodities fulfilled for this selection.</div>';
+          return;
+        }
+
+        listEl.innerHTML = rows.map((r) => {
+          const mBadge = r.mInfo
+            ? `<span class="badge badge-stock">IN STOCK: ${Number(r.mInfo.stock || 0).toLocaleString()} • ${Number(r.mInfo.buy_price || 0).toLocaleString()} Cr</span>`
+            : "";
+          const holdBadge = r.inCargo > 0
+            ? `<span class="badge badge-hold">In Hold: ${r.inCargo.toLocaleString()} t</span>`
+            : "";
+          const needNote = (r.inCargo > 0 && r.stillBuy !== r.remaining)
+            ? `<span>Buy: ${r.stillBuy.toLocaleString()} t</span>`
+            : "";
+          return `
+            <div class="item-row ${r.mInfo ? "market-match" : ""}">
+              <div class="item-left">
+                <div class="item-title">${esc(r.name)}</div>
+                ${(mBadge || holdBadge || needNote) ? `<div class="item-sub">${mBadge}${holdBadge}${needNote}</div>` : ""}
+              </div>
+              <div class="qty-col qty-short">${r.remaining.toLocaleString()} t</div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      function formatBpTitle(it) {
+        const gLabel = (it.category === "suit" || it.category === "weapon")
+          ? "G1"
+          : `G${it.grade_from || 1}→G${it.grade_to || 5}`;
+        const exp = it.experimental_effect ? ` + ${it.experimental_effect}` : "";
+        return `${it.module_name || "Module"} • ${it.blueprint_name || "Blueprint"} ${gLabel}${exp}`;
+      }
+
+      function renderBlueprints(t) {
+        const viewBtn = document.getElementById("btnBpViewMode");
+        const pillEl = document.getElementById("bpSummaryPill");
+        const listEl = document.getElementById("bpListContainer");
+        const trDet = document.getElementById("bpTraderDetails");
+        const trSum = document.getElementById("bpTraderSummary");
+        const trList = document.getElementById("bpTraderList");
+        if (!listEl) return;
+
+        if (viewBtn) {
+          viewBtn.textContent = bpViewMode === "blueprint" ? "View: By Blueprint" : "View: By Material";
+        }
+
+        const sl = (t.shopping_list && typeof t.shopping_list === "object") ? t.shopping_list : {};
+        const items = Array.isArray(sl.items) ? sl.items : [];
+        const mats = Array.isArray(sl.materials) ? sl.materials : [];
+        const shortCount = mats.filter((m) => !m.fulfilled).length;
+
+        if (pillEl) {
+          pillEl.textContent = items.length ? `${items.length} PINNED • ${shortCount} SHORT` : "0 PINNED";
+        }
+
+        if (!items.length) {
+          listEl.innerHTML = '<div class="empty-state">No pinned blueprints in your shopping list.</div>';
+        } else if (bpViewMode === "material") {
+          const visible = bpHideFulfilled ? mats.filter((m) => !m.fulfilled) : mats;
+          if (!visible.length) {
+            listEl.innerHTML = '<div class="empty-state" style="color:var(--emerald);">All pinned blueprint materials fulfilled!</div>';
+          } else {
+            listEl.innerHTML = visible.map((m) => {
+              const ok = Boolean(m.fulfilled);
+              return `
+                <div class="item-row ${ok ? "fulfilled" : ""}">
+                  <div class="item-left">
+                    <div class="item-title">${esc(m.name)}</div>
+                    <div class="item-sub">
+                      <span class="badge badge-grade">G${Number(m.grade || 1)}</span>
+                      <span>${esc(m.category || "")}</span>
+                    </div>
+                  </div>
+                  <div class="qty-col ${ok ? "qty-ok" : "qty-short"}">${Number(m.have || 0)} / ${Number(m.need || 0)}</div>
+                </div>
+              `;
+            }).join("");
+          }
+        } else {
+          listEl.innerHTML = items.map((it) => {
+            const bpMats = Array.isArray(it.materials) ? it.materials : [];
+            const visibleMats = bpHideFulfilled ? bpMats.filter((m) => !m.fulfilled) : bpMats;
+            const bpShort = bpMats.filter((m) => !m.fulfilled).length;
+            const rowsHtml = visibleMats.length
+              ? visibleMats.map((m) => {
+                  const ok = Boolean(m.fulfilled);
+                  return `
+                    <div class="bp-mat-line">
+                      <span><span class="badge badge-grade">G${Number(m.grade || 1)}</span> ${esc(m.name)}</span>
+                      <span class="qty-col ${ok ? "qty-ok" : "qty-short"}">${Number(m.have || 0)} / ${Number(m.need || 0)}</span>
+                    </div>
+                  `;
+                }).join("")
+              : '<div style="font-size:10px;color:var(--emerald);">All materials fulfilled</div>';
+            return `
+              <div class="bp-card">
+                <div class="bp-head">
+                  <span class="bp-title">${esc(formatBpTitle(it))}</span>
+                  <span class="status-pill" style="color:${bpShort > 0 ? "var(--amber)" : "var(--emerald)"};">${bpShort > 0 ? `${bpShort} SHORT` : "READY"}</span>
+                </div>
+                <div class="bp-mats">${rowsHtml}</div>
+              </div>
+            `;
+          }).join("");
+        }
+
+        // Collapsible Trader Swaps Strip
+        const plan = t.ed_material_trades;
+        const trades = (plan && Array.isArray(plan.trades)) ? plan.trades : [];
+        if (trDet && trSum && trList) {
+          if (!trades.length) {
+            trDet.style.display = "none";
+          } else {
+            trDet.style.display = "block";
+            trDet.open = traderExpanded;
+            trSum.textContent = `Trader Swaps Available (${trades.length})`;
+            const stillMap = (plan && plan.still_missing && typeof plan.still_missing === "object") ? plan.still_missing : {};
+            const stillRows = Object.entries(stillMap);
+            const stillHtml = stillRows.length
+              ? `<div class="trader-step" style="border:1px solid var(--short-border);color:var(--amber);"><span>Still Farm: ${stillRows.map(([m, q]) => `${esc(m)} (${Number(q)})`).join(" • ")}</span></div>`
+              : "";
+            trList.innerHTML = trades.map((tr) => `
+              <div class="trader-step">
+                <span>[${esc(String(tr.trader_type || "").toUpperCase())}] Give <strong>${Number(tr.give_qty)}× ${esc(tr.from_material)}</strong> → Get <strong style="color:var(--emerald);">${Number(tr.receive_qty)}× ${esc(tr.to_material)}</strong></span>
+                <span style="color:var(--cyan);font-weight:700;">${esc(tr.ratio_label || "")}</span>
+              </div>
+            `).join("") + stillHtml;
+          }
+        }
+      }
+
+      function renderActiveView() {
+        if (activeView === "construction") {
+          renderConstruction(latestTelemetry || {});
+        } else {
+          renderBlueprints(latestTelemetry || {});
+        }
+      }
+
+      document.getElementById("btnBpViewMode")?.addEventListener("click", () => {
+        bpViewMode = bpViewMode === "blueprint" ? "material" : "blueprint";
+        renderBlueprints(latestTelemetry || {});
+      });
+
+      document.getElementById("chkBpHideFulfilled")?.addEventListener("change", (ev) => {
+        bpHideFulfilled = Boolean(ev.target.checked);
+        renderBlueprints(latestTelemetry || {});
+      });
+
+      document.getElementById("bpTraderDetails")?.addEventListener("toggle", (ev) => {
+        traderExpanded = Boolean(ev.target.open);
+      });
+
+      window.addEventListener("message", (event) => {
+        const msg = event.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "soleneth:theme") {
+          applyTheme(msg.theme);
+        } else if (msg.type === "soleneth:switch_hud_tab") {
+          setActiveView(msg.tab);
+        } else if (msg.type === "soleneth:state") {
+          if (msg.theme) applyTheme(msg.theme);
+          if (msg.telemetry && typeof msg.telemetry === "object") {
+            latestTelemetry = msg.telemetry;
+          }
+          if (msg.tab && (msg.tab === "construction" || msg.tab === "blueprints") && msg.tab !== activeView) {
+            setActiveView(msg.tab);
+          } else {
+            renderActiveView();
+          }
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

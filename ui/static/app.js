@@ -55,6 +55,8 @@ window.solenethUI = {
   hudModeVk: 32,
   hudModeModifiers: ["Control"],
   isRecordingHudModeKeybind: false,
+  isRecordingHudTabCycleKeybind: false,
+  _hudTabCycleCallback: null,
   logEntries: [],
   activeLogFilter: "all",
   edgeCatalog: null,
@@ -547,29 +549,45 @@ window.solenethUI = {
       if (ctrlModal) ctrlModal.style.display = "none";
     };
 
+    // Shared Controller / HOTAS Button Recorder Popup helper
+    window.solenethCaptureControllerButton = async (promptText, apiMethodName = "capture_ptt_controller_button") => {
+      this.stopKeybindRecording();
+      this.stopHudTabCycleKeybindRecording();
+      if (ctrlStatus) {
+        ctrlStatus.textContent = promptText || "Press any button on your Gamepad or HOTAS stick/throttle...";
+      }
+      if (ctrlModal) ctrlModal.style.display = "flex";
+      try {
+        const fn = window.pywebview?.api?.[apiMethodName];
+        if (typeof fn !== "function") {
+          closeCtrlModal();
+          return { success: false, error: "Controller capture API unavailable." };
+        }
+        const res = await fn(10.0);
+        closeCtrlModal();
+        return res;
+      } catch (err) {
+        closeCtrlModal();
+        console.error(`${apiMethodName} error:`, err);
+        return { success: false, error: String(err) };
+      }
+    };
+
     if (ctrlBindBtn) {
       ctrlBindBtn.addEventListener("click", async () => {
-        this.stopKeybindRecording();
-        if (ctrlStatus) {
-          ctrlStatus.textContent = "Press any button on your Gamepad or HOTAS stick/throttle to bind it to Push-to-Talk...";
-        }
-        if (ctrlModal) ctrlModal.style.display = "flex";
-        try {
-          const res = await window.pywebview.api.capture_ptt_controller_button(10.0);
-          closeCtrlModal();
-          if (res && res.success && res.binding) {
-            this.pttControllerBinding = res.binding;
-            this.pttControllerDisplay = res.display || res.binding;
-            const cDisp = document.getElementById("pttControllerBindDisplay");
-            if (cDisp) cDisp.innerText = this.pttControllerDisplay;
-            this.saveSettings(true);
-            this.log(`PTT Controller Binding set to: ${this.pttControllerDisplay}`);
-          } else if (res && res.timeout) {
-            this.log("PTT Controller capture timed out (no button pressed).");
-          }
-        } catch (err) {
-          closeCtrlModal();
-          console.error("capture_ptt_controller_button error:", err);
+        const res = await window.solenethCaptureControllerButton(
+          "Press any button on your Gamepad or HOTAS stick/throttle to bind it to Push-to-Talk...",
+          "capture_ptt_controller_button"
+        );
+        if (res && res.success && res.binding) {
+          this.pttControllerBinding = res.binding;
+          this.pttControllerDisplay = res.display || res.binding;
+          const cDisp = document.getElementById("pttControllerBindDisplay");
+          if (cDisp) cDisp.innerText = this.pttControllerDisplay;
+          this.saveSettings(true);
+          this.log(`PTT Controller Binding set to: ${this.pttControllerDisplay}`);
+        } else if (res && res.timeout) {
+          this.log("PTT Controller capture timed out (no button pressed).");
         }
       });
     }
@@ -625,7 +643,13 @@ window.solenethUI = {
     const hudModeBtn = document.getElementById("hudModeKeybindBtn");
     if (hudModeBtn) {
       hudModeBtn.addEventListener("click", () => {
-        if (this.isRecordingHudModeKeybind) {
+        if (this.isRecordingHudTabCycleKeybind) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.handleRecordedHudTabCycleKey(e);
+        return;
+      }
+      if (this.isRecordingHudModeKeybind) {
           this.stopHudModeKeybindRecording();
         } else {
           this.startHudModeKeybindRecording();
@@ -644,32 +668,6 @@ window.solenethUI = {
         if (disp) disp.innerText = "Ctrl+Space";
         this.saveSettings(true);
         this.log("HUD Mode Keybind reset to default (Ctrl+Space).");
-      });
-    }
-
-    // Game Mode Keybind Recorder Controls
-    const gameModeBtn = document.getElementById("gameModeKeybindBtn");
-    if (gameModeBtn) {
-      gameModeBtn.addEventListener("click", () => {
-        if (this.isRecordingGameModeKeybind) {
-          this.stopGameModeKeybindRecording();
-        } else {
-          this.startGameModeKeybindRecording();
-        }
-      });
-    }
-
-    const resetGameModeBtn = document.getElementById("gameModeKeybindResetBtn");
-    if (resetGameModeBtn) {
-      resetGameModeBtn.addEventListener("click", () => {
-        this.gameModeKey = "Ctrl+Shift+G";
-        this.gameModeKeyDisplay = "Ctrl+Shift+G";
-        this.gameModeVk = 71;
-        this.gameModeModifiers = ["Control", "Shift"];
-        const disp = document.getElementById("gameModeKeybindDisplay");
-        if (disp) disp.innerText = "Ctrl+Shift+G";
-        this.saveSettings(true);
-        this.log("Game Mode Keybind reset to default (Ctrl+Shift+G).");
       });
     }
 
@@ -731,16 +729,16 @@ window.solenethUI = {
 
     // Window Key Listeners for Keybind Recording & In-Window PTT Trigger
     window.addEventListener("keydown", (e) => {
+      if (this.isRecordingHudTabCycleKeybind) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.handleRecordedHudTabCycleKey(e);
+        return;
+      }
       if (this.isRecordingHudModeKeybind) {
         e.preventDefault();
         e.stopPropagation();
         this.handleRecordedHudModeKey(e);
-        return;
-      }
-      if (this.isRecordingGameModeKeybind) {
-        e.preventDefault();
-        e.stopPropagation();
-        this.handleRecordedGameModeKey(e);
         return;
       }
       if (this.isRecordingKeybind) {
@@ -1265,26 +1263,36 @@ window.solenethUI = {
     this.log(`HUD Mode Keybind set to: ${this.hudModeKeyDisplay}`);
   },
 
-  startGameModeKeybindRecording: function() {
-    this.isRecordingGameModeKeybind = true;
+  startHudTabCycleKeybindRecording: function(onRecorded) {
+    this.isRecordingHudTabCycleKeybind = true;
+    this._hudTabCycleCallback = typeof onRecorded === "function" ? onRecorded : null;
     this.stopKeybindRecording();
     this.stopHudModeKeybindRecording();
-    const btn = document.getElementById("gameModeKeybindBtn");
-    const display = document.getElementById("gameModeKeybindDisplay");
+    const btn = document.getElementById("hudTabCycleKeybindBtn");
+    const display = document.getElementById("hudTabCycleKeybindDisplay");
     if (btn) btn.classList.add("recording");
     if (display) display.innerText = "PRESS ANY KEY COMBO...";
   },
 
-  stopGameModeKeybindRecording: function() {
-    this.isRecordingGameModeKeybind = false;
-    const btn = document.getElementById("gameModeKeybindBtn");
-    const display = document.getElementById("gameModeKeybindDisplay");
+  stopHudTabCycleKeybindRecording: function(fallbackDisplay = null) {
+    this.isRecordingHudTabCycleKeybind = false;
+    const btn = document.getElementById("hudTabCycleKeybindBtn");
+    const display = document.getElementById("hudTabCycleKeybindDisplay");
     if (btn) btn.classList.remove("recording");
-    if (display) display.innerText = this.gameModeKeyDisplay || "Ctrl+Shift+G";
+    if (display && fallbackDisplay !== null) {
+      display.innerText = fallbackDisplay || "Not Set";
+    }
   },
 
-  handleRecordedGameModeKey: function(e) {
+  handleRecordedHudTabCycleKey: function(e) {
     if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) {
+      return;
+    }
+    if (e.key === "Escape") {
+      this.stopHudTabCycleKeybindRecording();
+      if (typeof this._hudTabCycleCallback === "function") {
+        this._hudTabCycleCallback(null);
+      }
       return;
     }
 
@@ -1300,7 +1308,6 @@ window.solenethUI = {
     let displayKey = keyName;
     if (keyName === "Space") displayKey = "Space";
     else if (keyName === "Backquote") displayKey = "~";
-    else if (keyName === "Escape") displayKey = "Esc";
 
     const displayParts = [];
     if (e.ctrlKey) displayParts.push("Ctrl");
@@ -1308,14 +1315,12 @@ window.solenethUI = {
     if (e.shiftKey) displayParts.push("Shift");
     displayParts.push(displayKey);
 
-    this.gameModeKey = displayParts.join("+");
-    this.gameModeKeyDisplay = displayParts.join("+");
-    this.gameModeVk = e.keyCode || 71;
-    this.gameModeModifiers = mods;
-
-    this.stopGameModeKeybindRecording();
-    this.saveSettings(true);
-    this.log(`Game Mode Keybind set to: ${this.gameModeKeyDisplay}`);
+    const hotkeyStr = displayParts.join("+");
+    const vk = e.keyCode || null;
+    this.stopHudTabCycleKeybindRecording(hotkeyStr);
+    if (typeof this._hudTabCycleCallback === "function") {
+      this._hudTabCycleCallback({ hotkey: hotkeyStr, vk: vk, modifiers: mods });
+    }
   },
 
   matchesPttKey: function(e) {
@@ -2204,20 +2209,6 @@ window.solenethUI = {
         } else if (cfg.hud_mode_modifiers) {
           this.hudModeModifiers = cfg.hud_mode_modifiers;
         }
-        if (cfg.ui.game_mode_hotkey) {
-          this.gameModeKey = cfg.ui.game_mode_hotkey;
-        }
-        if (cfg.ui.game_mode_key_display) {
-          this.gameModeKeyDisplay = cfg.ui.game_mode_key_display;
-          const gmDisp = document.getElementById("gameModeKeybindDisplay");
-          if (gmDisp) gmDisp.innerText = cfg.ui.game_mode_key_display;
-        }
-        if (cfg.ui.game_mode_vk !== undefined) {
-          this.gameModeVk = cfg.ui.game_mode_vk;
-        }
-        if (cfg.ui.game_mode_modifiers) {
-          this.gameModeModifiers = cfg.ui.game_mode_modifiers;
-        }
       }
 
       // Hardware Telemetry & Thermal Warnings
@@ -2520,11 +2511,7 @@ window.solenethUI = {
           hud_mode_hotkey: this.hudModeKey || this.currentConfig?.ui?.hud_mode_hotkey || "Ctrl+Space",
           hud_mode_key_display: this.hudModeKeyDisplay || this.currentConfig?.ui?.hud_mode_key_display || "Ctrl+Space",
           hud_mode_vk: this.hudModeVk !== undefined ? this.hudModeVk : (this.currentConfig?.ui?.hud_mode_vk ?? 32),
-          hud_mode_modifiers: this.hudModeModifiers || this.currentConfig?.ui?.hud_mode_modifiers || ["Control"],
-          game_mode_hotkey: this.gameModeKey || this.currentConfig?.ui?.game_mode_hotkey || "Ctrl+Shift+G",
-          game_mode_key_display: this.gameModeKeyDisplay || this.currentConfig?.ui?.game_mode_key_display || "Ctrl+Shift+G",
-          game_mode_vk: this.gameModeVk !== undefined ? this.gameModeVk : (this.currentConfig?.ui?.game_mode_vk ?? 71),
-          game_mode_modifiers: this.gameModeModifiers || this.currentConfig?.ui?.game_mode_modifiers || ["Control", "Shift"]
+          hud_mode_modifiers: this.hudModeModifiers || this.currentConfig?.ui?.hud_mode_modifiers || ["Control"]
         },
         hardware_telemetry: {
           enabled: true,

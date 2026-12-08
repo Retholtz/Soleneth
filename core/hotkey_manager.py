@@ -11,7 +11,7 @@ import os
 import sys
 import threading
 import time
-from typing import Callable, List, Optional, Set
+from typing import Callable, Dict, List, Optional, Set
 
 try:
     import psutil
@@ -411,17 +411,19 @@ class HotkeyManager:
         on_ptt_change: Optional[Callable[[bool], None]] = None,
         on_ptt_toggle: Optional[Callable[[], None]] = None,
         on_hud_mode_cycle: Optional[Callable[[], None]] = None,
-        on_game_mode_toggle: Optional[Callable[[], None]] = None,
         on_vr_hud_reset: Optional[Callable[[], None]] = None,
         is_vr_active: Optional[Callable[[], bool]] = None,
+        on_hud_tab_cycle: Optional[Callable[[], None]] = None,
+        is_game_mode_active: Optional[Callable[[], bool]] = None,
         config_getter: Optional[Callable[[], dict]] = None,
     ):
         self.on_ptt_change = on_ptt_change
         self.on_ptt_toggle = on_ptt_toggle
         self.on_hud_mode_cycle = on_hud_mode_cycle
-        self.on_game_mode_toggle = on_game_mode_toggle
         self.on_vr_hud_reset = on_vr_hud_reset
         self.is_vr_active = is_vr_active
+        self.on_hud_tab_cycle = on_hud_tab_cycle
+        self.is_game_mode_active = is_game_mode_active
         self.config_getter = config_getter or (lambda: {})
 
         self.enabled = False
@@ -440,18 +442,21 @@ class HotkeyManager:
         self.hud_mode_display: str = "Ctrl+Space"
         self._is_hud_key_down = False
 
-        # Game Mode Focus Toggle Hotkey (default Ctrl+Shift+G)
-        self.game_mode_vk: Optional[int] = 0x47  # VK for 'G'
-        self.game_mode_modifiers: List[str] = ["Control", "Shift"]
-        self.game_mode_display: str = "Ctrl+Shift+G"
-        self._is_game_mode_key_down = False
-
         # VR HUD Safety-Net Reset Hotkey (default Ctrl+Alt+R, only fires when VR is active)
         self.vr_reset_hotkey_enabled: bool = True
         self.vr_reset_vk: Optional[int] = 0x52  # VK for 'R'
         self.vr_reset_modifiers: List[str] = ["Control", "Alt"]
         self.vr_reset_display: str = "Ctrl+Alt+R"
         self._is_vr_reset_key_down = False
+
+        # HUD Tab Cycle Hotkey & Controller/HOTAS Binding (default unset, active in Game Mode)
+        self.hud_tab_cycle_vk: Optional[int] = None
+        self.hud_tab_cycle_modifiers: List[str] = []
+        self.hud_tab_cycle_display: str = ""
+        self._is_hud_tab_key_down = False
+        self.hud_tab_cycle_controller_binding: str = ""
+        self.hud_tab_cycle_controller_display: str = ""
+        self._controller_action_down: Dict[str, bool] = {}
 
         self._is_key_down = False
         self._is_gamepad_down = False
@@ -533,18 +538,6 @@ class HotkeyManager:
             hud_key_str = ui_cfg.get("hud_mode_hotkey", "Ctrl+Space")
             self.hud_mode_vk, self.hud_mode_modifiers = parse_keybind_string(hud_key_str)
 
-        # Game Mode hotkey settings
-        self.game_mode_display = ui_cfg.get("game_mode_key_display", "Ctrl+Shift+G")
-        explicit_gm_vk = ui_cfg.get("game_mode_vk")
-        explicit_gm_mods = ui_cfg.get("game_mode_modifiers")
-
-        if explicit_gm_vk is not None:
-            self.game_mode_vk = int(explicit_gm_vk)
-            self.game_mode_modifiers = list(explicit_gm_mods or [])
-        else:
-            gm_key_str = ui_cfg.get("game_mode_hotkey", "Ctrl+Shift+G")
-            self.game_mode_vk, self.game_mode_modifiers = parse_keybind_string(gm_key_str)
-
         # VR HUD Reset safety-net hotkey settings
         self.vr_reset_hotkey_enabled = bool(ui_cfg.get("vr_reset_hotkey_enabled", True))
         self.vr_reset_display = ui_cfg.get("vr_reset_key_display", "Ctrl+Alt+R")
@@ -557,13 +550,33 @@ class HotkeyManager:
             vr_key_str = ui_cfg.get("vr_reset_hotkey", "Ctrl+Alt+R")
             self.vr_reset_vk, self.vr_reset_modifiers = parse_keybind_string(vr_key_str)
 
+        # HUD Tab Cycle hotkey & controller/HOTAS binding (optional, Game-Mode gated)
+        ht_key_str = str(ui_cfg.get("hud_tab_cycle_hotkey") or "").strip()
+        self.hud_tab_cycle_display = str(ui_cfg.get("hud_tab_cycle_key_display") or ht_key_str).strip()
+        explicit_ht_vk = ui_cfg.get("hud_tab_cycle_vk")
+        explicit_ht_mods = ui_cfg.get("hud_tab_cycle_modifiers")
+        if explicit_ht_vk not in (None, "", 0):
+            self.hud_tab_cycle_vk = int(explicit_ht_vk)
+            self.hud_tab_cycle_modifiers = list(explicit_ht_mods or [])
+        elif ht_key_str:
+            self.hud_tab_cycle_vk, self.hud_tab_cycle_modifiers = parse_keybind_string(ht_key_str)
+        else:
+            self.hud_tab_cycle_vk = None
+            self.hud_tab_cycle_modifiers = []
+
+        self.hud_tab_cycle_controller_binding = str(ui_cfg.get("hud_tab_cycle_controller_binding") or "").strip()
+        self.hud_tab_cycle_controller_display = str(
+            ui_cfg.get("hud_tab_cycle_controller_display") or self.hud_tab_cycle_controller_binding
+        ).strip()
+
         self.enabled = (self.audio_mode == "ptt")
         self._is_key_down = False
         self._is_gamepad_down = False
         self._is_hud_key_down = False
-        self._is_game_mode_key_down = False
         self._is_vr_reset_key_down = False
-        if self._running and self.enabled and (self.ptt_gamepad_mask or self.ptt_controller_binding):
+        self._is_hud_tab_key_down = False
+        self._controller_action_down.clear()
+        if self._running and self._has_any_controller_binding():
             self._ensure_gamepad_thread()
         if self._running and self.enabled and self.target_vk in MOUSE_PTT_VKS:
             self._ensure_mouse_poll_thread()
@@ -571,8 +584,7 @@ class HotkeyManager:
         logger.info(
             f"[HOTKEY] Config updated: PTT(mode={self.audio_mode}, ptt_type={self.ptt_type}, "
             f"key={self.key_display}, VK={self.target_vk:#04x}, mods={self.target_modifiers}) | "
-            f"HUD(key={self.hud_mode_display}, VK={self.hud_mode_vk:#04x}, mods={self.hud_mode_modifiers}) | "
-            f"GameMode(key={self.game_mode_display}, VK={self.game_mode_vk:#04x}, mods={self.game_mode_modifiers})"
+            f"HUD(key={self.hud_mode_display}, VK={self.hud_mode_vk:#04x}, mods={self.hud_mode_modifiers})"
         )
 
     def set_input_focused(self, focused: bool):
@@ -694,19 +706,6 @@ class HotkeyManager:
                     elif is_up:
                         self._is_hud_key_down = False
 
-                # 2. Check Game Mode Toggle Hotkey (system-wide global hotkey)
-                if self.game_mode_vk is not None and vk == self.game_mode_vk:
-                    if is_down:
-                        if self._check_modifiers(self.game_mode_modifiers):
-                            if not self._is_game_mode_key_down:
-                                self._is_game_mode_key_down = True
-                                self._dispatch_callback(
-                                    self.on_game_mode_toggle,
-                                    log_msg="[GAME MODE HOTKEY] Key down -> Toggle Game Mode",
-                                )
-                    elif is_up:
-                        self._is_game_mode_key_down = False
-
                 # 2b. Check VR HUD Safety-Net Reset Hotkey (only fires when VR is active)
                 if self.vr_reset_hotkey_enabled and self.vr_reset_vk is not None and vk == self.vr_reset_vk:
                     if is_down:
@@ -726,6 +725,26 @@ class HotkeyManager:
                                     )
                     elif is_up:
                         self._is_vr_reset_key_down = False
+
+                # 2c. Check HUD Tab Cycle Hotkey (only fires when Game Mode is active)
+                if self.hud_tab_cycle_vk is not None and vk == self.hud_tab_cycle_vk:
+                    if is_down:
+                        if self._check_modifiers(self.hud_tab_cycle_modifiers):
+                            if not self._is_hud_tab_key_down:
+                                gm_active = True
+                                if callable(self.is_game_mode_active):
+                                    try:
+                                        gm_active = bool(self.is_game_mode_active())
+                                    except Exception:
+                                        gm_active = False
+                                if gm_active:
+                                    self._is_hud_tab_key_down = True
+                                    self._dispatch_callback(
+                                        self.on_hud_tab_cycle,
+                                        log_msg="[HUD TAB HOTKEY] Key down -> Cycle HUD Tab",
+                                    )
+                    elif is_up:
+                        self._is_hud_tab_key_down = False
 
                 # 3. Check Push-to-Talk Hotkey (active when audio mode is PTT)
                 if self.enabled and vk == self.target_vk:
@@ -863,15 +882,24 @@ class HotkeyManager:
     def _load_xinput(self):
         return _load_xinput_dll()
 
-    def _poll_gamepad_once(self, xinput_dll, winmm_dll=None) -> bool:
-        """
-        Returns True if the configured Controller/HOTAS PTT button is currently pressed
-        on either XInput (Xbox gamepads) or WinMM joyGetPosEx (DirectInput / HOTAS sticks & throttles).
-        """
-        binding = str(self.ptt_controller_binding or "").strip().lower()
-        # 1) DirectInput / HOTAS WinMM binding: "joy:<joy_id>:<btn_index>"
-        if binding.startswith("joy:") and winmm_dll is not None:
-            parts = binding.split(":")
+    def _has_any_controller_binding(self) -> bool:
+        """Returns True if any runtime controller/HOTAS binding (PTT or action slot) is configured."""
+        ptt_active = bool(self.enabled and (self.ptt_gamepad_mask or self.ptt_controller_binding))
+        tab_active = bool(self.hud_tab_cycle_controller_binding)
+        return ptt_active or tab_active
+
+    def _is_binding_pressed(
+        self,
+        binding: str,
+        fallback_xinput_mask: int,
+        xinput_dll,
+        winmm_dll=None,
+    ) -> bool:
+        """Returns True if the given `joy:id:bit` or `xinput:CODE` binding is currently pressed."""
+        b_str = str(binding or "").strip().lower()
+        # 1) DirectInput / WinMM binding: "joy:<joy_id>:<btn_index>"
+        if b_str.startswith("joy:") and winmm_dll is not None:
+            parts = b_str.split(":")
             if len(parts) == 3:
                 try:
                     jid = int(parts[1])
@@ -885,8 +913,12 @@ class HotkeyManager:
                     return False
             return False
 
-        # 2) XInput gamepad binding (either explicit xinput:* or legacy ptt_gamepad_mask)
-        mask = self.ptt_gamepad_mask
+        # 2) XInput gamepad binding (either explicit xinput:* or legacy bitmask)
+        mask = fallback_xinput_mask
+        if b_str.startswith("xinput:"):
+            parsed_mask = parse_gamepad_button_mask(b_str.split(":", 1)[1])
+            if parsed_mask:
+                mask = parsed_mask
         if not mask or xinput_dll is None:
             return False
         st = _XINPUT_STATE()
@@ -899,17 +931,22 @@ class HotkeyManager:
                 continue
         return False
 
-    def _gamepad_poll_loop(self):
-        """Lightweight 50Hz Controller/HOTAS poller active when PTT has a controller binding."""
-        xinput_dll = _load_xinput_dll()
-        winmm_dll = _load_winmm_dll()
-        if xinput_dll is None and winmm_dll is None:
-            logger.warning("[HOTKEY] Neither XInput nor WinMM available; controller PTT disabled.")
-            return
-        while self._running:
-            if not self.enabled or (not self.ptt_gamepad_mask and not self.ptt_controller_binding):
-                time.sleep(0.2)
-                continue
+    def _poll_gamepad_once(self, xinput_dll, winmm_dll=None) -> bool:
+        """
+        Returns True if the configured Controller/HOTAS PTT button is currently pressed
+        on either XInput (Xbox gamepads) or WinMM joyGetPosEx (DirectInput / HOTAS sticks & throttles).
+        """
+        return self._is_binding_pressed(
+            self.ptt_controller_binding,
+            self.ptt_gamepad_mask,
+            xinput_dll,
+            winmm_dll,
+        )
+
+    def _poll_controller_slots_once(self, xinput_dll, winmm_dll=None) -> None:
+        """Evaluates one 50Hz poll tick across PTT and generic action controller bindings."""
+        # Slot 1: Push-to-Talk (gated by audio_mode == 'ptt')
+        if self.enabled and (self.ptt_gamepad_mask or self.ptt_controller_binding):
             pressed = self._poll_gamepad_once(xinput_dll, winmm_dll)
             ctrl_label = self.ptt_controller_display or self.key_display
             if pressed and not self._is_gamepad_down:
@@ -933,6 +970,45 @@ class HotkeyManager:
                         False,
                         log_msg=f"[PTT] Controller ({ctrl_label}) released -> Hold Speak OFF",
                     )
+        elif self._is_gamepad_down:
+            self._is_gamepad_down = False
+
+        # Slot 2: Cycle HUD Tab (works in Always-On and PTT modes alike, gated to active Game Mode)
+        tab_binding = str(self.hud_tab_cycle_controller_binding or "").strip()
+        if tab_binding:
+            pressed = self._is_binding_pressed(tab_binding, 0, xinput_dll, winmm_dll)
+            prev_down = bool(self._controller_action_down.get("hud_tab_cycle", False))
+            if pressed and not prev_down:
+                self._controller_action_down["hud_tab_cycle"] = True
+                gm_active = True
+                if callable(self.is_game_mode_active):
+                    try:
+                        gm_active = bool(self.is_game_mode_active())
+                    except Exception:
+                        gm_active = False
+                if gm_active:
+                    lbl = self.hud_tab_cycle_controller_display or tab_binding
+                    self._dispatch_callback(
+                        self.on_hud_tab_cycle,
+                        log_msg=f"[HUD TAB] Controller ({lbl}) pressed -> Cycle HUD Tab",
+                    )
+            elif not pressed and prev_down:
+                self._controller_action_down["hud_tab_cycle"] = False
+        elif self._controller_action_down.get("hud_tab_cycle"):
+            self._controller_action_down["hud_tab_cycle"] = False
+
+    def _gamepad_poll_loop(self):
+        """Lightweight 50Hz multi-binding Controller/HOTAS poller."""
+        xinput_dll = _load_xinput_dll()
+        winmm_dll = _load_winmm_dll()
+        if xinput_dll is None and winmm_dll is None:
+            logger.warning("[HOTKEY] Neither XInput nor WinMM available; controller polling disabled.")
+            return
+        while self._running:
+            if not self._has_any_controller_binding():
+                time.sleep(0.2)
+                continue
+            self._poll_controller_slots_once(xinput_dll, winmm_dll)
             time.sleep(0.02)
 
     def _ensure_gamepad_thread(self):
@@ -1065,7 +1141,9 @@ class HotkeyManager:
 
         self._is_key_down = False
         self._is_hud_key_down = False
-        self._is_game_mode_key_down = False
+        self._is_vr_reset_key_down = False
+        self._is_hud_tab_key_down = False
+        self._controller_action_down.clear()
         self._input_focused = False
         self._refresh_child_pids_async()
 
@@ -1074,7 +1152,7 @@ class HotkeyManager:
         self._thread = threading.Thread(target=self._run_hook_loop, name="PTT-HotkeyHook", daemon=True)
         self._thread.start()
         self._ready_event.wait(timeout=2.0)
-        if self.enabled and self.ptt_gamepad_mask:
+        if self._has_any_controller_binding():
             self._ensure_gamepad_thread()
         if self.enabled and self.target_vk in MOUSE_PTT_VKS:
             self._ensure_mouse_poll_thread()
@@ -1083,7 +1161,9 @@ class HotkeyManager:
         """Clears transient pressed-key states (e.g. when the voice assistant enters Standby) without removing the global hook."""
         self._is_key_down = False
         self._is_hud_key_down = False
-        self._is_game_mode_key_down = False
+        self._is_vr_reset_key_down = False
+        self._is_hud_tab_key_down = False
+        self._controller_action_down.clear()
 
     def stop(self):
         """Stops the global keyboard listener and cleanly tears down the Windows hook."""

@@ -172,10 +172,6 @@ PORTABLE_NESTED_ALLOWLIST: Dict[str, Optional[frozenset]] = {
         "hud_mode_key_display",
         "hud_mode_vk",
         "hud_mode_modifiers",
-        "game_mode_hotkey",
-        "game_mode_key_display",
-        "game_mode_vk",
-        "game_mode_modifiers",
     }),
     # None -> include non-denied keys recursively
     "user": None,

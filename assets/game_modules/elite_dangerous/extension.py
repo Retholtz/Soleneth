@@ -17,6 +17,7 @@ from core.logger import get_logger
 from .ambient_radio import AmbientRadioEngine
 from .bgs_powerplay import BgsPowerplayTracker
 from .callouts import CALLOUT_TOGGLES, EliteCalloutsEngine
+from .cargo_classifier import analyze_cargo_manifest
 from .eddn_sync import EddnUploaderWorker
 from .engineering_shopping import EngineeringShoppingManager, normalize_shopping_item_input
 from .journal_indexer import JournalIndexer
@@ -207,6 +208,14 @@ class EliteDangerousExtension(GameExtension):
         if self.callouts is not None:
             self.callouts.on_callout_settings_changed(game_id, settings)
 
+    def describe_cargo_context(self, state_snapshot: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        st = state_snapshot if isinstance(state_snapshot, dict) else {}
+        c_items = st.get("cargo_items") if st.get("cargo_items") is not None else st.get("cargo_manifest")
+        c_count = st.get("cargo_count") if st.get("cargo_count") is not None else st.get("cargo_used")
+        if c_items is None and c_count is None:
+            return None
+        return analyze_cargo_manifest(c_items, cargo_count=c_count)
+
     def get_poi_extra_section(self, game_id: str) -> Optional[Dict[str, Any]]:
         prof = self.game_manager.get_profile(game_id) if self.game_manager is not None else None
         if not self.matches_game(game_id, prof):
@@ -284,8 +293,11 @@ class EliteDangerousExtension(GameExtension):
                 game_manager,
                 engine=engine,
                 tts_manager=tts_mgr,
+                journal_indexer=self.journal_indexer,
             )
             game_manager.ambient_radio = self.ambient_radio
+        elif self.ambient_radio is not None and getattr(self.ambient_radio, "journal_indexer", None) is None:
+            self.ambient_radio.journal_indexer = self.journal_indexer
 
         if self.callouts is None:
             self.callouts = EliteCalloutsEngine(

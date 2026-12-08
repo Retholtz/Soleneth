@@ -13,12 +13,14 @@ Provides:
 from __future__ import annotations
 
 import collections
+import contextlib
 import random
 import re
 import threading
 import time
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
+from .cargo_classifier import analyze_cargo_manifest
 from .plotter import is_elite_dangerous_game
 from core.logger import get_logger
 from core.tts_manager import PRIORITY_AMBIENT, TTSManager
@@ -33,6 +35,19 @@ FREQUENCY_INTERVALS_SEC: Dict[str, Optional[Tuple[float, float]]] = {
 }
 
 _LOCALIZED_TOKEN_RE = re.compile(r"^\$[A-Za-z0-9_:#=\-]+;$")
+_CARRIER_CALLSIGN_ONLY_RE = re.compile(r"^[A-Za-z0-9]{3}-[A-Za-z0-9]{3}$")
+_STATION_RECEIVE_TEXT_PREFIXES = ("$station_", "$dockingchatter_", "$docking_", "$comms_station")
+_STATION_SIGNAL_TYPES = (
+    "outpost",
+    "coriolis",
+    "orbis",
+    "ocellus",
+    "asteroidbase",
+    "megaship",
+    "fleetcarrier",
+    "settlement",
+    "station",
+)
 
 
 def _clean_ed_str(raw: Any) -> str:
@@ -87,6 +102,10 @@ class LocalTrafficBuffer:
             kept = [e for e in self._entries if float(e.get("last_seen", 0.0)) >= cutoff]
             self._entries = collections.deque(kept[-self.max_entries:], maxlen=self.max_entries)
 
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
     def _upsert(self, entry: Dict[str, Any], now: float) -> Dict[str, Any]:
         self.prune(now=now)
         key = str(entry.get("key") or "").strip().lower()
@@ -112,7 +131,12 @@ class LocalTrafficBuffer:
             self._entries.append(entry)
             return dict(entry)
 
-    def record_ship_targeted(self, raw_event: Dict[str, Any], now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    def record_ship_targeted(
+        self,
+        raw_event: Dict[str, Any],
+        now: Optional[float] = None,
+        star_system: str = "",
+    ) -> Optional[Dict[str, Any]]:
         if not isinstance(raw_event, dict):
             return None
         if raw_event.get("TargetLocked") is False:
@@ -137,21 +161,36 @@ class LocalTrafficBuffer:
                 "faction": faction,
                 "legal_status": legal,
                 "bounty": bounty,
+                "star_system": str(star_system or "").strip(),
                 "source": "ShipTargetted",
             },
             now=ts,
         )
 
-    def record_receive_text(self, raw_event: Dict[str, Any], now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    def record_receive_text(
+        self,
+        raw_event: Dict[str, Any],
+        now: Optional[float] = None,
+        star_system: str = "",
+        is_non_ship_fn: Optional[Callable[[str], bool]] = None,
+    ) -> Optional[Dict[str, Any]]:
         """
         Captures `From_Localised` / `From` from NPC channels as a confirmed nearby vessel.
-        Deliberately ignores `Message_Localised` and `Message` so rote NPC lines are never read.
+        Deliberately ignores `Message_Localised` and `Message` text (except checking the internal
+        `$STATION_` / `$DockingChatter_` token prefix so stations are never logged as NPC ships).
         """
         if not isinstance(raw_event, dict):
+            return None
+        raw_msg = str(raw_event.get("Message") or "").strip().lower()
+        if raw_msg.startswith(_STATION_RECEIVE_TEXT_PREFIXES):
             return None
         sender = _pick_field(raw_event, "From_Localised", "From")
         channel = str(raw_event.get("Channel") or "").strip()
         if not sender or not self._is_npc_channel(channel, sender):
+            return None
+        if _CARRIER_CALLSIGN_ONLY_RE.match(sender):
+            return None
+        if callable(is_non_ship_fn) and is_non_ship_fn(sender):
             return None
 
         ts = time.time() if now is None else float(now)
@@ -163,6 +202,7 @@ class LocalTrafficBuffer:
                 "faction": "",
                 "legal_status": "",
                 "bounty": 0,
+                "star_system": str(star_system or "").strip(),
                 "source": "ReceiveText",
             },
             now=ts,
@@ -173,15 +213,32 @@ class LocalTrafficBuffer:
         with self._lock:
             return [dict(e) for e in self._entries]
 
-    def pick_vessel(self, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    def pick_vessel(
+        self,
+        now: Optional[float] = None,
+        star_system: str = "",
+        exclude_fn: Optional[Callable[[str], bool]] = None,
+    ) -> Optional[Dict[str, Any]]:
         ts = time.time() if now is None else float(now)
         self.prune(now=ts)
+        sys_low = str(star_system or "").strip().lower()
         with self._lock:
             if not self._entries:
                 return None
+            candidates = list(self._entries)
+            if sys_low:
+                candidates = [
+                    e for e in candidates
+                    if not str(e.get("star_system") or "").strip()
+                    or str(e.get("star_system") or "").strip().lower() == sys_low
+                ]
+            if callable(exclude_fn):
+                candidates = [e for e in candidates if not exclude_fn(str(e.get("pilot_name") or ""))]
+            if not candidates:
+                return None
             # Prefer vessels not recently spoken for, then most recently seen
             ordered = sorted(
-                self._entries,
+                candidates,
                 key=lambda e: (float(e.get("last_spoken", 0.0)), -float(e.get("last_seen", 0.0))),
             )
             chosen = ordered[0]
@@ -203,15 +260,18 @@ class AmbientRadioEngine:
         llm_generator: Optional[Callable[[str, int], Optional[str]]] = None,
         tts_synthesizer: Optional[Callable[[str, str, str, str], Optional[bytes]]] = None,
         start_loop: bool = True,
+        journal_indexer: Any = None,
     ):
         self.game_manager = game_manager
         self.engine = engine
         self.tts_manager = tts_manager or (getattr(engine, "tts_manager", None) if engine is not None else None) or TTSManager(engine=engine)
         self._llm_generator = llm_generator
         self._tts_synthesizer = tts_synthesizer
+        self.journal_indexer = journal_indexer
 
         self._lock = threading.RLock()
         self.traffic_buffer = LocalTrafficBuffer(ttl_seconds=480.0, max_entries=15)
+        self._entity_registry: Dict[str, Dict[str, Any]] = {}
         self._system_ctx: Dict[str, Dict[str, Any]] = {}
         self._next_timer_at: Dict[str, float] = {}
         self._last_carrier_welcome_ts: Dict[str, float] = {}
@@ -228,6 +288,94 @@ class AmbientRadioEngine:
                 name="AmbientRadioLoop",
             )
             self._loop_thread.start()
+
+    def _resolve_journal_indexer(self) -> Any:
+        if self.journal_indexer is not None:
+            return self.journal_indexer
+        if self.game_manager is not None:
+            return getattr(self.game_manager, "ed_journal_indexer", None)
+        return None
+
+    @staticmethod
+    def _classify_structure_type(station_type: str = "", name: str = "", default: str = "station") -> str:
+        st_low = str(station_type or "").strip().lower()
+        nm = str(name or "").strip()
+        if "carrier" in st_low or "fleetcarrier" in st_low:
+            return "carrier"
+        if nm and _CARRIER_CALLSIGN_ONLY_RE.match(nm):
+            return "carrier"
+        if "settlement" in st_low or st_low in ("onfootsettlement", "planetarysettlement", "crateroutpost"):
+            return "settlement"
+        return default
+
+    def _register_entity(
+        self,
+        name: str,
+        entity_type: str,
+        *,
+        star_system: str = "",
+        station_type: str = "",
+        market_id: Any = None,
+        source_event: str = "",
+        timestamp: str = "",
+    ) -> None:
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            return
+        etype = str(entity_type or "station").strip().lower()
+        if etype not in ("ship", "station", "settlement", "carrier"):
+            etype = "station"
+        key = clean_name.lower()
+        with self._lock:
+            existing = self._entity_registry.get(key)
+            if existing and existing.get("entity_type") in ("station", "settlement", "carrier") and etype == "ship":
+                return
+            self._entity_registry[key] = {
+                "entity_name": clean_name,
+                "entity_type": etype,
+                "station_type": str(station_type or (existing or {}).get("station_type") or ""),
+                "star_system": str(star_system or (existing or {}).get("star_system") or ""),
+                "market_id": market_id if market_id is not None else (existing or {}).get("market_id"),
+            }
+        idx = self._resolve_journal_indexer()
+        if idx is not None and hasattr(idx, "register_entity"):
+            try:
+                idx.register_entity(
+                    clean_name,
+                    etype,
+                    star_system=star_system,
+                    station_type=station_type,
+                    market_id=market_id,
+                    source_event=source_event,
+                    timestamp=timestamp,
+                )
+            except Exception as e:
+                logger.debug("[AMBIENT_RADIO] register_entity error: %s", e)
+
+    def is_non_ship_entity(self, name: str) -> bool:
+        """Returns True if `name` is known to be a Station, Settlement, or Fleet Carrier."""
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            return True
+        if _CARRIER_CALLSIGN_ONLY_RE.match(clean_name):
+            return True
+        key = clean_name.lower()
+        with self._lock:
+            cached = self._entity_registry.get(key)
+        if cached:
+            return str(cached.get("entity_type") or "") in ("station", "settlement", "carrier")
+
+        idx = self._resolve_journal_indexer()
+        if idx is not None and hasattr(idx, "lookup_entity"):
+            try:
+                rec = idx.lookup_entity(clean_name)
+                if isinstance(rec, dict) and rec.get("entity_type"):
+                    with self._lock:
+                        self._entity_registry[key] = dict(rec)
+                    return str(rec["entity_type"]).lower() in ("station", "settlement", "carrier")
+            except Exception:
+                pass
+        return False
 
     def stop(self) -> None:
         self._running = False
@@ -252,6 +400,7 @@ class AmbientRadioEngine:
                     "at_station_instance": False,
                     "hull_health": None,
                     "cargo_count": None,
+                    "cargo_items": None,
                     "last_carrier_visit_ts": {},
                 },
             )
@@ -364,9 +513,15 @@ class AmbientRadioEngine:
             except (TypeError, ValueError):
                 pass
         cargo = telemetry_ctx.get("cargo_count")
-        if cargo is not None:
+        cargo_items = telemetry_ctx.get("cargo_items")
+        if cargo is not None or cargo_items is not None:
             try:
-                if int(cargo) > 0 and any(tok in role_blob for tok in ("commodit", "market", "quartermaster", "cargo")):
+                cargo_info = analyze_cargo_manifest(cargo_items, cargo_count=cargo)
+                if (
+                    cargo_info.get("total_tons", 0) > 0
+                    and cargo_info.get("highest_tier") not in ("empty", "null_utility")
+                    and any(tok in role_blob for tok in ("commodit", "market", "quartermaster", "cargo"))
+                ):
                     weight *= 2.0
             except (TypeError, ValueError):
                 pass
@@ -562,10 +717,13 @@ class AmbientRadioEngine:
             except (TypeError, ValueError):
                 pass
         cargo = telemetry_ctx.get("cargo_count")
-        if cargo is not None:
+        cargo_items = telemetry_ctx.get("cargo_items")
+        if cargo is not None or cargo_items is not None:
             try:
-                if int(cargo) > 0:
-                    detail_bits.append(f"Commander has {int(cargo)}t cargo onboard")
+                cargo_info = analyze_cargo_manifest(cargo_items, cargo_count=cargo)
+                c_line = str(cargo_info.get("carrier_context_line") or "").strip()
+                if c_line:
+                    detail_bits.append(c_line)
             except (TypeError, ValueError):
                 pass
         away_sec = telemetry_ctx.get("time_away_sec")
@@ -589,11 +747,28 @@ class AmbientRadioEngine:
 
     # --- LLM + TTS Execution ---
 
-    def _generate_radio_line(self, prompt: str, max_tokens: int = 85) -> Optional[str]:
+    @staticmethod
+    def _trim_to_complete_sentence(text: str, was_truncated: bool = False) -> str:
+        """
+        Ensures ambient radio lines never end mid-sentence if generation hit a token ceiling.
+        Trims back to the last complete terminal punctuation boundary when truncated.
+        """
+        cleaned = str(text or "").strip().strip("\"' \n")
+        if not cleaned:
+            return ""
+        ends_cleanly = bool(re.search(r'[.!?…]["\']?$', cleaned))
+        if ends_cleanly and not was_truncated:
+            return cleaned
+        matches = list(re.finditer(r'[.!?…]["\']?(?=\s|$)', cleaned))
+        if matches and matches[-1].end() >= 12:
+            return cleaned[:matches[-1].end()].strip()
+        return cleaned
+
+    def _generate_radio_line(self, prompt: str, max_tokens: int = 220) -> Optional[str]:
         if callable(self._llm_generator):
             try:
                 out = self._llm_generator(prompt, max_tokens)
-                return str(out).strip() if out else None
+                return self._trim_to_complete_sentence(out) if out else None
             except Exception as e:
                 logger.debug("[AMBIENT_RADIO] Custom llm_generator error: %s", e)
                 return None
@@ -606,11 +781,13 @@ class AmbientRadioEngine:
         if cli is None:
             return None
 
-        model_name = "gemini-2.5-flash"
+        model_name = "gemini-3.1-flash-lite"
         try:
             if self.engine is not None and callable(getattr(self.engine, "config_getter", None)):
                 cfg = self.engine.config_getter() or {}
-                model_name = (cfg.get("api") or {}).get("fast_model") or model_name
+                cand = str((cfg.get("api") or {}).get("ambient_radio_model") or "").strip()
+                if cand and "2.5-flash" not in cand.lower() and "live" not in cand.lower():
+                    model_name = cand
         except Exception:
             pass
 
@@ -635,9 +812,19 @@ class AmbientRadioEngine:
                     config=genai_types.GenerateContentConfig(**cfg_kwargs),
                 )
             text = (getattr(resp, "text", None) or "").strip()
-            return text.strip("\"' \n") if text else None
+            if not text:
+                return None
+            hit_max = False
+            try:
+                cands = getattr(resp, "candidates", None) or []
+                if cands:
+                    fin = str(getattr(cands[0], "finish_reason", "") or "").lower()
+                    hit_max = "max_tokens" in fin
+            except Exception:
+                hit_max = False
+            return self._trim_to_complete_sentence(text, was_truncated=hit_max) or None
         except Exception as e:
-            logger.debug("[AMBIENT_RADIO] LLM generation error: %s", e)
+            logger.warning("[AMBIENT_RADIO] LLM generation error (model=%s): %s", model_name, e)
             return None
 
     def _synthesize_pcm(self, text: str, voice_name: str, accent: str, pace: str = "natural") -> Optional[bytes]:
@@ -645,7 +832,7 @@ class AmbientRadioEngine:
             try:
                 return self._tts_synthesizer(text, voice_name, accent, pace)
             except Exception as e:
-                logger.debug("[AMBIENT_RADIO] Custom tts_synthesizer error: %s", e)
+                logger.warning("[AMBIENT_RADIO] Custom tts_synthesizer error: %s", e)
                 return None
 
         eng = self.engine
@@ -656,22 +843,40 @@ class AmbientRadioEngine:
             return None
 
         import asyncio
-        coro = eng._synthesize_speech(
-            text=text,
-            tts_engine="gemini_live",
-            voice_name=voice_name,
-            client=cli,
-            voice_accent=accent,
-            voice_pace=pace,
-        )
+        import inspect
+        from core.api_telemetry import api_feature_context
+
+        eco_fn = getattr(eng, "is_game_economy_mode_active", None)
+        use_economy = bool(eco_fn()) if callable(eco_fn) else True
+        tts_engine = "gemini-3.8-flash-lite-tts" if use_economy else "gemini_live"
+
+        synth_kwargs: Dict[str, Any] = {
+            "text": text,
+            "tts_engine": tts_engine,
+            "voice_name": voice_name,
+            "client": cli,
+            "voice_accent": accent,
+            "voice_pace": pace,
+        }
+        try:
+            sig = inspect.signature(eng._synthesize_speech)
+            if "feature_tag" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                synth_kwargs["feature_tag"] = "elite_ambient_radio"
+        except Exception:
+            pass
+
         loop = getattr(eng, "_loop", None)
         try:
-            if loop is not None and loop.is_running():
-                fut = asyncio.run_coroutine_threadsafe(coro, loop)
-                return fut.result(timeout=15.0)
-            return asyncio.run(coro)
+            with api_feature_context("elite_ambient_radio", "radio_tts"):
+                coro = eng._synthesize_speech(**synth_kwargs)
+                if loop is not None and loop.is_running():
+                    fut = asyncio.run_coroutine_threadsafe(coro, loop)
+                    return fut.result(timeout=15.0)
+                return asyncio.run(coro)
         except Exception as e:
-            logger.debug("[AMBIENT_RADIO] TTS synthesis error: %s", e)
+            logger.warning("[AMBIENT_RADIO] TTS synthesis error: %s", e)
             return None
 
     def _speak_ambient(
@@ -687,7 +892,7 @@ class AmbientRadioEngine:
     ) -> bool:
         if not text:
             return False
-        if self.tts_manager.is_higher_priority_active():
+        if hasattr(self.tts_manager, "is_ptt_or_user_active") and self.tts_manager.is_ptt_or_user_active():
             return False
         settings = self._get_settings(game_id)
         bandpass = bool(settings.get("bandpass_filter", True))
@@ -695,6 +900,7 @@ class AmbientRadioEngine:
         if not pcm:
             return False
         resolved_label = (speaker_label or self.format_speaker_label(channel, sender)).strip()
+        cur_sys = str(self._get_ctx(game_id).get("star_system") or "").strip()
 
         def _emit_radio_chat_event() -> None:
             eng = self.engine
@@ -717,6 +923,8 @@ class AmbientRadioEngine:
             channel=channel,
             priority=PRIORITY_AMBIENT,
             on_play_start=_emit_radio_chat_event,
+            allow_queue_when_busy=True,
+            star_system=cur_sys,
         )
 
     # --- Telemetry Ingestion & Carrier Recognition ---
@@ -740,6 +948,7 @@ class AmbientRadioEngine:
             return None
 
         ev_low = str(event_type or raw_event.get("event") or "").strip().lower()
+        ev_ts = str(raw_event.get("timestamp") or "").strip()
         ctx = self._get_ctx(game_id)
 
         if isinstance(state_snapshot, dict):
@@ -748,18 +957,50 @@ class AmbientRadioEngine:
             c_cnt = state_snapshot.get("cargo_count") if state_snapshot.get("cargo_count") is not None else state_snapshot.get("cargo_used")
             if c_cnt is not None:
                 ctx["cargo_count"] = c_cnt
+            if state_snapshot.get("cargo_items") is not None or state_snapshot.get("cargo_manifest") is not None:
+                ctx["cargo_items"] = state_snapshot.get("cargo_items") if state_snapshot.get("cargo_items") is not None else state_snapshot.get("cargo_manifest")
 
         if ev_low in ("shiptargeted", "shiptargetted", "target_scan"):
-            entry = self.traffic_buffer.record_ship_targeted(raw_event)
+            cur_sys = str(ctx.get("star_system") or "").strip()
+            entry = self.traffic_buffer.record_ship_targeted(raw_event, star_system=cur_sys)
+            if entry and entry.get("pilot_name"):
+                self._register_entity(
+                    entry["pilot_name"],
+                    "ship",
+                    star_system=cur_sys,
+                    station_type=entry.get("ship_type") or "",
+                    source_event=ev_low,
+                    timestamp=ev_ts,
+                )
             return {"action": "traffic_buffered", "entry": entry} if entry else None
 
         if ev_low == "receivetext":
-            entry = self.traffic_buffer.record_receive_text(raw_event)
+            cur_sys = str(ctx.get("star_system") or "").strip()
+            raw_msg = str(raw_event.get("Message") or "").strip().lower()
+            if raw_msg.startswith(_STATION_RECEIVE_TEXT_PREFIXES):
+                sender = _pick_field(raw_event, "From_Localised", "From")
+                if sender:
+                    etype = self._classify_structure_type("", sender, default="station")
+                    self._register_entity(
+                        sender,
+                        etype,
+                        star_system=cur_sys,
+                        source_event="ReceiveText",
+                        timestamp=ev_ts,
+                    )
+                    return {"action": "entity_registered", "entity_type": etype, "name": sender}
+                return None
+            entry = self.traffic_buffer.record_receive_text(
+                raw_event,
+                star_system=cur_sys,
+                is_non_ship_fn=self.is_non_ship_entity,
+            )
             return {"action": "traffic_buffered", "entry": entry} if entry else None
 
         if ev_low in ("location", "fsdjump", "carrierjump"):
+            new_sys = _pick_field(raw_event, "StarSystem") or str(ctx.get("star_system") or "")
             with self._lock:
-                ctx["star_system"] = _pick_field(raw_event, "StarSystem") or ctx["star_system"]
+                ctx["star_system"] = new_sys
                 ctx["allegiance"] = _pick_field(raw_event, "SystemAllegiance") or ctx["allegiance"]
                 ctx["economy"] = _pick_field(raw_event, "SystemEconomy_Localised", "SystemEconomy") or ctx["economy"]
                 ctx["security"] = _pick_field(raw_event, "SystemSecurity_Localised", "SystemSecurity") or ctx["security"]
@@ -781,12 +1022,39 @@ class AmbientRadioEngine:
                         ctx["market_id"] = raw_event.get("MarketID")
                         ctx["at_station_instance"] = True
                         ctx["in_supercruise"] = False
+                        self._register_entity(
+                            st_name,
+                            self._classify_structure_type(st_type, st_name, default="station"),
+                            star_system=new_sys,
+                            station_type=st_type,
+                            market_id=raw_event.get("MarketID"),
+                            source_event=ev_low,
+                            timestamp=ev_ts,
+                        )
+            if ev_low in ("fsdjump", "carrierjump"):
+                self.traffic_buffer.clear()
+                if new_sys and hasattr(self.tts_manager, "clear_stale_system_items"):
+                    self.tts_manager.clear_stale_system_items(new_sys)
+                if ev_low == "fsdjump" and self.tts_manager.is_ambient_playing():
+                    self.tts_manager.preempt_ambient("system_jump", clear_queue=False)
             return {"action": "context_updated", "event": ev_low}
 
         if ev_low == "carrierstats":
             c_name = _pick_field(raw_event, "Name")
             c_callsign = _pick_field(raw_event, "Callsign")
-            c_mid = raw_event.get("MarketID")
+            c_mid = raw_event.get("CarrierID") if raw_event.get("CarrierID") is not None else raw_event.get("MarketID")
+            cur_sys = str(ctx.get("star_system") or "").strip()
+            for ident in (c_name, c_callsign):
+                if ident:
+                    self._register_entity(
+                        ident,
+                        "carrier",
+                        star_system=cur_sys,
+                        station_type="FleetCarrier",
+                        market_id=c_mid,
+                        source_event="CarrierStats",
+                        timestamp=ev_ts,
+                    )
             learned = False
             if hasattr(self.game_manager, "auto_learn_fleet_carrier"):
                 learned = self.game_manager.auto_learn_fleet_carrier(
@@ -828,6 +1096,7 @@ class AmbientRadioEngine:
 
         if ev_low == "approachsettlement":
             st_name = _pick_field(raw_event, "Name", "StationName")
+            cur_sys = str(ctx.get("star_system") or "").strip()
             with self._lock:
                 if st_name:
                     ctx["station_name"] = st_name
@@ -836,12 +1105,59 @@ class AmbientRadioEngine:
                     ctx["market_id"] = raw_event.get("MarketID")
                 ctx["at_station_instance"] = True
                 ctx["in_supercruise"] = False
+            if st_name:
+                self._register_entity(
+                    st_name,
+                    "settlement",
+                    star_system=cur_sys,
+                    station_type="OnFootSettlement",
+                    market_id=raw_event.get("MarketID"),
+                    source_event="ApproachSettlement",
+                    timestamp=ev_ts,
+                )
             return {"action": "context_updated", "event": ev_low}
 
+        if ev_low == "fsssignaldiscovered":
+            sig_name = _pick_field(raw_event, "SignalName_Localised", "SignalName")
+            sig_type = _pick_field(raw_event, "SignalType")
+            is_station = bool(raw_event.get("IsStation"))
+            if sig_name and (is_station or any(tok in sig_type.lower() for tok in _STATION_SIGNAL_TYPES)):
+                etype = self._classify_structure_type(sig_type, sig_name, default="station")
+                self._register_entity(
+                    sig_name,
+                    etype,
+                    star_system=str(ctx.get("star_system") or "").strip(),
+                    station_type=sig_type,
+                    source_event="FSSSignalDiscovered",
+                    timestamp=ev_ts,
+                )
+                return {"action": "entity_registered", "entity_type": etype, "name": sig_name}
+            return None
+
+        if ev_low == "dockingrequested":
+            st_name = _pick_field(raw_event, "StationName")
+            st_type = _pick_field(raw_event, "StationType")
+            if st_name:
+                etype = self._classify_structure_type(st_type, st_name, default="station")
+                self._register_entity(
+                    st_name,
+                    etype,
+                    star_system=str(ctx.get("star_system") or "").strip(),
+                    station_type=st_type,
+                    market_id=raw_event.get("MarketID"),
+                    source_event="DockingRequested",
+                    timestamp=ev_ts,
+                )
+                return {"action": "entity_registered", "entity_type": etype, "name": st_name}
+            return None
+
         if ev_low in ("supercruiseexit", "dockinggranted", "docked"):
-            st_name = _pick_field(raw_event, "StationName", "Body") or ctx.get("station_name", "")
+            body_type = _pick_field(raw_event, "BodyType")
+            raw_station_name = _pick_field(raw_event, "StationName") or (_pick_field(raw_event, "Body") if body_type.lower() == "station" else "")
+            st_name = raw_station_name or _pick_field(raw_event, "Body") or ctx.get("station_name", "")
             st_type = _pick_field(raw_event, "StationType", "BodyType") or ctx.get("station_type", "")
             mid = raw_event.get("MarketID") if raw_event.get("MarketID") is not None else ctx.get("market_id")
+            cur_sys = str(ctx.get("star_system") or "").strip()
             with self._lock:
                 ctx["in_supercruise"] = False
                 if ev_low == "docked":
@@ -853,6 +1169,17 @@ class AmbientRadioEngine:
                 if mid is not None:
                     ctx["market_id"] = mid
                 ctx["at_station_instance"] = self._is_settlement_or_station(st_type, st_name)
+
+            if raw_station_name or (st_name and self._is_settlement_or_station(st_type, st_name)):
+                self._register_entity(
+                    raw_station_name or st_name,
+                    self._classify_structure_type(st_type, raw_station_name or st_name, default="station"),
+                    star_system=cur_sys,
+                    station_type=st_type,
+                    market_id=mid,
+                    source_event=ev_low,
+                    timestamp=ev_ts,
+                )
 
             carrier_kind = self.match_owned_carrier(prof, st_name, mid, st_type)
             if carrier_kind:
@@ -895,6 +1222,7 @@ class AmbientRadioEngine:
             telemetry_ctx = {
                 "hull_health": ctx.get("hull_health"),
                 "cargo_count": ctx.get("cargo_count"),
+                "cargo_items": ctx.get("cargo_items"),
                 "time_away_sec": time_away_sec,
             }
 
@@ -903,19 +1231,21 @@ class AmbientRadioEngine:
         prompt = self.build_carrier_storytelling_prompt(roster_kind, speaker, carrier_name, telemetry_ctx)
 
         def _deliver() -> Dict[str, Any]:
-            line = self._generate_radio_line(prompt, max_tokens=110)
-            if not line:
-                return {"action": "carrier_welcome_skipped", "reason": "no_line"}
-            spoken = self._speak_ambient(
-                game_id=game_id,
-                text=line,
-                voice_name=speaker["voice"],
-                accent=speaker["accent"],
-                sender=speaker["name"],
-                channel=roster_kind,
-                pace=speaker.get("voice_pace", "natural"),
-                speaker_label=speaker_label,
-            )
+            scope_fn = getattr(self.tts_manager, "ambient_generation_scope", None)
+            with (scope_fn() if callable(scope_fn) else contextlib.nullcontext()):
+                line = self._generate_radio_line(prompt, max_tokens=300)
+                if not line:
+                    return {"action": "carrier_welcome_skipped", "reason": "no_line"}
+                spoken = self._speak_ambient(
+                    game_id=game_id,
+                    text=line,
+                    voice_name=speaker["voice"],
+                    accent=speaker["accent"],
+                    sender=speaker["name"],
+                    channel=roster_kind,
+                    pace=speaker.get("voice_pace", "natural"),
+                    speaker_label=speaker_label,
+                )
             return {
                 "action": "carrier_welcome",
                 "roster_kind": roster_kind,
@@ -946,7 +1276,11 @@ class AmbientRadioEngine:
         settings = self._get_settings(game_id)
         if settings.get("frequency", "off") == "off":
             return None
-        if self.tts_manager.is_higher_priority_active() or self.tts_manager.is_ambient_playing():
+        if (
+            self.tts_manager.is_ambient_playing()
+            or self.tts_manager.queued_ambient_count() >= self.tts_manager.max_ambient_queue
+            or (hasattr(self.tts_manager, "is_ptt_or_user_active") and self.tts_manager.is_ptt_or_user_active())
+        ):
             return None
 
         ctx = dict(self._get_ctx(game_id))
@@ -973,6 +1307,7 @@ class AmbientRadioEngine:
                 telem_ctx = {
                     "hull_health": ctx.get("hull_health"),
                     "cargo_count": ctx.get("cargo_count"),
+                    "cargo_items": ctx.get("cargo_items"),
                 }
                 speaker = self.select_carrier_speaker(game_id, carrier_kind, telemetry_ctx=telem_ctx)
                 carrier_name = ctx.get("station_name") or (prof or {}).get(f"{carrier_kind}_identifier") or "Carrier"
@@ -997,7 +1332,10 @@ class AmbientRadioEngine:
                 station_type_hint = ctx.get("station_type") or ""
                 emit_channel = "settlement" if self._is_settlement_type(station_type_hint, sender) else "station"
         else:
-            vessel = self.traffic_buffer.pick_vessel() or self.synthesize_local_ship(ctx)
+            vessel = self.traffic_buffer.pick_vessel(
+                star_system=ctx.get("star_system") or "",
+                exclude_fn=self.is_non_ship_entity,
+            ) or self.synthesize_local_ship(ctx)
             sender = vessel.get("pilot_name") or "Nearby Traffic"
             prompt = self.build_npc_chatter_prompt(vessel, ctx)
             voice_name, accent = self.tts_manager.voice_selector.select_voice(
@@ -1011,19 +1349,22 @@ class AmbientRadioEngine:
         speaker_label = self.format_speaker_label(emit_channel, sender, station_type=station_type_hint)
 
         def _deliver() -> Dict[str, Any]:
-            line = self._generate_radio_line(prompt, max_tokens=75)
-            if not line:
-                return {"action": f"{mode}_skipped", "reason": "no_line"}
-            queued = self._speak_ambient(
-                game_id=game_id,
-                text=line,
-                voice_name=voice_name,
-                accent=accent,
-                sender=sender,
-                channel=emit_channel,
-                pace=pace,
-                speaker_label=speaker_label,
-            )
+            scope_fn = getattr(self.tts_manager, "ambient_generation_scope", None)
+            tok_cap = 300 if emit_channel in ("fleet_carrier", "squadron_carrier") else 220
+            with (scope_fn() if callable(scope_fn) else contextlib.nullcontext()):
+                line = self._generate_radio_line(prompt, max_tokens=tok_cap)
+                if not line:
+                    return {"action": f"{mode}_skipped", "reason": "no_line"}
+                queued = self._speak_ambient(
+                    game_id=game_id,
+                    text=line,
+                    voice_name=voice_name,
+                    accent=accent,
+                    sender=sender,
+                    channel=emit_channel,
+                    pace=pace,
+                    speaker_label=speaker_label,
+                )
             return {
                 "action": f"{mode}_chatter",
                 "sender": sender,

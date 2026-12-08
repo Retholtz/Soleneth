@@ -6,7 +6,10 @@ and situational context across any game (log streaming, memory, UDP, or scratchp
 """
 
 from abc import ABC, abstractmethod
-from typing import Dict, Any, Optional, Callable
+import collections
+import threading
+import time
+from typing import Dict, Any, Optional, Callable, Deque, Iterable, Tuple
 
 
 class BaseTelemetryAdapter(ABC):
@@ -24,6 +27,29 @@ class BaseTelemetryAdapter(ABC):
         self.on_event: Optional[Callable[[str, Dict[str, Any], Dict[str, Any]], None]] = None
         self.is_running = False
         self.state: Dict[str, Any] = {"game_id": game_id, "active": False}
+        self._recent_events: Deque[Tuple[float, str]] = collections.deque(maxlen=40)
+        self._recent_events_lock = threading.RLock()
+
+    def record_event_timestamp(self, event_name: str) -> None:
+        """Records a monotonic timestamp for a live telemetry event (used for instant UI verification)."""
+        ev = str(event_name or "").strip().lower()
+        if not ev:
+            return
+        with self._recent_events_lock:
+            self._recent_events.append((time.monotonic(), ev))
+
+    def has_event_since(self, event_names: Iterable[str], since_mono: float) -> Optional[str]:
+        """Returns the matched event name if any event in `event_names` occurred at or after `since_mono`."""
+        wanted = {str(n or "").strip().lower() for n in (event_names or ()) if str(n or "").strip()}
+        if not wanted:
+            return None
+        with self._recent_events_lock:
+            for ts, ev in reversed(self._recent_events):
+                if ts < since_mono:
+                    break
+                if ev in wanted:
+                    return ev
+        return None
 
     @abstractmethod
     def start(self) -> None:

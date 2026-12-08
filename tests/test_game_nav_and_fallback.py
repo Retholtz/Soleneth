@@ -351,26 +351,6 @@ class TestGameNavAndFallback(unittest.TestCase):
         self.assertTrue(res_on["game_mode_enabled"])
         self.assertTrue(self.mgr.is_game_mode_active())
 
-    def test_game_mode_hotkey_configuration(self):
-        from core.hotkey_manager import HotkeyManager
-        toggle_called = []
-        def on_toggle():
-            toggle_called.append(True)
-
-        hotkey_mgr = HotkeyManager(on_game_mode_toggle=on_toggle)
-        hotkey_mgr.update_config({
-            "game_mode_hotkey": "Ctrl+Shift+G",
-            "game_mode_vk": 0x47,
-            "game_mode_modifiers": ["Control", "Shift"]
-        })
-        self.assertEqual(hotkey_mgr.game_mode_vk, 0x47)
-        self.assertEqual(hotkey_mgr.game_mode_modifiers, ["Control", "Shift"])
-        self.assertEqual(hotkey_mgr.game_mode_display, "Ctrl+Shift+G")
-
-        # Test callback execution
-        hotkey_mgr.on_game_mode_toggle()
-        self.assertEqual(len(toggle_called), 1)
-
     def test_game_mode_auto_enable_and_status_booleans(self):
         from ui.hud_window import HUDBridge
         self.mgr.add_game("Crimson Desert")

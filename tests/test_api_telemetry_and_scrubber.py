@@ -558,6 +558,49 @@ class TestWorkOrderV2TelemetryAndScrubber(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_tts_pricing_and_live_modality_cost_math(self):
+        import datetime
+        from core.api_telemetry import calculate_api_cost_usd, get_model_pricing_per_million
+
+        # Dedicated TTS models must match before generic gemini-3.8-flash
+        self.assertEqual(
+            get_model_pricing_per_million("gemini-3.8-flash-lite-tts", as_of_date=datetime.date(2026, 12, 7)),
+            (0.50, 0.05, 6.00),
+        )
+        self.assertEqual(
+            get_model_pricing_per_million("gemini-3.8-flash-lite-tts", as_of_date=datetime.date(2027, 1, 1)),
+            (1.00, 0.10, 12.00),
+        )
+        self.assertEqual(
+            get_model_pricing_per_million("gemini-3.8-flash-tts", as_of_date=datetime.date(2026, 12, 7)),
+            (0.50, 0.05, 9.00),
+        )
+        self.assertEqual(
+            get_model_pricing_per_million("gemini-3.8-flash-tts", as_of_date=datetime.date(2027, 1, 1)),
+            (1.00, 0.10, 18.00),
+        )
+
+        # Live modality-aware cost: 35,581 text in @ $0.75 + 318 audio out @ $12.00 + 127 thoughts @ $4.50
+        live_text_cost = calculate_api_cost_usd(
+            model_name="gemini-4-live",
+            prompt_token_count=35581,
+            prompt_audio_tokens=0,
+            prompt_image_tokens=0,
+            candidates_token_count=318,
+            thoughts_token_count=127,
+        )
+        expected = round((35581 / 1e6) * 0.75 + (318 / 1e6) * 12.00 + (127 / 1e6) * 4.50, 6)
+        self.assertAlmostEqual(live_text_cost, expected, places=6)
+
+        # Backward compatibility when prompt_audio_tokens is omitted
+        legacy_live_cost = calculate_api_cost_usd(
+            model_name="gemini-4-live",
+            prompt_token_count=1_000_000,
+            candidates_token_count=500_000,
+            thoughts_token_count=500_000,
+        )
+        self.assertAlmostEqual(legacy_live_cost, 15.00, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -36,9 +36,6 @@ class TestPushToTalkPipeline(unittest.TestCase):
                 "hud_mode_hotkey": "Ctrl+Space",
                 "hud_mode_vk": 32,
                 "hud_mode_modifiers": ["Control"],
-                "game_mode_hotkey": "Ctrl+Shift+G",
-                "game_mode_vk": 0x47,
-                "game_mode_modifiers": ["Control", "Shift"],
             },
         }
 

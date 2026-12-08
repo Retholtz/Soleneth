@@ -1306,7 +1306,9 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                     cat = str(mrule.get("category") or "intel")
                     self.on_milestone(cat, summary, curr_loc, line)
 
-        # Notify live event subscribers (Event Triggers & Companion Chit-Chat)
+        # Notify live event subscribers (Event Triggers, Companion Chit-Chat & instant UI verification)
+        if not is_initial_sync and event_type:
+            self.record_event_timestamp(str(event_type))
         on_event_cb = getattr(self, "on_event", None)
         if not is_initial_sync and callable(on_event_cb):
             try:

@@ -78,11 +78,11 @@ class TestGameEngine(unittest.TestCase):
         self.engine.manager.add_game("Starfield", process_name="Starfield.exe")
         self.engine.manager.is_game_mode_active = MagicMock(return_value=True)
 
-        instruction = self.engine.build_system_instruction(hotkey_display="Ctrl+Shift+G")
+        instruction = self.engine.build_system_instruction()
         self.assertIsNotNone(instruction)
-        self.assertIn("IN-CHARACTER GAME MODE ENGAGED", instruction)
+        self.assertIn("IN-CHARACTER GAME MODE", instruction)
         self.assertIn("STARFIELD", instruction)
-        self.assertIn("Ctrl+Shift+G", instruction)
+        self.assertIn("disable Game Mode", instruction)
 
     def test_immersion_dynamic_fallback_for_generic_games(self):
         self.engine.set_game_mode(True, user_explicit=True)
@@ -111,18 +111,6 @@ class TestGameEngine(unittest.TestCase):
             self.assertEqual(res.action_type, "fast_path_macro")
             self.assertTrue(res.skip_llm)
             self.assertIn("Executed: gear toggle", res.user_message)
-
-    def test_hotkey_toggle(self):
-        self.assertFalse(self.engine.game_mode_enabled)
-        new_state, msg = self.engine.handle_hotkey_toggle()
-        self.assertTrue(new_state)
-        self.assertTrue(self.engine.game_mode_enabled)
-        self.assertIn("Game Mode active", msg)
-
-        new_state2, msg2 = self.engine.handle_hotkey_toggle()
-        self.assertFalse(new_state2)
-        self.assertFalse(self.engine.game_mode_enabled)
-        self.assertIn("Switched to open conversation", msg2)
 
     def test_backward_compatibility_alias(self):
         self.assertIs(self.engine.game_mgr, self.engine.manager)

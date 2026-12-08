@@ -204,6 +204,64 @@ class TestGameEnginePhase1(unittest.TestCase):
             self.assertTrue(res_combo)
             self.assertTrue(mock_send.called)
 
+            # num0..num9 and num_0..num_9 aliases map to numpad scancodes
+            mock_send.reset_mock()
+            for i in range(10):
+                self.assertEqual(SCANCODE_MAP[f"num{i}"], SCANCODE_MAP[f"numpad_{i}"])
+                self.assertEqual(SCANCODE_MAP[f"num_{i}"], SCANCODE_MAP[f"numpad_{i}"])
+            self.assertTrue(send_directinput_key("num0", duration_sec=0.001))
+            self.assertEqual(mock_send.call_args_list[0].args, (0x52, 0))
+
+            # Unknown primary key in combo propagates False
+            self.assertFalse(send_directinput_combo(["shift"], "nonexistent_key_123", hold_duration=0.001))
+
+    def test_macro_runner_fails_on_unmapped_key_and_resolves_ed_recall_fighter(self):
+        from core.game_macro_runner import MacroRunner
+
+        runner = MacroRunner()
+        profile = {
+            "display_name": "Elite Dangerous",
+            "module_id": "elite_dangerous",
+            "keybinds": {
+                "order request dock": {
+                    "key": "numpad_0",
+                    "modifiers": [],
+                    "description": "Order Request Dock",
+                    "source": "auto_detected",
+                    "action_id": "OrderRequestDock",
+                    "device": "keyboard",
+                }
+            },
+            "game_memories": [{"category": "npc", "fact": "Hired NPC is Stark"}],
+        }
+
+        # Unknown key in run_game_key_sequence / press must fail rather than report executed
+        fail_res = runner._run_sequence(
+            name="bad_key",
+            seq_def={"steps": [{"action": "press", "key": "nonexistent_key_123", "delay_ms": 0}], "sync": True},
+            profile=profile,
+            state_flags={},
+        )
+        self.assertEqual(fail_res["status"], "failed")
+
+        # Curated 'recall fighter' sequence resolves OrderRequestDock -> numpad_0
+        with patch("tools.os_controls.send_directinput_key", return_value=True) as mock_key:
+            ok_res = runner.execute_action("recall fighter", profile=profile)
+        self.assertEqual(ok_res["status"], "executed")
+        mock_key.assert_called_once_with("numpad_0")
+
+        with patch("tools.os_controls.send_directinput_key", return_value=True) as mock_key2:
+            alias_res = runner.execute_action("fighter dock", profile=profile)
+        self.assertEqual(alias_res["status"], "executed")
+        mock_key2.assert_called_once_with("numpad_0")
+
+    def test_elite_ambient_radio_feature_tag_is_valid(self):
+        from core.api_telemetry import VALID_FEATURE_TAGS, api_feature_context
+
+        self.assertIn("elite_ambient_radio", VALID_FEATURE_TAGS)
+        with api_feature_context("elite_ambient_radio", "radio_chatter") as ctx:
+            self.assertEqual(ctx["feature_tag"], "elite_ambient_radio")
+
 
 if __name__ == "__main__":
     unittest.main()

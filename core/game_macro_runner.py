@@ -16,7 +16,7 @@ import difflib
 import re
 import time
 import threading
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Dict, Any, Optional, List, Tuple, Callable
 
 from core.logger import get_logger
 from core.telemetry.base import BaseTelemetryAdapter
@@ -394,6 +394,94 @@ def _resolve_third_party_focus_policy(profile: Dict[str, Any], action_def: Dict[
     return True, app_ref
 
 
+def _format_bind_key_combo(entry: Optional[Dict[str, Any]]) -> Optional[str]:
+    if not isinstance(entry, dict):
+        return None
+    k = str(entry.get("key") or "").strip().lower()
+    if not k:
+        return None
+    mods = [str(m).strip().lower() for m in (entry.get("modifiers") or []) if str(m).strip()]
+    return "+".join([*mods, k]) if mods else k
+
+
+def resolve_ui_task_telemetry_hooks(
+    goal: str,
+    profile: Optional[Dict[str, Any]],
+    telemetry_adapter: Any = None,
+    step: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Callable[[float], Optional[str]]], Optional[List[str]]]:
+    """
+    Resolves `(verify_event_check, default_cleanup_keys)` for a `ui_task` from either
+    an explicit sequence step or any matching profile/module sequence definition.
+    """
+    prof = profile if isinstance(profile, dict) else {}
+    target_step = step if isinstance(step, dict) else None
+    if target_step is None and goal and prof:
+        clean_goal = str(goal).strip().lower()
+        disabled_seqs = {str(x).lower().strip() for x in (prof.get("disabled_module_sequences") or [])}
+        merged: Dict[str, Any] = {}
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(prof.get("module_id") or prof.get("display_name") or "", profile=prof)
+            if isinstance(mod, dict) and isinstance(mod.get("sequences"), dict):
+                for sk, sv in mod["sequences"].items():
+                    if str(sk).lower().strip() not in disabled_seqs:
+                        merged[sk] = sv
+        except Exception:
+            pass
+        if isinstance(prof.get("sequences"), dict):
+            merged.update(prof["sequences"])
+
+        for seq_name, seq_val in merged.items():
+            if not isinstance(seq_val, dict):
+                continue
+            names = [str(seq_name).lower().strip()] + [str(a).lower().strip() for a in (seq_val.get("aliases") or [])]
+            steps_list = seq_val.get("steps") or []
+            matched_seq = clean_goal in names
+            if not matched_seq:
+                for st in steps_list:
+                    norm_st = normalize_macro_step(st)
+                    if norm_st and norm_st.get("action") == "ui_task" and str(norm_st.get("goal") or "").strip().lower() == clean_goal:
+                        target_step = norm_st
+                        break
+            if matched_seq and target_step is None:
+                for st in steps_list:
+                    norm_st = normalize_macro_step(st)
+                    if norm_st and norm_st.get("action") == "ui_task":
+                        target_step = norm_st
+                        break
+            if target_step is not None:
+                break
+
+    if not isinstance(target_step, dict):
+        return None, None
+
+    verify_events = target_step.get("verify_on_events")
+    verify_check: Optional[Callable[[float], Optional[str]]] = None
+    if (
+        isinstance(verify_events, (list, tuple, set))
+        and verify_events
+        and telemetry_adapter is not None
+        and hasattr(telemetry_adapter, "has_event_since")
+    ):
+        ev_list = [str(e).strip() for e in verify_events if str(e).strip()]
+        if ev_list:
+            verify_check = lambda since_mono, _evs=ev_list: telemetry_adapter.has_event_since(_evs, since_mono)
+
+    cleanup_keys: Optional[List[str]] = None
+    cleanup_bind = str(target_step.get("cleanup_bind") or "").strip()
+    if cleanup_bind and prof:
+        combo = _format_bind_key_combo(_resolve_bind_entry(cleanup_bind, prof))
+        if combo:
+            cleanup_keys = [combo]
+    if not cleanup_keys and isinstance(target_step.get("cleanup_keys"), list):
+        raw_ck = [str(k).strip().lower() for k in target_step["cleanup_keys"] if str(k).strip()]
+        if raw_ck:
+            cleanup_keys = raw_ck
+
+    return verify_check, cleanup_keys
+
+
 class MacroRunner:
     """Manages state-aware keybind triggering and composite visual/keystroke sequence execution."""
 
@@ -515,6 +603,7 @@ class MacroRunner:
                 state_flags,
                 vision_client=vision_client,
                 model_endpoint=model_endpoint,
+                telemetry_adapter=telemetry_adapter,
             )
 
         # 2. Check for Atomic Keybind/Action match (case-insensitive names & aliases)
@@ -608,6 +697,7 @@ class MacroRunner:
         profile: Dict[str, Any],
         vision_client: Any = None,
         model_endpoint: str = "gemini-4-hydrogen",
+        telemetry_adapter: Any = None,
     ) -> Optional[Dict[str, Any]]:
         """Executes a single macro step. Returns an error dict if a guarded step fails & aborts."""
         norm = normalize_macro_step(step)
@@ -628,9 +718,14 @@ class MacroRunner:
                     if self._abort_event.is_set():
                         break
                     if mods:
-                        os_controls.send_directinput_combo(mods, k, hold_duration=hold_sec)
+                        sent = os_controls.send_directinput_combo(mods, k, hold_duration=hold_sec)
                     else:
-                        os_controls.send_directinput_key(k, duration_sec=hold_sec)
+                        sent = os_controls.send_directinput_key(k, duration_sec=hold_sec)
+                    if sent is False:
+                        return {
+                            "status": "failed",
+                            "message": f"Failed sending key '{k}' (unknown scancode or input suppressed).",
+                        }
                     if idx < repeat - 1 and interval_sec > 0:
                         if self._abort_event.wait(interval_sec):
                             break
@@ -654,14 +749,19 @@ class MacroRunner:
                     if k:
                         if mods:
                             if hold_sec is not None:
-                                os_controls.send_directinput_combo(mods, k, hold_duration=hold_sec)
+                                sent = os_controls.send_directinput_combo(mods, k, hold_duration=hold_sec)
                             else:
-                                os_controls.send_directinput_combo(mods, k)
+                                sent = os_controls.send_directinput_combo(mods, k)
                         else:
                             if hold_sec is not None:
-                                os_controls.send_directinput_key(k, duration_sec=hold_sec)
+                                sent = os_controls.send_directinput_key(k, duration_sec=hold_sec)
                             else:
-                                os_controls.send_directinput_key(k)
+                                sent = os_controls.send_directinput_key(k)
+                        if sent is False:
+                            return {
+                                "status": "failed",
+                                "message": f"Failed triggering bind '{bind_phrase}' (key '{k}' unknown or suppressed).",
+                            }
                     if idx < repeat - 1 and interval_sec > 0:
                         if self._abort_event.wait(interval_sec):
                             break
@@ -688,12 +788,31 @@ class MacroRunner:
                     keybinds=profile.get("keybinds") or {},
                 )
                 learned = (profile.get("learned_ui_recipes") or {}).get(goal.lower()) if isinstance(profile.get("learned_ui_recipes"), dict) else None
+                verify_check, default_cleanup = resolve_ui_task_telemetry_hooks(
+                    goal,
+                    profile,
+                    telemetry_adapter=telemetry_adapter,
+                    step=step,
+                )
                 ui_res = nav.complete_ui_task(
                     goal=goal,
                     max_steps=max_steps,
                     preferred_input=pref_input,
                     learned_recipe=learned,
+                    verify_event_check=verify_check,
+                    default_cleanup_keys=default_cleanup,
                 )
+                if (
+                    isinstance(ui_res, dict)
+                    and ui_res.get("status") == "verified_done"
+                    and isinstance(ui_res.get("learned_recipe"), dict)
+                    and ui_res["learned_recipe"].get("actions")
+                    and isinstance(profile, dict)
+                ):
+                    try:
+                        profile.setdefault("learned_ui_recipes", {})[goal.lower()] = ui_res["learned_recipe"]
+                    except Exception:
+                        pass
                 if not isinstance(ui_res, dict) or ui_res.get("status") != "verified_done":
                     if abort_failed:
                         return {
@@ -781,6 +900,7 @@ class MacroRunner:
         state_flags: Dict[str, Any],
         vision_client: Any = None,
         model_endpoint: str = "gemini-4-hydrogen",
+        telemetry_adapter: Any = None,
     ) -> Dict[str, Any]:
         """Runs a multi-step macro sequence with timing, vision verification, and abort safety."""
         if isinstance(seq_def, dict):
@@ -822,7 +942,11 @@ class MacroRunner:
                 if req_flag and not bool(profile.get(str(req_flag))):
                     continue
                 err = self._execute_single_step(
-                    step, profile, vision_client=vision_client, model_endpoint=model_endpoint
+                    step,
+                    profile,
+                    vision_client=vision_client,
+                    model_endpoint=model_endpoint,
+                    telemetry_adapter=telemetry_adapter,
                 )
                 if err is not None:
                     return {
@@ -846,7 +970,11 @@ class MacroRunner:
                 if not isinstance(step, dict):
                     continue
                 err = self._execute_single_step(
-                    step, profile, vision_client=vision_client, model_endpoint=model_endpoint
+                    step,
+                    profile,
+                    vision_client=vision_client,
+                    model_endpoint=model_endpoint,
+                    telemetry_adapter=telemetry_adapter,
                 )
                 if err is not None:
                     logger.warning(f"Sequence '{name}' stopped on step error: {err.get('message')}")

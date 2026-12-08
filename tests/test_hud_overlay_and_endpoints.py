@@ -156,7 +156,7 @@ class TestHUDOverlayAndEndpoints(unittest.TestCase):
         mock_bridge.send_text_message.assert_called_once_with("Hello Soleneth")
 
     def test_overlay_html_max_mode_chat_input(self):
-        """Ensures overlay.html includes the message box in Max Mode only, placed above actionRow."""
+        """Ensures overlay.html includes the message box in Max Mode only and omits the redundant bottom actionRow."""
         path = "ui/static/overlay.html"
         self.assertTrue(os.path.exists(path), f"File {path} must exist")
         with open(path, "r", encoding="utf-8") as f:
@@ -170,10 +170,12 @@ class TestHUDOverlayAndEndpoints(unittest.TestCase):
         self.assertIn("body.mode-normal .hud-chat-form", content)
         self.assertIn("body.mode-mini .hud-chat-form", content)
 
-        # Ensure hudChatForm is positioned above actionRow ("Soleneth on standby")
+        # Ensure redundant bottom actionRow ("Soleneth on standby") is removed globally
+        self.assertNotIn('id="actionRow"', content)
+        self.assertNotIn('id="agentActionText"', content)
+        pane_idx = content.index('id="transcript-pane"')
         form_idx = content.index('id="hudChatForm"')
-        action_idx = content.index('id="actionRow"')
-        self.assertLess(form_idx, action_idx)
+        self.assertLess(pane_idx, form_idx)
 
     def test_webview_pdf_default_preference_seeded(self):
         """Verifies HudWindow._ensure_webview_pdf_default_preference seeds 'Save as PDF' as the default print destination."""

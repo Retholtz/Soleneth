@@ -332,6 +332,7 @@ class GuiBridge:
             hm = getattr(self._engine, "hotkey_manager", None)
             if hm is not None:
                 hm.is_vr_active = lambda: bool(getattr(self, "_hud_bridge", None) and self._hud_bridge.is_vr_active())
+                hm.is_game_mode_active = lambda: bool(getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
             ge = getattr(self._engine, "game_engine", None)
             te = getattr(ge, "trigger_engine", None) if ge else None
             if te is not None:
@@ -9827,6 +9828,154 @@ class GuiBridge:
             except Exception:
                 pass
         return {"success": True}
+
+    def _sync_hotkey_manager_from_config(self) -> None:
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        hm = getattr(eng, "hotkey_manager", None) if eng else None
+        if hm is not None and hasattr(hm, "update_config"):
+            try:
+                hm.update_config(self._config.get("audio", {}), self._config.get("ui", {}))
+            except Exception:
+                pass
+
+    def set_hud_tab_cycle_hotkey(
+        self,
+        hotkey_str: str = "",
+        vk: Optional[int] = None,
+        modifiers: Optional[list] = None,
+    ) -> dict:
+        """Sets and persists the global keyboard hotkey for cycling HUD tabs while Game Mode is active."""
+        clean_hk = str(hotkey_str or "").strip()
+        mods = [str(m) for m in (modifiers or []) if str(m).strip()]
+        vk_val = int(vk) if vk not in (None, "", 0) else None
+        if clean_hk and vk_val is None:
+            try:
+                from core.hotkey_manager import parse_keybind_string
+                vk_val, parsed_mods = parse_keybind_string(clean_hk)
+                if not mods:
+                    mods = parsed_mods
+            except Exception:
+                vk_val = None
+        if not clean_hk:
+            vk_val = None
+            mods = []
+        with self._config_lock:
+            ui_cfg = self._config.setdefault("ui", {})
+            ui_cfg["hud_tab_cycle_hotkey"] = clean_hk
+            ui_cfg["hud_tab_cycle_key_display"] = clean_hk
+            ui_cfg["hud_tab_cycle_vk"] = vk_val
+            ui_cfg["hud_tab_cycle_modifiers"] = mods
+            if getattr(self, "_config_path", None):
+                save_config_atomic(self._config, self._config_path)
+        self._sync_hotkey_manager_from_config()
+        return {
+            "success": True,
+            "hotkey": clean_hk,
+            "vk": vk_val,
+            "modifiers": mods,
+        }
+
+    def reset_hud_tab_cycle_hotkey(self) -> dict:
+        """Clears the global keyboard hotkey for cycling HUD tabs."""
+        return self.set_hud_tab_cycle_hotkey("", None, [])
+
+    def capture_hud_tab_cycle_controller_button(self, timeout_sec: float = 10.0) -> dict:
+        """Waits for a Gamepad/HOTAS button press and binds it to HUD tab cycling."""
+        res = self.capture_ptt_controller_button(timeout_sec=timeout_sec)
+        if isinstance(res, dict) and res.get("success") and res.get("binding"):
+            binding = str(res["binding"]).strip()
+            display = str(res.get("display") or binding).strip()
+            with self._config_lock:
+                ui_cfg = self._config.setdefault("ui", {})
+                ui_cfg["hud_tab_cycle_controller_binding"] = binding
+                ui_cfg["hud_tab_cycle_controller_display"] = display
+                if getattr(self, "_config_path", None):
+                    save_config_atomic(self._config, self._config_path)
+            self._sync_hotkey_manager_from_config()
+        return res
+
+    def clear_hud_tab_cycle_controller_binding(self) -> dict:
+        """Clears the Controller/HOTAS binding for HUD tab cycling."""
+        with self._config_lock:
+            ui_cfg = self._config.setdefault("ui", {})
+            ui_cfg["hud_tab_cycle_controller_binding"] = ""
+            ui_cfg["hud_tab_cycle_controller_display"] = ""
+            if getattr(self, "_config_path", None):
+                save_config_atomic(self._config, self._config_path)
+        self._sync_hotkey_manager_from_config()
+        return {"success": True, "binding": "", "display": ""}
+
+    def get_game_hud_tab_settings(self, game_id: str) -> dict:
+        """Returns HUD tabs metadata, resolved & default voice commands, and global cycle bindings."""
+        gid = str(game_id or "").strip()
+        prof = self.game_mgr.get_profile(gid) if (gid and hasattr(self, "game_mgr") and self.game_mgr) else None
+        try:
+            from core.game_modules import get_game_hud_panel, resolve_hud_tab_voice_commands
+            info = get_game_hud_panel(gid, profile=prof, include_html=False) if gid else {}
+            default_cmds = resolve_hud_tab_voice_commands(gid, profile=None) if gid else {}
+        except Exception:
+            info = {}
+            default_cmds = {}
+        user_overrides = (
+            self.game_mgr.get_hud_tab_voice_commands(gid)
+            if (gid and hasattr(self, "game_mgr") and self.game_mgr and hasattr(self.game_mgr, "get_hud_tab_voice_commands"))
+            else {}
+        )
+        ui_cfg = (self.get_raw_config() or {}).get("ui", {}) or {}
+        return {
+            "success": True,
+            "game_id": gid,
+            "has_panel": bool(info.get("has_panel")),
+            "hud_tabs": info.get("hud_tabs") or [],
+            "default_voice_commands": default_cmds,
+            "voice_commands": info.get("voice_commands") or default_cmds,
+            "user_overrides": user_overrides,
+            "has_user_overrides": bool(user_overrides),
+            "cycle_hotkey": str(ui_cfg.get("hud_tab_cycle_hotkey") or ""),
+            "cycle_vk": ui_cfg.get("hud_tab_cycle_vk"),
+            "cycle_modifiers": list(ui_cfg.get("hud_tab_cycle_modifiers") or []),
+            "cycle_controller_binding": str(ui_cfg.get("hud_tab_cycle_controller_binding") or ""),
+            "cycle_controller_display": str(ui_cfg.get("hud_tab_cycle_controller_display") or ""),
+        }
+
+    def save_game_hud_tab_settings(self, game_id: str, payload: Optional[dict] = None) -> dict:
+        """Persists or resets per-game HUD tab voice command overrides and returns refreshed settings."""
+        gid = str(game_id or "").strip()
+        if not gid or not hasattr(self, "game_mgr") or not self.game_mgr:
+            return {"success": False, "error": "GameManager not initialized or missing game_id."}
+        data = payload if isinstance(payload, dict) else {}
+        if data.get("reset"):
+            res = self.game_mgr.reset_hud_tab_voice_commands(gid)
+        elif data.get("tab_id"):
+            tab_id = str(data.get("tab_id") or "").strip().lower()
+            raw_phrases = data.get("phrases")
+            if isinstance(raw_phrases, str):
+                phrases = [p.strip() for p in raw_phrases.split(",") if p.strip()]
+            elif isinstance(raw_phrases, (list, tuple)):
+                phrases = [str(p or "").strip() for p in raw_phrases if str(p or "").strip()]
+            else:
+                phrases = []
+            if not phrases:
+                return {"success": False, "error": "Enter at least one voice phrase."}
+            cur = dict(self.game_mgr.get_hud_tab_voice_commands(gid) or {})
+            cur[tab_id] = phrases
+            res = self.game_mgr.set_hud_tab_voice_commands(gid, cur)
+        else:
+            cmds = data.get("voice_commands") if isinstance(data.get("voice_commands"), dict) else data
+            res = self.game_mgr.set_hud_tab_voice_commands(gid, cmds)
+        if not res.get("success"):
+            return res
+        return self.get_game_hud_tab_settings(gid)
+
+    def reset_game_hud_tab_settings(self, game_id: str) -> dict:
+        """Resets per-game HUD tab voice command overrides back to module defaults."""
+        gid = str(game_id or "").strip()
+        if not gid or not hasattr(self, "game_mgr") or not self.game_mgr:
+            return {"success": False, "error": "GameManager not initialized or missing game_id."}
+        res = self.game_mgr.reset_hud_tab_voice_commands(gid)
+        if not res.get("success"):
+            return res
+        return self.get_game_hud_tab_settings(gid)
 
     def get_game_confirmation_level(self, game_id: str = "") -> dict:
         """Returns the per-game Action Confirmation level ('silent' | 'succinct' | 'verbose')."""

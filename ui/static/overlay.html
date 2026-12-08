@@ -138,8 +138,9 @@
     /* Hide standard multi-row controls and panels in Mini Mode */
     body.mode-mini .top-bar,
     body.mode-mini .normal-exchange-pane,
-    body.mode-mini .agent-action-row,
     body.mode-mini .transcript-pane,
+    body.mode-mini .hud-module-pane,
+    body.mode-mini .hud-tab-bar,
     body.mode-mini .hud-chat-form {
       display: none !important;
     }
@@ -604,35 +605,6 @@
     }
 
     /* =========================================================================
-       Bottom Row: Agent Action / Status
-       ========================================================================= */
-    .agent-action-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11.5px;
-      line-height: 1.25;
-      color: var(--text-muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      margin-top: 4px;
-      flex-shrink: 0;
-    }
-
-    .action-icon {
-      font-size: 11px;
-      flex-shrink: 0;
-    }
-
-    .action-text {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      color: var(--text-main);
-    }
-
-    /* =========================================================================
        MODE 3: MAX MODE (Teleprompter / Transcript Pane - Scalable)
        ========================================================================= */
     .transcript-pane {
@@ -876,7 +848,8 @@
     body.mode-dot .top-bar,
     body.mode-dot .normal-exchange-pane,
     body.mode-dot .transcript-pane,
-    body.mode-dot .agent-action-row,
+    body.mode-dot .hud-module-pane,
+    body.mode-dot .hud-tab-bar,
     body.mode-dot .hud-chat-form,
     body.mode-dot .hud-resizer {
       display: none !important;
@@ -936,6 +909,110 @@
     body.status-standby .overlay-card {
       border-color: var(--border-glass);
       filter: saturate(0.75);
+    }
+
+    /* =========================================================================
+       Agnostic HUD Tabs Host (Normal & Max Modes Only)
+       ========================================================================= */
+    .hud-module-pane {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      margin-top: 6px;
+      overflow: hidden;
+      border-radius: 6px;
+    }
+
+    .hud-module-frame {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: transparent;
+      display: block;
+    }
+
+    body.hud-tab-custom.mode-normal .normal-exchange-pane,
+    body.hud-tab-custom.mode-max .transcript-pane {
+      display: none !important;
+    }
+
+    body.hud-tab-custom.mode-normal .hud-module-pane,
+    body.hud-tab-custom.mode-max .hud-module-pane {
+      display: flex;
+      flex-direction: column;
+    }
+
+    body.hud-hide-chat-input.mode-max .hud-chat-form {
+      display: none !important;
+    }
+
+    .hud-tab-bar {
+      display: none;
+      align-items: center;
+      gap: 4px;
+      margin-top: 6px;
+      padding: 3px 4px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      flex-shrink: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .hud-tab-bar::-webkit-scrollbar {
+      display: none;
+    }
+
+    body.has-hud-tabs.mode-normal .hud-tab-bar,
+    body.has-hud-tabs.mode-max .hud-tab-bar {
+      display: flex;
+    }
+
+    .hud-tab-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.25px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.16s ease;
+    }
+
+    .hud-tab-btn:hover {
+      background: rgba(255, 255, 255, 0.09);
+      color: var(--text-main);
+    }
+
+    .hud-tab-btn.active {
+      background: rgba(0, 210, 255, 0.18);
+      color: var(--text-main);
+      border-color: rgba(0, 210, 255, 0.5);
+      box-shadow: 0 0 6px rgba(0, 210, 255, 0.22);
+    }
+
+    .hud-tab-unread-dot {
+      display: none;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent, #00d2ff);
+      box-shadow: 0 0 6px var(--accent, #00d2ff);
+      animation: pulse-ring 1.4s ease-in-out infinite;
+    }
+
+    .hud-tab-btn.has-unread .hud-tab-unread-dot {
+      display: inline-block;
     }
   </style>
 </head>
@@ -1009,17 +1086,19 @@
       </div>
     </div>
 
-    <!-- Max Mode: Chat Text Input Form (Large HUD Only, above Agent Action Row) -->
+    <!-- Agnostic Sandboxed Module HUD Pane (Normal & Max Modes when custom HUD tab active) -->
+    <div class="hud-module-pane no-drag" id="hudModulePane">
+      <iframe id="hudModuleFrame" class="hud-module-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" allowtransparency="true"></iframe>
+    </div>
+
+    <!-- Max Mode: Chat Text Input Form (Large HUD Only, above HUD Tab Bar) -->
     <form id="hudChatForm" class="hud-chat-form no-drag">
       <input type="text" id="hudChatInput" class="hud-chat-input" placeholder="Type a message or speak into your microphone..." autocomplete="off">
       <button type="submit" class="hud-chat-send-btn" id="hudSendChatBtn">SEND</button>
     </form>
 
-    <!-- Agent Action Prompt Row -->
-    <div class="agent-action-row" id="actionRow">
-      <span class="action-icon" id="actionIcon">💤</span>
-      <span class="action-text" id="agentActionText">Soleneth on standby</span>
-    </div>
+    <!-- Agnostic Bottom HUD Tab Bar (Visible only in Normal/Max when active game provides hud_tabs) -->
+    <div class="hud-tab-bar no-drag" id="hudTabBar" role="tablist"></div>
 
     <!-- 8-Directional Resize Handles (Normal and Max Modes) -->
     <div class="hud-resizer resizer-edge-top" data-dir="t"></div>
@@ -1104,8 +1183,6 @@
 
       const statusDot = document.getElementById("statusDot");
       const statusLabel = document.getElementById("statusLabel");
-      const actionIcon = document.getElementById("actionIcon");
-      const agentActionText = document.getElementById("agentActionText");
       const transcriptPane = document.getElementById("transcript-pane");
 
       const normalExchangePane = document.getElementById("normalExchangePane");
@@ -1240,6 +1317,9 @@
 
         updateFpsBadge();
         updateMiniLabels(currentStatusState);
+        if (typeof syncHudPanelForGameState === "function") {
+          syncHudPanelForGameState();
+        }
       }
 
       function getMiniStatus(state) {
@@ -1278,9 +1358,6 @@
         const initialTurnBody = document.querySelector("#initialTranscriptTurn .turn-body");
         if (initialTurnBody && (initialTurnBody.innerText.includes("standby") || initialTurnBody.innerText.includes("ready") || (oldName && initialTurnBody.innerText.startsWith(oldName)))) {
           initialTurnBody.innerHTML = renderMarkdown(`${agentName} ${statusDesc}`);
-        }
-        if (agentActionText && (agentActionText.innerText.includes("standby") || agentActionText.innerText.includes("ready") || (oldName && agentActionText.innerText.startsWith(oldName)))) {
-          agentActionText.innerText = `${agentName} ${isStandby ? 'on standby' : 'ready'}`;
         }
 
         // 5. Update Pill (Mini) label
@@ -1480,6 +1557,9 @@
               window.pywebview.api.set_input_focused(false);
             }
           }
+        }
+        if (typeof syncHudTelemetryPolling === "function") {
+          syncHudTelemetryPolling();
         }
       }
 
@@ -1803,17 +1883,6 @@
         }
         updateMiniLabels(currentStatusState, action);
 
-        if (action) {
-          actionIcon.innerText = "⚙️";
-          agentActionText.innerText = `Action: ${action}`;
-        } else if (message) {
-          actionIcon.innerText = style.icon;
-          agentActionText.innerText = message;
-        } else if (isStandby) {
-          actionIcon.innerText = "💤";
-          agentActionText.innerText = `${agentName} on standby`;
-        }
-
         // Only update user prompt if not currently speaking/answering
         if (userPrompt && state !== "speaking") {
           updateNormalUserText(userPrompt, state);
@@ -2107,6 +2176,341 @@
         interruptAgentTurn();
       };
 
+      // =========================================================================
+      // Agnostic HUD Tabs Host (Mount once per game, switch via postMessage)
+      // =========================================================================
+      const HUD_PANEL_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; connect-src \'none\';">';
+      const HUD_PANEL_ALLOWED_ACTIONS = new Set([
+        "trigger_bind",
+        "speak",
+        "send_chat",
+        "toggle_chitchat",
+        "set_active_plotter_route",
+        "copy_next_system",
+        "skip_plotter_hop",
+        "clear_plotter_route",
+        "refresh_snapshot",
+        "extension_action"
+      ]);
+      const hudModuleFrame = document.getElementById("hudModuleFrame");
+      const hudTabBar = document.getElementById("hudTabBar");
+
+      let mountedHudGameId = "";
+      let hudPanelLoadSeq = 0;
+      let hudPanelLoaded = false;
+      let hudTabsMeta = [];
+      let activeHudTab = "chat";
+      let pendingHudSwitchTab = "";
+      let hudTelemetryTimer = null;
+      let hudActionTimestamps = [];
+      let currentResolvedTheme = "dark";
+
+      function injectHudPanelCsp(html) {
+        const raw = String(html || "");
+        const headMatch = /<head(?:\s[^>]*)?>/i.exec(raw);
+        if (headMatch) {
+          const idx = headMatch.index + headMatch[0].length;
+          return raw.slice(0, idx) + "\n" + HUD_PANEL_CSP_META + raw.slice(idx);
+        }
+        return HUD_PANEL_CSP_META + "\n" + raw;
+      }
+
+      function sanitizeHudTelemetryPayload(rawTelemetry) {
+        const src = (rawTelemetry && typeof rawTelemetry === "object") ? rawTelemetry : {};
+        const forbiddenRe = /(key|token|secret|password|auth|path|copilot_log|copilot_entries|scratchpad|pois)/i;
+        const cleanTel = {};
+        Object.keys(src).forEach((k) => {
+          if (forbiddenRe.test(k)) return;
+          const val = src[k];
+          if (val === undefined || typeof val === "function") return;
+          cleanTel[k] = val;
+        });
+        const flags = (src.state_flags && typeof src.state_flags === "object")
+          ? src.state_flags
+          : ((src.flags && typeof src.flags === "object") ? src.flags : {});
+        return {
+          type: "soleneth:state",
+          game_id: mountedHudGameId || gameModeState.game_id || "",
+          tab: activeHudTab,
+          mode: currentMode,
+          theme: currentResolvedTheme,
+          telemetry: cleanTel,
+          flags: flags,
+          status: src.active ? "live" : "standby"
+        };
+      }
+
+      function stopHudTelemetryPolling() {
+        if (hudTelemetryTimer) {
+          clearInterval(hudTelemetryTimer);
+          hudTelemetryTimer = null;
+        }
+      }
+
+      async function pushHudGameTelemetryOnce() {
+        if (!hudModuleFrame || !hudModuleFrame.contentWindow || !hudPanelLoaded) return;
+        if (!mountedHudGameId || activeHudTab === "chat") return;
+        if (currentMode !== "normal" && currentMode !== "max") return;
+        if (!window.pywebview?.api?.get_hud_game_telemetry) return;
+        try {
+          const tel = await window.pywebview.api.get_hud_game_telemetry(mountedHudGameId);
+          if (tel && hudModuleFrame.contentWindow && activeHudTab !== "chat") {
+            hudModuleFrame.contentWindow.postMessage(sanitizeHudTelemetryPayload(tel), "*");
+          }
+        } catch (err) {
+          console.debug("[HUD TAB] telemetry poll error:", err);
+        }
+      }
+
+      function syncHudTelemetryPolling() {
+        const shouldPoll = Boolean(
+          mountedHudGameId &&
+          hudTabsMeta.length > 0 &&
+          activeHudTab !== "chat" &&
+          (currentMode === "normal" || currentMode === "max")
+        );
+        if (!shouldPoll) {
+          stopHudTelemetryPolling();
+          return;
+        }
+        pushHudGameTelemetryOnce();
+        if (!hudTelemetryTimer) {
+          hudTelemetryTimer = setInterval(pushHudGameTelemetryOnce, 1200);
+        }
+      }
+
+      function markChatTabUnread() {
+        if (activeHudTab === "chat" || !hudTabBar) return;
+        const chatBtn = hudTabBar.querySelector('[data-hud-tab="chat"]');
+        if (chatBtn) chatBtn.classList.add("has-unread");
+      }
+
+      function renderHudTabBarButtons() {
+        if (!hudTabBar) return;
+        hudTabBar.innerHTML = "";
+        if (!hudTabsMeta.length) {
+          document.body.classList.remove("has-hud-tabs");
+          return;
+        }
+        const allTabs = [{ id: "chat", label: "Chat", hide_chat_input: false }, ...hudTabsMeta];
+        allTabs.forEach((tab) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "hud-tab-btn no-drag" + (tab.id === activeHudTab ? " active" : "");
+          btn.setAttribute("data-hud-tab", tab.id);
+          btn.setAttribute("role", "tab");
+          btn.setAttribute("aria-selected", tab.id === activeHudTab ? "true" : "false");
+          btn.textContent = tab.label;
+          if (tab.id === "chat") {
+            const dot = document.createElement("span");
+            dot.className = "hud-tab-unread-dot";
+            btn.appendChild(dot);
+          }
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            setActiveHudTab(tab.id);
+          });
+          hudTabBar.appendChild(btn);
+        });
+        document.body.classList.add("has-hud-tabs");
+      }
+
+      function setActiveHudTab(tabId) {
+        const target = String(tabId || "chat").trim().toLowerCase();
+        const valid = target === "chat" || hudTabsMeta.some((t) => t.id === target);
+        const resolved = valid ? target : "chat";
+        activeHudTab = resolved;
+
+        const isCustom = resolved !== "chat";
+        document.body.classList.toggle("hud-tab-custom", isCustom);
+
+        const tabMeta = hudTabsMeta.find((t) => t.id === resolved);
+        const hideInput = Boolean(isCustom && tabMeta && tabMeta.hide_chat_input);
+        document.body.classList.toggle("hud-hide-chat-input", hideInput);
+        if (hideInput) {
+          const chatIn = document.getElementById("hudChatInput");
+          if (chatIn && document.activeElement === chatIn) {
+            chatIn.blur();
+            if (window.pywebview?.api?.set_input_focused) {
+              window.pywebview.api.set_input_focused(false);
+            }
+          }
+        }
+
+        if (hudTabBar) {
+          hudTabBar.querySelectorAll(".hud-tab-btn").forEach((btn) => {
+            const tid = btn.getAttribute("data-hud-tab");
+            const isAct = tid === resolved;
+            btn.classList.toggle("active", isAct);
+            btn.setAttribute("aria-selected", isAct ? "true" : "false");
+            if (tid === "chat" && isAct) {
+              btn.classList.remove("has-unread");
+            }
+          });
+        }
+
+        if (hudModuleFrame && hudModuleFrame.contentWindow && hudPanelLoaded) {
+          try {
+            hudModuleFrame.contentWindow.postMessage({
+              type: "soleneth:switch_hud_tab",
+              tab: resolved,
+              mode: currentMode
+            }, "*");
+          } catch (_) {}
+        }
+        syncHudTelemetryPolling();
+      }
+
+      function cycleHudTab() {
+        if (currentMode !== "normal" && currentMode !== "max") return;
+        if (!mountedHudGameId || !hudTabsMeta.length) return;
+        const order = ["chat", ...hudTabsMeta.map((t) => t.id)];
+        const idx = order.indexOf(activeHudTab);
+        const nextId = order[(idx + 1) % order.length];
+        setActiveHudTab(nextId);
+      }
+
+      function unmountHudPanel() {
+        stopHudTelemetryPolling();
+        hudPanelLoaded = false;
+        mountedHudGameId = "";
+        hudTabsMeta = [];
+        pendingHudSwitchTab = "";
+        activeHudTab = "chat";
+        document.body.classList.remove("has-hud-tabs", "hud-tab-custom", "hud-hide-chat-input");
+        if (hudTabBar) hudTabBar.innerHTML = "";
+        if (hudModuleFrame) {
+          try {
+            hudModuleFrame.srcdoc = "";
+          } catch (_) {}
+        }
+      }
+
+      async function syncHudPanelForGameState() {
+        const liveGame = (gameModeState.is_running && gameModeState.enabled && gameModeState.game_id)
+          ? String(gameModeState.game_id).trim()
+          : "";
+        if (!liveGame) {
+          if (mountedHudGameId || hudTabsMeta.length) {
+            unmountHudPanel();
+          }
+          return;
+        }
+        if (liveGame === mountedHudGameId) return;
+
+        const seq = ++hudPanelLoadSeq;
+        if (!window.pywebview?.api?.get_game_hud_panel) {
+          unmountHudPanel();
+          return;
+        }
+        try {
+          const info = await window.pywebview.api.get_game_hud_panel(liveGame);
+          if (seq !== hudPanelLoadSeq) return;
+          const curLive = (gameModeState.is_running && gameModeState.enabled && gameModeState.game_id)
+            ? String(gameModeState.game_id).trim()
+            : "";
+          if (curLive !== liveGame) return;
+
+          const tabs = Array.isArray(info?.hud_tabs) ? info.hud_tabs : [];
+          if (!info?.has_panel || !info?.html || !tabs.length) {
+            unmountHudPanel();
+            return;
+          }
+
+          mountedHudGameId = liveGame;
+          hudTabsMeta = tabs;
+          hudPanelLoaded = false;
+          activeHudTab = "chat";
+          renderHudTabBarButtons();
+          setActiveHudTab(pendingHudSwitchTab || "chat");
+          pendingHudSwitchTab = "";
+
+          if (hudModuleFrame) {
+            hudModuleFrame.onload = () => {
+              if (mountedHudGameId !== liveGame) return;
+              hudPanelLoaded = true;
+              try {
+                hudModuleFrame.contentWindow.postMessage({
+                  type: "soleneth:theme",
+                  theme: currentResolvedTheme
+                }, "*");
+                hudModuleFrame.contentWindow.postMessage({
+                  type: "soleneth:switch_hud_tab",
+                  tab: activeHudTab,
+                  mode: currentMode
+                }, "*");
+              } catch (_) {}
+              if (activeHudTab !== "chat") {
+                pushHudGameTelemetryOnce();
+              }
+            };
+            hudModuleFrame.srcdoc = injectHudPanelCsp(info.html);
+          }
+        } catch (err) {
+          console.debug("[HUD TAB] Failed loading game hud.html:", err);
+          if (seq === hudPanelLoadSeq) unmountHudPanel();
+        }
+      }
+
+      window.addEventListener("message", async (event) => {
+        if (!hudModuleFrame || !hudModuleFrame.contentWindow) return;
+        if (event.source !== hudModuleFrame.contentWindow) return;
+        const msg = event.data;
+        if (!msg || typeof msg !== "object") return;
+        if (String(msg.type || "").trim() !== "soleneth:action") return;
+
+        const now = Date.now();
+        hudActionTimestamps = hudActionTimestamps.filter((ts) => (now - ts) < 2000);
+        if (hudActionTimestamps.length >= 5) {
+          try {
+            hudModuleFrame.contentWindow.postMessage({
+              type: "soleneth:action_result",
+              request_id: msg.request_id || null,
+              action: String(msg.action || ""),
+              result: { ok: false, status: "rate_limited", message: "Rate limit exceeded." }
+            }, "*");
+          } catch (_) {}
+          return;
+        }
+        hudActionTimestamps.push(now);
+
+        const action = String(msg.action || "").trim();
+        const requestId = msg.request_id || null;
+        const payload = (msg.payload && typeof msg.payload === "object") ? { ...msg.payload } : {};
+        if (!HUD_PANEL_ALLOWED_ACTIONS.has(action)) {
+          try {
+            hudModuleFrame.contentWindow.postMessage({
+              type: "soleneth:action_result",
+              request_id: requestId,
+              action: action,
+              result: { ok: false, status: "rejected", message: "Action not allowed." }
+            }, "*");
+          } catch (_) {}
+          return;
+        }
+        let res = { ok: false, status: "unavailable", message: "Bridge unavailable." };
+        try {
+          if (window.pywebview?.api?.dispatch_hud_panel_action) {
+            res = await window.pywebview.api.dispatch_hud_panel_action(mountedHudGameId || "", action, payload);
+            if (res && res.ok) {
+              pushHudGameTelemetryOnce();
+            }
+          }
+        } catch (err) {
+          res = { ok: false, status: "error", message: String(err) };
+        }
+        if (hudModuleFrame && hudModuleFrame.contentWindow) {
+          try {
+            hudModuleFrame.contentWindow.postMessage({
+              type: "soleneth:action_result",
+              request_id: requestId,
+              action: action,
+              result: res
+            }, "*");
+          } catch (_) {}
+        }
+      });
+
       window.solenethOverlay = {
         setMode: function(mode) {
           applyModeClasses(mode);
@@ -2137,12 +2541,24 @@
             if (data.mode) {
               applyModeClasses(data.mode);
             }
+          } else if (type === "hud_switch_tab") {
+            const reqTab = String(data.tab || "").trim().toLowerCase();
+            if (reqTab && (!data.game_id || data.game_id === mountedHudGameId)) {
+              if (mountedHudGameId && hudTabsMeta.length) {
+                setActiveHudTab(reqTab);
+              } else if (gameModeState.is_running && gameModeState.enabled && gameModeState.game_id) {
+                pendingHudSwitchTab = reqTab;
+              }
+            }
+          } else if (type === "hud_cycle_tab") {
+            cycleHudTab();
           } else if (type === "game_mode_changed") {
             updateGameMode(data);
           } else if (type === "agent_speech_chunk") {
             if (data.chunk) {
               appendNormalAgentChunk(data.chunk);
               appendAgentText(data.chunk);
+              markChatTabUnread();
             }
           } else if (type === "agent_turn_complete") {
             completeNormalTurn(data.content);
@@ -2156,23 +2572,14 @@
             if (data.type === "user") {
               resetNormalTurn(data.content);
               addUserTurnToTranscript(data.content);
-            } else if (data.type === "tool") {
-              actionIcon.innerText = "⚙️";
-              agentActionText.innerText = `${data.name || "Tool"}: ${data.content || ""}`;
+              markChatTabUnread();
             } else if (data.type === "assistant") {
-              actionIcon.innerText = "🔊";
               const speakerLabel = resolveSpeakerLabel(data);
               const formatted = formatBracketedSpeech(data.content || "", speakerLabel);
               const isContinuation = Number(data.turn_segment_index || 0) > 0;
-              const cleanSummary = (data.content || '').replace(/\s+/g, ' ').trim();
-              const actionSpeaker = speakerLabel ? `[${speakerLabel}]` : agentName;
-              agentActionText.innerText = `${actionSpeaker} ${cleanSummary.slice(0, 60)}${cleanSummary.length > 60 ? '...' : ''}`;
               setNormalAgentResponse(formatted, speakerLabel, isContinuation);
               setMaxAgentResponse(formatted, speakerLabel, true);
-            } else if (data.type === "system") {
-              actionIcon.innerText = "🎬";
-              const cleanSummary = (data.content || '').replace(/\s+/g, ' ').trim();
-              agentActionText.innerText = cleanSummary.slice(0, 80);
+              markChatTabUnread();
             }
           } else if (type === "user_speech_stream") {
             if (data.text) {
@@ -2290,8 +2697,14 @@
 
       window.applyOverlayTheme = function(resolvedTheme) {
         const mode = resolvedTheme === "light" ? "light" : "dark";
+        currentResolvedTheme = mode;
         document.documentElement.setAttribute("data-theme", mode);
         document.documentElement.style.colorScheme = mode;
+        if (hudModuleFrame && hudModuleFrame.contentWindow && hudPanelLoaded) {
+          try {
+            hudModuleFrame.contentWindow.postMessage({ type: "soleneth:theme", theme: mode }, "*");
+          } catch (_) {}
+        }
       };
 
       // Query initial configuration & theme upon pywebview ready

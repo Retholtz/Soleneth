@@ -1446,17 +1446,26 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         if not client:
             return {"status": "error", "message": "Vision client unavailable."}
         from core.game_nav import UniversalGameNavigator
+        from core.game_macro_runner import resolve_ui_task_telemetry_hooks
         nav_gid, nav = _build_game_navigator(UniversalGameNavigator)
         profile = game_manager.get_profile(nav_gid) if (game_manager and nav_gid) else None
         goal_key = str(goal or "").lower().strip()
         learned_recipes = (profile.get("learned_ui_recipes") if isinstance(profile, dict) else None) or {}
         cached_recipe = learned_recipes.get(goal_key) if isinstance(learned_recipes, dict) else None
+        tel_adapter = getattr(game_manager, "active_telemetry_adapter", None) if game_manager else None
+        verify_check, default_cleanup = resolve_ui_task_telemetry_hooks(
+            goal,
+            profile,
+            telemetry_adapter=tel_adapter,
+        )
 
         res = nav.complete_ui_task(
             goal=goal,
             max_steps=max_steps,
             preferred_input=preferred_input,
             learned_recipe=cached_recipe,
+            verify_event_check=verify_check,
+            default_cleanup_keys=default_cleanup,
         )
         # Self-learning cache: persist newly discovered winning key/click recipe for 5x faster future runs
         save_gid = nav_gid or active_id
@@ -1485,7 +1494,7 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             and game_manager is not None
         ):
             try:
-                time.sleep(0.4)
+                time.sleep(0.1)
                 stop_res = game_manager.trigger_action("all stop")
                 res["autodock_zero_throttle"] = stop_res.get("status") if isinstance(stop_res, dict) else "triggered"
             except Exception:

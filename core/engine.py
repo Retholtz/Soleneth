@@ -12,6 +12,7 @@ import numpy as np
 import threading
 import time
 import traceback
+import wave
 from types import SimpleNamespace
 from typing import Any, Callable, Optional, Dict, List, Tuple
 
@@ -67,7 +68,12 @@ from tools.ttrpg_tools import register_ttrpg_tools
 from tools.spell_tools import register_spell_tools
 from core.session_manager import SessionManager
 from core.character_vault_service import CharacterVaultService
-from core.tts_manager import TTSManager
+from core.tts_manager import (
+    FLOOR_PRIORITY_PROACTIVE,
+    FLOOR_PRIORITY_URGENT_ALERT,
+    FLOOR_PRIORITY_USER_REPLY,
+    TTSManager,
+)
 from tools.vault_tools import register_vault_tools
 from ui.notifications import NotificationDispatcher
 
@@ -203,6 +209,22 @@ VOICE_PACE_DIRECTIVES: Dict[str, str] = {
     "natural": "",
     "brisk": "Speak at a brisk, energetic pace with concise phrasing and brief pauses.",
     "rapid": "Speak rapidly and efficiently like cockpit radio comms, keeping pauses minimal.",
+}
+
+REST_TTS_PACE_STYLES: Dict[str, str] = {
+    "relaxed": "calm, unhurried pace",
+    "natural": "",
+    "brisk": "slightly upbeat, crisp conversational pace",
+    "rapid": "fast, concise radio pace",
+}
+
+REST_TTS_ACCENT_STYLES: Dict[str, str] = {
+    "british": "crisp Received Pronunciation British English accent, warm and measured",
+    "cockney": "authentic East London Cockney accent",
+    "scottish": "authentic Scottish accent",
+    "irish": "warm, melodic Irish accent",
+    "australian": "natural Australian accent",
+    "american southern": "warm American Southern accent",
 }
 
 ACCENT_DIRECTIVES: Dict[str, str] = {
@@ -637,6 +659,23 @@ def resolve_accent_language_code(accent: Optional[str]) -> Optional[str]:
         return None
     clean_key = str(accent).strip().lower()
     return ACCENT_LANGUAGE_CODES.get(clean_key)
+
+
+def _resolve_tts_voice_and_language(
+    voice_name: str,
+    voice_accent: str = "default",
+) -> Tuple[str, str, Optional[str]]:
+    """Resolves `(chosen_voice, clean_accent, language_code)` using explicit accent or cached voice catalog metadata."""
+    clean_acc = str(voice_accent or "").strip()
+    chosen_voice = voice_name or "Achernar"
+    tts_lang_code = resolve_accent_language_code(clean_acc)
+    if not tts_lang_code:
+        try:
+            from core.voice_catalog import resolve_voice_language_code
+            tts_lang_code = resolve_voice_language_code(chosen_voice)
+        except Exception:
+            tts_lang_code = None
+    return chosen_voice, clean_acc, tts_lang_code
 
 
 LANGUAGE_START_MARKER = "<!-- SPOKEN LANGUAGE LOCK DIRECTIVE START -->"
@@ -1200,22 +1239,14 @@ class SolenethEngine:
         self._is_transcribing: bool = False
         self._transcribing_start_time: float = 0.0
 
-        def _handle_game_mode_hotkey_toggle():
-            if hasattr(self, "game_engine") and self.game_engine:
-                new_state, msg = self.game_engine.handle_hotkey_toggle()
-                self.notify("chat_event", {
-                    "type": "system",
-                    "content": f"🎮 [Hotkey] {msg}"
-                })
-                self.notify("status", {"state": "connected", "message": msg})
-
         # Global Push-to-Talk Hotkey Manager (Hold & Toggle modes)
         self.hotkey_manager = HotkeyManager(
             on_ptt_change=self.set_ptt,
             on_ptt_toggle=self.toggle_ptt,
             on_hud_mode_cycle=lambda: self.notify("hud_cycle_mode", {}),
-            on_game_mode_toggle=_handle_game_mode_hotkey_toggle,
             on_vr_hud_reset=lambda: self.notify("vr_hud_reset", {}),
+            on_hud_tab_cycle=lambda: self.notify("hud_cycle_tab", {}),
+            is_game_mode_active=lambda: bool(getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active()),
             config_getter=self.config_getter
         )
 
@@ -2100,6 +2131,13 @@ class SolenethEngine:
         """
         if not transcript:
             return False
+        if (
+            hasattr(self, "game_engine")
+            and self.game_engine is not None
+            and hasattr(self.game_engine, "match_hud_tab_voice_command")
+            and self.game_engine.match_hud_tab_voice_command(transcript, agent_name=agent_name)
+        ):
+            return False
         try:
             from ui.vr_overlay_manager import parse_vr_hud_voice_command
             parsed = parse_vr_hud_voice_command(transcript, agent_name=agent_name)
@@ -2160,9 +2198,15 @@ class SolenethEngine:
             return False
         logger.info(f"[PIPELINE SYNC] Hot-switching pipeline {current} -> {desired} ({reason or 'mode changed'})")
         self._pipeline_switch_requested = True
-        # Wake modular wait loop if sleeping on queues
+        # Wake modular wait loop if sleeping on queues (never wake Live loop with an empty sentinel)
         loop = getattr(self, "_loop", None)
-        if loop is not None and loop.is_running() and hasattr(self, "_text_queue") and self._text_queue is not None:
+        if (
+            current == "modular"
+            and loop is not None
+            and loop.is_running()
+            and hasattr(self, "_text_queue")
+            and self._text_queue is not None
+        ):
             try:
                 loop.call_soon_threadsafe(self._text_queue.put_nowait, "")
             except Exception:
@@ -2336,8 +2380,6 @@ class SolenethEngine:
         """Speaks text using configured TTS engine or feedback channel."""
         if not text:
             return
-        if getattr(self, "tts_manager", None) is not None:
-            self.tts_manager.preempt_ambient("copilot_speech")
         if hasattr(self, "_speak_feedback"):
             await self._speak_feedback(text)
 
@@ -3556,6 +3598,31 @@ class SolenethEngine:
         raw_pace = primary.get("voice_pace")
         return normalize_voice_pace(raw_pace, default="natural") if raw_pace else "natural"
 
+    @staticmethod
+    def _is_urgent_tactical_alert(prompt: str) -> bool:
+        """Returns True for time-critical combat/safety alerts that must never be suppressed by ambient chatter."""
+        low = str(prompt or "").strip().lower()
+        return any(
+            cue in low
+            for cue in (
+                "shields down",
+                "shield offline",
+                "shields offline",
+                "hull critical",
+                "hull below",
+                "under attack",
+                "interdict",
+                "overheat",
+                "heat damage",
+                "canopy",
+                "oxygen",
+                "missile",
+                "emergency",
+                "critical damage",
+                "taking fire",
+            )
+        )
+
     async def inject_tactical_alert(
         self,
         prompt: str,
@@ -3572,6 +3639,13 @@ class SolenethEngine:
         clean_prompt = (prompt or "").strip()
         if not clean_prompt or not getattr(self, "is_running", False):
             return
+
+        urgent = self._is_urgent_tactical_alert(clean_prompt)
+        tts_mgr = getattr(self, "tts_manager", None)
+        if not urgent and tts_mgr is not None and hasattr(tts_mgr, "has_ambient_activity"):
+            if tts_mgr.has_ambient_activity(recent_grace_sec=8.0):
+                logger.info("[TELEMETRY] Canceled routine proactive callout (ambient audio already active/queued/recent).")
+                return
 
         if (
             getattr(self, "is_speaking", False)
@@ -3703,6 +3777,10 @@ class SolenethEngine:
                     segments = segments[:2]
 
                 combined_clean = "\n".join(seg_t for _, seg_t, _ in segments if seg_t).strip()
+                if not urgent and tts_mgr is not None and hasattr(tts_mgr, "has_ambient_activity"):
+                    if tts_mgr.has_ambient_activity(recent_grace_sec=2.0):
+                        logger.info("[TELEMETRY] Canceled routine proactive callout after generation (ambient audio claimed floor).")
+                        return
                 self._last_proactive_callout = (time.time(), combined_clean or str(callout_text).strip())
                 # Feed spoken lines into Chit-Chat anti-repetition history immediately
                 try:
@@ -3752,6 +3830,7 @@ class SolenethEngine:
                         voice_accent=resolved_accent,
                         voice_pace=resolved_pace,
                         voice_style=seg_style,
+                        floor_priority=FLOOR_PRIORITY_URGENT_ALERT if urgent else FLOOR_PRIORITY_PROACTIVE,
                     )
             except Exception as fb_err:
                 logger.warning(f"[TELEMETRY] Tactical speech error: {fb_err}")
@@ -4495,15 +4574,30 @@ class SolenethEngine:
             while self.is_running:
                 active_session = self.session or session
                 if active_session is None:
-                    if not self._text_queue.empty() and not getattr(self, "_connect_in_progress", False):
-                        try:
-                            connected = await self._ensure_live_connected(reason="Queued typed text")
-                            if not connected:
+                    if (
+                        not self._text_queue.empty()
+                        and not getattr(self, "_connect_in_progress", False)
+                        and not getattr(self, "_pipeline_switch_requested", False)
+                    ):
+                        has_non_empty = any(
+                            str(item or "").strip()
+                            for item in getattr(self._text_queue, "_queue", ())
+                        )
+                        if not has_non_empty:
+                            while not self._text_queue.empty():
+                                try:
+                                    self._text_queue.get_nowait()
+                                except Exception:
+                                    break
+                        else:
+                            try:
+                                connected = await self._ensure_live_connected(reason="Queued typed text")
+                                if not connected:
+                                    await asyncio.sleep(0.5)
+                            except Exception as wake_err:
+                                logger.debug(f"[SEND_LOOP] Auto-connect for queued text skipped: {wake_err}")
                                 await asyncio.sleep(0.5)
-                        except Exception as wake_err:
-                            logger.debug(f"[SEND_LOOP] Auto-connect for queued text skipped: {wake_err}")
-                            await asyncio.sleep(0.5)
-                        active_session = self.session or session
+                            active_session = self.session or session
                     if active_session is None:
                         await asyncio.sleep(0.05)
                         continue
@@ -5097,6 +5191,19 @@ class SolenethEngine:
                                     if intercept.requires_context_reset:
                                         self.request_live_session_rotation(reason=f"Game Mode Voice: {clean_user_speech}")
                                 elif intercept.action_type == "confirmation_level_toggle":
+                                    self._macro_fired_in_current_turn = True
+                                    self._macro_suppressed_turn = True
+                                    self._suppress_live_turn_audio = True
+                                    self.kill_audio()
+                                    if intercept.user_message:
+                                        self.notify("chat_event", {
+                                            "type": "system",
+                                            "content": intercept.user_message,
+                                            "source": "system"
+                                        })
+                                    if intercept.tts_message:
+                                        await self._speak_feedback(intercept.tts_message)
+                                elif intercept.action_type in ("hud_switch_tab", "panel_switch_tab"):
                                     self._macro_fired_in_current_turn = True
                                     self._macro_suppressed_turn = True
                                     self._suppress_live_turn_audio = True
@@ -5782,8 +5889,9 @@ class SolenethEngine:
         from core.stt_service import resolve_stt_model_endpoint, ModularLiveSTTClient
         stt_model = resolve_stt_model_endpoint(raw_stt, fallback="gemini-3.5-transcribe")
         raw_stt_low = str(raw_stt).strip().lower()
+        use_local_game_stt = self._should_use_local_game_stt()
         use_live_ws_stt = (
-            not self._should_use_local_game_stt()
+            not use_local_game_stt
             and (
                 raw_stt_low in (
                     "gemini_live_audio",
@@ -5793,7 +5901,7 @@ class SolenethEngine:
                 or self.is_game_economy_mode_active()
             )
         )
-        tts_model = "gemini_live"
+        tts_model = "gemini-3.8-flash-tts" if self.is_game_economy_mode_active() else "gemini_live"
         voice_pace = self.get_voice_pace()
         audio_cfg = self.config_getter().get("audio", {})
         preferred_language = audio_cfg.get("preferred_language", "en-US")
@@ -5823,13 +5931,25 @@ class SolenethEngine:
                 "state": "connected",
                 "message": f"Modular Pipeline active ({cortex_model}). {agent_name} is listening."
             })
+        if tts_model == "gemini-3.8-flash-tts":
+            tts_display_label = "gemini-3.8-flash-tts (Economy)"
+        elif tts_model == "gemini-3.8-flash-lite-tts":
+            tts_display_label = "gemini-3.8-flash-lite-tts (Economy)"
+        else:
+            tts_display_label = "gemini-4-live"
+        if use_local_game_stt:
+            stt_display_label = "Parakeet TDT (Local CPU, $0.00)"
+        elif use_live_ws_stt:
+            stt_display_label = "gemini-3.5-transcribe-live (WebSocket)"
+        else:
+            stt_display_label = stt_model
         self.notify("chat_event", {
             "type": "system",
             "content": (
                 f"Ready in Modular Pipeline mode.\n"
                 f"- Cortex: {cortex_model} ({cortex_profile})\n"
-                f"- STT: {'gemini-3.5-transcribe-live (WebSocket)' if use_live_ws_stt else stt_model} (Language: {preferred_language})\n"
-                f"- TTS: gemini-4-live (Voice: {voice_name}{accent_info})\n"
+                f"- STT: {stt_display_label} (Language: {preferred_language})\n"
+                f"- TTS: {tts_display_label} (Voice: {voice_name}{accent_info})\n"
                 f"- Wake Phrase: \"{wake_phrase_str}\" ({'IDLE_LISTENING Standby' if wake_enabled else 'Always Active'})"
             )
         })
@@ -5907,7 +6027,10 @@ class SolenethEngine:
                     should_skip_audio_fn=lambda: bool(self.is_speaking),
                 )
             )
-        asyncio.create_task(self._prewarm_tts_live_session(client, voice_name, voice_accent, voice_pace=voice_pace))
+        if self.is_game_economy_mode_active():
+            await self._close_tts_live_session()
+        else:
+            asyncio.create_task(self._prewarm_tts_live_session(client, voice_name, voice_accent, voice_pace=voice_pace))
 
         # Proactive Startup Briefing Evaluation (skip when launching into TTRPG or Game Economy Mode)
         if not self.is_ttrpg_session_active() and not self.is_game_economy_mode_active():
@@ -6004,7 +6127,7 @@ class SolenethEngine:
                     dyn_voice = dyn_api.get("voice_name") or dyn_cfg.get("tts_voice")
                     if dyn_voice:
                         voice_name = dyn_voice
-                    tts_model = "gemini_live"
+                    tts_model = "gemini-3.8-flash-tts" if self.is_game_economy_mode_active() else "gemini_live"
 
                 # 1. Wait concurrently for either typed input or speech utterance from VAD
                 text_task = asyncio.create_task(self._text_queue.get())
@@ -6572,11 +6695,13 @@ class SolenethEngine:
                         self._emit_tts_pcm_chunk(chunk)
 
                 async def _stream_playback_worker():
-                    if getattr(self, "tts_manager", None) is not None:
-                        self.tts_manager.preempt_ambient("copilot_speech")
-                    self.is_speaking = True
+                    tts_mgr = getattr(self, "tts_manager", None)
+                    floor_token: Optional[str] = None
+                    cancel_fn = lambda: bool(
+                        self._kill_playback_flag or stop_playback_event.is_set() or not self.is_running
+                    )
                     try:
-                        while self.is_running and not self._kill_playback_flag and not stop_playback_event.is_set():
+                        while not cancel_fn():
                             seg_item = await tts_sentence_queue.get()
                             if seg_item is None:
                                 break
@@ -6598,6 +6723,49 @@ class SolenethEngine:
                                 continue
                             if "[SILENT_OK]" in str(seg).upper() or str(seg).strip().upper() == "SILENT_OK":
                                 continue
+
+                            if floor_token is None and tts_mgr is not None and hasattr(tts_mgr, "acquire_speech_floor_async"):
+                                if tts_mgr.is_ambient_playing():
+                                    # Zero-dead-air handoff: synthesize in background while current ambient clip finishes
+                                    pre_chunks: List[bytes] = []
+                                    with tts_mgr.pending_floor_scope(priority=FLOOR_PRIORITY_USER_REPLY):
+                                        await self._stream_synthesize_speech(
+                                            text=seg,
+                                            tts_engine=tts_model,
+                                            voice_name=seg_voice or voice_name,
+                                            client=client,
+                                            on_pcm_chunk=lambda c: pre_chunks.append(c) if (c and not cancel_fn()) else None,
+                                            stop_event=stop_playback_event,
+                                            voice_accent=seg_accent or voice_accent,
+                                            voice_pace=seg_pace or voice_pace,
+                                            voice_style=seg_style,
+                                        )
+                                        if cancel_fn():
+                                            break
+                                        floor_token = await tts_mgr.acquire_speech_floor_async(
+                                            priority=FLOOR_PRIORITY_USER_REPLY,
+                                            owner="copilot",
+                                            timeout=25.0,
+                                            cancel_check=cancel_fn,
+                                        )
+                                    if cancel_fn() or floor_token is None:
+                                        break
+                                    self.is_speaking = True
+                                    for c in pre_chunks:
+                                        if cancel_fn():
+                                            break
+                                        _on_pcm_chunk(c)
+                                    continue
+                                floor_token = await tts_mgr.acquire_speech_floor_async(
+                                    priority=FLOOR_PRIORITY_USER_REPLY,
+                                    owner="copilot",
+                                    timeout=25.0,
+                                    cancel_check=cancel_fn,
+                                )
+                                if cancel_fn() or floor_token is None:
+                                    break
+
+                            self.is_speaking = True
                             await self._stream_synthesize_speech(
                                 text=seg,
                                 tts_engine=tts_model,
@@ -6609,9 +6777,9 @@ class SolenethEngine:
                                 voice_pace=seg_pace or voice_pace,
                                 voice_style=seg_style,
                             )
-                        if not self._kill_playback_flag and not stop_playback_event.is_set():
+                        if self.is_speaking and not self._kill_playback_flag and not stop_playback_event.is_set():
                             self._finish_tts_output()
-                        while self.audio and not self.audio.is_output_empty() and self.is_running:
+                        while self.is_speaking and self.audio and not self.audio.is_output_empty() and self.is_running:
                             if self._kill_playback_flag or stop_playback_event.is_set():
                                 break
                             await asyncio.sleep(0.04)
@@ -6623,6 +6791,8 @@ class SolenethEngine:
                         self.is_speaking = False
                         self._last_spoken_end_time = time.monotonic()
                         self._current_assistant_speech_text = ""
+                        if floor_token and tts_mgr is not None and hasattr(tts_mgr, "release_speech_floor"):
+                            tts_mgr.release_speech_floor(floor_token)
 
                 async def _ensure_stream_playback_started():
                     nonlocal tts_stream_started, playback_task, t_tts_0
@@ -7717,8 +7887,7 @@ class SolenethEngine:
         if not base_inst:
             if hasattr(self, "game_engine") and self.game_engine and self.game_engine.is_game_mode_active():
                 is_special_mode = True
-                hk_display = getattr(self, "hotkey_manager", None) and getattr(self.hotkey_manager, "game_mode_display", "Ctrl+Shift+G") or "Ctrl+Shift+G"
-                game_instruction = self.game_engine.build_system_instruction(hotkey_display=hk_display)
+                game_instruction = self.game_engine.build_system_instruction()
                 if game_instruction:
                     base_inst = game_instruction
             elif hasattr(self, "game_mgr") and self.game_mgr and self.game_mgr.is_game_mode_active():
@@ -7957,9 +8126,8 @@ class SolenethEngine:
                 or getattr(self, "_frozen_economy_gid", "") != cur_gid
                 or getattr(self, "_reset_context_flag", False)
             ):
-                hk_display = getattr(self, "hotkey_manager", None) and getattr(self.hotkey_manager, "game_mode_display", "Ctrl+Shift+G") or "Ctrl+Shift+G"
                 if hasattr(self, "game_engine") and self.game_engine:
-                    static_inst = self.game_engine.build_system_instruction(hotkey_display=hk_display, include_live_telemetry=False) or self._build_system_instruction()
+                    static_inst = self.game_engine.build_system_instruction(include_live_telemetry=False) or self._build_system_instruction()
                 else:
                     static_inst = self._build_system_instruction()
                 custom_persona = self._get_user_personality_instruction() if hasattr(self, "_get_user_personality_instruction") else ""
@@ -8198,6 +8366,40 @@ class SolenethEngine:
                     continue
                 raise exc
 
+    @staticmethod
+    def _extract_pcm_24k_from_audio_bytes(raw_audio: bytes) -> bytes:
+        """Extracts raw 16-bit PCM bytes from a WAV container (if RIFF-wrapped) or returns raw PCM."""
+        if not raw_audio:
+            return b""
+        if raw_audio[:4] == b"RIFF":
+            try:
+                with wave.open(io.BytesIO(raw_audio), "rb") as wf:
+                    return wf.readframes(wf.getnframes())
+            except Exception:
+                if len(raw_audio) > 44:
+                    return raw_audio[44:]
+        return raw_audio
+
+    def _resolve_active_feature_tag(self, override_tag: Optional[str] = None) -> str:
+        """Resolves the active telemetry feature tag from explicit override, ContextVar, or engine mode."""
+        if override_tag and str(override_tag).strip():
+            return str(override_tag).strip()
+        try:
+            from core.api_telemetry import _CURRENT_CONTEXT
+            ctx = _CURRENT_CONTEXT.get()
+            if isinstance(ctx, dict) and ctx.get("feature_tag") and ctx.get("feature_tag") != "unclassified":
+                return str(ctx["feature_tag"])
+        except Exception:
+            pass
+        if self.is_ttrpg_session_active():
+            return "roleplay_session"
+        if (
+            (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
+            or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
+        ):
+            return "game_ptt_copilot"
+        return "casual_chat"
+
     def _build_gemini_live_tts_config(
         self,
         voice_name: str,
@@ -8206,7 +8408,7 @@ class SolenethEngine:
     ) -> Tuple[Tuple[str, str, str, str, str], str, types.LiveConnectConfig]:
         api_cfg_live = self.config_getter().get("api", {}) if callable(self.config_getter) else {}
         live_model = self._resolve_live_model_id(api_cfg_live)
-        clean_acc = str(voice_accent or "").strip()
+        chosen_voice, clean_acc, tts_lang_code = _resolve_tts_voice_and_language(voice_name, voice_accent)
         accent_phrase = ""
         if not is_default_voice_accent(clean_acc):
             if clean_acc.lower() == "cockney":
@@ -8232,17 +8434,6 @@ class SolenethEngine:
         tts_lexicon = self.user_memory.build_lexicon_instruction() if hasattr(self, "user_memory") and self.user_memory else ""
         if tts_lexicon:
             tts_text += f"\n{tts_lexicon}"
-
-        chosen_voice = voice_name or "Achernar"
-        # Preserve native voice delivery when Voice Default (Native) is selected; only override language_code
-        # when an explicit accent override is requested or the voice has a native catalog language_code.
-        tts_lang_code = resolve_accent_language_code(clean_acc)
-        if not tts_lang_code:
-            try:
-                from core.voice_catalog import resolve_voice_language_code
-                tts_lang_code = resolve_voice_language_code(chosen_voice)
-            except Exception:
-                tts_lang_code = None
 
         speech_kwargs: Dict[str, Any] = {
             "voice_config": types.VoiceConfig(
@@ -8308,7 +8499,7 @@ class SolenethEngine:
     ) -> None:
         """Opens and caches the Gemini 4 Live TTS WebSocket in a bounded LRU cache so multi-voice turns connect with zero handshake wait."""
         try:
-            if client is None:
+            if client is None or self.is_game_economy_mode_active():
                 return
             tts_key, live_model, live_cfg = self._build_gemini_live_tts_config(
                 voice_name,
@@ -8604,6 +8795,7 @@ class SolenethEngine:
         allow_when_stopped: bool = False,
         voice_pace: Optional[str] = None,
         voice_style: str = "",
+        feature_tag: Optional[str] = None,
     ):
         """
         Streams synthesized speech directly to the audio playback buffer in real time.
@@ -8623,6 +8815,7 @@ class SolenethEngine:
                 allow_when_stopped=allow_when_stopped,
                 voice_pace=voice_pace,
                 voice_style=voice_style,
+                feature_tag=feature_tag,
             )
 
     async def _stream_synthesize_speech_unlocked(
@@ -8639,11 +8832,13 @@ class SolenethEngine:
         emit_chat_fallback: bool = False,
         voice_pace: Optional[str] = None,
         voice_style: str = "",
+        feature_tag: Optional[str] = None,
     ):
         """
         Inner implementation of `_stream_synthesize_speech` (caller holds `_tts_playback_lock`).
-        Routes all TTS exclusively through the pre-warmed `gemini-4-live` WebSocket LRU cache,
-        streaming native 1.0x 24 kHz PCM with server-side pacing directives and a graceful text + chime fallback on error.
+        Routes Economy Mode / dedicated TTS to stateless `gemini-3.8-flash-tts` (or explicit
+        `gemini-3.8-flash-lite-tts` for ambient radio, full 2,150-voice support, zero WebSocket sessions)
+        and otherwise uses the pre-warmed `gemini-4-live` WebSocket LRU cache, with graceful text + chime fallback on error.
         """
         active_ok = bool(allow_when_stopped or self.is_running)
         if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
@@ -8662,6 +8857,121 @@ class SolenethEngine:
 
         if client is None:
             self._handle_tts_failure(text, RuntimeError("Gemini client not initialized"), emit_chat_fallback=emit_chat_fallback)
+            return
+
+        def _split_tts_chunks(full_txt: str, max_chars: int = 750) -> List[str]:
+            s = (full_txt or "").strip()
+            if len(s) <= max_chars:
+                return [s] if s else []
+            sents = [p.strip() for p in re.split(r'(?<=[.!?])\s+|\n+', s) if p.strip()]
+            chunks: List[str] = []
+            cur = ""
+            for seg in sents:
+                if cur and (len(cur) + 1 + len(seg)) > max_chars:
+                    chunks.append(cur)
+                    cur = seg
+                else:
+                    cur = f"{cur} {seg}".strip() if cur else seg
+            if cur:
+                chunks.append(cur)
+            return chunks or [s]
+
+        tts_chunks = _split_tts_chunks(text, max_chars=750)
+        clean_style = str(voice_style or "").strip()
+        tts_eng_low = str(tts_engine or "").strip().lower()
+        use_economy_rest_tts = (
+            "flash-lite-tts" in tts_eng_low
+            or "flash-tts" in tts_eng_low
+            or self.is_game_economy_mode_active()
+        )
+
+        if use_economy_rest_tts:
+            rest_tts_model = (
+                "gemini-3.8-flash-lite-tts"
+                if "flash-lite-tts" in tts_eng_low
+                else "gemini-3.8-flash-tts"
+            )
+            chosen_voice, clean_acc, tts_lang_code = _resolve_tts_voice_and_language(voice_name, voice_accent)
+            speech_kwargs: Dict[str, Any] = {
+                "voice_config": types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                        voice_name=chosen_voice
+                    )
+                )
+            }
+            if tts_lang_code:
+                speech_kwargs["language_code"] = tts_lang_code
+            speech_cfg = types.SpeechConfig(**speech_kwargs)
+            gen_cfg = types.GenerateContentConfig(
+                response_modalities=["AUDIO"],
+                speech_config=speech_cfg,
+            )
+
+            style_cues: List[str] = []
+            if not is_default_voice_accent(clean_acc):
+                style_cues.append(REST_TTS_ACCENT_STYLES.get(clean_acc.lower(), f"{clean_acc} accent"))
+            if effective_pace != "natural":
+                pace_cue = REST_TTS_PACE_STYLES.get(effective_pace, "")
+                if pace_cue:
+                    style_cues.append(pace_cue)
+            if clean_style:
+                style_cues.append(clean_style)
+            style_str = ", ".join(style_cues)
+            feat_tag = self._resolve_active_feature_tag(feature_tag)
+
+            try:
+                from core.api_telemetry import api_feature_context
+                got_audio = False
+                for chunk_txt in tts_chunks:
+                    if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+                        break
+                    if hasattr(self, "_text_queue") and self._text_queue is not None and not self._text_queue.empty():
+                        self.kill_audio()
+                        break
+                    part_kwargs: Dict[str, Any] = {"text": chunk_txt}
+                    if style_str and hasattr(types, "SpeechMetadata"):
+                        part_kwargs["speech_metadata"] = types.SpeechMetadata(style=style_str)
+                    outbound_contents = types.Content(role="user", parts=[types.Part(**part_kwargs)])
+                    resp = None
+                    last_err: Optional[Exception] = None
+                    for attempt in range(2):
+                        try:
+                            with api_feature_context(feat_tag, "economy_tts"):
+                                resp = await client.aio.models.generate_content(
+                                    model=rest_tts_model,
+                                    contents=outbound_contents,
+                                    config=gen_cfg,
+                                )
+                            break
+                        except Exception as rest_err:
+                            last_err = rest_err
+                            if attempt == 0:
+                                await asyncio.sleep(0.25)
+                            else:
+                                raise
+                    if resp is None and last_err is not None:
+                        raise last_err
+
+                    raw_audio = b""
+                    cands = getattr(resp, "candidates", None) or []
+                    for cand in cands:
+                        content = getattr(cand, "content", None)
+                        for part in (getattr(content, "parts", None) or []):
+                            inline_data = getattr(part, "inline_data", None)
+                            if inline_data and getattr(inline_data, "data", None):
+                                raw_audio += inline_data.data
+                    pcm_bytes = self._extract_pcm_24k_from_audio_bytes(raw_audio)
+                    if pcm_bytes:
+                        got_audio = True
+                        slice_size = 4800  # ~100ms at 24kHz 16-bit mono
+                        for off in range(0, len(pcm_bytes), slice_size):
+                            if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+                                break
+                            on_pcm_chunk(pcm_bytes[off:off + slice_size])
+                if not got_audio and active_ok and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
+                    self._handle_tts_failure(text, None, emit_chat_fallback=emit_chat_fallback)
+            except Exception as rest_tts_err:
+                self._handle_tts_failure(text, rest_tts_err, emit_chat_fallback=emit_chat_fallback)
             return
 
         # Gemini 4 Live WebSocket Streaming (One-Shot Clean Pre-Warmed Socket per Turn -> Zero Accent Drift)
@@ -8683,26 +8993,6 @@ class SolenethEngine:
                 if tts_key in self._tts_live_cache:
                     ctx, session = self._tts_live_cache.pop(tts_key)
                     used_prewarmed = True
-
-            def _split_tts_chunks(full_txt: str, max_chars: int = 240) -> List[str]:
-                s = (full_txt or "").strip()
-                if len(s) <= max_chars:
-                    return [s] if s else []
-                sents = [p.strip() for p in re.split(r'(?<=[.!?])\s+|\n+', s) if p.strip()]
-                chunks: List[str] = []
-                cur = ""
-                for seg in sents:
-                    if cur and (len(cur) + 1 + len(seg)) > max_chars:
-                        chunks.append(cur)
-                        cur = seg
-                    else:
-                        cur = f"{cur} {seg}".strip() if cur else seg
-                if cur:
-                    chunks.append(cur)
-                return chunks or [s]
-
-            tts_chunks = _split_tts_chunks(text, max_chars=750)
-            clean_style = str(voice_style or "").strip()
 
             async def _run_live_tts_turn(active_ctx, active_session) -> bool:
                 audio_received = False
@@ -8746,6 +9036,17 @@ class SolenethEngine:
                                         f"[GEMINI LIVE TTS] Chunk {chunk_idx + 1}/{len(tts_chunks)} produced no audio after {wait_s}s; retrying/advancing."
                                     )
                                 break
+                            if getattr(response, "usage_metadata", None) is not None:
+                                try:
+                                    from core.api_telemetry import record_live_session_usage
+                                    record_live_session_usage(
+                                        response,
+                                        model_name=live_model,
+                                        feature_tag=self._resolve_active_feature_tag(feature_tag),
+                                        sub_action="live_tts_turn",
+                                    )
+                                except Exception:
+                                    pass
                             if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
                                 break
                             if not self._text_queue.empty():
@@ -8797,7 +9098,7 @@ class SolenethEngine:
                         raise
             finally:
                 # Replenish a clean, unused TTS WebSocket in the background ready for the next turn
-                if self.is_running:
+                if self.is_running and not self.is_game_economy_mode_active():
                     try:
                         asyncio.create_task(self._prewarm_tts_live_session(client, voice_name, voice_accent, voice_pace=effective_pace))
                     except Exception:
@@ -8816,6 +9117,7 @@ class SolenethEngine:
         voice_accent: str = "default",
         voice_speed: Optional[float] = None,
         voice_pace: Optional[str] = None,
+        feature_tag: Optional[str] = None,
     ) -> Optional[bytes]:
         """Convenience helper collecting all chunks into a single byte buffer."""
         chunks = []
@@ -8828,6 +9130,7 @@ class SolenethEngine:
             voice_accent=voice_accent,
             voice_speed=voice_speed,
             voice_pace=voice_pace,
+            feature_tag=feature_tag,
         )
         return b"".join(chunks) if chunks else None
 
@@ -8842,15 +9145,17 @@ class SolenethEngine:
         stop_event: Optional[asyncio.Event] = None,
         voice_pace: Optional[str] = None,
         voice_style: str = "",
+        floor_priority: int = FLOOR_PRIORITY_USER_REPLY,
     ):
         """Speaks a short feedback utterance (e.g. for fast-path voice interception, alerts, or voice preview)."""
         if not text:
             return
-        if getattr(self, "tts_manager", None) is not None:
-            self.tts_manager.preempt_ambient("feedback_speech")
         self._kill_playback_flag = False
-        self.is_speaking = True
-        self.notify("status", {"state": "speaking", "message": text})
+        tts_mgr = getattr(self, "tts_manager", None)
+        floor_token: Optional[str] = None
+        cancel_fn = lambda: bool(
+            self._kill_playback_flag or (stop_event and stop_event.is_set()) or not self.is_running
+        )
         try:
             cfg = self.config_getter() if callable(self.config_getter) else {}
             cfg = cfg or {}
@@ -8865,23 +9170,78 @@ class SolenethEngine:
             cli = client or getattr(self, "client", None) or getattr(self, "genai_client", None)
 
             def _on_chunk(c: bytes):
-                if self._kill_playback_flag or (stop_event and stop_event.is_set()):
+                if cancel_fn():
                     return
                 if c and self.is_running and (self.audio or self._has_phone_tts_active()):
                     self._emit_tts_pcm_chunk(c)
 
-            await self._stream_synthesize_speech(
-                text=text,
-                tts_engine=tts_m,
-                voice_name=v_name,
-                client=cli,
-                on_pcm_chunk=_on_chunk,
-                stop_event=stop_event,
-                voice_accent=v_accent,
-                voice_pace=v_pace,
-                voice_style=voice_style,
-            )
-            if not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
+            if tts_mgr is not None and hasattr(tts_mgr, "acquire_speech_floor_async"):
+                if tts_mgr.is_ambient_playing():
+                    pre_chunks: List[bytes] = []
+                    with tts_mgr.pending_floor_scope(priority=floor_priority):
+                        await self._stream_synthesize_speech(
+                            text=text,
+                            tts_engine=tts_m,
+                            voice_name=v_name,
+                            client=cli,
+                            on_pcm_chunk=lambda c: pre_chunks.append(c) if (c and not cancel_fn()) else None,
+                            stop_event=stop_event,
+                            voice_accent=v_accent,
+                            voice_pace=v_pace,
+                            voice_style=voice_style,
+                        )
+                        if cancel_fn() or not pre_chunks:
+                            return
+                        floor_token = await tts_mgr.acquire_speech_floor_async(
+                            priority=floor_priority,
+                            owner="feedback",
+                            timeout=25.0,
+                            cancel_check=cancel_fn,
+                        )
+                    if cancel_fn() or floor_token is None:
+                        return
+                    self.is_speaking = True
+                    self.notify("status", {"state": "speaking", "message": text})
+                    for c in pre_chunks:
+                        _on_chunk(c)
+                else:
+                    floor_token = await tts_mgr.acquire_speech_floor_async(
+                        priority=floor_priority,
+                        owner="feedback",
+                        timeout=25.0,
+                        cancel_check=cancel_fn,
+                    )
+                    if cancel_fn() or floor_token is None:
+                        return
+                    self.is_speaking = True
+                    self.notify("status", {"state": "speaking", "message": text})
+                    await self._stream_synthesize_speech(
+                        text=text,
+                        tts_engine=tts_m,
+                        voice_name=v_name,
+                        client=cli,
+                        on_pcm_chunk=_on_chunk,
+                        stop_event=stop_event,
+                        voice_accent=v_accent,
+                        voice_pace=v_pace,
+                        voice_style=voice_style,
+                    )
+            else:
+                self.is_speaking = True
+                self.notify("status", {"state": "speaking", "message": text})
+                await self._stream_synthesize_speech(
+                    text=text,
+                    tts_engine=tts_m,
+                    voice_name=v_name,
+                    client=cli,
+                    on_pcm_chunk=_on_chunk,
+                    stop_event=stop_event,
+                    voice_accent=v_accent,
+                    voice_pace=v_pace,
+                    voice_style=voice_style,
+                )
+
+            if self.is_speaking and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                 self._finish_tts_output()
                 while self.audio and not self.audio.is_output_empty() and self.is_running and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                     await asyncio.sleep(0.04)
@@ -8890,6 +9250,8 @@ class SolenethEngine:
             self._handle_tts_failure(text, e, emit_chat_fallback=True)
         finally:
             self.is_speaking = False
+            if floor_token and tts_mgr is not None and hasattr(tts_mgr, "release_speech_floor"):
+                tts_mgr.release_speech_floor(floor_token)
             if self.is_running:
                 try:
                     agent_name_fb = (self.config_getter().get("api", {}).get("agent_name", "Soleneth") if callable(self.config_getter) else "Soleneth") or "Soleneth"

@@ -97,6 +97,7 @@ class GameEngine:
         self.chitchat_manager = CompanionChitChatManager(self.manager, engine=self.engine)
 
         self.active_extensions = load_all_active_extensions()
+        self.manager.active_extensions = self.active_extensions
         for ext in self.active_extensions.values():
             try:
                 ext.start(self.manager, engine=self.engine)
@@ -176,21 +177,92 @@ class GameEngine:
     def set_game_mode(self, enabled: bool, user_explicit: bool = False) -> dict:
         return self.manager.set_game_mode(enabled, user_explicit=user_explicit)
 
-    def handle_hotkey_toggle(self) -> Tuple[bool, str]:
-        """Toggles game mode from global hotkey; returns (new_state, announcement_text)."""
-        new_state = not self.manager.game_mode_enabled
-        self.manager.set_game_mode(new_state, user_explicit=True)
-        active_id = self.manager.data.get("active_profile", "")
-        prof = self.manager.get_profile(active_id) if active_id else None
-        game_title = prof.get("display_name", active_id) if prof else "Game"
-
-        if new_state:
-            msg = f"Game Mode active. Focused on {game_title}."
-        else:
-            msg = f"Switched to open conversation. {game_title} macros remain standing by." if active_id else "Switched to open conversation."
-        return new_state, msg
-
     # --- Voice Pipeline Interception ---
+
+    def match_hud_tab_voice_command(
+        self,
+        raw_prompt: str,
+        agent_name: str = "Soleneth",
+    ) -> Optional[Dict[str, str]]:
+        """
+        Zero-latency matcher for per-game Floating HUD tabs (`chat` + module `hud_tabs`).
+        Returns {"game_id", "tab", "label"} or None.
+        """
+        active_game = (self.manager.data or {}).get("active_profile") if getattr(self, "manager", None) else ""
+        if not active_game or not self.is_game_mode_active():
+            return None
+
+        prof = self.manager.get_profile(active_game) if hasattr(self.manager, "get_profile") else None
+        try:
+            from core.game_modules import get_game_hud_panel
+            info = get_game_hud_panel(active_game, profile=prof, include_html=False)
+        except Exception:
+            return None
+        if not info.get("has_panel") or not info.get("hud_tabs"):
+            return None
+
+        raw = str(raw_prompt or "").strip().lower()
+        if not raw:
+            return None
+        raw = re.sub(r"[.!?,;:]+$", "", raw).strip()
+        ag = re.escape(str(agent_name or "Soleneth").strip().lower() or "soleneth")
+        raw = re.sub(rf"^(?:hey\s+|ok\s+|okay\s+|hi\s+)?{ag}[\s,:-]+", "", raw).strip()
+        raw = re.sub(r"^(?:please|can you|could you|would you)\s+", "", raw).strip()
+        raw = re.sub(r"\s+", " ", raw)
+        if not raw:
+            return None
+
+        labels_by_id: Dict[str, str] = {"chat": "Chat"}
+        for t in info.get("hud_tabs") or []:
+            if isinstance(t, dict) and t.get("id"):
+                labels_by_id[t["id"]] = str(t.get("label") or t["id"].title())
+
+        phrase_map: Dict[str, Tuple[str, str]] = {}
+        voice_cmds = info.get("voice_commands") or {}
+        for tid, phrases in voice_cmds.items():
+            lbl = labels_by_id.get(tid, tid.replace("_", " ").title())
+            for ph in (phrases or []):
+                norm_ph = re.sub(r"\s+", " ", str(ph or "").strip().lower())
+                if norm_ph:
+                    phrase_map[norm_ph] = (tid, lbl)
+
+        if phrase_map:
+            alts = "|".join(
+                re.sub(r"\\ ", r"\\s+", re.escape(p))
+                for p in sorted(phrase_map.keys(), key=len, reverse=True)
+            )
+            m = re.match(
+                rf"^(?:(?:open|show|switch(?:\s+to)?|change(?:\s+to)?|go\s+to|display|pull\s+up|focus|view)\s+)?"
+                rf"(?:(?:the|my)\s+)?({alts})(?:\s+(?:tab|view|panel|screen))?$",
+                raw,
+                re.IGNORECASE,
+            )
+            if m:
+                matched_ph = re.sub(r"\s+", " ", m.group(1).strip().lower())
+                tid, lbl = phrase_map[matched_ph]
+                return {"game_id": active_game, "tab": tid, "label": lbl}
+
+        # Explicit "switch HUD to <tab_id_or_label>" form (prevents VR HUD preset collision)
+        name_map: Dict[str, Tuple[str, str]] = {}
+        for tid, lbl in labels_by_id.items():
+            name_map[tid.replace("_", " ").lower()] = (tid, lbl)
+            name_map[lbl.strip().lower()] = (tid, lbl)
+        if name_map:
+            name_alts = "|".join(
+                re.sub(r"\\ ", r"\\s+", re.escape(k))
+                for k in sorted(name_map.keys(), key=len, reverse=True)
+            )
+            m2 = re.match(
+                rf"^(?:switch|change|set|open|show|go)\s+(?:(?:the|my)\s+)?(?:vr\s+)?(?:hud|overlay)\s+(?:to\s+)?({name_alts})(?:\s+(?:tab|view|panel|screen))?$",
+                raw,
+                re.IGNORECASE,
+            )
+            if m2:
+                k_hit = re.sub(r"\s+", " ", m2.group(1).strip().lower())
+                tid, lbl = name_map[k_hit]
+                return {"game_id": active_game, "tab": tid, "label": lbl}
+
+        return None
 
     def intercept_voice_turn(self, raw_prompt: str, agent_name: str = "Soleneth") -> GameInterceptionResult:
         """
@@ -533,6 +605,25 @@ class GameEngine:
                         skip_llm=True,
                         details=cc_res,
                     )
+
+        # 4.35. Agnostic Floating HUD Tab Switcher (runs BEFORE panel_tab_aliases & VR HUD presets)
+        hud_match = self.match_hud_tab_voice_command(clean_voice_cmd, agent_name=agent_name)
+        if hud_match:
+            payload = {"game_id": hud_match["game_id"], "tab": hud_match["tab"]}
+            if self.engine is not None and callable(getattr(self.engine, "notify", None)):
+                try:
+                    self.engine.notify("hud_switch_tab", payload)
+                except Exception:
+                    pass
+            return GameInterceptionResult(
+                handled=True,
+                action_type="hud_switch_tab",
+                user_message=f"🪟 HUD switched to {hud_match['label']}.",
+                tts_message=f"HUD switched to {hud_match['label']}.",
+                requires_context_reset=False,
+                skip_llm=True,
+                details=payload,
+            )
 
         # 4.4. Game-Agnostic Custom Panel Tab Switcher ("System Panel", "Ship Panel", "Engineering Panel", etc.)
         active_game_for_tab = self.manager.data.get("active_profile")
@@ -908,7 +999,7 @@ class GameEngine:
 
     # --- Immersion Prompt Generation ---
 
-    def build_system_instruction(self, hotkey_display: str = "Ctrl+Shift+G", include_live_telemetry: bool = True) -> Optional[str]:
+    def build_system_instruction(self, include_live_telemetry: bool = True) -> Optional[str]:
         """
         If Game Mode is active, returns the complete immersion system instruction
         including universe rules, out-of-universe deflection directives, and live telemetry context.
@@ -952,7 +1043,7 @@ class GameEngine:
             f"{vibe_block}\n\n"
             f"GAME MODE DIRECTIVES:\n"
             f"{immersion_directive}\n"
-            f"2. STAY IN-UNIVERSE (RIG TELEMETRY ALLOWED): Deflect unrelated real-world/coding topics in-character (remind user: \"disable Game Mode\" or {hotkey_display}). "
+            f"2. STAY IN-UNIVERSE (RIG TELEMETRY ALLOWED): Deflect unrelated real-world/coding topics in-character (remind user they can say \"disable Game Mode\"). "
             f"CPU/GPU temps, VRAM, and FPS ARE allowed — call `get_hardware_telemetry`.\n"
             f"3. ACTIONS, LIVE INTEL & MEMORY:\n"
             f"   - Call `get_current_game_telemetry` BEFORE answering cargo, vessel, location, or project-remaining questions (includes `station_project_matches` from local Market.json).\n"

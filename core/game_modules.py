@@ -12,7 +12,7 @@ import json
 import os
 import re
 import urllib.parse
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from core.logger import get_logger
 from core.paths import resource_path, user_data_path
@@ -153,6 +153,9 @@ def _load_module_entry(fpath: str, mod_dir_path: str) -> Optional[Tuple[str, Dic
         c_cand = os.path.join(mod_dir_path, "companion.html")
         if os.path.isfile(c_cand):
             data["_companion_html_path"] = c_cand
+        h_cand = os.path.join(mod_dir_path, "hud.html")
+        if os.path.isfile(h_cand):
+            data["_hud_html_path"] = h_cand
     return mod_id, data
 
 
@@ -347,6 +350,130 @@ def get_game_companion_panel(
         extra_dirs=extra_dirs,
         include_html=include_html,
     )
+
+
+def sanitize_hud_tabs(raw_tabs: Any) -> List[Dict[str, Any]]:
+    """Validates and normalizes declarative `hud_tabs` entries from a game module."""
+    if not isinstance(raw_tabs, list):
+        return []
+    clean: List[Dict[str, Any]] = []
+    seen_ids: Set[str] = {"chat"}
+    for item in raw_tabs:
+        if not isinstance(item, dict):
+            continue
+        tab_id = _normalize_id(str(item.get("id") or ""))
+        if not tab_id or tab_id in seen_ids:
+            continue
+        label = str(item.get("label") or "").strip()[:32] or tab_id.replace("_", " ").title()
+        seen_ids.add(tab_id)
+        clean.append({
+            "id": tab_id,
+            "label": label,
+            "hide_chat_input": bool(item.get("hide_chat_input", False)),
+        })
+    return clean
+
+
+def _normalize_phrase_list(raw_phrases: Any) -> List[str]:
+    if isinstance(raw_phrases, str):
+        parts = [p.strip() for p in raw_phrases.split(",")]
+    elif isinstance(raw_phrases, (list, tuple)):
+        parts = [str(p or "").strip() for p in raw_phrases]
+    else:
+        parts = []
+    out: List[str] = []
+    seen: Set[str] = set()
+    for p in parts:
+        norm = re.sub(r"\s+", " ", p).strip().lower()
+        if norm and norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return out
+
+
+def sanitize_hud_tab_aliases(
+    raw_aliases: Any,
+    valid_tab_ids: Optional[Set[str]] = None,
+) -> Dict[str, List[str]]:
+    """Normalizes declarative or user-edited `{ tab_id: [phrase, ...] }` HUD tab voice aliases."""
+    if not isinstance(raw_aliases, dict):
+        return {}
+    out: Dict[str, List[str]] = {}
+    for raw_k, raw_v in raw_aliases.items():
+        tab_id = _normalize_id(str(raw_k or ""))
+        if not tab_id:
+            continue
+        if valid_tab_ids is not None and tab_id not in valid_tab_ids:
+            continue
+        phrases = _normalize_phrase_list(raw_v)
+        if phrases:
+            out[tab_id] = phrases
+    return out
+
+
+def resolve_hud_tab_voice_commands(
+    game_id: str,
+    profile: Optional[Dict[str, Any]] = None,
+    extra_dirs: Optional[List[str]] = None,
+) -> Dict[str, List[str]]:
+    """
+    Canonical resolver for per-game HUD tab voice commands:
+    User override (`profile['hud_tab_voice_commands']`) > `module.json` `hud_tab_aliases` > built-in defaults.
+    """
+    mod = get_module_for_game(game_id, profile=profile, extra_dirs=extra_dirs) or {}
+    hud_tabs = sanitize_hud_tabs(mod.get("hud_tabs"))
+    ordered_ids = ["chat"] + [t["id"] for t in hud_tabs]
+    valid_ids = set(ordered_ids)
+
+    mod_aliases = sanitize_hud_tab_aliases(mod.get("hud_tab_aliases"), valid_tab_ids=valid_ids)
+    raw_user = profile.get("hud_tab_voice_commands") if isinstance(profile, dict) else None
+    user_aliases = sanitize_hud_tab_aliases(raw_user, valid_tab_ids=valid_ids)
+
+    resolved: Dict[str, List[str]] = {}
+    for tid in ordered_ids:
+        if tid in user_aliases and user_aliases[tid]:
+            resolved[tid] = list(user_aliases[tid])
+        elif tid in mod_aliases and mod_aliases[tid]:
+            resolved[tid] = list(mod_aliases[tid])
+        elif tid == "chat":
+            resolved[tid] = ["hud chat"]
+        else:
+            resolved[tid] = [f"hud {tid.replace('_', ' ')}"]
+    return resolved
+
+
+def get_game_hud_panel(
+    game_id: str,
+    profile: Optional[Dict[str, Any]] = None,
+    extra_dirs: Optional[List[str]] = None,
+    include_html: bool = True,
+) -> Dict[str, Any]:
+    """
+    Discovers and loads a game's optional Floating HUD Overlay panel (`hud.html`) across
+    `data/game_modules/` (higher precedence) and `assets/game_modules/` (bundled fallback),
+    plus normalized `hud_tabs`, `hud_tab_aliases`, and resolved `voice_commands`.
+    """
+    res = _discover_game_module_html(
+        game_id,
+        filenames=("hud.html",),
+        fallback_key="_hud_html_path",
+        profile=profile,
+        extra_dirs=extra_dirs,
+        include_html=include_html,
+    )
+    mod = get_module_for_game(game_id, profile=profile, extra_dirs=extra_dirs) or {}
+    hud_tabs = sanitize_hud_tabs(mod.get("hud_tabs"))
+    valid_ids = {"chat"} | {t["id"] for t in hud_tabs}
+    hud_tab_aliases = sanitize_hud_tab_aliases(mod.get("hud_tab_aliases"), valid_tab_ids=valid_ids)
+    voice_commands = resolve_hud_tab_voice_commands(game_id, profile=profile, extra_dirs=extra_dirs)
+    return {
+        "has_panel": bool(res.get("has_panel")),
+        "panel_label": str(res.get("panel_label") or "HUD"),
+        "html": res.get("html"),
+        "hud_tabs": hud_tabs,
+        "hud_tab_aliases": hud_tab_aliases,
+        "voice_commands": voice_commands,
+    }
 
 
 def get_game_ui_capabilities(

@@ -473,6 +473,130 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
         self.assertEqual(sw_resp.headers.get("Service-Worker-Allowed"), "/companion")
         self.assertIn("fetch", sw_resp.text)
 
+    def test_economy_mode_closes_live_ws_and_routes_tts_to_flash_lite_rest(self):
+        import asyncio
+        import io
+        import queue
+        import wave
+        from unittest.mock import AsyncMock
+
+        eng = MagicMock(spec=SolenethEngine)
+        eng.is_running = True
+        eng._active_pipeline_mode = "live"
+        eng._desired_pipeline_mode = MagicMock(return_value="modular")
+        eng._text_queue = queue.Queue()
+        eng._loop = SimpleNamespace(is_running=lambda: True, call_soon_threadsafe=lambda fn, *a: fn(*a))
+        eng._pipeline_switch_requested = False
+
+        # 1. Switching live -> modular must NOT enqueue empty wakeup sentinel into _text_queue
+        switched = SolenethEngine.request_pipeline_sync(eng, reason="Game Mode Enabled")
+        self.assertTrue(switched)
+        self.assertTrue(eng._pipeline_switch_requested)
+        self.assertTrue(eng._text_queue.empty())
+
+        # 2. _prewarm_tts_live_session is a no-op when Economy Mode is active
+        eng.is_game_economy_mode_active = MagicMock(return_value=True)
+        fake_cli = MagicMock()
+        fake_cli.aio.live.connect = MagicMock()
+        asyncio.run(SolenethEngine._prewarm_tts_live_session(eng, fake_cli, "Sulafat", "British"))
+        fake_cli.aio.live.connect.assert_not_called()
+
+        # 3. _stream_synthesize_speech_unlocked uses gemini-3.8-flash-lite-tts and strips WAV RIFF header
+        raw_pcm = _make_sine_pcm_24k(440.0, 0.05)
+        wav_buf = io.BytesIO()
+        with wave.open(wav_buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(raw_pcm)
+        wav_bytes = wav_buf.getvalue()
+
+        fake_resp = SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[SimpleNamespace(inline_data=SimpleNamespace(data=wav_bytes, mime_type="audio/wav"))]
+                    )
+                )
+            ]
+        )
+        fake_cli.aio.models.generate_content = AsyncMock(return_value=fake_resp)
+
+        eng._kill_playback_flag = False
+        eng.get_voice_pace = MagicMock(return_value="brisk")
+        eng._resolve_active_feature_tag = SolenethEngine._resolve_active_feature_tag.__get__(eng, SolenethEngine)
+        eng._extract_pcm_24k_from_audio_bytes = SolenethEngine._extract_pcm_24k_from_audio_bytes
+        eng.is_ttrpg_session_active = MagicMock(return_value=False)
+        eng.game_engine = None
+        eng.game_mgr = None
+        eng.kill_audio = MagicMock()
+        eng._handle_tts_failure = MagicMock()
+
+        emitted = []
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng,
+                text="Docking request acknowledged.",
+                tts_engine="gemini-3.8-flash-lite-tts",
+                voice_name="Sulafat",
+                client=fake_cli,
+                on_pcm_chunk=emitted.append,
+                voice_accent="British",
+                voice_pace="brisk",
+                feature_tag="elite_ambient_radio",
+            )
+        )
+        fake_cli.aio.live.connect.assert_not_called()
+        fake_cli.aio.models.generate_content.assert_awaited_once()
+        self.assertEqual(
+            fake_cli.aio.models.generate_content.call_args.kwargs["model"],
+            "gemini-3.8-flash-lite-tts",
+        )
+        sent_contents = fake_cli.aio.models.generate_content.call_args.kwargs["contents"]
+        self.assertIsInstance(sent_contents, types.Content)
+        self.assertEqual(sent_contents.parts[0].text, "Docking request acknowledged.")
+        self.assertNotIn("Speak", sent_contents.parts[0].text)
+        self.assertIsNotNone(sent_contents.parts[0].speech_metadata)
+        self.assertIn("Received Pronunciation", sent_contents.parts[0].speech_metadata.style)
+        self.assertIn("slightly upbeat, crisp conversational pace", sent_contents.parts[0].speech_metadata.style)
+        self.assertEqual(b"".join(emitted), raw_pcm)
+        eng._handle_tts_failure.assert_not_called()
+
+        # 4. Crew / Co-Pilot in Economy Mode defaults to gemini-3.8-flash-tts (higher fidelity),
+        #    while Gemini 4 Live VOICE_PACE_DIRECTIVES stays completely unchanged.
+        from core.engine import REST_TTS_ACCENT_STYLES, REST_TTS_PACE_STYLES
+        self.assertEqual(
+            VOICE_PACE_DIRECTIVES["brisk"],
+            "Speak at a brisk, energetic pace with concise phrasing and brief pauses.",
+        )
+        self.assertNotIn("energetic", REST_TTS_PACE_STYLES["brisk"])
+
+        fake_cli.aio.models.generate_content.reset_mock()
+        emitted_crew = []
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng,
+                text="Landing gear deployed, Commander.",
+                tts_engine="gemini_live",
+                voice_name="Sulafat",
+                client=fake_cli,
+                on_pcm_chunk=emitted_crew.append,
+                voice_accent="British",
+                voice_pace="brisk",
+                feature_tag="game_ptt_copilot",
+            )
+        )
+        self.assertEqual(
+            fake_cli.aio.models.generate_content.call_args.kwargs["model"],
+            "gemini-3.8-flash-tts",
+        )
+        crew_contents = fake_cli.aio.models.generate_content.call_args.kwargs["contents"]
+        self.assertEqual(
+            crew_contents.parts[0].speech_metadata.style,
+            f"{REST_TTS_ACCENT_STYLES['british']}, {REST_TTS_PACE_STYLES['brisk']}",
+        )
+        self.assertEqual(b"".join(emitted_crew), raw_pcm)
+
 
 if __name__ == "__main__":
     unittest.main()

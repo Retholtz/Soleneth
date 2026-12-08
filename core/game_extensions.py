@@ -131,6 +131,13 @@ class GameExtension:
         """Optional descriptor for a game-specific extension section rendered beneath POIs & Saved Locations."""
         return None
 
+    def describe_cargo_context(self, state_snapshot: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        """
+        Optional game-specific cargo/inventory value & risk classification for commentary filters.
+        Returns a dict with `highest_tier`, `has_notable_cargo`, `prompt_guidance`, etc., or None.
+        """
+        return None
+
     def enrich_panel_telemetry(
         self,
         game_id: str,

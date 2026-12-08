@@ -65,6 +65,7 @@ function switchGameSubtab(tabKey) {
     }
     if (target === 'vr' && activeGameId) {
         refreshGameVrTab(activeGameId);
+        refreshGameHudTabSettings(activeGameId);
     }
     if (target === 'third_party' && activeGameId) {
         const prof = currentGamesData?.profiles?.[activeGameId];
@@ -1080,9 +1081,10 @@ function renderActiveGameDetail() {
     const respStatus = document.getElementById('response-length-save-status');
     if (respStatus) respStatus.textContent = '';
 
-    // Refresh STT Lexicon & Per-Game VR HUD if currently viewing those sub-tabs
+    // Refresh STT Lexicon & Per-Game VR HUD / HUD Settings if currently viewing those sub-tabs
     refreshGameSttLexicon(activeGameId);
     refreshGameVrTab(activeGameId);
+    refreshGameHudTabSettings(activeGameId);
 
     // Companion Chit-Chat Controls
     const ccFreq = document.getElementById('select-game-chitchat-freq');
@@ -3383,12 +3385,334 @@ function wireGameVrControls() {
     });
 }
 
+let _gameHudTabControlsWired = false;
+let _lastHudTabSettings = null;
+let _editingHudTabId = null;
+
+function formatHudTabDisplayLabel(label) {
+    const clean = String(label || '').trim() || 'Tab';
+    return /\bhud$/i.test(clean) ? clean : `${clean} HUD`;
+}
+
+function _parseHudPhrases(raw) {
+    const seen = new Set();
+    const out = [];
+    String(raw || '').split(',').forEach((part) => {
+        const norm = part.trim().replace(/\s+/g, ' ').toLowerCase();
+        if (norm && !seen.has(norm)) {
+            seen.add(norm);
+            out.push(norm);
+        }
+    });
+    return out;
+}
+
+function _showHudTabFeedback(msg, isError = false) {
+    const statusEl = document.getElementById('gameHudTabVoiceStatus');
+    if (statusEl) {
+        statusEl.textContent = msg || '';
+        statusEl.style.color = isError ? '#f87171' : '';
+    }
+    if (msg && window.solenethUI?.showToast) {
+        window.solenethUI.showToast(msg);
+    }
+}
+
+function renderGameHudTabSettings(data) {
+    _lastHudTabSettings = data || null;
+    const kbDisp = document.getElementById('hudTabCycleKeybindDisplay');
+    if (kbDisp) {
+        kbDisp.textContent = (data && data.cycle_hotkey) ? data.cycle_hotkey : 'Not Set';
+    }
+    const ctrlDisp = document.getElementById('hudTabCycleControllerBindDisplay');
+    if (ctrlDisp) {
+        ctrlDisp.textContent = (data && (data.cycle_controller_display || data.cycle_controller_binding))
+            ? (data.cycle_controller_display || data.cycle_controller_binding)
+            : 'Not Set';
+    }
+
+    const tbody = document.getElementById('tbody-game-hud-tabs');
+    const badge = document.getElementById('badge-hud-tabs-count');
+    const resetBtn = document.getElementById('btnResetGameHudTabVoice');
+    const statusEl = document.getElementById('gameHudTabVoiceStatus');
+    if (!tbody) return;
+
+    tbody.innerHTML = '';
+    const tabs = Array.isArray(data?.hud_tabs) ? data.hud_tabs : [];
+    const hasPanel = Boolean(data?.has_panel && tabs.length > 0);
+    if (!hasPanel) {
+        _editingHudTabId = null;
+        if (badge) badge.textContent = '0';
+        if (resetBtn) resetBtn.disabled = true;
+        tbody.innerHTML = '<tr><td colspan="3" style="text-align: center; color: var(--text-muted); padding: 16px;">This game module does not declare custom HUD tabs.</td></tr>';
+        if (statusEl) {
+            statusEl.textContent = '';
+            statusEl.style.color = '';
+        }
+        return;
+    }
+
+    const allTabs = [
+        { id: 'chat', label: 'Chat', isBuiltin: true },
+        ...tabs.map((t) => ({ ...t, isBuiltin: false })),
+    ];
+    if (badge) badge.textContent = String(allTabs.length);
+    if (resetBtn) resetBtn.disabled = false;
+
+    const voiceMap = data?.voice_commands || {};
+    const defaultMap = data?.default_voice_commands || {};
+    const userOverrides = data?.user_overrides || {};
+
+    allTabs.forEach((tab) => {
+        const phrases = Array.isArray(voiceMap[tab.id]) ? voiceMap[tab.id] : [];
+        const defPhrases = Array.isArray(defaultMap[tab.id]) ? defaultMap[tab.id] : [];
+        const isCustom = Boolean(
+            Array.isArray(userOverrides[tab.id]) &&
+            userOverrides[tab.id].length > 0 &&
+            JSON.stringify(phrases) !== JSON.stringify(defPhrases)
+        );
+        const displayLabel = formatHudTabDisplayLabel(tab.label);
+        const isEditing = _editingHudTabId === tab.id;
+
+        const tr = document.createElement('tr');
+
+        const originTag = tab.isBuiltin
+            ? '<span class="badge-status" style="font-size: 0.65rem; margin-left: 6px;">Built-in</span>'
+            : '<span style="font-size: 0.65rem; color: var(--text-dim); margin-left: 6px;">(Module)</span>';
+        const customTag = isCustom
+            ? '<span class="badge-status badge-info" style="font-size: 0.65rem; margin-left: 6px;">(Custom)</span>'
+            : '';
+
+        const tdName = document.createElement('td');
+        tdName.innerHTML = `<strong>${escapeGameHtml(displayLabel)}</strong>${originTag}`;
+        tr.appendChild(tdName);
+
+        const tdPhrases = document.createElement('td');
+        if (isEditing) {
+            const inp = document.createElement('input');
+            inp.type = 'text';
+            inp.className = 'hud-input hud-tab-inline-input';
+            inp.value = phrases.join(', ');
+            inp.placeholder = `e.g. hud ${tab.id}`;
+            inp.style.cssText = 'width: 100%; padding: 5px 8px; font-size: 0.82rem;';
+            const errEl = document.createElement('div');
+            errEl.className = 'hud-tab-inline-error';
+            errEl.style.cssText = 'display: none; color: #f87171; font-size: 0.74rem; margin-top: 4px;';
+            tdPhrases.appendChild(inp);
+            tdPhrases.appendChild(errEl);
+            setTimeout(() => {
+                try { inp.focus(); inp.select(); } catch (_) {}
+            }, 0);
+            inp.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Enter') {
+                    ev.preventDefault();
+                    tr.querySelector('.hud-tab-save-btn')?.click();
+                } else if (ev.key === 'Escape') {
+                    ev.preventDefault();
+                    _editingHudTabId = null;
+                    renderGameHudTabSettings(_lastHudTabSettings);
+                }
+            });
+        } else {
+            const formatted = phrases.length
+                ? phrases.map((p) => `"${escapeGameHtml(p)}"`).join(', ')
+                : '<span style="color: var(--text-muted);">No phrases</span>';
+            tdPhrases.innerHTML = `<span>${formatted}</span>${customTag}`;
+        }
+        tr.appendChild(tdPhrases);
+
+        const tdActions = document.createElement('td');
+        tdActions.className = 'custom-macro-actions-cell';
+        if (isEditing) {
+            const saveBtn = document.createElement('button');
+            saveBtn.type = 'button';
+            saveBtn.className = 'btn-primary-sm hud-tab-save-btn';
+            saveBtn.textContent = 'Save';
+            saveBtn.onclick = async () => {
+                const inp = tdPhrases.querySelector('.hud-tab-inline-input');
+                const errEl = tdPhrases.querySelector('.hud-tab-inline-error');
+                const parsed = _parseHudPhrases(inp ? inp.value : '');
+                if (!parsed.length) {
+                    if (errEl) {
+                        errEl.textContent = 'Enter at least one non-empty voice phrase.';
+                        errEl.style.display = 'block';
+                    }
+                    return;
+                }
+                if (!activeGameId || !window.pywebview?.api?.save_game_hud_tab_settings) return;
+                try {
+                    const res = await window.pywebview.api.save_game_hud_tab_settings(activeGameId, {
+                        tab_id: tab.id,
+                        phrases: parsed,
+                    });
+                    if (res && res.success) {
+                        _editingHudTabId = null;
+                        renderGameHudTabSettings(res);
+                        _showHudTabFeedback(`Saved phrases for ${displayLabel}`);
+                    } else {
+                        const msg = res?.error || 'Failed to save phrases.';
+                        if (errEl) {
+                            errEl.textContent = msg;
+                            errEl.style.display = 'block';
+                        }
+                    }
+                } catch (err) {
+                    console.error('save_game_hud_tab_settings error:', err);
+                    _showHudTabFeedback('Failed to save HUD tab phrases.', true);
+                }
+            };
+
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'btn-secondary-sm';
+            cancelBtn.style.marginLeft = '4px';
+            cancelBtn.textContent = 'Cancel';
+            cancelBtn.onclick = () => {
+                _editingHudTabId = null;
+                renderGameHudTabSettings(_lastHudTabSettings);
+            };
+
+            tdActions.appendChild(saveBtn);
+            tdActions.appendChild(cancelBtn);
+        } else {
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'btn-secondary-sm';
+            editBtn.textContent = 'Edit';
+            editBtn.onclick = () => {
+                _editingHudTabId = tab.id;
+                renderGameHudTabSettings(_lastHudTabSettings);
+            };
+
+            tdActions.appendChild(editBtn);
+        }
+        tr.appendChild(tdActions);
+
+        tbody.appendChild(tr);
+    });
+
+    if (statusEl && !statusEl.textContent) {
+        statusEl.textContent = data?.has_user_overrides
+            ? 'Custom per-game voice overrides active.'
+            : 'Using module default voice commands.';
+        statusEl.style.color = '';
+    }
+}
+
+async function refreshGameHudTabSettings(gameId) {
+    const gid = gameId || activeGameId;
+    if (!gid) return;
+    if (!window.pywebview?.api?.get_game_hud_tab_settings) {
+        console.warn('get_game_hud_tab_settings API not available.');
+        return;
+    }
+    try {
+        const res = await window.pywebview.api.get_game_hud_tab_settings(gid);
+        if (res && res.success && gid === activeGameId) {
+            _editingHudTabId = null;
+            renderGameHudTabSettings(res);
+        } else if (res && !res.success) {
+            console.warn('get_game_hud_tab_settings returned error:', res.error);
+        }
+    } catch (err) {
+        console.error('Could not load HUD tab settings:', err);
+    }
+}
+window.refreshGameHudTabSettings = refreshGameHudTabSettings;
+
+function wireGameHudTabControls() {
+    if (_gameHudTabControlsWired) return;
+    _gameHudTabControlsWired = true;
+
+    const kbBtn = document.getElementById('hudTabCycleKeybindBtn');
+    const kbResetBtn = document.getElementById('hudTabCycleKeybindResetBtn');
+    if (kbBtn) {
+        kbBtn.addEventListener('click', () => {
+            if (!window.solenethUI?.startHudTabCycleKeybindRecording) return;
+            if (window.solenethUI.isRecordingHudTabCycleKeybind) {
+                window.solenethUI.stopHudTabCycleKeybindRecording(_lastHudTabSettings?.cycle_hotkey || 'Not Set');
+                return;
+            }
+            window.solenethUI.startHudTabCycleKeybindRecording(async (rec) => {
+                if (!rec) {
+                    const disp = document.getElementById('hudTabCycleKeybindDisplay');
+                    if (disp) disp.textContent = _lastHudTabSettings?.cycle_hotkey || 'Not Set';
+                    return;
+                }
+                if (window.pywebview?.api?.set_hud_tab_cycle_hotkey) {
+                    const res = await window.pywebview.api.set_hud_tab_cycle_hotkey(rec.hotkey, rec.vk, rec.modifiers);
+                    if (res && res.success) {
+                        await refreshGameHudTabSettings(activeGameId);
+                    }
+                }
+            });
+        });
+    }
+    if (kbResetBtn) {
+        kbResetBtn.addEventListener('click', async () => {
+            if (window.solenethUI?.stopHudTabCycleKeybindRecording) {
+                window.solenethUI.stopHudTabCycleKeybindRecording('Not Set');
+            }
+            if (window.pywebview?.api?.reset_hud_tab_cycle_hotkey) {
+                await window.pywebview.api.reset_hud_tab_cycle_hotkey();
+                await refreshGameHudTabSettings(activeGameId);
+            }
+        });
+    }
+
+    const ctrlBtn = document.getElementById('hudTabCycleControllerBindBtn');
+    const ctrlClearBtn = document.getElementById('hudTabCycleControllerClearBtn');
+    if (ctrlBtn) {
+        ctrlBtn.addEventListener('click', async () => {
+            if (typeof window.solenethCaptureControllerButton !== 'function') return;
+            const res = await window.solenethCaptureControllerButton(
+                'Press any button on your Gamepad or HOTAS stick/throttle to cycle Floating HUD tabs...',
+                'capture_hud_tab_cycle_controller_button'
+            );
+            if (res && res.success) {
+                await refreshGameHudTabSettings(activeGameId);
+            }
+        });
+    }
+    if (ctrlClearBtn) {
+        ctrlClearBtn.addEventListener('click', async () => {
+            if (window.pywebview?.api?.clear_hud_tab_cycle_controller_binding) {
+                await window.pywebview.api.clear_hud_tab_cycle_controller_binding();
+                await refreshGameHudTabSettings(activeGameId);
+            }
+        });
+    }
+
+    document.getElementById('btnResetGameHudTabVoice')?.addEventListener('click', async () => {
+        if (!activeGameId) return;
+        try {
+            let res = null;
+            if (window.pywebview?.api?.reset_game_hud_tab_settings) {
+                res = await window.pywebview.api.reset_game_hud_tab_settings(activeGameId);
+            } else if (window.pywebview?.api?.save_game_hud_tab_settings) {
+                res = await window.pywebview.api.save_game_hud_tab_settings(activeGameId, { reset: true });
+            }
+            if (res && res.success) {
+                _editingHudTabId = null;
+                renderGameHudTabSettings(res);
+                _showHudTabFeedback('HUD tab voice commands reset to module defaults');
+            } else {
+                _showHudTabFeedback(res?.error || 'Could not reset HUD tab voice commands.', true);
+            }
+        } catch (err) {
+            console.error('reset_game_hud_tab_settings error:', err);
+            _showHudTabFeedback('Could not reset HUD tab voice commands.', true);
+        }
+    });
+}
+
 function initGamesTabEvents() {
     // Games Sub-Navigation
     document.querySelectorAll('.game-subtab-btn').forEach(btn => {
         btn.addEventListener('click', () => switchGameSubtab(btn.dataset.gameSubtab));
     });
     wireGameVrControls();
+    wireGameHudTabControls();
 
     // Inline Game Display-Name Rename
     document.getElementById('btn-rename-game')?.addEventListener('click', openRenameGameInline);

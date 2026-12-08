@@ -8,7 +8,7 @@ import io
 import re
 import time
 import json
-from typing import Optional, Tuple, Dict, Any, List
+from typing import Optional, Tuple, Dict, Any, List, Callable
 import mss
 from PIL import Image, ImageGrab
 
@@ -1029,6 +1029,9 @@ If the element is not visible on screen, return {{"found": false}}.
         learned_recipe: Optional[Dict[str, Any]] = None,
         abort_on_user_input: bool = False,
         allow_cleanup_keys: bool = True,
+        verify_event_check: Optional[Callable[[float], Optional[str]]] = None,
+        default_cleanup_keys: Optional[List[str]] = None,
+        verify_event_wait_ms: int = 550,
     ) -> Dict[str, Any]:
         """
         Universal Closed-Loop Vision UI/Menu Navigator (100% game-agnostic).
@@ -1165,7 +1168,24 @@ If the element is not visible on screen, return {{"found": false}}.
                     time.sleep(0.15)
             return executed_cleanup
 
-        def _execute_recorded_action(act_spec: Dict[str, Any], vw: int, vh: int) -> None:
+        def _check_telemetry_verified(since_mono: float, max_wait_ms: Optional[int] = None) -> Optional[str]:
+            if not callable(verify_event_check):
+                return None
+            wait_cap = max(0, int(verify_event_wait_ms if max_wait_ms is None else max_wait_ms))
+            deadline = time.monotonic() + (wait_cap / 1000.0)
+            while True:
+                try:
+                    matched = verify_event_check(since_mono)
+                except Exception:
+                    matched = None
+                if matched:
+                    return str(matched)
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    return None
+                time.sleep(min(0.04, rem))
+
+        def _execute_recorded_action(act_spec: Dict[str, Any], vw: int, vh: int, skip_tail_wait: bool = False) -> None:
             nonlocal expected_cursor
             atype = str(act_spec.get("action") or "").upper()
             if atype == "KEYS":
@@ -1188,13 +1208,14 @@ If the element is not visible on screen, return {{"found": false}}.
                     click_mouse_button(btn, hold_duration=hold_s)
                     if abort_on_user_input:
                         expected_cursor = _get_cursor_pos()
-            wait_s = max(0.15, min(1.0, float(act_spec.get("wait_ms") or 300) / 1000.0))
-            time.sleep(wait_s)
+            if not skip_tail_wait:
+                wait_s = max(0.15, min(1.0, float(act_spec.get("wait_ms") or 300) / 1000.0))
+                time.sleep(wait_s)
 
         history: List[str] = []
         recorded_actions: List[Dict[str, Any]] = []
 
-        # 0. Fast-Path Self-Learning Replay + 1-Shot Visual Verification
+        # 0. Fast-Path Self-Learning Replay + Telemetry Short-Circuit / 1-Shot Visual Verification
         if isinstance(learned_recipe, dict) and isinstance(learned_recipe.get("actions"), list) and learned_recipe["actions"]:
             if _user_took_over():
                 return {
@@ -1205,7 +1226,9 @@ If the element is not visible on screen, return {{"found": false}}.
                     "message": f"Yielded '{clean_goal}' because player is actively using the mouse.",
                 }
             _, vw, vh = self.capture_viewport()
-            for r_act in learned_recipe["actions"]:
+            replay_start_mono = time.monotonic()
+            replay_acts = list(learned_recipe["actions"])
+            for r_idx, r_act in enumerate(replay_acts):
                 if _user_took_over():
                     return {
                         "status": "aborted_user_active",
@@ -1215,7 +1238,32 @@ If the element is not visible on screen, return {{"found": false}}.
                         "message": f"Yielded '{clean_goal}' because player moved the mouse.",
                     }
                 if isinstance(r_act, dict):
-                    _execute_recorded_action(r_act, vw, vh)
+                    is_last = (r_idx == len(replay_acts) - 1)
+                    _execute_recorded_action(
+                        r_act,
+                        vw,
+                        vh,
+                        skip_tail_wait=bool(is_last and callable(verify_event_check)),
+                    )
+            matched_replay_ev = _check_telemetry_verified(replay_start_mono)
+            if matched_replay_ev:
+                ckeys = default_cleanup_keys or learned_recipe.get("cleanup_keys") or []
+                ran_cleanup = _run_cleanup_keys(ckeys)
+                return {
+                    "status": "verified_done",
+                    "verified": True,
+                    "just_executed": True,
+                    "replayed_recipe": True,
+                    "verified_by_telemetry": matched_replay_ev,
+                    "goal": clean_goal,
+                    "steps_executed": len(replay_acts),
+                    "cleanup_keys": ran_cleanup,
+                    "observation": f"Confirmed via live telemetry event '{matched_replay_ev}'.",
+                    "message": (
+                        f"Completed '{clean_goal}' just now (telemetry verified via {matched_replay_ev}). "
+                        f"(Confirm naturally that it just succeeded — do NOT say it was 'already' done.)"
+                    ),
+                }
             verify_frame, _, _ = self.capture_viewport()
             replay_verify_prompt = f"""
 Inspect this live game screenshot right after replaying a saved UI sequence for the goal: "{clean_goal}".
@@ -1427,6 +1475,7 @@ Return ONLY valid JSON:
                 clean_keys = [str(k).strip().lower() for k in keys if str(k).strip()]
                 default_iv = 380 if ("space" in clean_keys and len(clean_keys) > 1) else 250
                 interval_ms = max(180, min(800, int(decision.get("interval_ms") or default_iv)))
+                step_action_mono = time.monotonic()
                 for idx, key_name in enumerate(clean_keys):
                     _press_key_or_combo(key_name, hold_s=hold_ms / 1000.0)
                     if idx < len(clean_keys) - 1:
@@ -1440,7 +1489,31 @@ Return ONLY valid JSON:
                     "wait_ms": wait_ms,
                 })
                 history.append(f"Highlighted='{highlighted}' -> KEYS {clean_keys} ({obs})")
-                time.sleep(wait_sec)
+                matched_ev = _check_telemetry_verified(step_action_mono)
+                if matched_ev:
+                    ran_cleanup = _run_cleanup_keys(default_cleanup_keys or [])
+                    learned = {"actions": recorded_actions, "cleanup_keys": ran_cleanup}
+                    return {
+                        "status": "verified_done",
+                        "verified": True,
+                        "just_executed": True,
+                        "already_done": False,
+                        "verified_by_telemetry": matched_ev,
+                        "goal": clean_goal,
+                        "steps_executed": len(recorded_actions),
+                        "cleanup_keys": ran_cleanup,
+                        "learned_recipe": learned,
+                        "history": history,
+                        "observation": f"Confirmed via live telemetry event '{matched_ev}'.",
+                        "message": (
+                            f"Completed '{clean_goal}' just now via telemetry event '{matched_ev}'. "
+                            f"(Confirm naturally that it just succeeded — do NOT say it was 'already' done.)"
+                        ),
+                    }
+                elapsed_ms = (time.monotonic() - step_action_mono) * 1000.0
+                rem_wait_s = max(0.0, (wait_ms - elapsed_ms) / 1000.0) if callable(verify_event_check) else wait_sec
+                if rem_wait_s > 0.0:
+                    time.sleep(rem_wait_s)
 
             elif action == "CLICK":
                 pt = decision.get("point")
@@ -1454,6 +1527,7 @@ Return ONLY valid JSON:
                 move_mouse_absolute(px, py)
                 nudge_mouse_relative(1, 0)
                 time.sleep(0.16)
+                step_action_mono = time.monotonic()
                 click_mouse_button(btn, hold_duration=hold_ms / 1000.0)
                 if abort_on_user_input:
                     expected_cursor = _get_cursor_pos()
@@ -1465,7 +1539,31 @@ Return ONLY valid JSON:
                     "wait_ms": wait_ms,
                 })
                 history.append(f"Highlighted='{highlighted}' -> CLICK({btn}) at ({px}, {py}) ({obs})")
-                time.sleep(wait_sec)
+                matched_ev = _check_telemetry_verified(step_action_mono)
+                if matched_ev:
+                    ran_cleanup = _run_cleanup_keys(default_cleanup_keys or [])
+                    learned = {"actions": recorded_actions, "cleanup_keys": ran_cleanup}
+                    return {
+                        "status": "verified_done",
+                        "verified": True,
+                        "just_executed": True,
+                        "already_done": False,
+                        "verified_by_telemetry": matched_ev,
+                        "goal": clean_goal,
+                        "steps_executed": len(recorded_actions),
+                        "cleanup_keys": ran_cleanup,
+                        "learned_recipe": learned,
+                        "history": history,
+                        "observation": f"Confirmed via live telemetry event '{matched_ev}'.",
+                        "message": (
+                            f"Completed '{clean_goal}' just now via telemetry event '{matched_ev}'. "
+                            f"(Confirm naturally that it just succeeded — do NOT say it was 'already' done.)"
+                        ),
+                    }
+                elapsed_ms = (time.monotonic() - step_action_mono) * 1000.0
+                rem_wait_s = max(0.0, (wait_ms - elapsed_ms) / 1000.0) if callable(verify_event_check) else wait_sec
+                if rem_wait_s > 0.0:
+                    time.sleep(rem_wait_s)
             else:
                 history.append(f"Unknown action '{action}' ({obs})")
 

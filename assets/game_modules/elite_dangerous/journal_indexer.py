@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import glob
 import json
 import os
+import re
 import sqlite3
 import threading
 from typing import Any, Deque, Dict, List, Optional, Set, Tuple
@@ -237,6 +238,36 @@ def _estimate_exobio_payout(species: str, genus: str, was_footfalled: Optional[b
     return base
 
 _COMMIT_BATCH_SIZE = 1000
+
+_CARRIER_CALLSIGN_RE = re.compile(r"\b[A-Za-z0-9]{3}-[A-Za-z0-9]{3}\b")
+_SETTLEMENT_TYPES = ("settlement", "onfootsettlement", "planetarysettlement", "crateroutpost")
+_STATION_SIGNAL_TYPES = (
+    "outpost",
+    "coriolis",
+    "orbis",
+    "ocellus",
+    "asteroidbase",
+    "megaship",
+    "fleetcarrier",
+    "settlement",
+    "station",
+)
+
+
+def classify_ed_entity_type(station_type: str = "", name: str = "", default: str = "station") -> str:
+    """
+    Classifies an Elite Dangerous entity into `'carrier'`, `'settlement'`, `'station'`,
+    or the provided `default`.
+    """
+    st_low = str(station_type or "").strip().lower()
+    nm_str = str(name or "").strip()
+    if "carrier" in st_low or "fleetcarrier" in st_low:
+        return "carrier"
+    if nm_str and _CARRIER_CALLSIGN_RE.search(nm_str) and not any(tok in st_low for tok in ("coriolis", "orbis", "ocellus", "outpost", "settlement")):
+        return "carrier"
+    if any(tok in st_low for tok in _SETTLEMENT_TYPES):
+        return "settlement"
+    return default
 
 
 def default_history_db_path() -> str:
@@ -471,6 +502,16 @@ class JournalIndexer:
                     jumps INTEGER DEFAULT 0,
                     PRIMARY KEY (month_ym, ship_label)
                 );
+                CREATE TABLE IF NOT EXISTS entity_registry (
+                    entity_key TEXT PRIMARY KEY,
+                    entity_name TEXT NOT NULL,
+                    entity_type TEXT NOT NULL,
+                    station_type TEXT DEFAULT '',
+                    star_system TEXT DEFAULT '',
+                    market_id INTEGER,
+                    source_event TEXT DEFAULT '',
+                    last_seen TEXT DEFAULT ''
+                );
                 """
             )
             conn.commit()
@@ -560,6 +601,204 @@ class JournalIndexer:
             if self._conn is None:
                 return default
             return self._get_meta(key, default)
+
+    def _upsert_entity_locked(
+        self,
+        name: str,
+        entity_type: str,
+        *,
+        star_system: str = "",
+        station_type: str = "",
+        market_id: Optional[int] = None,
+        source_event: str = "",
+        timestamp: str = "",
+    ) -> bool:
+        """
+        Upserts an entity in `entity_registry` (caller holds `self._lock`).
+        Fixed structures (`station`, `settlement`, `carrier`) cannot be downgraded to `ship`.
+        """
+        clean_name = str(name or "").strip()
+        if not clean_name or self._conn is None:
+            return False
+        etype = str(entity_type or "").strip().lower()
+        if etype not in ("ship", "station", "settlement", "carrier"):
+            etype = "station"
+        key = clean_name.lower()
+        st_type = str(station_type or "").strip()
+        sys_name = str(star_system or "").strip()
+        mid_val: Optional[int]
+        try:
+            mid_val = int(market_id) if market_id is not None else None
+        except (TypeError, ValueError):
+            mid_val = None
+        src_ev = str(source_event or "").strip()
+        ts_val = str(timestamp or "").strip()
+
+        self._conn.execute(
+            """
+            INSERT INTO entity_registry (entity_key, entity_name, entity_type, station_type, star_system, market_id, source_event, last_seen)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(entity_key) DO UPDATE SET
+                entity_name = CASE WHEN excluded.entity_name != '' THEN excluded.entity_name ELSE entity_registry.entity_name END,
+                entity_type = CASE
+                    WHEN entity_registry.entity_type IN ('station', 'settlement', 'carrier') AND excluded.entity_type = 'ship'
+                        THEN entity_registry.entity_type
+                    ELSE excluded.entity_type
+                END,
+                station_type = CASE WHEN excluded.station_type != '' THEN excluded.station_type ELSE entity_registry.station_type END,
+                star_system = CASE WHEN excluded.star_system != '' THEN excluded.star_system ELSE entity_registry.star_system END,
+                market_id = COALESCE(excluded.market_id, entity_registry.market_id),
+                source_event = CASE WHEN excluded.source_event != '' THEN excluded.source_event ELSE entity_registry.source_event END,
+                last_seen = CASE WHEN excluded.last_seen != '' THEN excluded.last_seen ELSE entity_registry.last_seen END
+            """,
+            (key, clean_name, etype, st_type, sys_name, mid_val, src_ev, ts_val),
+        )
+        return True
+
+    def register_entity(
+        self,
+        name: str,
+        entity_type: str,
+        *,
+        star_system: str = "",
+        station_type: str = "",
+        market_id: Optional[int] = None,
+        source_event: str = "",
+        timestamp: str = "",
+    ) -> bool:
+        """Persists an Elite Dangerous entity (`ship`, `station`, `settlement`, or `carrier`) to `entity_registry`."""
+        with self._lock:
+            if self._conn is None:
+                return False
+            changed = self._upsert_entity_locked(
+                name,
+                entity_type,
+                star_system=star_system,
+                station_type=station_type,
+                market_id=market_id,
+                source_event=source_event,
+                timestamp=timestamp,
+            )
+            if changed:
+                self._conn.commit()
+            return changed
+
+    def lookup_entity(self, name: str) -> Optional[Dict[str, Any]]:
+        """
+        Looks up an entity by name in `entity_registry`, falling back to historically indexed `stations`.
+        Returns a dict with `entity_name`, `entity_type`, `station_type`, `star_system`, `market_id`, or None.
+        """
+        key = str(name or "").strip().lower()
+        if not key:
+            return None
+        with self._lock:
+            if self._conn is None:
+                return None
+            row = self._conn.execute(
+                "SELECT entity_name, entity_type, station_type, star_system, market_id, source_event, last_seen "
+                "FROM entity_registry WHERE entity_key = ?",
+                (key,),
+            ).fetchone()
+            if row is not None:
+                return dict(row)
+            st_row = self._conn.execute(
+                "SELECT station_name, system_name, station_type, last_dock "
+                "FROM stations WHERE LOWER(station_name) = ? ORDER BY last_dock DESC LIMIT 1",
+                (key,),
+            ).fetchone()
+            if st_row is not None:
+                st_name = str(st_row["station_name"] or "").strip()
+                st_type = str(st_row["station_type"] or "").strip()
+                return {
+                    "entity_name": st_name,
+                    "entity_type": classify_ed_entity_type(st_type, st_name, default="station"),
+                    "station_type": st_type,
+                    "star_system": str(st_row["system_name"] or "").strip(),
+                    "market_id": None,
+                    "source_event": "stations_backfill",
+                    "last_seen": str(st_row["last_dock"] or "").strip(),
+                }
+            return None
+
+    def _register_entity_from_live_event_locked(self, ev_name: str, ev: Dict[str, Any], ts: str) -> bool:
+        """Extracts and persists structure entities from live docking, signal, settlement, and carrier events."""
+        sys_name = str(ev.get("StarSystem") or self._current_system or "").strip()
+        if ev_name in ("Location", "FSDJump", "CarrierJump") and sys_name:
+            self._current_system = sys_name
+
+        if ev_name in ("DockingRequested", "DockingGranted", "Location"):
+            st_name = str(ev.get("StationName") or "").strip()
+            if st_name:
+                st_type = str(ev.get("StationType") or "").strip()
+                etype = classify_ed_entity_type(st_type, st_name, default="station")
+                return self._upsert_entity_locked(
+                    st_name,
+                    etype,
+                    star_system=sys_name,
+                    station_type=st_type,
+                    market_id=ev.get("MarketID"),
+                    source_event=ev_name,
+                    timestamp=ts,
+                )
+        elif ev_name == "ApproachSettlement":
+            st_name = str(ev.get("Name") or ev.get("StationName") or "").strip()
+            if st_name:
+                return self._upsert_entity_locked(
+                    st_name,
+                    "settlement",
+                    star_system=sys_name,
+                    station_type="OnFootSettlement",
+                    market_id=ev.get("MarketID"),
+                    source_event=ev_name,
+                    timestamp=ts,
+                )
+        elif ev_name == "SupercruiseExit":
+            body_type = str(ev.get("BodyType") or "").strip()
+            st_name = str(ev.get("StationName") or (ev.get("Body") if body_type.lower() == "station" else "") or "").strip()
+            if st_name:
+                st_type = str(ev.get("StationType") or body_type or "").strip()
+                etype = classify_ed_entity_type(st_type, st_name, default="station")
+                return self._upsert_entity_locked(
+                    st_name,
+                    etype,
+                    star_system=sys_name,
+                    station_type=st_type,
+                    market_id=ev.get("MarketID"),
+                    source_event=ev_name,
+                    timestamp=ts,
+                )
+        elif ev_name == "FSSSignalDiscovered":
+            sig_name = str(ev.get("SignalName") or ev.get("SignalName_Localised") or "").strip()
+            sig_type = str(ev.get("SignalType") or "").strip()
+            is_station = bool(ev.get("IsStation"))
+            if sig_name and (is_station or any(tok in sig_type.lower() for tok in _STATION_SIGNAL_TYPES)):
+                etype = classify_ed_entity_type(sig_type, sig_name, default="station")
+                return self._upsert_entity_locked(
+                    sig_name,
+                    etype,
+                    star_system=sys_name,
+                    station_type=sig_type,
+                    source_event=ev_name,
+                    timestamp=ts,
+                )
+        elif ev_name == "CarrierStats":
+            c_callsign = str(ev.get("Callsign") or "").strip()
+            c_name = str(ev.get("Name") or "").strip()
+            c_mid = ev.get("CarrierID") if ev.get("CarrierID") is not None else ev.get("MarketID")
+            changed = False
+            for ident in (c_callsign, c_name):
+                if ident:
+                    changed = self._upsert_entity_locked(
+                        ident,
+                        "carrier",
+                        star_system=sys_name,
+                        station_type="FleetCarrier",
+                        market_id=c_mid,
+                        source_event=ev_name,
+                        timestamp=ts,
+                    ) or changed
+            return changed
+        return False
 
     def set_meta_value(self, key: str, value: str) -> bool:
         with self._lock:
@@ -933,24 +1172,31 @@ class JournalIndexer:
                 return dict(self._history_context)
 
         ev_name = str(event_type or raw_event.get("event") or "").strip()
-        if ev_name != "Location" and ev_name not in INDEXED_EVENTS:
-            with self._lock:
-                return dict(self._history_context)
-
         ts = str(raw_event.get("timestamp") or "").strip()
 
         with self._lock:
             if self._conn is None:
                 return dict(self._history_context)
 
+            entity_changed = self._register_entity_from_live_event_locked(ev_name, raw_event, ts)
+
+            if ev_name != "Location" and ev_name not in INDEXED_EVENTS:
+                if entity_changed:
+                    self._conn.commit()
+                return dict(self._history_context)
+
             if ts:
                 key = (ts, ev_name)
                 if key in self._seen_live_set:
+                    if entity_changed:
+                        self._conn.commit()
                     return dict(self._history_context)
                 if self._catchup_watermark_ts and ts <= self._catchup_watermark_ts:
                     # Already indexed during catch-up; refresh transient slot only.
                     self._record_seen_live(key)
                     self._refresh_context_without_write(ev_name, raw_event)
+                    if entity_changed:
+                        self._conn.commit()
                     return dict(self._history_context)
                 self._record_seen_live(key)
 
@@ -959,7 +1205,7 @@ class JournalIndexer:
                 cur_wm = self._get_meta("last_event_ts", "")
                 if not cur_wm or ts > cur_wm:
                     self._set_meta("last_event_ts", ts)
-            if changed or ts:
+            if changed or entity_changed or ts:
                 self._conn.commit()
             return dict(self._history_context)
 
@@ -1340,6 +1586,16 @@ class JournalIndexer:
         if ym:
             self._record_monthly_activity(ym, docks=1)
 
+        self._upsert_entity_locked(
+            station_name,
+            classify_ed_entity_type(station_type, station_name, default="station"),
+            star_system=system_name,
+            station_type=station_type,
+            market_id=ev.get("MarketID"),
+            source_event="Docked",
+            timestamp=ts,
+        )
+
         if update_context:
             self._set_station_context(station_name, new_docks, prev_last_dock, ts)
         return True
@@ -1413,6 +1669,15 @@ class JournalIndexer:
                 """,
                 (pilot_loc, ship, faction, self._current_system, ts),
             )
+
+        self._upsert_entity_locked(
+            pilot_loc,
+            "ship",
+            star_system=self._current_system,
+            station_type=ship,
+            source_event="ShipTargetted",
+            timestamp=ts,
+        )
 
         if update_context:
             self._set_target_context(pilot_loc)

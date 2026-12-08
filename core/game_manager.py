@@ -5180,6 +5180,54 @@ class GameManager:
         self._save_profiles(self.data, target_game_id=game_id)
         return {"success": True, "game_id": game_id, "settings": dict(cur)}
 
+    # --- Per-Game HUD Tab Voice Command Overrides (OTA-Safe in data/games/<game_id>.json) ---
+
+    def get_hud_tab_voice_commands(self, game_id: str) -> Dict[str, List[str]]:
+        """Returns user-edited per-game HUD tab voice command overrides from data/games/<game_id>.json."""
+        profile = self.get_profile(game_id) if game_id else None
+        raw = profile.get("hud_tab_voice_commands") if isinstance(profile, dict) else None
+        if not isinstance(raw, dict):
+            return {}
+        try:
+            from core.game_modules import sanitize_hud_tab_aliases
+            return sanitize_hud_tab_aliases(raw)
+        except Exception:
+            return {}
+
+    def set_hud_tab_voice_commands(
+        self,
+        game_id: str,
+        commands: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Persists user-edited per-game HUD tab voice command overrides in data/games/<game_id>.json."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            try:
+                from core.game_modules import get_module_for_game, sanitize_hud_tab_aliases, sanitize_hud_tabs
+                mod = get_module_for_game(game_id, profile=profile) or {}
+                valid_ids = {"chat"} | {t["id"] for t in sanitize_hud_tabs(mod.get("hud_tabs"))}
+                cleaned = sanitize_hud_tab_aliases(commands or {}, valid_tab_ids=valid_ids)
+            except Exception as exc:
+                return {"success": False, "error": str(exc)}
+            if cleaned:
+                profile["hud_tab_voice_commands"] = cleaned
+            else:
+                profile.pop("hud_tab_voice_commands", None)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "game_id": game_id, "voice_commands": cleaned}
+
+    def reset_hud_tab_voice_commands(self, game_id: str) -> Dict[str, Any]:
+        """Clears user-edited HUD tab voice command overrides for `game_id` so module defaults apply."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            profile.pop("hud_tab_voice_commands", None)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "game_id": game_id}
+
     # --- Event Triggers (When / If -> Then) CRUD (100% Game-Agnostic) ---
 
     def get_trigger_events(self, game_id: str) -> List[Dict[str, str]]:

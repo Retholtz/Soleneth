@@ -1566,8 +1566,20 @@ SCANCODE_MAP = {
     "numpad4": 0x4B, "numpad5": 0x4C, "numpad6": 0x4D,
     "numpad1": 0x4F, "numpad2": 0x50, "numpad3": 0x51,
     "numpad0": 0x52,
+    "num_7": 0x47, "num_8": 0x48, "num_9": 0x49,
+    "num_4": 0x4B, "num_5": 0x4C, "num_6": 0x4D,
+    "num_1": 0x4F, "num_2": 0x50, "num_3": 0x51,
+    "num_0": 0x52,
+    "num7": 0x47, "num8": 0x48, "num9": 0x49,
+    "num4": 0x4B, "num5": 0x4C, "num6": 0x4D,
+    "num1": 0x4F, "num2": 0x50, "num3": 0x51,
+    "num0": 0x52,
     "numpadadd": 0x4E, "numpadsubtract": 0x4A, "numpadmultiply": 0x37,
     "numpaddivide": (0x35, True), "numpaddecimal": 0x53, "numpadenter": (0x1C, True),
+    "numadd": 0x4E, "numsubtract": 0x4A, "nummultiply": 0x37,
+    "numdivide": (0x35, True), "numdecimal": 0x53, "numenter": (0x1C, True),
+    "num_add": 0x4E, "num_subtract": 0x4A, "num_multiply": 0x37,
+    "num_divide": (0x35, True), "num_decimal": 0x53, "num_enter": (0x1C, True),
 }
 
 # Win32 C Structs
@@ -1675,8 +1687,7 @@ def send_directinput_combo(modifiers: list[str], key_name: str, hold_duration: f
         
         time.sleep(0.02)
         # Pulse primary action key
-        send_directinput_key(key_name, duration_sec=hold_duration)
-        return True
+        return send_directinput_key(key_name, duration_sec=hold_duration)
     finally:
         # Release modifiers in reverse order
         for sc, ext in reversed(active_mods):
