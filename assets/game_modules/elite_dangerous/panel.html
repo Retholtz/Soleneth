@@ -1002,6 +1002,29 @@
       opacity: 0.45;
     }
 
+    .plotter-sub-row td {
+      background: rgba(15, 23, 42, 0.45);
+      font-size: 0.78rem;
+      padding: 5px 8px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.06);
+    }
+
+    .plotter-sub-row.plotter-row-current td {
+      background: rgba(56, 189, 248, 0.14);
+    }
+
+    .plotter-sub-row.plotter-row-passed {
+      opacity: 0.42;
+    }
+
+    .plotter-sub-indent {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding-left: 16px;
+      border-left: 2px solid rgba(56, 189, 248, 0.4);
+    }
+
     .plotter-copy-btn {
       margin-left: 6px;
       padding: 2px 6px;
@@ -2243,6 +2266,15 @@
         </div>
       </div>
 
+      <div class="filter-row" id="bridgeRoutePills" style="gap:6px;margin-bottom:10px;flex-wrap:wrap;" role="tablist">
+        <button type="button" class="sys-filter-pill active" id="btnBridgeRouteUser" data-bridge-route="user">In-Game</button>
+        <button type="button" class="sys-filter-pill" data-bridge-route="neutron">Neutron</button>
+        <button type="button" class="sys-filter-pill" data-bridge-route="cargo">Cargo Vector</button>
+        <button type="button" class="sys-filter-pill" data-bridge-route="xeno">Xeno-Survey</button>
+        <button type="button" class="sys-filter-pill hidden" id="btnBridgeRouteCarrier" data-bridge-route="carrier">Carrier</button>
+        <button type="button" class="sys-filter-pill" data-bridge-route="riches">Riches</button>
+      </div>
+
       <div class="panel-card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
           <h3 class="card-title" id="routeActiveTitle" style="border:none;padding:0;">Active Route Plotter</h3>
@@ -2590,6 +2622,8 @@
       let sysFilterMode = 'all';
       let sysSearchText = '';
       let selectedSysEntityId = null;
+      let selectedBridgeRouteType = 'user';
+      let bridgeRouteUserPicked = false;
       const expandedProjIds = new Set();
       let cargoSearchText = '';
       let storedModSearchText = '';
@@ -3763,9 +3797,62 @@
         const plotter = (t && t.plotter) || {};
         const pTele = plotter.telemetry || {};
         const activeType = plotter.active_route_type || null;
-        const route = activeType && plotter.routes ? plotter.routes[activeType] : null;
+        const routes = plotter.routes || {};
+        const userRoute = (t && t.user_nav_route && Array.isArray(t.user_nav_route.hops) && t.user_nav_route.hops.length)
+          ? t.user_nav_route
+          : null;
+        const hasCarrierRoute = Boolean(routes.carrier && Array.isArray(routes.carrier.hops) && routes.carrier.hops.length);
+        const showCarrier = Boolean((t && t.has_carrier_poi) || hasCarrierRoute);
+        const carrierPill = document.getElementById('btnBridgeRouteCarrier');
+        if (carrierPill) carrierPill.classList.toggle('hidden', !showCarrier);
+        if (!showCarrier && selectedBridgeRouteType === 'carrier') {
+          selectedBridgeRouteType = 'neutron';
+        }
+
+        const routeOrder = [];
+        if (activeType) routeOrder.push(activeType);
+        ['neutron', 'cargo', 'xeno', 'carrier', 'riches'].forEach((rt) => {
+          if (!routeOrder.includes(rt)) routeOrder.push(rt);
+        });
+        let matchedSpanshType = null;
+        if (userRoute) {
+          for (const rt of routeOrder) {
+            const cand = routes[rt];
+            if (cand && Array.isArray(cand.hops) && cand.hops.length) {
+              const candCurIdx = resolveRouteCurrentIndex(cand);
+              const m = matchUserRouteToSpansh(cand, candCurIdx, userRoute, false);
+              if (m && !m.isDetour) {
+                matchedSpanshType = rt;
+                break;
+              }
+            }
+          }
+        }
+        const firstLoadedSpansh = routeOrder.find((rt) => routes[rt] && Array.isArray(routes[rt].hops) && routes[rt].hops.length) || null;
+        const isUserNestedInSpansh = Boolean(matchedSpanshType);
+        const userPill = document.getElementById('btnBridgeRouteUser');
+        const showUserPill = Boolean(userRoute && !isUserNestedInSpansh);
+        if (userPill) userPill.classList.toggle('hidden', !showUserPill);
+
+        if (selectedBridgeRouteType === 'user' && !showUserPill && firstLoadedSpansh) {
+          selectedBridgeRouteType = matchedSpanshType || firstLoadedSpansh;
+        } else if (!bridgeRouteUserPicked) {
+          if (activeType && routes[activeType] && Array.isArray(routes[activeType].hops) && routes[activeType].hops.length) {
+            selectedBridgeRouteType = activeType;
+          } else if (showUserPill) {
+            selectedBridgeRouteType = 'user';
+          } else if (firstLoadedSpansh) {
+            selectedBridgeRouteType = firstLoadedSpansh;
+          }
+        }
+        document.querySelectorAll('[data-bridge-route]').forEach((btn) => {
+          btn.classList.toggle('active', btn.getAttribute('data-bridge-route') === selectedBridgeRouteType);
+        });
+
+        const viewType = selectedBridgeRouteType;
+        const route = viewType === 'user' ? userRoute : (routes[viewType] || null);
         const hops = route && Array.isArray(route.hops) ? route.hops : [];
-        const curIdx = Number((route && route.current_hop_index) || 0);
+        const curIdx = resolveRouteCurrentIndex(route);
         const curHop = (curIdx >= 0 && curIdx < hops.length) ? hops[curIdx] : null;
 
         const locEl = document.getElementById('routeLocValue');
@@ -3783,14 +3870,24 @@
         if (locEl) locEl.textContent = `${sysName}${dockedTxt}`;
         if (shipSubEl) {
           const pad = pTele.ship_pad_size || t.ship_pad_size || '—';
-          const rng = typeof (pTele.max_jump_range ?? t.max_jump_range) === 'number'
-            ? `${Number(pTele.max_jump_range ?? t.max_jump_range).toFixed(1)} ly`
-            : '—';
+          const rawCur = pTele.current_jump_range ?? t.current_jump_range;
+          const rawMax = pTele.max_jump_range ?? t.max_jump_range;
+          const curJr = typeof rawCur === 'number' && rawCur > 0 ? rawCur : 0;
+          const maxJr = typeof rawMax === 'number' && rawMax > 0 ? rawMax : 0;
+          let rngTxt = '—';
+          if (curJr > 0 && maxJr > 0 && Math.abs(maxJr - curJr) >= 0.05) {
+            rngTxt = `Jump ${curJr.toFixed(2)} ly (Max ${maxJr.toFixed(1)})`;
+          } else if (curJr > 0) {
+            rngTxt = `Jump ${curJr.toFixed(2)} ly`;
+          } else if (maxJr > 0) {
+            rngTxt = `Max Jump ${maxJr.toFixed(1)} ly`;
+          }
           const ship = pTele.ship_name || t.ship_name || pTele.ship_type || t.ship_type || 'Ship';
-          shipSubEl.textContent = `${ship} • Pad ${pad} • Max Jump ${rng}`;
+          shipSubEl.textContent = `${ship} • Pad ${pad} • ${rngTxt}`;
         }
 
         const modeInfo = {
+          user: { badge: '🧭 IN-GAME', title: '🧭 USER ROUTE — In-Game Galaxy Map Course' },
           neutron: { badge: '⚡ NEUTRON', title: '⚡ NEUTRON SUPERHIGHWAY — Long-range FSD supercharge routing' },
           cargo: { badge: '📦 CARGO', title: '📦 CARGO VECTOR — Trade Route Planner' },
           xeno: { badge: '🧬 XENO', title: '🧬 XENO-SURVEY — Exobiology Plotter' },
@@ -3802,43 +3899,67 @@
         syncPlotFormFields(t);
         /* === END ROUTE PLOTTER FORM === */
 
-        if (!activeType || !route || !hops.length) {
-          if (modeBadgeEl) modeBadgeEl.textContent = 'NONE';
+        if (!route || !hops.length) {
+          if (modeBadgeEl) modeBadgeEl.textContent = viewType === 'user' ? 'IN-GAME' : 'NONE';
           if (targetEl) targetEl.textContent = '—';
-          if (titleEl) titleEl.textContent = 'Active Route Plotter';
-          if (metaEl) metaEl.textContent = 'No active route loaded';
+          if (titleEl) titleEl.textContent = (modeInfo[viewType] && modeInfo[viewType].title) || 'Active Route Plotter';
+          if (metaEl) metaEl.textContent = 'No route loaded';
           if (bannerEl) {
-            bannerEl.textContent = 'No active route plotted. Ask Soleneth ("Plot a neutron route to Colonia", "Plot a 5-hop cargo trade route", or "Plot an exobiology survey route") or use the Settings Route Plotter.';
+            bannerEl.textContent = viewType === 'user'
+              ? 'No in-game route plotted in Galaxy Map.'
+              : 'No route plotted in this mode. Ask Soleneth or expand "Plot New Spansh Route" above.';
           }
           setHtmlIfChanged(theadEl, '');
-          setHtmlIfChanged(tbodyEl, '<tr><td colspan="5" class="empty-msg">No active route plotted yet.</td></tr>');
+          setHtmlIfChanged(tbodyEl, '<tr><td colspan="5" class="empty-msg">No route plotted yet.</td></tr>');
+          renderBookmarksSection();
           return;
         }
 
-        const info = modeInfo[activeType] || { badge: activeType.toUpperCase(), title: `${activeType.toUpperCase()} ROUTE` };
+        const info = modeInfo[viewType] || { badge: viewType.toUpperCase(), title: `${viewType.toUpperCase()} ROUTE` };
+        const matchInfo = viewType !== 'user' ? matchUserRouteToSpansh(route, curIdx, userRoute, false) : null;
         if (modeBadgeEl) modeBadgeEl.textContent = info.badge;
         if (targetEl) {
-          const nextLabel = curHop
+          let nextLabel = curHop
             ? `${curHop.system || ''}${curHop.station ? ` → ${curHop.station}` : (curHop.body ? ` • ${curHop.body}` : '')}`
             : 'Completed';
+          if (
+            curHop &&
+            matchInfo &&
+            !matchInfo.isDetour &&
+            matchInfo.matchedAbsIdx === curIdx &&
+            matchInfo.nextImmediateHop &&
+            String(matchInfo.nextImmediateHop.system || '').toLowerCase() !== String(curHop.system || '').toLowerCase()
+          ) {
+            nextLabel = `${curHop.system || ''} (via ${matchInfo.nextImmediateHop.system})`;
+          }
           targetEl.textContent = nextLabel;
         }
         if (titleEl) titleEl.textContent = info.title;
-        const remCount = Math.max(0, hops.length - curIdx);
-        if (metaEl) metaEl.textContent = `${remCount} of ${hops.length} hops remaining`;
+        let routeStats = computeRouteJumpStats(route, curIdx);
+        if (matchInfo) {
+          routeStats = adjustJumpStatsWithUserRoute(routeStats, route, curIdx, matchInfo);
+        }
+        if (metaEl) {
+          metaEl.textContent = routeStats.isMultiJump
+            ? `${routeStats.remJumps} / ${routeStats.totalJumps} jumps (${routeStats.remWaypoints} waypoints remaining)`
+            : `${routeStats.remJumps} of ${routeStats.totalJumps} jumps remaining`;
+        }
 
         if (bannerEl) {
-          if (activeType === 'neutron') {
+          if (viewType === 'user') {
             const remLy = route.remaining_ly != null ? `${Math.round(Number(route.remaining_ly)).toLocaleString()} LY remaining` : '';
             bannerEl.textContent = `${route.start_system || sysName} → ${route.destination_system || 'Destination'} (${route.total_jumps || hops.length} jumps${remLy ? ` • ${remLy}` : ''})`;
-          } else if (activeType === 'cargo') {
+          } else if (viewType === 'neutron') {
+            const remLy = route.remaining_ly != null ? `${Math.round(Number(route.remaining_ly)).toLocaleString()} LY remaining` : '';
+            bannerEl.textContent = `${route.start_system || sysName} → ${route.destination_system || 'Destination'} (${route.total_jumps || hops.length} jumps${remLy ? ` • ${remLy}` : ''})`;
+          } else if (viewType === 'cargo') {
             const estP = route.est_total_profit != null ? `Est. Total Profit: ${Number(route.est_total_profit).toLocaleString()} Cr` : 'Trade Loop';
             bannerEl.textContent = `${route.start_system || sysName} → ${route.destination_system || 'Destination'} • ${estP}`;
-          } else if (activeType === 'carrier') {
+          } else if (viewType === 'carrier') {
             const trit = Number(route.total_tritium_used || 0).toLocaleString();
             const rstops = Number(route.restock_stops || 0);
             bannerEl.textContent = `${route.start_system || sysName} → ${route.destination_system || 'Destination'} • Tritium Used: ${trit} t • Refuel Stops: ${rstops}`;
-          } else if (activeType === 'riches') {
+          } else if (viewType === 'riches') {
             const estR = formatCreditsShort(route.est_total_value || 0);
             bannerEl.textContent = `${route.start_system || sysName} → ${route.destination_system || 'Loop'} • Est. Scan/Map Value: ${estR}`;
           } else {
@@ -3848,13 +3969,15 @@
         }
 
         if (theadEl) {
-          if (activeType === 'neutron') {
+          if (viewType === 'user') {
+            setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System Name</th><th>Star Class</th><th>Jump Dist (LY)</th><th>Remaining (LY)</th></tr>');
+          } else if (viewType === 'neutron') {
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System Name</th><th>Star Type</th><th>Jump Dist (LY)</th><th>Remaining (LY)</th></tr>');
-          } else if (activeType === 'cargo') {
+          } else if (viewType === 'cargo') {
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System</th><th>Station / Settlement</th><th>Buy Manifest</th><th>Est. Profit</th></tr>');
-          } else if (activeType === 'carrier') {
+          } else if (viewType === 'carrier') {
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System</th><th>Jump Dist (LY)</th><th>Tritium / Refuel</th><th>Tank Remaining</th></tr>');
-          } else if (activeType === 'riches') {
+          } else if (viewType === 'riches') {
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System</th><th>Dist (LY)</th><th>Target Bodies</th><th>Est. Value</th></tr>');
           } else {
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System</th><th>Planet / Body</th><th>Target Exobiology &amp; Est. Payout</th><th>Samples</th></tr>');
@@ -3862,28 +3985,31 @@
         }
 
         if (tbodyEl) {
-          const tbodyHtml = hops.map((h, idx) => {
+          const rowsParts = [];
+          if (matchInfo && matchInfo.isDetour && viewType === activeType && matchInfo.subHops.length) {
+            rowsParts.push(`<tr class="plotter-row-current"><td>🧭 DETOUR</td><td colspan="2"><strong>In-Game Course → ${esc(matchInfo.destSystem || '')}</strong></td><td>${matchInfo.remUserJumps}j</td><td></td></tr>`);
+            rowsParts.push(renderBridgeSubRows(matchInfo.subHops, viewType));
+          }
+          hops.forEach((h, idx) => {
             const isPast = idx < curIdx || h.status === 'completed' || h.status === 'passed';
-            const isCur = idx === curIdx || h.status === 'current';
+            const isCur = !isPast && (idx === curIdx || h.status === 'current');
             const rowCls = isPast ? 'plotter-row-passed' : (isCur ? 'plotter-row-current' : '');
             const statusTag = isPast ? '✓ DONE' : (isCur ? '▶ CURRENT' : `#${idx + 1}`);
             const sysCell = `${esc(h.system || '')} <button type="button" class="plotter-copy-btn" data-copy-sys="${esc(h.system || '')}" title="Copy system name">Copy</button>`;
 
-            if (activeType === 'neutron') {
+            if (viewType === 'user' || viewType === 'neutron') {
               const starClass = String(h.star_class || '').trim();
               const starType = String(h.star_type || '').trim().toLowerCase();
               const isNeutron = Boolean(h.is_neutron) || starType === 'neutron' || starClass.toLowerCase().includes('neutron');
-              const isFuel = !isNeutron && Boolean(starClass) && ['K', 'G', 'B', 'F', 'O', 'A', 'M'].includes(starClass.charAt(0).toUpperCase());
+              const isFuel = !isNeutron && (Boolean(h.scoopable) || (Boolean(starClass) && ['K', 'G', 'B', 'F', 'O', 'A', 'M'].includes(starClass.charAt(0).toUpperCase())));
               const starLabel = starClass || (isNeutron ? 'Neutron' : (starType && starType !== 'other' ? starType : 'Unknown'));
               const badge = isNeutron
                 ? `<span class="sys-mini-tag" style="color:var(--cyan);">⚡ ${esc(starLabel)}</span>`
                 : (isFuel ? `<span class="sys-mini-tag bio">⛽ ${esc(starLabel)}</span>` : `<span>${esc(starLabel)}</span>`);
               const jDist = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)}` : '—';
               const rDist = h.remaining_ly != null ? `${Number(h.remaining_ly).toFixed(1)}` : '—';
-              return `<tr class="${rowCls}"><td>${statusTag}</td><td>${sysCell}</td><td>${badge}</td><td>${jDist}</td><td>${rDist}</td></tr>`;
-            }
-
-            if (activeType === 'cargo') {
+              rowsParts.push(`<tr class="${rowCls}"><td>${statusTag}</td><td>${sysCell}</td><td>${badge}</td><td>${jDist}</td><td>${rDist}</td></tr>`);
+            } else if (viewType === 'cargo') {
               const facBadge = h.facility_type === 'settlement' ? '🏭' : '🛰️';
               const stnType = h.station_type_label || (h.facility_type === 'settlement' ? 'Settlement' : 'Starport');
               const padTxt = h.pad_size || 'M';
@@ -3893,38 +4019,38 @@
                 ? '<strong>SELL ALL (Final Destination)</strong>'
                 : esc(h.buy_manifest_text || '—');
               const profCell = Number(h.est_profit || 0) > 0 ? `${Number(h.est_profit).toLocaleString()} Cr` : '—';
-              return `<tr class="${rowCls}"><td>${statusTag}</td><td>${sysCell}</td><td>${stCell}</td><td>${manCell}</td><td>${profCell}</td></tr>`;
-            }
-
-            if (activeType === 'carrier') {
+              rowsParts.push(`<tr class="${rowCls}"><td>${statusTag}</td><td>${sysCell}</td><td>${stCell}</td><td>${manCell}</td><td>${profCell}</td></tr>`);
+            } else if (viewType === 'carrier') {
               const jDist = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)}` : '—';
               const fuelUsed = `${Number(h.fuel_used || 0).toLocaleString()} t`;
               const refuelTag = h.restock_tritium ? ' <span class="sys-mini-tag bio">⛽ REFUEL</span>' : '';
               const icyTag = h.has_icy_ring ? ' <span class="sys-mini-tag">🧊 ICY</span>' : '';
               const tankTxt = h.fuel_in_tank != null ? `${Number(h.fuel_in_tank).toLocaleString()} t` : '—';
-              return `<tr class="${rowCls}"><td>${statusTag}</td><td>${sysCell}</td><td>${jDist}</td><td>${fuelUsed}${refuelTag}${icyTag}</td><td>${tankTxt}</td></tr>`;
-            }
-
-            if (activeType === 'riches') {
+              rowsParts.push(`<tr class="${rowCls}"><td>${statusTag}</td><td>${sysCell}</td><td>${jDist}</td><td>${fuelUsed}${refuelTag}${icyTag}</td><td>${tankTxt}</td></tr>`);
+            } else if (viewType === 'riches') {
               const jDist = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)}` : '—';
               const bList = Array.isArray(h.bodies) ? h.bodies : [];
               const bTxt = bList.length
                 ? bList.map((b) => `${esc(b.short_name || b.name || '')} (${esc(b.subtype || '')}, ${formatCreditsShort(b.value || 0)})`).join('; ')
                 : 'Transit hop';
               const valTxt = Number(h.est_system_value || 0) > 0 ? formatCreditsShort(h.est_system_value) : '—';
-              return `<tr class="${rowCls}"><td>${statusTag}</td><td>${sysCell}</td><td>${jDist}</td><td>${bTxt}</td><td>${valTxt}</td></tr>`;
+              rowsParts.push(`<tr class="${rowCls}"><td>${statusTag}</td><td>${sysCell}</td><td>${jDist}</td><td>${bTxt}</td><td>${valTxt}</td></tr>`);
+            } else {
+              const ffBadge = h.first_footfall_bonus ? '<span class="sys-mini-tag bio">★ 5x FF</span> ' : '';
+              const bodyCell = `${ffBadge}${esc(h.body || '—')}`;
+              const targets = Array.isArray(h.targets) ? h.targets : [];
+              const tgtCell = targets.length
+                ? targets.map((tg) => `${esc(tg.species || '')} (${tg.value != null ? `${(Number(tg.value) / 1e6).toFixed(1)}M` : '—'})`).join(', ')
+                : '—';
+              const smpCell = `${Number(h.samples_done || 0)} / ${Number(h.samples_required || 3)}`;
+              rowsParts.push(`<tr class="${rowCls}"><td>${statusTag}</td><td>${sysCell}</td><td>${bodyCell}</td><td>${tgtCell}</td><td>${smpCell}</td></tr>`);
             }
 
-            const ffBadge = h.first_footfall_bonus ? '<span class="sys-mini-tag bio">★ 5x FF</span> ' : '';
-            const bodyCell = `${ffBadge}${esc(h.body || '—')}`;
-            const targets = Array.isArray(h.targets) ? h.targets : [];
-            const tgtCell = targets.length
-              ? targets.map((tg) => `${esc(tg.species || '')} (${tg.value != null ? `${(Number(tg.value) / 1e6).toFixed(1)}M` : '—'})`).join(', ')
-              : '—';
-            const smpCell = `${Number(h.samples_done || 0)} / ${Number(h.samples_required || 3)}`;
-            return `<tr class="${rowCls}"><td>${statusTag}</td><td>${sysCell}</td><td>${bodyCell}</td><td>${tgtCell}</td><td>${smpCell}</td></tr>`;
-          }).join('');
-          setHtmlIfChanged(tbodyEl, tbodyHtml);
+            if (matchInfo && !matchInfo.isDetour && matchInfo.matchedAbsIdx === idx && matchInfo.subHops.length) {
+              rowsParts.push(renderBridgeSubRows(matchInfo.subHops, viewType));
+            }
+          });
+          setHtmlIfChanged(tbodyEl, rowsParts.join(''));
         }
         renderBookmarksSection();
       }
@@ -5430,9 +5556,11 @@
         document.getElementById('valCargo').textContent = (cCount !== null && cCap !== null)
           ? `${cCount} / ${cCap} t`
           : (cCount !== null ? `${cCount} t` : '—');
-        document.getElementById('valJumpRange').textContent = typeof t.max_jump_range === 'number'
-          ? `${t.max_jump_range.toFixed(1)} ly`
-          : '—';
+        const curJrVal = typeof t.current_jump_range === 'number' && t.current_jump_range > 0 ? t.current_jump_range : 0;
+        const maxJrVal = typeof t.max_jump_range === 'number' && t.max_jump_range > 0 ? t.max_jump_range : 0;
+        document.getElementById('valJumpRange').textContent = curJrVal > 0 && maxJrVal > 0 && Math.abs(maxJrVal - curJrVal) >= 0.05
+          ? `${curJrVal.toFixed(2)} ly (Max ${maxJrVal.toFixed(1)})`
+          : (curJrVal > 0 ? `${curJrVal.toFixed(2)} ly` : (maxJrVal > 0 ? `${maxJrVal.toFixed(1)} ly` : '—'));
 
         const unsold = t.unsold_data || {};
         const unsoldTotal = Number(unsold.unsold_total_cr ?? ((Number(unsold.unsold_exobio_cr || 0)) + (Number(unsold.unsold_carto_cr || 0))));
@@ -5464,12 +5592,147 @@
         renderActiveSecondaryTab();
       }
 
+      function computeRouteJumpStats(route, curIdx) {
+        const hops = (route && Array.isArray(route.hops)) ? route.hops : [];
+        if (!hops.length) {
+          return { remJumps: 0, totalJumps: 0, remWaypoints: 0, totalWaypoints: 0, isMultiJump: false };
+        }
+        const first = hops[0] || {};
+        const hasOriginRow = Number(first.jumps_to_next) === 0
+          || (Number(first.distance_ly || 0) === 0 && (first.status === 'completed' || first.status === 'passed'));
+        const totalWaypoints = hasOriginRow ? Math.max(0, hops.length - 1) : hops.length;
+        const effIdx = curIdx >= 0 ? Math.max(curIdx, hasOriginRow ? 1 : 0) : hops.length;
+        const remWaypoints = curIdx >= 0 ? Math.max(0, hops.length - effIdx) : 0;
+        const isMultiJump = hops.some((h) => h && Number(h.jumps_to_next || 0) > 0);
+        if (isMultiJump) {
+          const sumJumps = hops.reduce((acc, h) => acc + Math.max(0, Number((h && h.jumps_to_next) || 0)), 0);
+          const totalJumps = Math.max(sumJumps, Number((route && route.total_jumps) || 0));
+          const remJumps = curIdx >= 0
+            ? hops.slice(Math.max(0, curIdx)).reduce((acc, h) => acc + Math.max(0, Number((h && h.jumps_to_next) || 0)), 0)
+            : 0;
+          return { remJumps, totalJumps, remWaypoints, totalWaypoints, isMultiJump: true };
+        }
+        const totalJumps = Math.max(totalWaypoints, Number((route && route.total_jumps) || 0) || totalWaypoints);
+        const remJumps = remWaypoints;
+        return { remJumps, totalJumps, remWaypoints, totalWaypoints, isMultiJump: false };
+      }
+
+      function matchUserRouteToSpansh(route, curIdx, userRoute, remainingOnly = false) {
+        if (!userRoute || !Array.isArray(userRoute.hops) || !userRoute.hops.length) return null;
+        const userHops = userRoute.hops;
+        const userCurIdx = Math.max(0, Number(userRoute.current_hop_index || 0));
+        const remUserJumps = Math.max(0, userHops.length - userCurIdx);
+        if (remUserJumps <= 0) return null;
+        const userDest = String(userRoute.destination_system || (userHops[userHops.length - 1] && userHops[userHops.length - 1].system) || '').trim();
+        const userDestLow = userDest.toLowerCase();
+        const routeHops = (route && Array.isArray(route.hops)) ? route.hops : [];
+        let matchedAbsIdx = -1;
+        const startSearch = Math.max(0, curIdx);
+        for (let i = startSearch; i < routeHops.length; i++) {
+          const h = routeHops[i];
+          if (String((h && h.system) || '').trim().toLowerCase() === userDestLow && userDestLow) {
+            matchedAbsIdx = i;
+            break;
+          }
+        }
+        if (matchedAbsIdx >= 0) {
+          let subHops = [];
+          for (let i = 0; i < userHops.length; i++) {
+            const uh = userHops[i];
+            if (i === userHops.length - 1 && String((uh && uh.system) || '').trim().toLowerCase() === userDestLow) {
+              continue;
+            }
+            const status = i < userCurIdx ? 'completed' : (i === userCurIdx ? 'current' : 'pending');
+            subHops.push({ hop: uh, idx: i, status });
+          }
+          if (remainingOnly) {
+            subHops = subHops.filter((item) => item.idx >= userCurIdx);
+          }
+          return {
+            matchedAbsIdx,
+            subHops,
+            remUserJumps,
+            totalUserJumps: userHops.length,
+            nextImmediateHop: userHops[userCurIdx] || null,
+            isDetour: false,
+            destSystem: userDest,
+          };
+        }
+        let detourHops = userHops.map((uh, i) => ({
+          hop: uh,
+          idx: i,
+          status: i < userCurIdx ? 'completed' : (i === userCurIdx ? 'current' : 'pending'),
+        }));
+        if (remainingOnly) {
+          detourHops = detourHops.filter((item) => item.idx >= userCurIdx);
+        }
+        return {
+          matchedAbsIdx: -1,
+          subHops: detourHops,
+          remUserJumps,
+          totalUserJumps: userHops.length,
+          nextImmediateHop: userHops[userCurIdx] || null,
+          isDetour: true,
+          destSystem: userDest,
+        };
+      }
+
+      function adjustJumpStatsWithUserRoute(stats, route, curIdx, matchInfo) {
+        if (!matchInfo || matchInfo.isDetour || matchInfo.matchedAbsIdx !== curIdx || !route || !Array.isArray(route.hops)) {
+          return stats;
+        }
+        const hop = route.hops[curIdx];
+        const estLeg = Math.max(1, Number((hop && hop.jumps_to_next) || 1));
+        const delta = matchInfo.totalUserJumps - estLeg;
+        const remJumps = Math.max(0, stats.remJumps - estLeg + matchInfo.remUserJumps);
+        const totalJumps = Math.max(remJumps, stats.totalJumps + delta);
+        return { ...stats, remJumps, totalJumps };
+      }
+
+      function renderBridgeSubRows(subHops, viewType) {
+        if (!subHops || !subHops.length) return '';
+        return subHops.map((item) => {
+          const uh = item.hop || {};
+          const subCls = item.status === 'completed' ? 'plotter-row-passed' : (item.status === 'current' ? 'plotter-row-current' : '');
+          const subStatus = item.status === 'completed' ? '↳ ✓' : (item.status === 'current' ? '↳ ▶' : `↳`);
+          const sc = String(uh.star_class || '').trim();
+          const isFuel = Boolean(uh.scoopable) || (Boolean(sc) && ['K', 'G', 'B', 'F', 'O', 'A', 'M'].includes(sc.charAt(0).toUpperCase()));
+          const starBadge = sc
+            ? `<span class="sys-mini-tag ${isFuel ? 'bio' : ''}">${isFuel ? '⛽ ' : ''}${esc(sc)}</span>`
+            : `<span style="color:var(--text-dim);">—</span>`;
+          const jDist = uh.distance_ly != null ? `${Number(uh.distance_ly).toFixed(1)} ly` : '—';
+          const rDist = uh.remaining_ly != null ? `${Number(uh.remaining_ly).toFixed(1)} ly` : '—';
+          const sysHtml = `<div class="plotter-sub-indent"><span>${esc(uh.system || '')}</span><button type="button" class="plotter-copy-btn" data-copy-sys="${esc(uh.system || '')}" title="Copy system name">Copy</button></div>`;
+          if (viewType === 'carrier' || viewType === 'riches') {
+            return `<tr class="plotter-sub-row ${subCls}"><td>${subStatus}</td><td>${sysHtml}</td><td>${jDist}</td><td>${starBadge}</td><td>${rDist}</td></tr>`;
+          }
+          if (viewType === 'cargo' || viewType === 'xeno') {
+            return `<tr class="plotter-sub-row ${subCls}"><td>${subStatus}</td><td>${sysHtml}</td><td>${starBadge}</td><td>${jDist}</td><td>${rDist}</td></tr>`;
+          }
+          return `<tr class="plotter-sub-row ${subCls}"><td>${subStatus}</td><td>${sysHtml}</td><td>${starBadge}</td><td>${uh.distance_ly != null ? Number(uh.distance_ly).toFixed(1) : '—'}</td><td>${uh.remaining_ly != null ? Number(uh.remaining_ly).toFixed(1) : '—'}</td></tr>`;
+        }).join('');
+      }
+
+      function resolveRouteCurrentIndex(route) {
+        if (!route || !Array.isArray(route.hops) || !route.hops.length) return -1;
+        const hops = route.hops;
+        const curByStatus = hops.findIndex((h) => h && h.status === 'current');
+        if (curByStatus >= 0) return curByStatus;
+        const hasAnyStatus = hops.some((h) => h && typeof h.status === 'string');
+        if (hasAnyStatus) {
+          const firstPending = hops.findIndex((h) => h && h.status !== 'completed' && h.status !== 'passed');
+          return firstPending >= 0 ? firstPending : hops.length;
+        }
+        return Math.max(0, Number(route.current_hop_index || 0));
+      }
+
       function hasActivePlotterRoute(t) {
         const pl = t && t.plotter;
         if (!pl || !pl.active_route_type || !pl.routes) return false;
         const rt = pl.routes[pl.active_route_type];
         if (!rt || !Array.isArray(rt.hops) || !rt.hops.length) return false;
-        return Number(rt.current_hop_index || 0) < rt.hops.length;
+        const idx = resolveRouteCurrentIndex(rt);
+        return idx >= 0 && idx < rt.hops.length;
       }
 
       function hasActiveConstructionWork(t) {
@@ -5666,8 +5929,12 @@
           srcEl.value = t.star_system;
         }
         const jrEl = document.getElementById('plotFormJumpRange');
-        if (jrEl && !plotFormDirty.has('jump_range') && t && typeof t.max_jump_range === 'number' && t.max_jump_range > 0) {
-          jrEl.value = Number(t.max_jump_range).toFixed(1);
+        if (jrEl && !plotFormDirty.has('jump_range') && t) {
+          const maxJr = Number(t.max_jump_range || 0);
+          const curJr = Number(t.current_jump_range || 0);
+          const ladenJr = Number(t.laden_jump_range || 0);
+          const prefJr = mode === 'cargo' ? (ladenJr || curJr || maxJr) : (curJr || maxJr);
+          if (prefJr > 0) jrEl.value = prefJr.toFixed(2);
         }
         const capEl = document.getElementById('plotFormCargoCap');
         if (capEl && !plotFormDirty.has('cargo_cap') && t && typeof t.cargo_capacity === 'number' && t.cargo_capacity > 0) {
@@ -5880,15 +6147,35 @@
         });
       }
 
+      document.querySelectorAll('[data-bridge-route]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          bridgeRouteUserPicked = true;
+          selectedBridgeRouteType = btn.getAttribute('data-bridge-route') || 'user';
+          renderRouteTab((latestStateMsg && latestStateMsg.telemetry) || {});
+        });
+      });
+
       const btnRouteCopyNext = document.getElementById('btnRouteCopyNext');
       if (btnRouteCopyNext) {
         btnRouteCopyNext.addEventListener('click', () => {
-          const plotter = (latestStateMsg && latestStateMsg.telemetry && latestStateMsg.telemetry.plotter) || {};
-          const activeType = plotter.active_route_type;
-          const route = activeType && plotter.routes ? plotter.routes[activeType] : null;
-          const hops = route && Array.isArray(route.hops) ? route.hops : [];
-          const curHop = hops[Number((route && route.current_hop_index) || 0)];
-          postAction('copy_next_system', { route_type: activeType || '', system_name: (curHop && curHop.system) || '' });
+          const tele = (latestStateMsg && latestStateMsg.telemetry) || {};
+          const plotter = tele.plotter || {};
+          let copySys = '';
+          let copyType = selectedBridgeRouteType;
+          if (copyType === 'user') {
+            const ur = tele.user_nav_route;
+            const uhops = ur && Array.isArray(ur.hops) ? ur.hops : [];
+            const uidx = resolveRouteCurrentIndex(ur);
+            const uc = (uidx >= 0 && uidx < uhops.length) ? uhops[uidx] : null;
+            copySys = (uc && uc.system) || '';
+          } else {
+            const route = plotter.routes ? plotter.routes[copyType] : null;
+            const hops = route && Array.isArray(route.hops) ? route.hops : [];
+            const cidx = resolveRouteCurrentIndex(route);
+            const curHop = (cidx >= 0 && cidx < hops.length) ? hops[cidx] : null;
+            copySys = (curHop && curHop.system) || '';
+          }
+          postAction('copy_next_system', { route_type: copyType || '', system_name: copySys });
           btnRouteCopyNext.textContent = 'Copied!';
           setTimeout(() => { btnRouteCopyNext.textContent = 'Copy Next Hop'; }, 900);
         });

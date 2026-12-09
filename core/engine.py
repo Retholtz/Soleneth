@@ -7437,7 +7437,14 @@ class SolenethEngine:
                                                 if not fired_parallel and hasattr(self, "game_engine") and self.game_engine:
                                                     p_intercept = await self.game_engine.intercept_voice_turn_async(int_text, agent_name=agent_name)
                                                     if p_intercept.handled and (
-                                                        p_intercept.action_type in ("fast_path_macro", "confirmation_level_toggle", "replay_capture")
+                                                        p_intercept.action_type in (
+                                                            "fast_path_macro",
+                                                            "plot_next_hop",
+                                                            "chitchat_toggle",
+                                                            "chatter_setting_toggle",
+                                                            "confirmation_level_toggle",
+                                                            "replay_capture",
+                                                        )
                                                         or p_intercept.action_type.startswith("media_")
                                                     ):
                                                         fired_parallel = True
@@ -8818,6 +8825,43 @@ class SolenethEngine:
                 feature_tag=feature_tag,
             )
 
+    @staticmethod
+    def _split_economy_tts_chunks(
+        full_txt: str,
+        first_max_chars: int = 160,
+        rest_max_chars: int = 340,
+    ) -> List[str]:
+        """
+        Splits long Economy REST TTS text so Sentence 1 is small and fast to start,
+        while remaining sentences are grouped into moderate look-ahead chunks.
+        """
+        s = (full_txt or "").strip()
+        if not s:
+            return []
+        if len(s) <= 180:
+            return [s]
+        sents = [p.strip() for p in re.split(r'(?<=[.!?…])\s+|\n+', s) if p.strip()]
+        if not sents:
+            return [s]
+        chunks: List[str] = []
+        first_chunk = sents[0]
+        idx = 1
+        while idx < len(sents) and (len(first_chunk) + 1 + len(sents[idx])) <= first_max_chars:
+            first_chunk = f"{first_chunk} {sents[idx]}"
+            idx += 1
+        chunks.append(first_chunk)
+
+        cur = ""
+        for seg in sents[idx:]:
+            if cur and (len(cur) + 1 + len(seg)) > rest_max_chars:
+                chunks.append(cur)
+                cur = seg
+            else:
+                cur = f"{cur} {seg}".strip() if cur else seg
+        if cur:
+            chunks.append(cur)
+        return chunks or [s]
+
     async def _stream_synthesize_speech_unlocked(
         self,
         text: str,
@@ -8921,13 +8965,9 @@ class SolenethEngine:
 
             try:
                 from core.api_telemetry import api_feature_context
-                got_audio = False
-                for chunk_txt in tts_chunks:
-                    if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
-                        break
-                    if hasattr(self, "_text_queue") and self._text_queue is not None and not self._text_queue.empty():
-                        self.kill_audio()
-                        break
+                rest_chunks = self._split_economy_tts_chunks(text)
+
+                async def _fetch_rest_tts_pcm(chunk_txt: str) -> bytes:
                     part_kwargs: Dict[str, Any] = {"text": chunk_txt}
                     if style_str and hasattr(types, "SpeechMetadata"):
                         part_kwargs["speech_metadata"] = types.SpeechMetadata(style=style_str)
@@ -8960,14 +9000,43 @@ class SolenethEngine:
                             inline_data = getattr(part, "inline_data", None)
                             if inline_data and getattr(inline_data, "data", None):
                                 raw_audio += inline_data.data
-                    pcm_bytes = self._extract_pcm_24k_from_audio_bytes(raw_audio)
-                    if pcm_bytes:
-                        got_audio = True
-                        slice_size = 4800  # ~100ms at 24kHz 16-bit mono
-                        for off in range(0, len(pcm_bytes), slice_size):
-                            if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
-                                break
-                            on_pcm_chunk(pcm_bytes[off:off + slice_size])
+                    return self._extract_pcm_24k_from_audio_bytes(raw_audio)
+
+                def _should_abort_tts() -> bool:
+                    if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+                        return True
+                    if hasattr(self, "_text_queue") and self._text_queue is not None and not self._text_queue.empty():
+                        self.kill_audio()
+                        return True
+                    return False
+
+                got_audio = False
+                next_task: Optional[asyncio.Task] = None
+                try:
+                    if rest_chunks and not _should_abort_tts():
+                        next_task = asyncio.create_task(_fetch_rest_tts_pcm(rest_chunks[0]))
+                    for idx in range(len(rest_chunks)):
+                        if _should_abort_tts() or next_task is None:
+                            break
+                        pcm_bytes = await next_task
+                        next_task = None
+                        if _should_abort_tts():
+                            break
+                        if idx + 1 < len(rest_chunks):
+                            next_task = asyncio.create_task(_fetch_rest_tts_pcm(rest_chunks[idx + 1]))
+                            await asyncio.sleep(0)
+                        if pcm_bytes:
+                            got_audio = True
+                            slice_size = 4800  # ~100ms at 24kHz 16-bit mono
+                            for off in range(0, len(pcm_bytes), slice_size):
+                                if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+                                    break
+                                on_pcm_chunk(pcm_bytes[off:off + slice_size])
+                finally:
+                    if next_task is not None and not next_task.done():
+                        next_task.cancel()
+                        await asyncio.gather(next_task, return_exceptions=True)
+
                 if not got_audio and active_ok and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                     self._handle_tts_failure(text, None, emit_chat_fallback=emit_chat_fallback)
             except Exception as rest_tts_err:
@@ -10190,6 +10259,14 @@ class SolenethEngine:
                                 await self._speak_feedback(intercept.tts_message)
                             if intercept.requires_context_reset:
                                 self.request_live_session_rotation(reason=f"Game Mode Voice: {transcript}")
+                        elif intercept.skip_llm:
+                            handled_locally = True
+                            if intercept.user_message:
+                                self.notify("chat_event", {"type": "system", "content": intercept.user_message, "source": "system"})
+                            if intercept.tts_message:
+                                await self._speak_feedback(intercept.tts_message)
+                            else:
+                                self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
 
                 if handled_locally:
                     continue

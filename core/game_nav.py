@@ -525,6 +525,32 @@ If the element is not visible on screen, return {{"found": false}}.
             print(f"[DEBUG] [GAME_NAV] UI element grounding failed for '{element_hint}': {e}")
         return None
 
+    def check_is_map_explicit(self, img_bytes: bytes) -> Optional[bool]:
+        """
+        Determines if screen is confirmed map interface.
+        Returns True if map, False if confirmed NOT map, or None if indeterminate.
+        """
+        if not self.client or not img_bytes:
+            return None
+        try:
+            prompt = (
+                "Inspect this screenshot from a video game. Is this currently an in-game world map, "
+                "territory map, or navigation map interface? "
+                "Return strictly JSON: {\"is_map\": true} or {\"is_map\": false}"
+            )
+            data = self._call_vision_json(img_bytes, prompt)
+            if "is_map" in data:
+                return bool(data["is_map"])
+            return None
+        except Exception as e:
+            print(f"[DEBUG] [GAME_NAV] Map screen explicit check: {e}")
+            return None
+
+    def is_map_screen(self, img_bytes: bytes) -> bool:
+        """Determines if the captured screen is already displaying an in-game world map."""
+        res = self.check_is_map_explicit(img_bytes)
+        return bool(res) if res is not None else False
+
     def search_and_route_destination(
         self,
         destination_name: str,
@@ -1029,9 +1055,12 @@ If the element is not visible on screen, return {{"found": false}}.
         learned_recipe: Optional[Dict[str, Any]] = None,
         abort_on_user_input: bool = False,
         allow_cleanup_keys: bool = True,
-        verify_event_check: Optional[Callable[[float], Optional[str]]] = None,
+        verify_event_check: Optional[Callable[[float], Any]] = None,
         default_cleanup_keys: Optional[List[str]] = None,
-        verify_event_wait_ms: int = 550,
+        verify_event_wait_ms: int = 1800,
+        deny_event_check: Optional[Callable[[float], Any]] = None,
+        instant_cleanup_before_verify: bool = False,
+        instant_post_keys: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Universal Closed-Loop Vision UI/Menu Navigator (100% game-agnostic).
@@ -1168,6 +1197,15 @@ If the element is not visible on screen, return {{"found": false}}.
                     time.sleep(0.15)
             return executed_cleanup
 
+        def _unpack_ev(res: Any) -> Tuple[Optional[str], Dict[str, Any]]:
+            if isinstance(res, tuple) and res:
+                ev_n = str(res[0] or "").strip().lower()
+                pl = dict(res[1]) if len(res) > 1 and isinstance(res[1], dict) else {}
+                return (ev_n or None), pl
+            if isinstance(res, str) and res.strip():
+                return res.strip().lower(), {}
+            return None, {}
+
         def _check_telemetry_verified(since_mono: float, max_wait_ms: Optional[int] = None) -> Optional[str]:
             if not callable(verify_event_check):
                 return None
@@ -1175,15 +1213,48 @@ If the element is not visible on screen, return {{"found": false}}.
             deadline = time.monotonic() + (wait_cap / 1000.0)
             while True:
                 try:
-                    matched = verify_event_check(since_mono)
+                    ev_name, _ = _unpack_ev(verify_event_check(since_mono))
                 except Exception:
-                    matched = None
-                if matched:
-                    return str(matched)
+                    ev_name = None
+                if ev_name:
+                    return ev_name
                 rem = deadline - time.monotonic()
                 if rem <= 0.0:
                     return None
                 time.sleep(min(0.04, rem))
+
+        def _poll_telemetry_outcome(since_mono: float, max_wait_ms: int) -> Tuple[Optional[str], Optional[str], Dict[str, Any]]:
+            wait_cap = max(0, int(max_wait_ms))
+            deadline = time.monotonic() + (wait_cap / 1000.0)
+            saw_requested: Optional[Tuple[str, Dict[str, Any]]] = None
+            req_followup_deadline: Optional[float] = None
+            while True:
+                if callable(deny_event_check):
+                    try:
+                        d_ev, d_pl = _unpack_ev(deny_event_check(since_mono))
+                    except Exception:
+                        d_ev, d_pl = None, {}
+                    if d_ev:
+                        return "denied", d_ev, d_pl
+                if callable(verify_event_check):
+                    try:
+                        v_ev, v_pl = _unpack_ev(verify_event_check(since_mono))
+                    except Exception:
+                        v_ev, v_pl = None, {}
+                    if v_ev:
+                        if v_ev != "dockingrequested":
+                            return "granted", v_ev, v_pl
+                        if saw_requested is None:
+                            saw_requested = (v_ev, v_pl)
+                            req_followup_deadline = min(deadline, time.monotonic() + 1.2)
+                now = time.monotonic()
+                active_deadline = req_followup_deadline if req_followup_deadline is not None else deadline
+                rem = active_deadline - now
+                if rem <= 0.0:
+                    if saw_requested is not None:
+                        return "requested", saw_requested[0], saw_requested[1]
+                    return None, None, {}
+                time.sleep(min(0.05, rem))
 
         def _execute_recorded_action(act_spec: Dict[str, Any], vw: int, vh: int, skip_tail_wait: bool = False) -> None:
             nonlocal expected_cursor
@@ -1243,8 +1314,90 @@ If the element is not visible on screen, return {{"found": false}}.
                         r_act,
                         vw,
                         vh,
-                        skip_tail_wait=bool(is_last and callable(verify_event_check)),
+                        skip_tail_wait=bool(is_last and (callable(verify_event_check) or callable(deny_event_check))),
                     )
+            if instant_cleanup_before_verify and (callable(verify_event_check) or callable(deny_event_check)):
+                time.sleep(0.05)
+                ckeys = default_cleanup_keys or learned_recipe.get("cleanup_keys") or []
+                ran_cleanup = _run_cleanup_keys(ckeys)
+                ran_post = _run_cleanup_keys(instant_post_keys or []) if instant_post_keys else []
+                outcome, ev_name, payload = _poll_telemetry_outcome(replay_start_mono, verify_event_wait_ms)
+                if outcome == "granted":
+                    pad = payload.get("LandingPad")
+                    stn = str(payload.get("StationName") or "").strip()
+                    pad_txt = f"Pad {pad}" if pad else "a landing pad"
+                    stn_txt = f" at {stn}" if stn else ""
+                    return {
+                        "status": "verified_done",
+                        "verified": True,
+                        "just_executed": True,
+                        "replayed_recipe": True,
+                        "verified_by_telemetry": ev_name,
+                        "instant_post_keys_ran": bool(ran_post),
+                        "goal": clean_goal,
+                        "steps_executed": len(replay_acts),
+                        "cleanup_keys": ran_cleanup,
+                        "observation": f"Docking clearance granted ({pad_txt}{stn_txt}).",
+                        "message": (
+                            f"Docking clearance granted for {pad_txt}{stn_txt} via {ev_name}. "
+                            f"{'Throttle zeroed for autodock. ' if ran_post else ''}"
+                            f"(Confirm concisely with the pad assignment — do NOT say it was 'already' done.)"
+                        ),
+                    }
+                if outcome == "denied":
+                    reason = str(payload.get("Reason") or "Unknown").strip()
+                    stn = str(payload.get("StationName") or "").strip()
+                    stn_txt = f" at {stn}" if stn else ""
+                    return {
+                        "status": "denied",
+                        "verified": False,
+                        "just_executed": True,
+                        "replayed_recipe": True,
+                        "denied_by_telemetry": ev_name,
+                        "deny_reason": reason,
+                        "instant_post_keys_ran": bool(ran_post),
+                        "goal": clean_goal,
+                        "steps_executed": len(replay_acts),
+                        "cleanup_keys": ran_cleanup,
+                        "observation": f"Docking refused{stn_txt}: {reason}.",
+                        "message": (
+                            f"Docking request was refused{stn_txt} (Reason: {reason}). "
+                            f"Explain the refusal reason to the Commander and ask if they want to try again or investigate."
+                        ),
+                    }
+                if outcome == "requested":
+                    return {
+                        "status": "verified_done",
+                        "verified": True,
+                        "just_executed": True,
+                        "replayed_recipe": True,
+                        "verified_by_telemetry": ev_name,
+                        "instant_post_keys_ran": bool(ran_post),
+                        "goal": clean_goal,
+                        "steps_executed": len(replay_acts),
+                        "cleanup_keys": ran_cleanup,
+                        "observation": "Docking request transmitted (awaiting pad assignment).",
+                        "message": (
+                            f"Docking request transmitted via {ev_name}. "
+                            f"{'Throttle zeroed for autodock. ' if ran_post else ''}"
+                            f"Confirm briefly that the request was sent."
+                        ),
+                    }
+                return {
+                    "status": "unconfirmed",
+                    "verified": False,
+                    "just_executed": False,
+                    "replayed_recipe": True,
+                    "instant_post_keys_ran": bool(ran_post),
+                    "goal": clean_goal,
+                    "steps_executed": len(replay_acts),
+                    "cleanup_keys": ran_cleanup,
+                    "observation": "No DockingGranted or DockingDenied response received from Flight Control.",
+                    "message": (
+                        "Pressed Request Docking and recentered the cockpit, but Flight Control did not respond "
+                        "(no DockingGranted or DockingDenied event received). Ask the Commander if they want to retry or check Contacts."
+                    ),
+                }
             matched_replay_ev = _check_telemetry_verified(replay_start_mono)
             if matched_replay_ev:
                 ckeys = default_cleanup_keys or learned_recipe.get("cleanup_keys") or []
@@ -1972,32 +2125,6 @@ If neither the landmark nor its containing region/anchor can be found, return {{
         except Exception as e:
             print(f"[WARN] [GAME_NAV] Marker verification parse error: {e}")
             return {"accurate": False, "marker_visible": False, "correction_needed": False, "correct_point": None}
-
-    def check_is_map_explicit(self, img_bytes: bytes) -> Optional[bool]:
-        """
-        Determines if screen is confirmed map interface.
-        Returns True if map, False if confirmed NOT map, or None if indeterminate.
-        """
-        if not self.client or not img_bytes:
-            return None
-        try:
-            prompt = (
-                "Inspect this screenshot from a video game. Is this currently an in-game world map, "
-                "territory map, or navigation map interface? "
-                "Return strictly JSON: {\"is_map\": true} or {\"is_map\": false}"
-            )
-            data = self._call_vision_json(img_bytes, prompt)
-            if "is_map" in data:
-                return bool(data["is_map"])
-            return None
-        except Exception as e:
-            print(f"[DEBUG] [GAME_NAV] Map screen explicit check: {e}")
-            return None
-
-    def is_map_screen(self, img_bytes: bytes) -> bool:
-        """Determines if the captured screen is already displaying an in-game world map."""
-        res = self.check_is_map_explicit(img_bytes)
-        return bool(res) if res is not None else False
 
     def pan_and_place_marker_verified(
         self,

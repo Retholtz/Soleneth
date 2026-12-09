@@ -264,6 +264,180 @@ class GameEngine:
 
         return None
 
+    def _has_active_plotter_route(self) -> bool:
+        plotter = getattr(self.manager, "ed_plotter", None) if self.manager else None
+        if plotter is None or not hasattr(plotter, "copy_next_hop"):
+            return False
+        try:
+            hop = plotter.copy_next_hop()
+            return bool(isinstance(hop, dict) and str(hop.get("system") or "").strip())
+        except Exception:
+            return False
+
+    def _match_next_hop_voice_command(self, clean_voice_cmd: str) -> bool:
+        """
+        Matches explicit and conversational 'Next Hop' commands (plus common Parakeet STT
+        phonetic near-misses like 'next half' / 'next hub' when an active plotter route exists).
+        Leaves bare 'next jump' untouched so Elite's TargetNextRouteSystem keybind keeps working.
+        """
+        cmd = str(clean_voice_cmd or "").strip()
+        if not cmd:
+            return False
+        if re.match(
+            r'^(?:please\s+)?(?:(?:plot(?:\s+(?:to|for))?|route(?:\s+(?:to|for))?|set(?:\s+course(?:\s+(?:for|to))?)?|open\s+(?:the\s+)?(?:galaxy\s+)?map\s+(?:for|to))\s+)?'
+            r'(?:the\s+|my\s+)?next\s+(?:hop|route\s+hop|waypoint|system(?:\s+(?:on|in)\s+(?:the\s+)?route)?|neutron(?:\s+star)?)(?:\s+(?:please|now))?[.!?\s]*$',
+            cmd,
+            re.IGNORECASE,
+        ) or re.match(
+            r'^(?:please\s+)?(?:plot(?:\s+(?:to|for))?|route(?:\s+(?:to|for))?|set\s+course\s+(?:for|to))\s+'
+            r'(?:the\s+|my\s+)?next\s+jump(?:\s+(?:please|now))?[.!?\s]*$',
+            cmd,
+            re.IGNORECASE,
+        ):
+            return True
+
+        if not self._has_active_plotter_route():
+            return False
+
+        # Phonetic STT variants ('next half', 'next hub', 'next top', 'next op', 'next pop', 'next stop')
+        # and conversational route follow-ups when an active plotter route is loaded
+        if re.match(
+            r'^(?:please\s+)?(?:(?:plot(?:\s+(?:to|for))?|route(?:\s+(?:to|for))?|set(?:\s+course(?:\s+(?:for|to))?)?|go\s+to|head\s+to|take\s+(?:us|me)\s+to|open\s+(?:the\s+)?(?:galaxy\s+)?map\s+(?:for|to))\s+)?'
+            r'(?:the\s+|my\s+)?next\s+(?:hop|half|hub|top|op|pop|stop|waypoint|system(?:\s+(?:on|in)\s+(?:the\s+)?route)?|neutron(?:\s+star)?)(?:\s+(?:please|now))?[.!?\s]*$',
+            cmd,
+            re.IGNORECASE,
+        ):
+            return True
+
+        if re.search(
+            r'\b(?:need|want|plot(?:\s+(?:to|for))?|route(?:\s+(?:to|for))?|go\s+to|head\s+to|take\s+(?:us|me)\s+to|set\s+course(?:\s+(?:for|to))?|open\s+(?:the\s+)?(?:galaxy\s+)?map\s+(?:for|to))\s+'
+            r'(?:the\s+|my\s+)?next\s+(?:hop|half|hub|stop|waypoint|system(?:\s+(?:on|in)\s+(?:the\s+)?route)?|neutron(?:\s+star)?)\b',
+            cmd,
+            re.IGNORECASE,
+        ):
+            return True
+
+        return False
+
+    def plot_next_route_hop(self, route_type: str = "", async_run: bool = True) -> Dict[str, Any]:
+        """
+        Syncs live telemetry into the active plotter, resolves the next uncompleted waypoint,
+        and launches Galaxy Map routing via UniversalGameNavigator.search_and_route_destination().
+        """
+        if not self.manager or not getattr(self.manager, "ed_plotter", None):
+            return {"ok": False, "success": False, "status": "error", "message": "Elite Plotter unavailable."}
+
+        active_id = str(self.manager.data.get("active_profile") or "").strip()
+        if active_id and hasattr(self.manager, "get_input_mode"):
+            if self.manager.get_input_mode(active_id) == "spotter_only":
+                return {
+                    "ok": False,
+                    "success": False,
+                    "status": "blocked",
+                    "message": "Blocked by Spotter-Only input safety mode.",
+                }
+
+        tel_adapter = (
+            getattr(self.manager, "active_telemetry_adapter", None)
+            or getattr(self.manager, "ed_watcher", None)
+        )
+        live_state: Dict[str, Any] = {}
+        if tel_adapter is not None and hasattr(tel_adapter, "get_live_state"):
+            try:
+                raw_state = tel_adapter.get_live_state() or {}
+                if isinstance(raw_state, dict):
+                    live_state = raw_state
+                    if hasattr(self.manager.ed_plotter, "sync_telemetry_from_state"):
+                        self.manager.ed_plotter.sync_telemetry_from_state(live_state)
+            except Exception as exc:
+                logger.debug(f"[PLOTTER] Telemetry sync before Next Hop failed: {exc}")
+
+        hop_res = self.manager.ed_plotter.copy_next_hop(route_type or None)
+        sys_name = str(hop_res.get("system") or "").strip() if isinstance(hop_res, dict) else ""
+        if not sys_name:
+            nav_route = live_state.get("user_nav_route") if isinstance(live_state, dict) else None
+            if isinstance(nav_route, dict) and nav_route.get("active") and nav_route.get("next_hop"):
+                next_in_game = str(nav_route["next_hop"]).strip()
+                return {
+                    "ok": False,
+                    "success": False,
+                    "status": "in_game_route_only",
+                    "next_hop": next_in_game,
+                    "message": f"No external plotter route loaded. Your in-game route is already plotted, next jump {next_in_game}.",
+                }
+            err_msg = (hop_res.get("error") if isinstance(hop_res, dict) else None) or "No active route loaded in the plotter."
+            return {"ok": False, "success": False, "status": "no_route", "message": err_msg}
+
+        prof = self.manager.get_profile(active_id) if active_id else None
+        merged_map_controls: Dict[str, Any] = {}
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(active_id, profile=prof) if active_id else None
+            if isinstance(mod, dict) and isinstance(mod.get("map_controls"), dict):
+                merged_map_controls.update(mod["map_controls"])
+        except Exception:
+            pass
+        if isinstance(prof, dict) and isinstance(prof.get("map_controls"), dict):
+            merged_map_controls.update(prof["map_controls"])
+
+        client = (
+            (getattr(self.engine, "genai_client", None) or getattr(self.engine, "client", None))
+            if self.engine is not None
+            else None
+        ) or getattr(self.manager, "vision_client", None)
+        model_endpoint = "gemini-3.8-flash"
+        if self.engine is not None and hasattr(self.engine, "_get_tier2_game_model"):
+            try:
+                model_endpoint = self.engine._get_tier2_game_model() or model_endpoint
+            except Exception:
+                pass
+
+        from core.game_nav import GameNavigator
+        nav = GameNavigator(
+            client=client,
+            model_endpoint=model_endpoint,
+            target_process=(prof or {}).get("process_name") or (prof or {}).get("display_name") or "EliteDangerous64.exe",
+            map_controls=merged_map_controls or None,
+            game_name=(prof or {}).get("display_name") or active_id or "Elite Dangerous",
+            keybinds=(prof or {}).get("keybinds") or {},
+            telemetry_adapter=tel_adapter,
+        )
+
+        def _do_plot() -> Dict[str, Any]:
+            try:
+                res = nav.search_and_route_destination(destination_name=sys_name)
+                logger.info(
+                    "[PLOTTER] Voice Next Hop '%s' -> %s",
+                    sys_name,
+                    res.get("status") if isinstance(res, dict) else res,
+                )
+                return res if isinstance(res, dict) else {"status": "executed"}
+            except Exception as exc:
+                logger.warning("[PLOTTER] Voice Next Hop '%s' failed: %s", sys_name, exc)
+                return {"status": "error", "message": str(exc)}
+
+        if async_run:
+            threading.Thread(target=_do_plot, daemon=True, name="VoicePlotNextHop").start()
+            return {
+                "ok": True,
+                "success": True,
+                "status": "executed",
+                "system": sys_name,
+                "ack": f"Plotting next hop to {sys_name}.",
+                "message": f"Plotting next hop to {sys_name}...",
+            }
+
+        plot_res = _do_plot()
+        ok_flag = isinstance(plot_res, dict) and plot_res.get("status") in ("success", "verified_done", "routed")
+        return {
+            "ok": ok_flag,
+            "success": ok_flag,
+            "status": (plot_res.get("status") if isinstance(plot_res, dict) else "error") or "executed",
+            "system": sys_name,
+            "ack": f"Plotted next hop to {sys_name}.",
+            "message": (plot_res.get("message") if isinstance(plot_res, dict) else None) or f"Plotting next hop to {sys_name}.",
+        }
+
     def intercept_voice_turn(self, raw_prompt: str, agent_name: str = "Soleneth") -> GameInterceptionResult:
         """
         Inspects incoming speech prior to LLM submission.
@@ -606,6 +780,13 @@ class GameEngine:
                         details=cc_res,
                     )
 
+        # 4.25. Fast-Path: Voice Toggles for Module Callouts, Ambient Radio, and Chit-Chat Sub-Settings
+        active_chatter_id = self.manager.data.get("active_profile", "")
+        if active_chatter_id and hasattr(self.manager, "get_profile"):
+            chatter_res = self._match_chatter_setting_voice_toggle(active_chatter_id, clean_voice_cmd)
+            if chatter_res is not None:
+                return chatter_res
+
         # 4.35. Agnostic Floating HUD Tab Switcher (runs BEFORE panel_tab_aliases & VR HUD presets)
         hud_match = self.match_hud_tab_voice_command(clean_voice_cmd, agent_name=agent_name)
         if hud_match:
@@ -722,6 +903,44 @@ class GameEngine:
                             },
                         )
 
+        # 4.6. Fast-Path Voice "Next Hop" / "Next System on Route" (opens Galaxy Map and plots next plotter waypoint)
+        # Note: Bare "next jump" is intentionally NOT matched here so it stays mapped to TargetNextRouteSystem in Step 5.
+        active_game_for_hop = self.manager.data.get("active_profile")
+        if (
+            active_game_for_hop
+            and self.is_game_mode_active()
+            and getattr(self.manager, "ed_plotter", None) is not None
+            and self._match_next_hop_voice_command(clean_voice_cmd)
+        ):
+            plot_res = self.plot_next_route_hop(async_run=True)
+            conf_level = (
+                self.manager.get_confirmation_level()
+                if hasattr(self.manager, "get_confirmation_level")
+                else "verbose"
+            )
+            if plot_res.get("ok"):
+                sys_name = str(plot_res.get("system") or "").strip()
+                user_msg = f"🗺️ [Route Plotter] Plotting next hop to {sys_name}."
+                if conf_level == "silent":
+                    tts_out = None
+                elif conf_level == "succinct":
+                    tts_out = f"Plotting {sys_name}."
+                else:
+                    tts_out = plot_res.get("ack") or f"Plotting next hop to {sys_name}."
+            else:
+                err_msg = str(plot_res.get("message") or "No active route loaded in the plotter.")
+                user_msg = f"🗺️ [Route Plotter] {err_msg}"
+                tts_out = None if conf_level == "silent" else err_msg
+            return GameInterceptionResult(
+                handled=True,
+                action_type="plot_next_hop",
+                user_message=user_msg,
+                tts_message=tts_out,
+                requires_context_reset=False,
+                skip_llm=True,
+                details=plot_res,
+            )
+
         # 5. Fast-Path DirectInput Macro & Sequence Dispatch
         active_game = self.manager.data.get("active_profile")
         if active_game:
@@ -785,6 +1004,230 @@ class GameEngine:
                 )
 
         return GameInterceptionResult(handled=False)
+
+    def _match_chatter_setting_voice_toggle(
+        self,
+        game_id: str,
+        clean_voice_cmd: str,
+    ) -> Optional[GameInterceptionResult]:
+        """
+        Zero-LLM voice fast-path for toggling Module Callouts, Ambient Radio, and Chit-Chat sub-settings.
+        Handles e.g. 'Exobiology callout off', 'Callouts off/on', 'Ambient radio off/on',
+        'Station chatter off/on', 'Screen peek off/on', 'Ship scan off/on'.
+        """
+        cmd = re.sub(r"[.!?,;:]+$", "", str(clean_voice_cmd or "").strip().lower())
+        cmd = re.sub(r"^(?:please|can you|could you|would you)\s+", "", cmd).strip()
+        cmd = re.sub(r"\s+", " ", cmd)
+        if not cmd:
+            return None
+
+        off_prefixes = (
+            "turn off", "switch off", "shut off", "disable", "mute", "silence", "stop", "kill", "pause",
+        )
+        on_prefixes = (
+            "turn on", "switch on", "turn back on", "enable", "unmute", "resume", "restore", "start",
+        )
+        target_state: Optional[bool] = None
+        subject = ""
+
+        for p in sorted(off_prefixes, key=len, reverse=True):
+            if cmd.startswith(p + " "):
+                target_state = False
+                subject = cmd[len(p):].strip()
+                break
+        if target_state is None:
+            for p in sorted(on_prefixes, key=len, reverse=True):
+                if cmd.startswith(p + " "):
+                    target_state = True
+                    subject = cmd[len(p):].strip()
+                    break
+        if target_state is None:
+            m_suf = re.match(
+                r"^(.+?)\s+(off|disabled?|muted?|on|back on|enabled?|unmuted?)$",
+                cmd,
+            )
+            if m_suf:
+                subject = m_suf.group(1).strip()
+                word = m_suf.group(2)
+                target_state = word in ("on", "back on", "enable", "enabled", "unmute", "unmuted")
+
+        if target_state is None or not subject:
+            return None
+
+        subject = re.sub(r"^(?:the|all|my)\s+", "", subject).strip()
+        subject = re.sub(r"\s+(?:please|now)$", "", subject).strip()
+        if not subject:
+            return None
+
+        verb_past = "enabled" if target_state else "disabled"
+
+        def _active_ext():
+            exts = getattr(self, "active_extensions", None) or {}
+            if isinstance(exts, dict):
+                for ext in exts.values():
+                    try:
+                        if hasattr(ext, "applies_to_game") and ext.applies_to_game(game_id):
+                            return ext
+                    except Exception:
+                        continue
+            return None
+
+        def _notify_chatter_sync(extra: Optional[Dict[str, Any]] = None) -> None:
+            if self.engine is not None and callable(getattr(self.engine, "notify", None)):
+                try:
+                    self.engine.notify("chatter_settings_updated", {"game_id": game_id, **(extra or {})})
+                except Exception:
+                    pass
+
+        # 1. Master Module Callouts ("Callouts off/on", "All callouts off/on", "Module callouts off/on")
+        if subject in ("callout", "callouts", "module callout", "module callouts", "all callout", "all callouts"):
+            if hasattr(self.manager, "set_module_callout_settings"):
+                ext = _active_ext()
+                toggles = ext.get_callout_toggles() if (ext is not None and hasattr(ext, "get_callout_toggles")) else []
+                keys = [str(t["key"]).strip() for t in toggles if isinstance(t, dict) and t.get("key")]
+                if not keys:
+                    keys = ["exobiology", "fss_bio_predictor", "mining_prospector", "bgs_powerplay"]
+                patch = {k: bool(target_state) for k in keys}
+                mc_res = self.manager.set_module_callout_settings(game_id, settings=patch, schema=toggles or None)
+                if ext is not None and hasattr(ext, "on_callout_settings_changed"):
+                    try:
+                        ext.on_callout_settings_changed(game_id, mc_res.get("settings") or patch)
+                    except Exception:
+                        pass
+                _notify_chatter_sync({"module_callouts": mc_res.get("settings") or patch})
+                msg = f"Module callouts {verb_past}."
+                return GameInterceptionResult(
+                    handled=True,
+                    action_type="chatter_setting_toggle",
+                    user_message=f"{'🔔' if target_state else '🔕'} {msg}",
+                    tts_message=msg,
+                    requires_context_reset=False,
+                    skip_llm=True,
+                    details={"category": "module_callouts", "enabled": target_state, "result": mc_res},
+                )
+
+        # 2. Individual Module Callouts
+        callout_aliases: Tuple[Tuple[Tuple[str, ...], str, str], ...] = (
+            (
+                ("exobiology", "exobiology callout", "exobiology callouts", "exo", "exo callout", "exo callouts", "bio distance", "exobio"),
+                "exobiology",
+                "Exobiology callouts",
+            ),
+            (
+                ("fss", "fss callout", "fss callouts", "bio predictor", "fss predictor", "fss bio predictor", "high value callout", "high value callouts"),
+                "fss_bio_predictor",
+                "FSS high-value callouts",
+            ),
+            (
+                ("mining", "mining callout", "mining callouts", "prospector", "prospector callout", "prospector callouts", "mining prospector"),
+                "mining_prospector",
+                "Mining prospector callouts",
+            ),
+            (
+                ("bgs", "bgs callout", "bgs callouts", "bgs alert", "bgs alerts", "powerplay", "powerplay callout", "powerplay callouts", "powerplay alert", "powerplay alerts", "bgs and powerplay"),
+                "bgs_powerplay",
+                "BGS and Powerplay alerts",
+            ),
+        )
+        for phrases, key, label in callout_aliases:
+            if subject in phrases and hasattr(self.manager, "set_module_callout_settings"):
+                ext = _active_ext()
+                toggles = ext.get_callout_toggles() if (ext is not None and hasattr(ext, "get_callout_toggles")) else []
+                mc_res = self.manager.set_module_callout_settings(game_id, settings={key: bool(target_state)}, schema=toggles or None)
+                if ext is not None and hasattr(ext, "on_callout_settings_changed"):
+                    try:
+                        ext.on_callout_settings_changed(game_id, mc_res.get("settings") or {key: bool(target_state)})
+                    except Exception:
+                        pass
+                _notify_chatter_sync({"module_callouts": mc_res.get("settings") or {key: bool(target_state)}})
+                msg = f"{label} {verb_past}."
+                return GameInterceptionResult(
+                    handled=True,
+                    action_type="chatter_setting_toggle",
+                    user_message=f"{'🔔' if target_state else '🔕'} {msg}",
+                    tts_message=msg,
+                    requires_context_reset=False,
+                    skip_llm=True,
+                    details={"category": "module_callout", "key": key, "enabled": target_state, "result": mc_res},
+                )
+
+        # 3. Ambient Radio Master & Sub-Toggles
+        if subject in ("ambient radio", "ambient chatter", "radio chatter", "radio"):
+            if hasattr(self.manager, "set_ambient_radio_settings"):
+                prof = self.manager.get_profile(game_id) or {}
+                cur_ar = self.manager.get_ambient_radio_settings(game_id) if hasattr(self.manager, "get_ambient_radio_settings") else {}
+                cur_freq = str(cur_ar.get("frequency") or "off").strip().lower()
+                if not target_state:
+                    if cur_freq != "off":
+                        prof["ambient_radio_previous_frequency"] = cur_freq
+                    new_freq = "off"
+                else:
+                    prev_freq = str(prof.get("ambient_radio_previous_frequency") or "").strip().lower()
+                    new_freq = prev_freq if prev_freq in ("quiet", "moderate", "busy") else (
+                        cur_freq if cur_freq in ("quiet", "moderate", "busy") else "moderate"
+                    )
+                ar_res = self.manager.set_ambient_radio_settings(game_id, frequency=new_freq)
+                _notify_chatter_sync({"ambient_radio": ar_res})
+                msg = f"Ambient radio {'resumed (' + new_freq + ')' if target_state else 'muted'}."
+                return GameInterceptionResult(
+                    handled=True,
+                    action_type="chatter_setting_toggle",
+                    user_message=f"{'📻' if target_state else '🔇'} {msg}",
+                    tts_message=msg,
+                    requires_context_reset=False,
+                    skip_llm=True,
+                    details={"category": "ambient_radio", "enabled": target_state, "result": ar_res},
+                )
+
+        ar_sub_map: Tuple[Tuple[Tuple[str, ...], str, str], ...] = (
+            (("station chatter", "station radio", "settlement chatter", "atc chatter"), "station_enabled", "Station radio chatter"),
+            (("npc traffic", "npc chatter", "npc radio", "nearby npc traffic"), "npc_enabled", "NPC radio traffic"),
+            (("carrier chatter", "carrier radio", "fleet carrier chatter", "squadron carrier chatter"), "carrier_enabled", "Carrier radio chatter"),
+            (("radio filter", "bandpass filter", "radio bandpass filter"), "bandpass_filter", "Radio bandpass filter"),
+        )
+        for phrases, field, label in ar_sub_map:
+            if subject in phrases and hasattr(self.manager, "set_ambient_radio_settings"):
+                ar_res = self.manager.set_ambient_radio_settings(game_id, **{field: bool(target_state)})
+                _notify_chatter_sync({"ambient_radio": ar_res})
+                msg = f"{label} {verb_past}."
+                return GameInterceptionResult(
+                    handled=True,
+                    action_type="chatter_setting_toggle",
+                    user_message=f"📻 {msg}",
+                    tts_message=msg,
+                    requires_context_reset=False,
+                    skip_llm=True,
+                    details={"category": "ambient_radio_sub", "field": field, "enabled": target_state, "result": ar_res},
+                )
+
+        # 4. Chit-Chat Sub-Toggles ("Screen peek off/on", "Ship scan off/on")
+        cc_sub_map: Tuple[Tuple[Tuple[str, ...], str, str], ...] = (
+            (("screen peek", "visual peek"), "screen_peek", "Screen peek"),
+            (("ship scan", "ship scans", "ship scan callout", "ship scan callouts", "target scan", "target scan callouts"), "ship_scan", "Ship scan commentary"),
+        )
+        for phrases, field, label in cc_sub_map:
+            if subject in phrases and hasattr(self.manager, "get_chitchat_settings") and hasattr(self.manager, "set_chitchat_settings"):
+                cur_cc = dict(self.manager.get_chitchat_settings(game_id))
+                cur_cc[field] = bool(target_state)
+                cc_res = self.manager.set_chitchat_settings(game_id, **cur_cc)
+                if cc_res.get("success") and self.engine is not None and callable(getattr(self.engine, "notify", None)):
+                    try:
+                        self.engine.notify("chitchat_settings_updated", cc_res)
+                    except Exception:
+                        pass
+                _notify_chatter_sync({"chitchat": cc_res})
+                msg = f"{label} {verb_past}."
+                return GameInterceptionResult(
+                    handled=True,
+                    action_type="chatter_setting_toggle",
+                    user_message=f"💬 {msg}",
+                    tts_message=msg,
+                    requires_context_reset=False,
+                    skip_llm=True,
+                    details={"category": "chitchat_sub", "field": field, "enabled": target_state, "result": cc_res},
+                )
+
+        return None
 
     def _format_verbose_macro_ack(
         self,

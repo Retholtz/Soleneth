@@ -796,6 +796,25 @@
                   </div>
                 </section>
 
+                <!-- Plot Next Hop Quick Keybind / Controller Bind (Per-Game, Isolated to Plotter) -->
+                <section class="game-card plotter-bind-bar" id="card-plotter-next-hop-bind" style="margin-top: 10px; padding: 10px 14px;">
+                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                    <div>
+                      <div style="font-size: 0.78rem; font-weight: 700; letter-spacing: 0.04em; color: var(--text-primary);">⚡ PLOT NEXT HOP BIND</div>
+                      <div style="font-size: 0.73rem; color: var(--text-muted); margin-top: 2px;">Opens Galaxy Map &amp; plots the active route's next hop (active in Elite Dangerous Game Mode only).</div>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                      <span class="badge-status badge-offline" id="plotter-next-hop-key-display" style="min-width: 72px; text-align: center;">Not Set</span>
+                      <button type="button" id="btn-bind-plotter-next-hop-key" class="btn-secondary-sm" title="Bind a keyboard key or combo to plot the next hop">⌨️ Bind Key</button>
+                      <button type="button" id="btn-clear-plotter-next-hop-key" class="btn-secondary-sm" title="Clear keyboard bind" style="padding: 4px 8px;">✕</button>
+                      <span style="width: 1px; height: 20px; background: var(--border-color); margin: 0 2px;"></span>
+                      <span class="badge-status badge-offline" id="plotter-next-hop-ctrl-display" style="min-width: 82px; text-align: center;">Not Set</span>
+                      <button type="button" id="btn-bind-plotter-next-hop-ctrl" class="btn-secondary-sm" title="Bind any Gamepad or HOTAS stick/throttle button to plot the next hop">🎮 Bind Controller / HOTAS</button>
+                      <button type="button" id="btn-clear-plotter-next-hop-ctrl" class="btn-secondary-sm" title="Clear controller/HOTAS bind" style="padding: 4px 8px;">✕</button>
+                    </div>
+                  </div>
+                </section>
+
                 <!-- Section A: NEUTRON SUPERHIGHWAY -->
                 <section class="game-card plotter-accordion" id="plotter-card-neutron" data-plotter-section="neutron" style="margin-top: 14px;">
                   <div class="plotter-accordion-header" id="plotter-header-neutron" role="button" tabindex="0" aria-expanded="true">
@@ -811,6 +830,8 @@
                     </div>
                     <div class="plotter-header-actions" id="plotter-actions-neutron">
                       <span class="plotter-active-badge hidden" id="plotter-badge-active-neutron">ACTIVE ROUTE</span>
+                      <button type="button" class="btn-secondary-sm" id="btn-import-spansh-neutron" title="Import a Neutron Superhighway route exported from Spansh (CSV or JSON)">📥 Import from Spansh</button>
+                      <input type="file" id="input-import-spansh-neutron" accept=".csv,.json,text/csv,application/json" class="hidden" />
                       <button type="button" class="btn-secondary-sm hidden" id="btn-set-active-neutron">Set Active</button>
                       <button type="button" class="btn-danger-sm hidden" id="btn-clear-neutron">Clear</button>
                     </div>
@@ -924,6 +945,124 @@
                       </thead>
                       <tbody id="tbody-plotter-xeno">
                         <tr><td colspan="5" class="plotter-empty-cell">No exobiology survey plotted yet.</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <!-- Section D: IN-GAME USER ROUTE -->
+                <section class="game-card plotter-accordion" id="plotter-card-user" data-plotter-section="user" style="margin-top: 14px;">
+                  <div class="plotter-accordion-header" id="plotter-header-user" role="button" tabindex="0" aria-expanded="true">
+                    <div class="plotter-header-left">
+                      <span class="plotter-accordion-chevron" id="plotter-chevron-user">▾</span>
+                      <div>
+                        <div class="plotter-title-row">
+                          <h3>🧭 IN-GAME USER ROUTE</h3>
+                          <span class="plotter-subtitle">Live Galaxy Map course (NavRoute.json)</span>
+                        </div>
+                        <div class="plotter-summary-pill hidden" id="plotter-summary-user"></div>
+                      </div>
+                    </div>
+                    <div class="plotter-header-actions" id="plotter-actions-user">
+                      <span class="plotter-active-badge hidden" id="plotter-badge-active-user">LIVE IN-GAME</span>
+                    </div>
+                  </div>
+                  <div class="plotter-accordion-body" id="plotter-body-user">
+                    <div class="plotter-meta-strip" id="plotter-meta-user">
+                      <span>No in-game route plotted in Galaxy Map.</span>
+                    </div>
+                    <table class="game-table plotter-table" id="table-plotter-user">
+                      <thead>
+                        <tr>
+                          <th style="width: 82px;">Status</th>
+                          <th>System Name</th>
+                          <th style="width: 170px;">Star Class</th>
+                          <th style="width: 130px;">Jump Dist (LY)</th>
+                          <th style="width: 130px;">Remaining (LY)</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-plotter-user">
+                        <tr><td colspan="5" class="plotter-empty-cell">No in-game route plotted yet.</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <!-- Section E: FLEET CARRIER ROUTER -->
+                <section class="game-card plotter-accordion hidden" id="plotter-card-carrier" data-plotter-section="carrier" style="margin-top: 14px;">
+                  <div class="plotter-accordion-header" id="plotter-header-carrier" role="button" tabindex="0" aria-expanded="true">
+                    <div class="plotter-header-left">
+                      <span class="plotter-accordion-chevron" id="plotter-chevron-carrier">▾</span>
+                      <div>
+                        <div class="plotter-title-row">
+                          <h3>🛸 FLEET CARRIER ROUTER</h3>
+                          <span class="plotter-subtitle">Tritium fuel &amp; icy ring refuel planner</span>
+                        </div>
+                        <div class="plotter-summary-pill hidden" id="plotter-summary-carrier"></div>
+                      </div>
+                    </div>
+                    <div class="plotter-header-actions" id="plotter-actions-carrier">
+                      <span class="plotter-active-badge hidden" id="plotter-badge-active-carrier">ACTIVE ROUTE</span>
+                      <button type="button" class="btn-secondary-sm hidden" id="btn-set-active-carrier">Set Active</button>
+                      <button type="button" class="btn-danger-sm hidden" id="btn-clear-carrier">Clear</button>
+                    </div>
+                  </div>
+                  <div class="plotter-accordion-body" id="plotter-body-carrier">
+                    <div class="plotter-meta-strip" id="plotter-meta-carrier">
+                      <span>No Fleet Carrier route plotted. Ask Soleneth: <em>"Plot a carrier route to Colonia"</em>.</span>
+                    </div>
+                    <table class="game-table plotter-table" id="table-plotter-carrier">
+                      <thead>
+                        <tr>
+                          <th style="width: 82px;">Status</th>
+                          <th>System Name</th>
+                          <th style="width: 140px;">Jump Dist (LY)</th>
+                          <th style="width: 160px;">Tritium / Refuel</th>
+                          <th style="width: 140px;">Tank Remaining</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-plotter-carrier">
+                        <tr><td colspan="5" class="plotter-empty-cell">No carrier route plotted yet.</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <!-- Section F: ROAD TO RICHES -->
+                <section class="game-card plotter-accordion" id="plotter-card-riches" data-plotter-section="riches" style="margin-top: 14px;">
+                  <div class="plotter-accordion-header" id="plotter-header-riches" role="button" tabindex="0" aria-expanded="true">
+                    <div class="plotter-header-left">
+                      <span class="plotter-accordion-chevron" id="plotter-chevron-riches">▾</span>
+                      <div>
+                        <div class="plotter-title-row">
+                          <h3>💎 ROAD TO RICHES</h3>
+                          <span class="plotter-subtitle">High-value exploration &amp; mapping route</span>
+                        </div>
+                        <div class="plotter-summary-pill hidden" id="plotter-summary-riches"></div>
+                      </div>
+                    </div>
+                    <div class="plotter-header-actions" id="plotter-actions-riches">
+                      <span class="plotter-active-badge hidden" id="plotter-badge-active-riches">ACTIVE ROUTE</span>
+                      <button type="button" class="btn-secondary-sm hidden" id="btn-set-active-riches">Set Active</button>
+                      <button type="button" class="btn-danger-sm hidden" id="btn-clear-riches">Clear</button>
+                    </div>
+                  </div>
+                  <div class="plotter-accordion-body" id="plotter-body-riches">
+                    <div class="plotter-meta-strip" id="plotter-meta-riches">
+                      <span>No Road to Riches route plotted. Ask Soleneth: <em>"Plot a Road to Riches route"</em>.</span>
+                    </div>
+                    <table class="game-table plotter-table" id="table-plotter-riches">
+                      <thead>
+                        <tr>
+                          <th style="width: 82px;">Status</th>
+                          <th>System Name</th>
+                          <th style="width: 120px;">Dist (LY)</th>
+                          <th>Target Bodies</th>
+                          <th style="width: 130px;">Est. Value</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-plotter-riches">
+                        <tr><td colspan="5" class="plotter-empty-cell">No Road to Riches route plotted yet.</td></tr>
                       </tbody>
                     </table>
                   </div>

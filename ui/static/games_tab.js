@@ -5338,18 +5338,182 @@ function renderStatusCell(hop) {
     return `<span style="color: var(--text-muted); font-weight: 600;">#${hop.index || ''}</span>`;
 }
 
-function buildRouteSummaryText(route, extraSuffix = '') {
+function resolveSettingsRouteCurIdx(route) {
+    if (!route || !Array.isArray(route.hops) || !route.hops.length) return -1;
+    const hops = route.hops;
+    const curByStatus = hops.findIndex(h => h && h.status === 'current');
+    if (curByStatus >= 0) return curByStatus;
+    const hasAnyStatus = hops.some(h => h && typeof h.status === 'string');
+    if (hasAnyStatus) {
+        const firstPending = hops.findIndex(h => h && h.status !== 'completed' && h.status !== 'passed');
+        return firstPending >= 0 ? firstPending : hops.length;
+    }
+    return Math.max(0, Number(route.current_hop_index || 0));
+}
+
+function matchUserRouteToSpansh(route, curIdx, userRoute) {
+    if (!userRoute || !Array.isArray(userRoute.hops) || !userRoute.hops.length) return null;
+    const userHops = userRoute.hops;
+    const userCurIdx = Math.max(0, Number(userRoute.current_hop_index || 0));
+    const remUserJumps = Math.max(0, userHops.length - userCurIdx);
+    if (remUserJumps <= 0) return null;
+    const userDest = String(userRoute.destination_system || userHops[userHops.length - 1]?.system || '').trim();
+    const userDestLow = userDest.toLowerCase();
+    const routeHops = (route && Array.isArray(route.hops)) ? route.hops : [];
+    let matchedAbsIdx = -1;
+    const startSearch = Math.max(0, curIdx);
+    for (let i = startSearch; i < routeHops.length; i++) {
+        const h = routeHops[i];
+        if (userDestLow && String(h?.system || '').trim().toLowerCase() === userDestLow) {
+            matchedAbsIdx = i;
+            break;
+        }
+    }
+    if (matchedAbsIdx >= 0) {
+        const subHops = [];
+        for (let i = 0; i < userHops.length; i++) {
+            const uh = userHops[i];
+            if (i === userHops.length - 1 && String(uh?.system || '').trim().toLowerCase() === userDestLow) {
+                continue;
+            }
+            const status = i < userCurIdx ? 'completed' : (i === userCurIdx ? 'current' : 'pending');
+            subHops.push({ hop: uh, idx: i, status });
+        }
+        return {
+            matchedAbsIdx,
+            subHops,
+            remUserJumps,
+            totalUserJumps: userHops.length,
+            nextImmediateHop: userHops[userCurIdx] || null,
+            isDetour: false,
+            destSystem: userDest,
+        };
+    }
+    return {
+        matchedAbsIdx: -1,
+        subHops: userHops.map((uh, i) => ({
+            hop: uh,
+            idx: i,
+            status: i < userCurIdx ? 'completed' : (i === userCurIdx ? 'current' : 'pending'),
+        })),
+        remUserJumps,
+        totalUserJumps: userHops.length,
+        nextImmediateHop: userHops[userCurIdx] || null,
+        isDetour: true,
+        destSystem: userDest,
+    };
+}
+
+function buildSettingsSubStarBadge(uh) {
+    const sc = String(uh?.star_class || '').trim();
+    const scoop = Boolean(uh?.scoopable) || (Boolean(sc) && ['K', 'G', 'B', 'F', 'O', 'A', 'M'].includes(sc.charAt(0).toUpperCase()));
+    if (!sc) return '<span class="plotter-star-badge plotter-star-standard">—</span>';
+    return scoop
+        ? `<span class="plotter-star-badge plotter-star-fuel">⛽ ${escapeGameHtml(sc)}</span>`
+        : `<span class="plotter-star-badge plotter-star-standard">${escapeGameHtml(sc)}</span>`;
+}
+
+function appendNestedInGameSubRows(tbody, subHops, mode) {
+    if (!tbody || !Array.isArray(subHops) || !subHops.length) return;
+    subHops.forEach(item => {
+        const uh = item.hop || {};
+        const tr = document.createElement('tr');
+        const stCls = item.status === 'completed'
+            ? 'plotter-row-completed'
+            : (item.status === 'current' ? 'plotter-row-current' : '');
+        tr.className = `plotter-sub-row ${stCls}`.trim();
+        const stHtml = item.status === 'completed'
+            ? '<span class="plotter-done-badge" title="Cleared">↳ ✓</span>'
+            : (item.status === 'current'
+                ? '<span class="plotter-next-badge" title="Next Jump">↳ ▶</span>'
+                : '<span style="color: var(--text-muted); font-weight: 600;">↳</span>');
+        const starBadge = buildSettingsSubStarBadge(uh);
+        const jDist = uh.distance_ly != null ? `${Number(uh.distance_ly).toFixed(1)} LY` : '—';
+        const rDist = uh.remaining_ly != null ? `${Number(uh.remaining_ly).toFixed(1)} LY` : '—';
+        if (mode === 'carrier' || mode === 'riches') {
+            tr.innerHTML = `
+                <td>${stHtml}</td>
+                <td class="sub-sys-cell"></td>
+                <td>${jDist}</td>
+                <td>${starBadge}</td>
+                <td>${rDist}</td>
+            `;
+        } else {
+            tr.innerHTML = `
+                <td>${stHtml}</td>
+                <td class="sub-sys-cell"></td>
+                <td>${starBadge}</td>
+                <td>${jDist}</td>
+                <td>${rDist}</td>
+            `;
+        }
+        const sysCell = tr.querySelector('.sub-sys-cell');
+        if (sysCell) {
+            const wrap = document.createElement('div');
+            wrap.className = 'plotter-sub-indent';
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'plotter-copy-btn plotter-target-text';
+            btn.title = 'Click to copy system name';
+            btn.innerHTML = `<span>${escapeGameHtml(uh.system || '')}</span><span style="opacity:0.6;font-size:0.74rem;">📋</span>`;
+            btn.onclick = () => copyTextWithFeedback(uh.system || '', btn);
+            wrap.appendChild(btn);
+            sysCell.appendChild(wrap);
+        }
+        tbody.appendChild(tr);
+    });
+}
+
+function prependDetourSubRows(tbody, matchInfo, mode) {
+    if (!tbody || !matchInfo || !matchInfo.isDetour || !Array.isArray(matchInfo.subHops) || !matchInfo.subHops.length) return;
+    const hdr = document.createElement('tr');
+    hdr.className = 'plotter-row-current';
+    hdr.innerHTML = `
+        <td><span class="plotter-next-badge">🧭 DETOUR</span></td>
+        <td colspan="2"><strong>In-Game Course → ${escapeGameHtml(matchInfo.destSystem || '')}</strong></td>
+        <td>${matchInfo.remUserJumps}j</td>
+        <td></td>
+    `;
+    tbody.appendChild(hdr);
+    appendNestedInGameSubRows(tbody, matchInfo.subHops, mode);
+}
+
+function buildRouteSummaryText(route, extraSuffix = '', userRoute = null) {
     if (!route || !Array.isArray(route.hops) || route.hops.length === 0) return '';
     const start = route.start_system || route.hops[0]?.system || '—';
     const dest = route.destination_system || route.hops[route.hops.length - 1]?.system || '—';
-    const cur = route.current_hop_index || 1;
-    const total = route.hops.length;
+    const hops = route.hops;
+    const isMultiJump = hops.some(h => Number(h?.jumps_to_next || 0) > 0);
+    let progressTxt = '';
+    if (isMultiJump) {
+        const curIdx = resolveSettingsRouteCurIdx(route);
+        const effIdx = curIdx >= 0 ? curIdx : 0;
+        let totalJumps = Math.max(
+            hops.reduce((acc, h) => acc + Math.max(0, Number(h?.jumps_to_next || 0)), 0),
+            Number(route.total_jumps || 0)
+        );
+        let remJumps = hops.slice(effIdx).reduce((acc, h) => acc + Math.max(0, Number(h?.jumps_to_next || 0)), 0);
+        const matchInfo = userRoute ? matchUserRouteToSpansh(route, effIdx, userRoute) : null;
+        if (matchInfo && !matchInfo.isDetour && matchInfo.matchedAbsIdx === effIdx) {
+            const estLeg = Math.max(1, Number(hops[effIdx]?.jumps_to_next || 1));
+            remJumps = Math.max(0, remJumps - estLeg + matchInfo.remUserJumps);
+            totalJumps = Math.max(remJumps, totalJumps + (matchInfo.totalUserJumps - estLeg));
+        }
+        const remWp = Math.max(0, hops.length - Math.max(effIdx, Number(hops[0]?.jumps_to_next) === 0 ? 1 : 0));
+        progressTxt = `${remJumps}/${totalJumps} jumps (${remWp} waypoints)`;
+    } else if (route.route_type === 'user') {
+        const rem = route.remaining_jumps ?? Math.max(0, hops.length - Number(route.current_hop_index || 0));
+        progressTxt = `${rem}/${hops.length} jumps`;
+    } else {
+        const cur = route.current_hop_index || 1;
+        progressTxt = `Hop ${cur}/${hops.length}`;
+    }
     const remLy = route.remaining_ly != null ? `${Number(route.remaining_ly).toFixed(1)} LY` : '';
     const tail = extraSuffix || remLy;
-    return `Start: ${start} → Destination: ${dest} | Hop ${cur}/${total}${tail ? ` (${tail})` : ''}`;
+    return `Start: ${start} → Destination: ${dest} | ${progressTxt}${tail ? ` (${tail})` : ''}`;
 }
 
-function renderEdPlotterAccordionHeader(sectionKey, route, activeType, extraSuffix = '') {
+function renderEdPlotterAccordionHeader(sectionKey, route, activeType, extraSuffix = '', userRoute = null) {
     const card = document.getElementById(`plotter-card-${sectionKey}`);
     const summaryEl = document.getElementById(`plotter-summary-${sectionKey}`);
     const badgeActive = document.getElementById(`plotter-badge-active-${sectionKey}`);
@@ -5360,7 +5524,7 @@ function renderEdPlotterAccordionHeader(sectionKey, route, activeType, extraSuff
 
     if (summaryEl) {
         if (hasRoute) {
-            summaryEl.textContent = buildRouteSummaryText(route, extraSuffix);
+            summaryEl.textContent = buildRouteSummaryText(route, extraSuffix, userRoute);
             summaryEl.classList.remove('hidden');
         } else {
             summaryEl.textContent = '';
@@ -5376,7 +5540,7 @@ function renderEdPlotterAccordionHeader(sectionKey, route, activeType, extraSuff
     }
 }
 
-function renderNeutronTable(route, telemetry) {
+function renderNeutronTable(route, telemetry, userRoute = null, isActive = false) {
     const metaEl = document.getElementById('plotter-meta-neutron');
     const tbody = document.getElementById('tbody-plotter-neutron');
     if (!tbody) return;
@@ -5398,8 +5562,14 @@ function renderNeutronTable(route, telemetry) {
         `;
     }
 
+    const curIdx = resolveSettingsRouteCurIdx(route);
+    const matchInfo = userRoute ? matchUserRouteToSpansh(route, curIdx, userRoute) : null;
+
     tbody.innerHTML = '';
-    route.hops.forEach(hop => {
+    if (isActive && matchInfo && matchInfo.isDetour) {
+        prependDetourSubRows(tbody, matchInfo, 'neutron');
+    }
+    route.hops.forEach((hop, idx) => {
         const tr = document.createElement('tr');
         const st = hop.status || 'pending';
         tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
@@ -5429,10 +5599,13 @@ function renderNeutronTable(route, telemetry) {
             sysCell.appendChild(btn);
         }
         tbody.appendChild(tr);
+        if (matchInfo && !matchInfo.isDetour && matchInfo.matchedAbsIdx === idx && matchInfo.subHops.length) {
+            appendNestedInGameSubRows(tbody, matchInfo.subHops, 'neutron');
+        }
     });
 }
 
-function renderCargoTable(route, telemetry, uiState) {
+function renderCargoTable(route, telemetry, uiState, userRoute = null, isActive = false) {
     const metaEl = document.getElementById('plotter-meta-cargo');
     const tbody = document.getElementById('tbody-plotter-cargo');
     const filterVal = uiState?.cargo_facility_filter || route?.facility_filter || 'ports_and_settlements';
@@ -5463,8 +5636,14 @@ function renderCargoTable(route, telemetry, uiState) {
         `;
     }
 
+    const curIdx = resolveSettingsRouteCurIdx(route);
+    const matchInfo = userRoute ? matchUserRouteToSpansh(route, curIdx, userRoute) : null;
+
     tbody.innerHTML = '';
-    route.hops.forEach(hop => {
+    if (isActive && matchInfo && matchInfo.isDetour) {
+        prependDetourSubRows(tbody, matchInfo, 'cargo');
+    }
+    route.hops.forEach((hop, idx) => {
         const tr = document.createElement('tr');
         const st = hop.status || 'pending';
         tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
@@ -5489,10 +5668,13 @@ function renderCargoTable(route, telemetry, uiState) {
             <td><strong>${escapeGameHtml(profitStr)}</strong></td>
         `;
         tbody.appendChild(tr);
+        if (matchInfo && !matchInfo.isDetour && matchInfo.matchedAbsIdx === idx && matchInfo.subHops.length) {
+            appendNestedInGameSubRows(tbody, matchInfo.subHops, 'cargo');
+        }
     });
 }
 
-function renderXenoTable(route, telemetry, uiState) {
+function renderXenoTable(route, telemetry, uiState, userRoute = null, isActive = false) {
     const metaEl = document.getElementById('plotter-meta-xeno');
     const tbody = document.getElementById('tbody-plotter-xeno');
     const hpChk = document.getElementById('chk-xeno-high-payout');
@@ -5516,8 +5698,14 @@ function renderXenoTable(route, telemetry, uiState) {
         `;
     }
 
+    const curIdx = resolveSettingsRouteCurIdx(route);
+    const matchInfo = userRoute ? matchUserRouteToSpansh(route, curIdx, userRoute) : null;
+
     tbody.innerHTML = '';
-    route.hops.forEach(hop => {
+    if (isActive && matchInfo && matchInfo.isDetour) {
+        prependDetourSubRows(tbody, matchInfo, 'xeno');
+    }
+    route.hops.forEach((hop, idx) => {
         const tr = document.createElement('tr');
         const st = hop.status || 'pending';
         tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
@@ -5542,7 +5730,195 @@ function renderXenoTable(route, telemetry, uiState) {
             <td><span class="${samplesCls}">${samplesDone}/${samplesReq}</span></td>
         `;
         tbody.appendChild(tr);
+        if (matchInfo && !matchInfo.isDetour && matchInfo.matchedAbsIdx === idx && matchInfo.subHops.length) {
+            appendNestedInGameSubRows(tbody, matchInfo.subHops, 'xeno');
+        }
     });
+}
+
+function renderUserNavTable(userRoute, telemetry) {
+    const metaEl = document.getElementById('plotter-meta-user');
+    const tbody = document.getElementById('tbody-plotter-user');
+    const summaryEl = document.getElementById('plotter-summary-user');
+    const badgeActive = document.getElementById('plotter-badge-active-user');
+    const hasRoute = Boolean(userRoute && Array.isArray(userRoute.hops) && userRoute.hops.length > 0);
+    if (summaryEl) {
+        if (hasRoute) {
+            summaryEl.textContent = buildRouteSummaryText(userRoute);
+            summaryEl.classList.remove('hidden');
+        } else {
+            summaryEl.textContent = '';
+            summaryEl.classList.add('hidden');
+        }
+    }
+    if (badgeActive) badgeActive.classList.toggle('hidden', !hasRoute);
+    if (!tbody) return;
+    if (!hasRoute) {
+        if (metaEl) metaEl.innerHTML = '<span>No in-game route plotted in Galaxy Map.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No in-game route plotted yet.</td></tr>';
+        return;
+    }
+    const curIdx = Math.max(0, Number(userRoute.current_hop_index || 0));
+    const curLoc = telemetry?.star_system || 'Unknown';
+    if (metaEl) {
+        metaEl.innerHTML = `
+            <span class="plotter-meta-item">Current Location: <strong>${escapeGameHtml(curLoc)}</strong></span>
+            <span class="plotter-meta-item">Destination: <strong>${escapeGameHtml(userRoute.destination_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Remaining Jumps: <strong>${userRoute.remaining_jumps ?? Math.max(0, userRoute.hops.length - curIdx)}</strong></span>
+            <span class="plotter-meta-item">Remaining LY: <strong>${Number(userRoute.remaining_ly || 0).toFixed(1)} LY</strong></span>
+        `;
+    }
+    tbody.innerHTML = '';
+    userRoute.hops.forEach((hop, idx) => {
+        const tr = document.createElement('tr');
+        const st = idx < curIdx ? 'completed' : (idx === curIdx ? 'current' : 'pending');
+        tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
+        const sc = String(hop.star_class || '').trim();
+        const starBadge = hop.scoopable
+            ? `<span class="plotter-star-badge plotter-star-fuel">⛽ ${escapeGameHtml(sc || 'Scoopable')}</span>`
+            : `<span class="plotter-star-badge plotter-star-standard">${escapeGameHtml(sc || 'Standard')}</span>`;
+        tr.innerHTML = `
+            <td>${renderStatusCell({ status: st, index: idx + 1 })}</td>
+            <td class="user-sys-cell"></td>
+            <td>${starBadge}</td>
+            <td>${hop.distance_ly != null ? Number(hop.distance_ly).toFixed(1) + ' LY' : '—'}</td>
+            <td>${hop.remaining_ly != null ? Number(hop.remaining_ly).toFixed(1) + ' LY' : '—'}</td>
+        `;
+        const sysCell = tr.querySelector('.user-sys-cell');
+        if (sysCell) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'plotter-copy-btn plotter-target-text';
+            btn.innerHTML = `<span>${escapeGameHtml(hop.system || '')}</span><span style="opacity:0.6;font-size:0.74rem;">📋</span>`;
+            btn.onclick = () => copyTextWithFeedback(hop.system || '', btn);
+            sysCell.appendChild(btn);
+        }
+        tbody.appendChild(tr);
+    });
+}
+
+function renderCarrierTable(route, telemetry, userRoute = null, isActive = false) {
+    const metaEl = document.getElementById('plotter-meta-carrier');
+    const tbody = document.getElementById('tbody-plotter-carrier');
+    if (!tbody) return;
+    if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
+        if (metaEl) metaEl.innerHTML = '<span>No Fleet Carrier route plotted. Ask Soleneth: <em>"Plot a carrier route to Colonia"</em>.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No carrier route plotted yet.</td></tr>';
+        return;
+    }
+    const curLoc = telemetry?.star_system || 'Unknown';
+    if (metaEl) {
+        metaEl.innerHTML = `
+            <span class="plotter-meta-item">Start: <strong>${escapeGameHtml(route.start_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Current: <strong>${escapeGameHtml(curLoc)}</strong></span>
+            <span class="plotter-meta-item">Destination: <strong>${escapeGameHtml(route.destination_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Tritium Used: <strong>${Number(route.total_tritium_used || 0).toLocaleString()} t</strong></span>
+            <span class="plotter-meta-item">Refuel Stops: <strong>${Number(route.restock_stops || 0)}</strong></span>
+        `;
+    }
+    const curIdx = resolveSettingsRouteCurIdx(route);
+    const matchInfo = userRoute ? matchUserRouteToSpansh(route, curIdx, userRoute) : null;
+    tbody.innerHTML = '';
+    if (isActive && matchInfo && matchInfo.isDetour) {
+        prependDetourSubRows(tbody, matchInfo, 'carrier');
+    }
+    route.hops.forEach((hop, idx) => {
+        const tr = document.createElement('tr');
+        const st = hop.status || 'pending';
+        tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
+        const tags = [];
+        if (hop.fuel_used != null) tags.push(`${hop.fuel_used}t Trit`);
+        if (hop.restock_tritium) tags.push('⛽ Refuel');
+        if (hop.has_icy_ring) tags.push('🧊 Icy Ring');
+        tr.innerHTML = `
+            <td>${renderStatusCell(hop)}</td>
+            <td class="car-sys-cell"></td>
+            <td>${hop.distance_ly != null ? Number(hop.distance_ly).toFixed(1) + ' LY' : '—'}</td>
+            <td>${escapeGameHtml(tags.join(' · ') || '—')}</td>
+            <td>${hop.fuel_in_tank != null ? Number(hop.fuel_in_tank).toLocaleString() + ' t' : '—'}</td>
+        `;
+        const sysCell = tr.querySelector('.car-sys-cell');
+        if (sysCell) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'plotter-copy-btn plotter-target-text';
+            btn.innerHTML = `<span>${escapeGameHtml(hop.system || '')}</span><span style="opacity:0.6;font-size:0.74rem;">📋</span>`;
+            btn.onclick = () => copyTextWithFeedback(hop.system || '', btn);
+            sysCell.appendChild(btn);
+        }
+        tbody.appendChild(tr);
+        if (matchInfo && !matchInfo.isDetour && matchInfo.matchedAbsIdx === idx && matchInfo.subHops.length) {
+            appendNestedInGameSubRows(tbody, matchInfo.subHops, 'carrier');
+        }
+    });
+}
+
+function renderRichesTable(route, telemetry, userRoute = null, isActive = false) {
+    const metaEl = document.getElementById('plotter-meta-riches');
+    const tbody = document.getElementById('tbody-plotter-riches');
+    if (!tbody) return;
+    if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
+        if (metaEl) metaEl.innerHTML = '<span>No Road to Riches route plotted. Ask Soleneth: <em>"Plot a Road to Riches route"</em>.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No Road to Riches route plotted yet.</td></tr>';
+        return;
+    }
+    const curLoc = telemetry?.star_system || 'Unknown';
+    if (metaEl) {
+        metaEl.innerHTML = `
+            <span class="plotter-meta-item">Start: <strong>${escapeGameHtml(route.start_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Current: <strong>${escapeGameHtml(curLoc)}</strong></span>
+            <span class="plotter-meta-item">Destination: <strong>${escapeGameHtml(route.destination_system || 'Loop')}</strong></span>
+            <span class="plotter-meta-item">Est. Value: <strong>${escapeGameHtml(formatCreditsShort(route.est_total_value || 0))}</strong></span>
+        `;
+    }
+    const curIdx = resolveSettingsRouteCurIdx(route);
+    const matchInfo = userRoute ? matchUserRouteToSpansh(route, curIdx, userRoute) : null;
+    tbody.innerHTML = '';
+    if (isActive && matchInfo && matchInfo.isDetour) {
+        prependDetourSubRows(tbody, matchInfo, 'riches');
+    }
+    route.hops.forEach((hop, idx) => {
+        const tr = document.createElement('tr');
+        const st = hop.status || 'pending';
+        tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
+        const bList = Array.isArray(hop.bodies) ? hop.bodies : [];
+        const bodyTxt = bList.map(b => `${b.name || b.body || '?'} (${b.subtype || b.type || 'Body'})`).join(', ') || '—';
+        tr.innerHTML = `
+            <td>${renderStatusCell(hop)}</td>
+            <td class="ric-sys-cell"></td>
+            <td>${hop.distance_ly != null ? Number(hop.distance_ly).toFixed(1) + ' LY' : '—'}</td>
+            <td>${escapeGameHtml(bodyTxt)}</td>
+            <td><strong>${escapeGameHtml(hop.est_system_value != null ? formatCreditsShort(hop.est_system_value) : '—')}</strong></td>
+        `;
+        const sysCell = tr.querySelector('.ric-sys-cell');
+        if (sysCell) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'plotter-copy-btn plotter-target-text';
+            btn.innerHTML = `<span>${escapeGameHtml(hop.system || '')}</span><span style="opacity:0.6;font-size:0.74rem;">📋</span>`;
+            btn.onclick = () => copyTextWithFeedback(hop.system || '', btn);
+            sysCell.appendChild(btn);
+        }
+        tbody.appendChild(tr);
+        if (matchInfo && !matchInfo.isDetour && matchInfo.matchedAbsIdx === idx && matchInfo.subHops.length) {
+            appendNestedInGameSubRows(tbody, matchInfo.subHops, 'riches');
+        }
+    });
+}
+
+function renderPlotterNextHopBind(bindData) {
+    const keyDisp = document.getElementById('plotter-next-hop-key-display');
+    const ctrlDisp = document.getElementById('plotter-next-hop-ctrl-display');
+    const hk = String((bindData && (bindData.display || bindData.hotkey)) || '').trim();
+    const ct = String((bindData && (bindData.controller_display || bindData.controller_binding)) || '').trim();
+    if (keyDisp) {
+        keyDisp.textContent = hk || 'Not Set';
+        keyDisp.className = `badge-status ${hk ? 'badge-info' : 'badge-offline'}`;
+    }
+    if (ctrlDisp) {
+        ctrlDisp.textContent = ct || 'Not Set';
+        ctrlDisp.className = `badge-status ${ct ? 'badge-info' : 'badge-offline'}`;
+    }
 }
 
 function renderEdPlotterState(data) {
@@ -5553,6 +5929,17 @@ function renderEdPlotterState(data) {
     const uiState = data.ui_state || {};
     const routes = data.routes || {};
     const activeRt = data.active_route_type || null;
+    const userRoute = (data.user_nav_route && Array.isArray(data.user_nav_route.hops) && data.user_nav_route.hops.length > 0)
+        ? data.user_nav_route
+        : null;
+    const userRemJumps = userRoute ? Math.max(0, userRoute.hops.length - Math.max(0, Number(userRoute.current_hop_index || 0))) : 0;
+    const hasUserRoute = Boolean(userRoute && userRemJumps > 0);
+    const isUserNested = hasUserRoute && ['neutron', 'cargo', 'xeno', 'carrier', 'riches'].some(rt => {
+        const cand = routes[rt];
+        if (!cand || !Array.isArray(cand.hops) || !cand.hops.length) return false;
+        const m = matchUserRouteToSpansh(cand, resolveSettingsRouteCurIdx(cand), userRoute);
+        return Boolean(m && !m.isDetour);
+    });
 
     // Top Header Bar
     const locEl = document.getElementById('plotter-current-location');
@@ -5564,7 +5951,15 @@ function renderEdPlotterState(data) {
     if (specsEl) {
         const parts = [];
         if (tel.ship_name || tel.ship_type) parts.push(tel.ship_name || tel.ship_type);
-        if (tel.max_jump_range > 0) parts.push(`${Number(tel.max_jump_range).toFixed(1)} LY Jump`);
+        const curJr = Number(tel.current_jump_range || 0);
+        const maxJr = Number(tel.max_jump_range || 0);
+        if (curJr > 0 && maxJr > 0 && Math.abs(maxJr - curJr) >= 0.05) {
+            parts.push(`${curJr.toFixed(2)} LY Jump (Max ${maxJr.toFixed(1)})`);
+        } else if (curJr > 0) {
+            parts.push(`${curJr.toFixed(2)} LY Jump`);
+        } else if (maxJr > 0) {
+            parts.push(`${maxJr.toFixed(1)} LY Jump`);
+        }
         if (tel.cargo_capacity > 0) parts.push(`${tel.cargo_capacity}t Cargo`);
         if (tel.ship_pad_size) parts.push(`Pad ${tel.ship_pad_size}`);
         specsEl.textContent = parts.length ? parts.join(' · ') : 'Waiting for ship Loadout telemetry...';
@@ -5576,35 +5971,80 @@ function renderEdPlotterState(data) {
         ownerEl.className = `badge-status ${activeRt ? 'badge-info' : 'badge-offline'}`;
     }
     if (nextHopEl) {
-        nextHopEl.textContent = data.active_next_hop?.system || '—';
+        let nextLabel = data.active_next_hop?.system || '—';
+        if (activeRt && routes[activeRt] && hasUserRoute) {
+            const ar = routes[activeRt];
+            const arIdx = resolveSettingsRouteCurIdx(ar);
+            const m = matchUserRouteToSpansh(ar, arIdx, userRoute);
+            if (m && !m.isDetour && m.matchedAbsIdx === arIdx && m.nextImmediateHop?.system) {
+                const subSys = String(m.nextImmediateHop.system).trim();
+                if (subSys && subSys.toLowerCase() !== nextLabel.toLowerCase()) {
+                    nextLabel = `${nextLabel} (via ${subSys})`;
+                }
+            }
+        }
+        nextHopEl.textContent = nextLabel;
     }
 
-    // Apply persisted collapsed states
+    // Apply persisted collapsed states & show/hide Fleet Carrier / In-Game sections dynamically
     const collapsed = uiState.collapsed || {};
-    ['neutron', 'cargo', 'xeno'].forEach(sec => {
+    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'user'].forEach(sec => {
         const card = document.getElementById(`plotter-card-${sec}`);
         if (card) card.classList.toggle('collapsed', Boolean(collapsed[sec]));
     });
+    const carrierCard = document.getElementById('plotter-card-carrier');
+    if (carrierCard) {
+        const showCarrier = Boolean(data.has_carrier_poi || (routes.carrier && Array.isArray(routes.carrier.hops) && routes.carrier.hops.length > 0));
+        carrierCard.classList.toggle('hidden', !showCarrier);
+    }
+    const userCard = document.getElementById('plotter-card-user');
+    if (userCard) {
+        userCard.classList.toggle('hidden', !hasUserRoute || isUserNested);
+    }
+
+    renderPlotterNextHopBind(data.next_hop_bind || {});
 
     // Render each section header + body
-    renderEdPlotterAccordionHeader('neutron', routes.neutron, activeRt);
-    renderNeutronTable(routes.neutron, tel);
+    renderEdPlotterAccordionHeader('neutron', routes.neutron, activeRt, '', userRoute);
+    renderNeutronTable(routes.neutron, tel, userRoute, activeRt === 'neutron');
 
     renderEdPlotterAccordionHeader(
         'cargo',
         routes.cargo,
         activeRt,
-        routes.cargo?.est_total_profit ? formatCreditsShort(routes.cargo.est_total_profit) : ''
+        routes.cargo?.est_total_profit ? formatCreditsShort(routes.cargo.est_total_profit) : '',
+        userRoute
     );
-    renderCargoTable(routes.cargo, tel, uiState);
+    renderCargoTable(routes.cargo, tel, uiState, userRoute, activeRt === 'cargo');
 
     renderEdPlotterAccordionHeader(
         'xeno',
         routes.xeno,
         activeRt,
-        routes.xeno?.est_survey_value ? formatCreditsShort(routes.xeno.est_survey_value) : ''
+        routes.xeno?.est_survey_value ? formatCreditsShort(routes.xeno.est_survey_value) : '',
+        userRoute
     );
-    renderXenoTable(routes.xeno, tel, uiState);
+    renderXenoTable(routes.xeno, tel, uiState, userRoute, activeRt === 'xeno');
+
+    renderUserNavTable(userRoute, tel);
+
+    renderEdPlotterAccordionHeader(
+        'carrier',
+        routes.carrier,
+        activeRt,
+        routes.carrier?.total_tritium_used ? `${Number(routes.carrier.total_tritium_used).toLocaleString()}t` : '',
+        userRoute
+    );
+    renderCarrierTable(routes.carrier, tel, userRoute, activeRt === 'carrier');
+
+    renderEdPlotterAccordionHeader(
+        'riches',
+        routes.riches,
+        activeRt,
+        routes.riches?.est_total_value ? formatCreditsShort(routes.riches.est_total_value) : '',
+        userRoute
+    );
+    renderRichesTable(routes.riches, tel, userRoute, activeRt === 'riches');
 }
 
 async function refreshEdPlotterState() {
@@ -5705,8 +6145,104 @@ function initEdPlotterAndEddnEvents() {
         if (res && res.success) renderEdPlotterState(res);
     });
 
-    // 3. Three Collapsible Route Accordions + Set Active / Clear buttons
-    ['neutron', 'cargo', 'xeno'].forEach(sec => {
+    // 2b. Per-Game Plot Next Hop Keyboard & Controller/HOTAS Binds
+    let _plotterKeyRecording = false;
+    let _plotterKeyListener = null;
+    const stopPlotterKeyRecording = (fallbackTxt = null) => {
+        _plotterKeyRecording = false;
+        if (_plotterKeyListener) {
+            document.removeEventListener('keydown', _plotterKeyListener, true);
+            _plotterKeyListener = null;
+        }
+        const btn = document.getElementById('btn-bind-plotter-next-hop-key');
+        const disp = document.getElementById('plotter-next-hop-key-display');
+        if (btn) btn.classList.remove('recording');
+        if (disp && fallbackTxt !== null) disp.textContent = fallbackTxt || 'Not Set';
+    };
+
+    document.getElementById('btn-bind-plotter-next-hop-key')?.addEventListener('click', () => {
+        const curBind = (_lastPlotterSnapshot && _lastPlotterSnapshot.next_hop_bind) || {};
+        const prevTxt = curBind.display || curBind.hotkey || 'Not Set';
+        if (_plotterKeyRecording) {
+            stopPlotterKeyRecording(prevTxt);
+            return;
+        }
+        _plotterKeyRecording = true;
+        const btn = document.getElementById('btn-bind-plotter-next-hop-key');
+        const disp = document.getElementById('plotter-next-hop-key-display');
+        if (btn) btn.classList.add('recording');
+        if (disp) {
+            disp.textContent = 'PRESS KEY COMBO...';
+            disp.className = 'badge-status badge-info';
+        }
+        _plotterKeyListener = async (e) => {
+            if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.key === 'Escape') {
+                stopPlotterKeyRecording(prevTxt);
+                renderPlotterNextHopBind(curBind);
+                return;
+            }
+            const mods = [];
+            const dParts = [];
+            if (e.ctrlKey) { mods.push('Control'); dParts.push('Ctrl'); }
+            if (e.altKey) { mods.push('Alt'); dParts.push('Alt'); }
+            if (e.shiftKey) { mods.push('Shift'); dParts.push('Shift'); }
+            let kName = e.code || e.key;
+            if (kName.startsWith('Key')) kName = kName.substring(3);
+            if (kName.startsWith('Digit')) kName = kName.substring(5);
+            if (kName === 'Backquote') kName = '~';
+            dParts.push(kName);
+            const hotkeyStr = dParts.join('+');
+            const vk = e.keyCode || null;
+            stopPlotterKeyRecording(hotkeyStr);
+            if (activeGameId && window.pywebview?.api?.set_ed_plotter_next_hop_hotkey) {
+                const res = await window.pywebview.api.set_ed_plotter_next_hop_hotkey(activeGameId, hotkeyStr, vk, mods, hotkeyStr);
+                if (res && res.success) {
+                    if (_lastPlotterSnapshot) _lastPlotterSnapshot.next_hop_bind = res;
+                    renderPlotterNextHopBind(res);
+                }
+            }
+        };
+        document.addEventListener('keydown', _plotterKeyListener, true);
+    });
+
+    document.getElementById('btn-clear-plotter-next-hop-key')?.addEventListener('click', async () => {
+        stopPlotterKeyRecording();
+        if (activeGameId && window.pywebview?.api?.clear_ed_plotter_next_hop_bind) {
+            const res = await window.pywebview.api.clear_ed_plotter_next_hop_bind(activeGameId, 'key');
+            if (res && res.success) {
+                if (_lastPlotterSnapshot) _lastPlotterSnapshot.next_hop_bind = res;
+                renderPlotterNextHopBind(res);
+            }
+        }
+    });
+
+    document.getElementById('btn-bind-plotter-next-hop-ctrl')?.addEventListener('click', async () => {
+        if (!activeGameId || typeof window.solenethCaptureControllerButton !== 'function') return;
+        const res = await window.solenethCaptureControllerButton(
+            'Press any button on your Gamepad or HOTAS stick/throttle for Plot Next Hop...',
+            'capture_ed_plotter_next_hop_controller'
+        );
+        if (res && res.success) {
+            if (_lastPlotterSnapshot) _lastPlotterSnapshot.next_hop_bind = res;
+            renderPlotterNextHopBind(res);
+        }
+    });
+
+    document.getElementById('btn-clear-plotter-next-hop-ctrl')?.addEventListener('click', async () => {
+        if (activeGameId && window.pywebview?.api?.clear_ed_plotter_next_hop_bind) {
+            const res = await window.pywebview.api.clear_ed_plotter_next_hop_bind(activeGameId, 'controller');
+            if (res && res.success) {
+                if (_lastPlotterSnapshot) _lastPlotterSnapshot.next_hop_bind = res;
+                renderPlotterNextHopBind(res);
+            }
+        }
+    });
+
+    // 3. Collapsible Route Accordions + Set Active / Clear buttons
+    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'user'].forEach(sec => {
         const header = document.getElementById(`plotter-header-${sec}`);
         const card = document.getElementById(`plotter-card-${sec}`);
         const toggleSec = async () => {
@@ -5746,6 +6282,39 @@ function initEdPlotterAndEddnEvents() {
             if (res && res.success) renderEdPlotterState(res);
         });
     });
+
+    const btnImportSpansh = document.getElementById('btn-import-spansh-neutron');
+    const inpImportSpansh = document.getElementById('input-import-spansh-neutron');
+    if (btnImportSpansh && inpImportSpansh) {
+        btnImportSpansh.addEventListener('click', (e) => {
+            e.stopPropagation();
+            inpImportSpansh.value = '';
+            inpImportSpansh.click();
+        });
+        inpImportSpansh.addEventListener('change', async () => {
+            const file = inpImportSpansh.files && inpImportSpansh.files[0];
+            if (!file || !window.pywebview?.api?.ed_plotter_import_spansh_neutron) return;
+            try {
+                const rawText = await file.text();
+                const res = await window.pywebview.api.ed_plotter_import_spansh_neutron(file.name, rawText);
+                if (!res || !res.success) {
+                    alert((res && res.error) || 'Failed to import Spansh route.');
+                    return;
+                }
+                if (res.plotter) renderEdPlotterState(res.plotter);
+                if (window.pywebview?.api?.get_game_telemetry) {
+                    try {
+                        const latestTel = await window.pywebview.api.get_game_telemetry();
+                        if (latestTel && typeof pushSanitizedPanelTelemetry === 'function') {
+                            pushSanitizedPanelTelemetry(latestTel, true);
+                        }
+                    } catch (_) {}
+                }
+            } catch (err) {
+                alert(`Import failed: ${err?.message || err}`);
+            }
+        });
+    }
 
     // 4. Cargo Vector Facility Filter Segmented Pills
     document.querySelectorAll('#cargo-facility-filter-group .plotter-seg-btn').forEach(btn => {

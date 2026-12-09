@@ -10,6 +10,8 @@ Provides:
 """
 
 import copy
+import csv
+import io
 import json
 import os
 import re
@@ -188,6 +190,167 @@ def _extract_star_type(star_class: str, is_neutron: bool) -> str:
     return "standard"
 
 
+def _detect_supercharge_multiplier(ship_type: str = "", ship_name: str = "") -> int:
+    """Returns 6 for Caspian Explorer (6x neutron boost), otherwise 4."""
+    blob = f"{ship_type} {ship_name}".strip().lower()
+    if "caspian" in blob or "explorer_nx" in blob:
+        return 6
+    return 4
+
+
+_GUARDIAN_FSD_BOOSTER_BONUS: Dict[int, float] = {
+    1: 4.0,
+    2: 6.0,
+    3: 7.75,
+    4: 9.25,
+    5: 10.5,
+}
+
+_FSD_MAX_FUEL_TABLE: Dict[int, Dict[int, float]] = {
+    2: {5: 0.9, 4: 0.8, 3: 0.6, 2: 0.6, 1: 0.6},
+    3: {5: 1.8, 4: 1.5, 3: 1.2, 2: 1.2, 1: 1.2},
+    4: {5: 3.0, 4: 2.5, 3: 2.0, 2: 2.0, 1: 2.0},
+    5: {5: 5.0, 4: 4.1, 3: 3.3, 2: 3.3, 1: 3.3},
+    6: {5: 8.0, 4: 6.6, 3: 5.3, 2: 5.3, 1: 5.3},
+    7: {5: 12.8, 4: 10.6, 3: 8.5, 2: 8.5, 1: 8.5},
+    8: {5: 13.6, 4: 11.2, 3: 9.0, 2: 9.0, 1: 9.0},
+}
+
+_SCO_CLASS_A_MAX_FUEL: Dict[int, float] = {
+    2: 1.0,
+    3: 1.9,
+    4: 3.2,
+    5: 5.2,
+    6: 8.4,
+    7: 12.8,
+    8: 13.6,
+}
+
+
+def extract_fsd_loadout_specs(modules: Optional[List[Dict[str, Any]]]) -> Dict[str, float]:
+    """Extracts Guardian FSD Booster flat LY bonus and FSD max fuel per jump from Loadout Modules."""
+    booster_bonus = 0.0
+    max_fuel = 0.0
+    if not isinstance(modules, list):
+        return {"fsd_booster_bonus": booster_bonus, "fsd_max_fuel": max_fuel}
+
+    for mod in modules:
+        if not isinstance(mod, dict):
+            continue
+        item_low = str(mod.get("Item") or "").strip().lower()
+        slot_low = str(mod.get("Slot") or "").strip().lower()
+
+        if "guardianfsdbooster" in item_low and mod.get("On") is not False:
+            m_sz = re.search(r"size(\d+)", item_low)
+            if m_sz:
+                sz = int(m_sz.group(1))
+                booster_bonus = max(booster_bonus, float(_GUARDIAN_FSD_BOOSTER_BONUS.get(sz, 0.0)))
+            continue
+
+        if slot_low == "frameshiftdrive" or "hyperdrive" in item_low:
+            eng = mod.get("Engineering") if isinstance(mod.get("Engineering"), dict) else {}
+            mods = eng.get("Modifiers") if isinstance(eng.get("Modifiers"), list) else []
+            mod_fuel = 0.0
+            for mf in mods:
+                if isinstance(mf, dict) and str(mf.get("Label") or "").strip().lower() == "maxfuelperjump":
+                    try:
+                        v = float(mf.get("Value") or 0.0)
+                        if v > 0:
+                            mod_fuel = v
+                            break
+                    except (TypeError, ValueError):
+                        pass
+            if mod_fuel > 0:
+                max_fuel = mod_fuel
+                continue
+
+            m_sz = re.search(r"size(\d+)", item_low)
+            m_cls = re.search(r"class(\d+)", item_low)
+            sz = int(m_sz.group(1)) if m_sz else 0
+            cls = int(m_cls.group(1)) if m_cls else 5
+            if "overchargebooster_mkii" in item_low or ("mkii" in item_low and sz == 8):
+                base_fuel = 6.8
+            elif "overcharge" in item_low and cls == 5 and sz in _SCO_CLASS_A_MAX_FUEL:
+                base_fuel = _SCO_CLASS_A_MAX_FUEL[sz]
+            else:
+                base_fuel = float(_FSD_MAX_FUEL_TABLE.get(sz, {}).get(cls, 0.0))
+
+            if base_fuel > 0:
+                exp_eff = str(eng.get("ExperimentalEffect") or "").strip().lower()
+                if "fsd_fuelcapacity" in exp_eff or "deep" in exp_eff:
+                    base_fuel *= 1.10
+                max_fuel = round(base_fuel, 3)
+
+    return {"fsd_booster_bonus": round(booster_bonus, 2), "fsd_max_fuel": round(max_fuel, 3)}
+
+
+def compute_ship_jump_ranges(
+    max_jump_range: float,
+    unladen_mass: float = 0.0,
+    fuel_capacity_main: float = 0.0,
+    fuel_capacity_reserve: float = 0.0,
+    cargo_capacity: int = 0,
+    cargo_count: float = 0.0,
+    modules: Optional[List[Dict[str, Any]]] = None,
+    fsd_booster_bonus: Optional[float] = None,
+    fsd_max_fuel: Optional[float] = None,
+) -> Dict[str, float]:
+    """
+    Computes flyable Current (full tank + current cargo) and Laden (full tank + max cargo)
+    jump ranges from Loadout MaxJumpRange and mass telemetry.
+    """
+    try:
+        r_max = float(max_jump_range or 0.0)
+    except (TypeError, ValueError):
+        r_max = 0.0
+    if r_max <= 0:
+        return {"max_jump_range": 0.0, "current_jump_range": 0.0, "laden_jump_range": 0.0}
+
+    try:
+        u_mass = float(unladen_mass or 0.0)
+        f_main = float(fuel_capacity_main or 0.0)
+        f_res = max(0.0, float(fuel_capacity_reserve or 0.0))
+        c_cap = max(0.0, float(cargo_capacity or 0))
+        c_cur = max(0.0, float(cargo_count or 0.0))
+    except (TypeError, ValueError):
+        u_mass, f_main, f_res, c_cap, c_cur = 0.0, 0.0, 0.0, 0.0, 0.0
+
+    r_max_round = round(r_max, 2)
+    if u_mass <= 0 or f_main <= 0:
+        return {
+            "max_jump_range": r_max_round,
+            "current_jump_range": r_max_round,
+            "laden_jump_range": r_max_round,
+        }
+
+    specs = extract_fsd_loadout_specs(modules) if modules else {}
+    if fsd_booster_bonus is not None and float(fsd_booster_bonus or 0.0) >= 0:
+        booster_ly = float(fsd_booster_bonus or 0.0)
+    else:
+        booster_ly = float(specs.get("fsd_booster_bonus") or 0.0)
+
+    if fsd_max_fuel is not None and float(fsd_max_fuel or 0.0) > 0:
+        f_max = float(fsd_max_fuel)
+    else:
+        f_max = float(specs.get("fsd_max_fuel") or 0.0)
+    if f_max <= 0:
+        f_max = min(f_main, 5.0)
+
+    base = max(0.0, r_max - booster_ly)
+    m_ref = u_mass + min(f_max, f_main)
+    full_tank = f_main + f_res
+    m_cur = u_mass + full_tank + c_cur
+    m_laden = u_mass + full_tank + c_cap
+
+    cur_rng = round(min(r_max, booster_ly + base * (m_ref / m_cur)), 2) if m_cur > 0 else r_max_round
+    laden_rng = round(min(r_max, booster_ly + base * (m_ref / m_laden)), 2) if m_laden > 0 else r_max_round
+    return {
+        "max_jump_range": r_max_round,
+        "current_jump_range": cur_rng,
+        "laden_jump_range": laden_rng,
+    }
+
+
 class ElitePlotterManager:
     """Manages Elite Dangerous Spansh route plotting, clipboard queuing, and live journal progression."""
 
@@ -241,6 +404,14 @@ class ElitePlotterManager:
                 "docked": False,
                 "star_pos": None,
                 "max_jump_range": 0.0,
+                "current_jump_range": 0.0,
+                "laden_jump_range": 0.0,
+                "unladen_mass": 0.0,
+                "fuel_capacity": 0.0,
+                "fuel_reserve_capacity": 0.0,
+                "cargo_count": 0.0,
+                "fsd_booster_bonus": 0.0,
+                "fsd_max_fuel": 0.0,
                 "cargo_capacity": 0,
                 "ship_pad_size": "M",
                 "ship_type": None,
@@ -304,6 +475,33 @@ class ElitePlotterManager:
         with self._lock:
             return self._state["telemetry"]
 
+    def _recompute_telemetry_jump_ranges(self, t: Dict[str, Any]) -> None:
+        max_jr = float(t.get("max_jump_range") or 0.0)
+        u_mass = float(t.get("unladen_mass") or 0.0)
+        f_main = float(t.get("fuel_capacity") or 0.0)
+        if max_jr <= 0:
+            t["current_jump_range"] = 0.0
+            t["laden_jump_range"] = 0.0
+            return
+        if u_mass > 0 and f_main > 0:
+            res = compute_ship_jump_ranges(
+                max_jump_range=max_jr,
+                unladen_mass=u_mass,
+                fuel_capacity_main=f_main,
+                fuel_capacity_reserve=float(t.get("fuel_reserve_capacity") or 0.0),
+                cargo_capacity=int(t.get("cargo_capacity") or 0),
+                cargo_count=float(t.get("cargo_count") or 0.0),
+                fsd_booster_bonus=float(t.get("fsd_booster_bonus") or 0.0),
+                fsd_max_fuel=float(t.get("fsd_max_fuel") or 0.0),
+            )
+            t["current_jump_range"] = res["current_jump_range"]
+            t["laden_jump_range"] = res["laden_jump_range"]
+        else:
+            if not float(t.get("current_jump_range") or 0.0):
+                t["current_jump_range"] = round(max_jr, 2)
+            if not float(t.get("laden_jump_range") or 0.0):
+                t["laden_jump_range"] = round(max_jr, 2)
+
     def sync_telemetry_from_state(self, tel_state: Optional[Dict[str, Any]]) -> None:
         """Synchronizes relevant Elite Dangerous ship/location fields from telemetry adapter state."""
         if not isinstance(tel_state, dict):
@@ -336,6 +534,63 @@ class ElitePlotterManager:
                         t["max_jump_range"] = round(jr, 2)
                 except (TypeError, ValueError):
                     pass
+            if tel_state.get("unladen_mass") is not None:
+                try:
+                    um = float(tel_state["unladen_mass"])
+                    if um > 0:
+                        t["unladen_mass"] = um
+                except (TypeError, ValueError):
+                    pass
+            if tel_state.get("fuel_capacity") is not None:
+                try:
+                    fc = float(tel_state["fuel_capacity"])
+                    if fc > 0:
+                        t["fuel_capacity"] = fc
+                except (TypeError, ValueError):
+                    pass
+            if tel_state.get("fuel_reserve_capacity") is not None:
+                try:
+                    fr = float(tel_state["fuel_reserve_capacity"])
+                    if fr >= 0:
+                        t["fuel_reserve_capacity"] = fr
+                except (TypeError, ValueError):
+                    pass
+            if tel_state.get("cargo_count") is not None:
+                try:
+                    cc = float(tel_state["cargo_count"])
+                    if cc >= 0:
+                        t["cargo_count"] = cc
+                except (TypeError, ValueError):
+                    pass
+            if tel_state.get("fsd_booster_bonus") is not None:
+                try:
+                    bb = float(tel_state["fsd_booster_bonus"])
+                    if bb >= 0:
+                        t["fsd_booster_bonus"] = bb
+                except (TypeError, ValueError):
+                    pass
+            if tel_state.get("fsd_max_fuel") is not None:
+                try:
+                    mf = float(tel_state["fsd_max_fuel"])
+                    if mf >= 0:
+                        t["fsd_max_fuel"] = mf
+                except (TypeError, ValueError):
+                    pass
+            if tel_state.get("current_jump_range") is not None:
+                try:
+                    cjr = float(tel_state["current_jump_range"])
+                    if cjr > 0:
+                        t["current_jump_range"] = round(cjr, 2)
+                except (TypeError, ValueError):
+                    pass
+            if tel_state.get("laden_jump_range") is not None:
+                try:
+                    ljr = float(tel_state["laden_jump_range"])
+                    if ljr > 0:
+                        t["laden_jump_range"] = round(ljr, 2)
+                except (TypeError, ValueError):
+                    pass
+            self._recompute_telemetry_jump_ranges(t)
             if tel_state.get("cargo_capacity") is not None:
                 try:
                     cap = int(tel_state["cargo_capacity"])
@@ -538,6 +793,7 @@ class ElitePlotterManager:
         jump_range: Optional[float] = None,
         efficiency: int = 60,
         set_active: bool = True,
+        supercharge_multiplier: Optional[int] = None,
     ) -> Dict[str, Any]:
         dest_clean = str(destination or "").strip()
         if not dest_clean:
@@ -551,15 +807,23 @@ class ElitePlotterManager:
         if not src_clean:
             return {"success": False, "error": "Current star system is unknown; please provide a source system."}
 
-        rng = float(jump_range or tel.get("max_jump_range") or 35.0)
+        rng = float(jump_range or tel.get("current_jump_range") or tel.get("max_jump_range") or 35.0)
         eff = max(1, min(100, int(efficiency or 60)))
+        try:
+            explicit_mult = int(supercharge_multiplier) if supercharge_multiplier is not None else 0
+        except (TypeError, ValueError):
+            explicit_mult = 0
+        mult = explicit_mult if explicit_mult > 0 else _detect_supercharge_multiplier(
+            str(tel.get("ship_type") or ""),
+            str(tel.get("ship_name") or ""),
+        )
 
         params = {
             "from": src_clean,
             "to": dest_clean,
             "range": round(rng, 2),
             "efficiency": eff,
-            "supercharge_multiplier": 4,
+            "supercharge_multiplier": mult,
         }
         try:
             result, resolved_source = self._query_spansh_with_nearest_fallback("route", params, source_param_key="from")
@@ -645,6 +909,168 @@ class ElitePlotterManager:
             "route": route_obj,
         }
 
+    def import_spansh_neutron_route(
+        self,
+        raw_text: str,
+        filename: str = "",
+        set_active: bool = True,
+    ) -> Dict[str, Any]:
+        """Imports a Spansh Neutron Plotter route from exported CSV or JSON text."""
+        text = str(raw_text or "").lstrip("\ufeff").strip()
+        if not text:
+            return {"success": False, "error": "Empty Spansh file."}
+
+        fname_low = str(filename or "").strip().lower()
+        is_json = fname_low.endswith(".json") or text.startswith("{") or text.startswith("[")
+        raw_rows: List[Dict[str, Any]] = []
+        json_meta: Dict[str, Any] = {}
+
+        if is_json:
+            try:
+                parsed = json.loads(text)
+            except Exception as exc:
+                return {"success": False, "error": f"Invalid Spansh JSON: {exc}"}
+            if isinstance(parsed, dict):
+                res_obj = parsed.get("result") if isinstance(parsed.get("result"), dict) else parsed
+                json_meta = res_obj if isinstance(res_obj, dict) else {}
+                cand_list = (
+                    res_obj.get("system_jumps")
+                    or res_obj.get("jumps")
+                    or res_obj.get("hops")
+                    or []
+                )
+                if isinstance(cand_list, list):
+                    raw_rows = [r for r in cand_list if isinstance(r, dict)]
+            elif isinstance(parsed, list):
+                raw_rows = [r for r in parsed if isinstance(r, dict)]
+        else:
+            try:
+                reader = csv.DictReader(io.StringIO(text))
+                for row in reader:
+                    if isinstance(row, dict):
+                        norm_row = {str(k).strip().lower(): v for k, v in row.items() if k is not None}
+                        raw_rows.append(norm_row)
+            except Exception as exc:
+                return {"success": False, "error": f"Invalid Spansh CSV: {exc}"}
+
+        if not raw_rows:
+            return {"success": False, "error": "No route hops found in Spansh import."}
+
+        def _pick(row: Dict[str, Any], *keys: str) -> Any:
+            low_map = {str(k).strip().lower(): v for k, v in row.items()}
+            for k in keys:
+                val = low_map.get(k.lower())
+                if val not in (None, ""):
+                    return val
+            return None
+
+        def _to_float(val: Any, default: Optional[float] = None) -> Optional[float]:
+            if val in (None, ""):
+                return default
+            try:
+                return float(str(val).replace(",", "").strip())
+            except (TypeError, ValueError):
+                return default
+
+        def _to_bool(val: Any) -> bool:
+            if isinstance(val, bool):
+                return val
+            s = str(val or "").strip().lower()
+            return s in ("1", "true", "yes", "y")
+
+        with self._lock:
+            tel = dict(self._state["telemetry"])
+        cur_sys_low = str(tel.get("star_system") or "").strip().lower()
+
+        hops: List[Dict[str, Any]] = []
+        total_jump_count = 0
+        for idx, row in enumerate(raw_rows):
+            sys_name = str(_pick(row, "system", "name", "system name") or "").strip()
+            if not sys_name:
+                continue
+            dist_ly = round(_to_float(_pick(row, "distance_jumped", "distance", "distance to arrival", "jump dist"), 0.0) or 0.0, 2)
+            rem_raw = _to_float(_pick(row, "distance_left", "remaining_ly", "distance remaining", "remaining"), None)
+            is_neutron = _to_bool(_pick(row, "neutron_star", "is_neutron", "neutron star", "neutron"))
+            star_cls = str(_pick(row, "star_class", "star class", "type") or "").strip()
+            star_type = _extract_star_type(star_cls, is_neutron)
+            jumps_raw = _to_float(_pick(row, "jumps"), None)
+            jumps_step = int(jumps_raw) if jumps_raw is not None else (0 if idx == 0 else 1)
+            total_jump_count += jumps_step
+
+            status = "pending"
+            if idx == 0 and cur_sys_low and sys_name.lower() == cur_sys_low:
+                status = "completed"
+            hops.append({
+                "index": len(hops) + 1,
+                "system": sys_name,
+                "status": status,
+                "star_type": star_type,
+                "star_class": star_cls or ("Neutron" if is_neutron else "Standard"),
+                "is_neutron": star_type == "neutron",
+                "is_fuel_star": star_type == "fuel",
+                "distance_ly": dist_ly,
+                "remaining_ly": round(rem_raw, 2) if rem_raw is not None else None,
+                "jumps_to_next": jumps_step,
+            })
+
+        if not hops:
+            return {"success": False, "error": "No valid star systems found in Spansh import."}
+
+        total_dist = _to_float(json_meta.get("distance") or json_meta.get("total_distance"), None)
+        if total_dist is None or total_dist <= 0:
+            if hops[0].get("remaining_ly") is not None and hops[0]["remaining_ly"] > 0:
+                total_dist = float(hops[0]["remaining_ly"])
+            else:
+                total_dist = sum(float(h.get("distance_ly") or 0.0) for h in hops)
+
+        running_rem = total_dist
+        for h in hops:
+            if h.get("remaining_ly") is None:
+                running_rem = max(0.0, running_rem - float(h.get("distance_ly") or 0.0))
+                h["remaining_ly"] = round(running_rem, 2)
+
+        start_sys = hops[0]["system"]
+        dest_clean = hops[-1]["system"]
+        route_obj = {
+            "route_type": "neutron",
+            "start_system": start_sys,
+            "destination_system": dest_clean,
+            "total_jumps": total_jump_count or max(0, len(hops) - 1),
+            "total_hops": len(hops),
+            "total_distance_ly": round(float(total_dist), 2),
+            "remaining_ly": round(float(total_dist), 2),
+            "imported_from": filename or "spansh_import",
+            "updated_at": time.time(),
+            "hops": hops,
+        }
+        self._recompute_route_progress(route_obj)
+
+        copied_sys = None
+        with self._lock:
+            self._state["routes"]["neutron"] = route_obj
+            if set_active:
+                self._state["active_route_type"] = "neutron"
+            self._save_state()
+        if set_active:
+            copied_sys = self._push_hop_to_clipboard("neutron")
+
+        cur_hop = self._get_current_hop(route_obj)
+        return {
+            "success": True,
+            "route_type": "neutron",
+            "start_system": start_sys,
+            "destination": dest_clean,
+            "destination_system": dest_clean,
+            "hops_count": len(hops),
+            "total_hops": len(hops),
+            "total_jumps": route_obj["total_jumps"],
+            "remaining_ly": route_obj["remaining_ly"],
+            "next_hop": cur_hop["system"] if cur_hop else None,
+            "clipboard_copied": bool(copied_sys),
+            "route": route_obj,
+            "plotter": self.get_snapshot(),
+        }
+
     # --- Plotter 2: Cargo Vector (Trade Route Planner) ---
 
     @staticmethod
@@ -685,7 +1111,7 @@ class ElitePlotterManager:
             return {"success": False, "error": "Current star system is unknown; please provide a source system."}
 
         src_stn = str(source_station or tel.get("station") or "").strip()
-        rng = float(jump_range or tel.get("max_jump_range") or 30.0)
+        rng = float(jump_range or tel.get("laden_jump_range") or tel.get("current_jump_range") or tel.get("max_jump_range") or 30.0)
         cap = int(cargo_capacity if (cargo_capacity is not None and int(cargo_capacity) > 0) else (tel.get("cargo_capacity") or 100))
         cap = max(1, cap)
         capital = int(starting_capital if (starting_capital is not None and int(starting_capital) > 0) else (tel.get("credits") or 10_000_000))
@@ -968,7 +1394,7 @@ class ElitePlotterManager:
         if not src_sys:
             return {"success": False, "error": "Current star system is unknown; please provide a source system."}
 
-        rng = float(jump_range or tel.get("max_jump_range") or 40.0)
+        rng = float(jump_range or tel.get("current_jump_range") or tel.get("max_jump_range") or 40.0)
         params: Dict[str, Any] = {
             "from": src_sys,
             "range": round(rng, 2),
@@ -1283,7 +1709,7 @@ class ElitePlotterManager:
             return {"success": False, "error": "Current star system is unknown; please provide a source system."}
 
         dest_clean = str(destination or "").strip()
-        rng = float(jump_range or tel.get("max_jump_range") or 35.0)
+        rng = float(jump_range or tel.get("current_jump_range") or tel.get("max_jump_range") or 35.0)
         rad_ly = max(5, min(200, int(radius or 25)))
         max_res = max(1, min(200, int(max_results or 50)))
         min_val = max(0, int(min_value if min_value is not None else 500_000))
@@ -1535,6 +1961,49 @@ class ElitePlotterManager:
                         tel["cargo_capacity"] = int(ev["CargoCapacity"])
                     except (TypeError, ValueError):
                         pass
+                if ev.get("UnladenMass"):
+                    try:
+                        tel["unladen_mass"] = float(ev["UnladenMass"])
+                    except (TypeError, ValueError):
+                        pass
+                f_cap = ev.get("FuelCapacity")
+                if isinstance(f_cap, dict):
+                    if f_cap.get("Main") is not None:
+                        try:
+                            tel["fuel_capacity"] = float(f_cap["Main"])
+                        except (TypeError, ValueError):
+                            pass
+                    if f_cap.get("Reserve") is not None:
+                        try:
+                            tel["fuel_reserve_capacity"] = float(f_cap["Reserve"])
+                        except (TypeError, ValueError):
+                            pass
+                if isinstance(ev.get("Modules"), list):
+                    specs = extract_fsd_loadout_specs(ev["Modules"])
+                    tel["fsd_booster_bonus"] = specs["fsd_booster_bonus"]
+                    tel["fsd_max_fuel"] = specs["fsd_max_fuel"]
+                self._recompute_telemetry_jump_ranges(tel)
+                changed = True
+
+            elif ev_name == "Cargo":
+                c_count: Optional[float] = None
+                if ev.get("Count") is not None:
+                    try:
+                        c_count = max(0.0, float(ev["Count"]))
+                    except (TypeError, ValueError):
+                        c_count = None
+                elif isinstance(ev.get("Inventory"), list):
+                    try:
+                        c_count = max(
+                            0.0,
+                            sum(float(item.get("Count") or 0.0) for item in ev["Inventory"] if isinstance(item, dict)),
+                        )
+                    except (TypeError, ValueError):
+                        c_count = None
+                if c_count is not None:
+                    tel["cargo_count"] = c_count
+                    self._recompute_telemetry_jump_ranges(tel)
+                    changed = True
 
             elif ev_name == "Scan":
                 if ev.get("WasFootfalled") is False:

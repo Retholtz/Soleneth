@@ -10,6 +10,8 @@
   const ALLOWED_CUSTOM_PANEL_ACTIONS = new Set([
     'trigger_bind',
     'toggle_chitchat',
+    'get_chatter_settings',
+    'update_chatter_settings',
     'set_active_plotter_route',
     'copy_next_system',
     'refresh_snapshot',
@@ -2407,6 +2409,15 @@
       if (data && data.tab) {
         postCompanionSwitchTab(data.tab);
       }
+    } else if (type === 'chatter_settings_updated') {
+      try {
+        if (state.mountedCompanionIframe && state.mountedCompanionIframe.contentWindow) {
+          state.mountedCompanionIframe.contentWindow.postMessage({
+            type: 'soleneth:chatter_settings',
+            settings: data,
+          }, '*');
+        }
+      } catch (_) {}
     } else if (type === 'status') {
       state.isAiSpeaking = String((data && data.state) || '').toLowerCase() === 'speaking';
       updateStopButtonUi();

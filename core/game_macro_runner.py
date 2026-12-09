@@ -404,15 +404,15 @@ def _format_bind_key_combo(entry: Optional[Dict[str, Any]]) -> Optional[str]:
     return "+".join([*mods, k]) if mods else k
 
 
-def resolve_ui_task_telemetry_hooks(
+def resolve_ui_task_telemetry_config(
     goal: str,
     profile: Optional[Dict[str, Any]],
     telemetry_adapter: Any = None,
     step: Optional[Dict[str, Any]] = None,
-) -> Tuple[Optional[Callable[[float], Optional[str]]], Optional[List[str]]]:
+) -> Dict[str, Any]:
     """
-    Resolves `(verify_event_check, default_cleanup_keys)` for a `ui_task` from either
-    an explicit sequence step or any matching profile/module sequence definition.
+    Resolves telemetry verification/denial checks, cleanup keys, and instant post-keys
+    for a `ui_task` from either an explicit sequence step or a matching module/profile sequence.
     """
     prof = profile if isinstance(profile, dict) else {}
     target_step = step if isinstance(step, dict) else None
@@ -453,20 +453,31 @@ def resolve_ui_task_telemetry_hooks(
             if target_step is not None:
                 break
 
+    out: Dict[str, Any] = {
+        "verify_event_check": None,
+        "deny_event_check": None,
+        "default_cleanup_keys": None,
+        "instant_cleanup_before_verify": False,
+        "verify_event_wait_ms": 1800,
+        "instant_post_keys": None,
+    }
     if not isinstance(target_step, dict):
-        return None, None
+        return out
 
-    verify_events = target_step.get("verify_on_events")
-    verify_check: Optional[Callable[[float], Optional[str]]] = None
-    if (
-        isinstance(verify_events, (list, tuple, set))
-        and verify_events
-        and telemetry_adapter is not None
-        and hasattr(telemetry_adapter, "has_event_since")
-    ):
-        ev_list = [str(e).strip() for e in verify_events if str(e).strip()]
-        if ev_list:
-            verify_check = lambda since_mono, _evs=ev_list: telemetry_adapter.has_event_since(_evs, since_mono)
+    def _build_ev_checker(raw_events: Any) -> Optional[Callable[[float], Any]]:
+        if not (isinstance(raw_events, (list, tuple, set)) and raw_events and telemetry_adapter is not None):
+            return None
+        ev_list = [str(e).strip() for e in raw_events if str(e).strip()]
+        if not ev_list:
+            return None
+        if hasattr(telemetry_adapter, "get_event_since"):
+            return lambda since_mono, _evs=ev_list: telemetry_adapter.get_event_since(_evs, since_mono)
+        if hasattr(telemetry_adapter, "has_event_since"):
+            return lambda since_mono, _evs=ev_list: telemetry_adapter.has_event_since(_evs, since_mono)
+        return None
+
+    out["verify_event_check"] = _build_ev_checker(target_step.get("verify_on_events"))
+    out["deny_event_check"] = _build_ev_checker(target_step.get("deny_on_events"))
 
     cleanup_keys: Optional[List[str]] = None
     cleanup_bind = str(target_step.get("cleanup_bind") or "").strip()
@@ -478,8 +489,44 @@ def resolve_ui_task_telemetry_hooks(
         raw_ck = [str(k).strip().lower() for k in target_step["cleanup_keys"] if str(k).strip()]
         if raw_ck:
             cleanup_keys = raw_ck
+    out["default_cleanup_keys"] = cleanup_keys
 
-    return verify_check, cleanup_keys
+    instant_before = bool(target_step.get("instant_cleanup_before_verify", False))
+    out["instant_cleanup_before_verify"] = instant_before
+    try:
+        out["verify_event_wait_ms"] = max(200, int(target_step.get("verify_wait_ms") or 1800))
+    except (TypeError, ValueError):
+        out["verify_event_wait_ms"] = 1800
+
+    if instant_before and "docking" in str(goal or "").lower() and bool(prof.get("autodock_enabled")):
+        stop_combo = _format_bind_key_combo(_resolve_bind_entry("all stop", prof))
+        if stop_combo:
+            out["instant_post_keys"] = [stop_combo]
+
+    return out
+
+
+def resolve_ui_task_telemetry_hooks(
+    goal: str,
+    profile: Optional[Dict[str, Any]],
+    telemetry_adapter: Any = None,
+    step: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Callable[[float], Optional[str]]], Optional[List[str]]]:
+    """
+    Backward-compatible helper returning `(verify_str_check, default_cleanup_keys)` for a `ui_task`.
+    """
+    cfg = resolve_ui_task_telemetry_config(goal, profile, telemetry_adapter=telemetry_adapter, step=step)
+    raw_chk = cfg.get("verify_event_check")
+    if not callable(raw_chk):
+        return None, cfg.get("default_cleanup_keys")
+
+    def _str_chk(since_mono: float) -> Optional[str]:
+        res = raw_chk(since_mono)
+        if isinstance(res, tuple) and res:
+            return res[0]
+        return res if isinstance(res, str) else None
+
+    return _str_chk, cfg.get("default_cleanup_keys")
 
 
 class MacroRunner:
@@ -698,6 +745,7 @@ class MacroRunner:
         vision_client: Any = None,
         model_endpoint: str = "gemini-4-hydrogen",
         telemetry_adapter: Any = None,
+        seq_ctx: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Executes a single macro step. Returns an error dict if a guarded step fails & aborts."""
         norm = normalize_macro_step(step)
@@ -732,6 +780,8 @@ class MacroRunner:
 
         elif action_type == "trigger_bind":
             bind_phrase = str(step.get("phrase") or step.get("bind") or "").strip()
+            if seq_ctx and seq_ctx.get("instant_post_keys_ran") and bind_phrase.lower() == "all stop":
+                return None
             repeat = max(1, min(50, int(step.get("repeat") or 1)))
             interval_sec = max(0.0, float(step.get("interval_ms") if step.get("interval_ms") is not None else 50) / 1000.0)
             hold_ms_raw = step.get("hold_ms")
@@ -788,7 +838,7 @@ class MacroRunner:
                     keybinds=profile.get("keybinds") or {},
                 )
                 learned = (profile.get("learned_ui_recipes") or {}).get(goal.lower()) if isinstance(profile.get("learned_ui_recipes"), dict) else None
-                verify_check, default_cleanup = resolve_ui_task_telemetry_hooks(
+                tel_cfg = resolve_ui_task_telemetry_config(
                     goal,
                     profile,
                     telemetry_adapter=telemetry_adapter,
@@ -799,9 +849,18 @@ class MacroRunner:
                     max_steps=max_steps,
                     preferred_input=pref_input,
                     learned_recipe=learned,
-                    verify_event_check=verify_check,
-                    default_cleanup_keys=default_cleanup,
+                    verify_event_check=tel_cfg["verify_event_check"],
+                    deny_event_check=tel_cfg["deny_event_check"],
+                    default_cleanup_keys=tel_cfg["default_cleanup_keys"],
+                    instant_cleanup_before_verify=tel_cfg["instant_cleanup_before_verify"],
+                    instant_post_keys=tel_cfg["instant_post_keys"],
+                    verify_event_wait_ms=tel_cfg["verify_event_wait_ms"],
                 )
+                if seq_ctx is not None and isinstance(ui_res, dict):
+                    if ui_res.get("instant_post_keys_ran"):
+                        seq_ctx["instant_post_keys_ran"] = True
+                    if ui_res.get("status") == "verified_done" and ui_res.get("message"):
+                        seq_ctx["ui_task_message"] = ui_res["message"]
                 if (
                     isinstance(ui_res, dict)
                     and ui_res.get("status") == "verified_done"
@@ -814,11 +873,14 @@ class MacroRunner:
                     except Exception:
                         pass
                 if not isinstance(ui_res, dict) or ui_res.get("status") != "verified_done":
-                    if abort_failed:
-                        return {
+                    if abort_failed or (isinstance(ui_res, dict) and ui_res.get("status") == "denied"):
+                        err_out = {
                             "status": ui_res.get("status", "failed") if isinstance(ui_res, dict) else "failed",
                             "message": (ui_res.get("message") if isinstance(ui_res, dict) else None) or f"UI task '{goal}' did not complete.",
                         }
+                        if isinstance(ui_res, dict) and ui_res.get("deny_reason"):
+                            err_out["deny_reason"] = ui_res["deny_reason"]
+                        return err_out
 
         elif action_type == "vision_click":
             target = str(step.get("target") or step.get("element") or "").strip()
@@ -933,6 +995,7 @@ class MacroRunner:
         self._abort_event.clear()
 
         if run_sync:
+            seq_ctx: Dict[str, Any] = {}
             for step in steps:
                 if self._abort_event.is_set():
                     return {"status": "aborted", "action": name, "message": f"Sequence '{name}' aborted."}
@@ -947,19 +1010,23 @@ class MacroRunner:
                     vision_client=vision_client,
                     model_endpoint=model_endpoint,
                     telemetry_adapter=telemetry_adapter,
+                    seq_ctx=seq_ctx,
                 )
                 if err is not None:
-                    return {
+                    err_res = {
                         "status": err.get("status", "failed"),
                         "action": name,
                         "message": err.get("message", f"Sequence '{name}' failed."),
                     }
+                    if err.get("deny_reason"):
+                        err_res["deny_reason"] = err["deny_reason"]
+                    return err_res
             return {
                 "status": "executed",
                 "action": name,
                 "step_count": len(steps),
                 "ack": ack,
-                "message": f"Sequence '{name}' completed ({len(steps)} steps).",
+                "message": seq_ctx.get("ui_task_message") or f"Sequence '{name}' completed ({len(steps)} steps).",
             }
 
         def step_worker():

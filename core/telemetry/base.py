@@ -27,29 +27,41 @@ class BaseTelemetryAdapter(ABC):
         self.on_event: Optional[Callable[[str, Dict[str, Any], Dict[str, Any]], None]] = None
         self.is_running = False
         self.state: Dict[str, Any] = {"game_id": game_id, "active": False}
-        self._recent_events: Deque[Tuple[float, str]] = collections.deque(maxlen=40)
+        self._recent_events: Deque[Tuple[float, str, Dict[str, Any]]] = collections.deque(maxlen=40)
         self._recent_events_lock = threading.RLock()
 
-    def record_event_timestamp(self, event_name: str) -> None:
-        """Records a monotonic timestamp for a live telemetry event (used for instant UI verification)."""
+    def record_event_timestamp(self, event_name: str, payload: Optional[Dict[str, Any]] = None) -> None:
+        """Records a monotonic timestamp and optional payload for a live telemetry event."""
         ev = str(event_name or "").strip().lower()
         if not ev:
             return
+        pl = dict(payload) if isinstance(payload, dict) else {}
         with self._recent_events_lock:
-            self._recent_events.append((time.monotonic(), ev))
+            self._recent_events.append((time.monotonic(), ev, pl))
 
-    def has_event_since(self, event_names: Iterable[str], since_mono: float) -> Optional[str]:
-        """Returns the matched event name if any event in `event_names` occurred at or after `since_mono`."""
+    def get_event_since(
+        self,
+        event_names: Iterable[str],
+        since_mono: float,
+    ) -> Optional[Tuple[str, Dict[str, Any]]]:
+        """Returns (event_name, payload) for the most recent matching event at or after `since_mono`."""
         wanted = {str(n or "").strip().lower() for n in (event_names or ()) if str(n or "").strip()}
         if not wanted:
             return None
         with self._recent_events_lock:
-            for ts, ev in reversed(self._recent_events):
+            for item in reversed(self._recent_events):
+                ts, ev = item[0], item[1]
+                pl = item[2] if len(item) > 2 and isinstance(item[2], dict) else {}
                 if ts < since_mono:
                     break
                 if ev in wanted:
-                    return ev
+                    return (ev, dict(pl))
         return None
+
+    def has_event_since(self, event_names: Iterable[str], since_mono: float) -> Optional[str]:
+        """Returns the matched event name if any event in `event_names` occurred at or after `since_mono`."""
+        match = self.get_event_since(event_names, since_mono)
+        return match[0] if match else None
 
     @abstractmethod
     def start(self) -> None:

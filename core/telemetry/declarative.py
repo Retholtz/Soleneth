@@ -11,7 +11,7 @@ import json
 import os
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.logger import get_logger
 from core.telemetry.base import BaseTelemetryAdapter
@@ -124,6 +124,7 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
         self.on_project_update: Optional[Callable[[str, Dict[str, Any]], None]] = None
         self.on_poi_update: Optional[Callable[[str, Dict[str, Any]], None]] = None
         self._last_threshold_values: Dict[str, float] = {}
+        self._last_ratio_denominators: Dict[str, Tuple[float, float]] = {}
         self._last_route_destination: Optional[str] = None
 
         display_name = (
@@ -151,23 +152,51 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
             for k, v in init_flags.items():
                 self.flags[str(k)] = bool(v)
 
-    @staticmethod
-    def _resolve_telemetry_config(game_id: str, profile: Dict[str, Any]) -> Dict[str, Any]:
-        prof_tel = profile.get("telemetry") if isinstance(profile.get("telemetry"), dict) else {}
-        if (
-            prof_tel.get("bitmask_mappings")
-            or prof_tel.get("event_handlers")
-            or prof_tel.get("journal_glob")
-            or prof_tel.get("status_fields")
-        ):
-            return dict(prof_tel)
+    _MODULE_SCHEMA_KEYS: Tuple[str, ...] = (
+        "event_handlers",
+        "companion_extractors",
+        "computed_ratios",
+        "threshold_events",
+        "flag_events",
+        "bitmask_mappings",
+        "status_fields",
+        "state_rules",
+        "vital_mappings",
+        "resource_mappings",
+        "alert_rules",
+        "milestone_rules",
+        "location_fields",
+        "summary_config",
+        "initial_flags",
+    )
+
+    @classmethod
+    def _resolve_telemetry_config(cls, game_id: str, profile: Dict[str, Any]) -> Dict[str, Any]:
+        prof_obj = profile if isinstance(profile, dict) else {}
+        prof_tel = prof_obj.get("telemetry") if isinstance(prof_obj.get("telemetry"), dict) else {}
+        is_module_profile = bool(
+            not prof_tel
+            or prof_obj.get("module_id")
+            or prof_obj.get("display_name")
+            or str(prof_tel.get("adapter") or "").strip().lower() == "declarative"
+        )
         try:
             from core.game_modules import get_module_for_game
-            mod = get_module_for_game(game_id, profile=profile)
+            mod = get_module_for_game(game_id, profile=prof_obj)
             mod_tel = mod.get("telemetry") if isinstance(mod, dict) and isinstance(mod.get("telemetry"), dict) else {}
-            if mod_tel:
+            if mod_tel and is_module_profile:
                 merged = dict(mod_tel)
                 merged.update({k: v for k, v in prof_tel.items() if v is not None})
+                # Always keep declarative schema rules synced to the live game module (OTA/edits)
+                # while retaining user-configured paths and polling intervals from prof_tel.
+                for sk in cls._MODULE_SCHEMA_KEYS:
+                    if sk in mod_tel and mod_tel[sk] is not None:
+                        merged[sk] = mod_tel[sk]
+                if isinstance(mod_tel.get("initial_state"), dict):
+                    init_st = dict(mod_tel["initial_state"])
+                    if isinstance(prof_tel.get("initial_state"), dict):
+                        init_st.update(prof_tel["initial_state"])
+                    merged["initial_state"] = init_st
                 if isinstance(mod, dict) and mod.get("display_name") and not merged.get("display_name"):
                     merged["display_name"] = mod["display_name"]
                 return merged
@@ -675,6 +704,8 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                                 val = float(val) * float(spec["scale"])
                             self.state[state_key] = val
 
+                now_status_ts = time.time()
+
                 # Optional declarative computed percentage/ratios (e.g. fuel_pct = fuel_main / fuel_capacity * 100)
                 computed_ratios = self._tel_cfg.get("computed_ratios") or {}
                 if isinstance(computed_ratios, dict):
@@ -687,13 +718,23 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                             num_f = float(num)
                             den_f = float(den)
                             if den_f > 0:
+                                prev_den_entry = self._last_ratio_denominators.get(out_key)
+                                if prev_den_entry is None:
+                                    self._last_ratio_denominators[out_key] = (den_f, 0.0)
+                                elif abs(den_f - prev_den_entry[0]) > 1e-6:
+                                    # Denominator changed (e.g. ship swap changing tank capacity):
+                                    # suppress transient threshold alerts while the numerator catches up.
+                                    self._last_ratio_denominators[out_key] = (den_f, now_status_ts)
+                                    stale_suffix = f":{out_key}"
+                                    for stale_k in [k for k in self._last_threshold_values if k.endswith(stale_suffix)]:
+                                        self._last_threshold_values.pop(stale_k, None)
                                 scale = float(rspec.get("scale") if rspec.get("scale") is not None else 100.0)
                                 self.state[out_key] = round((num_f / den_f) * scale, 1)
                         except (TypeError, ValueError):
                             pass
 
                 self.state["active"] = True
-                self.state["last_updated"] = time.time()
+                self.state["last_updated"] = now_status_ts
 
                 # Check declarative numeric threshold_events (e.g. FuelLevel below 25%)
                 triggered_thresholds: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
@@ -705,6 +746,9 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                         ev_name = str(tr.get("event") or "").strip()
                         sfield = str(tr.get("state_field") or "").strip()
                         if not ev_name or not sfield:
+                            continue
+                        den_info = self._last_ratio_denominators.get(sfield)
+                        if den_info and den_info[1] > 0.0 and (now_status_ts - den_info[1]) < 6.0:
                             continue
                         raw_v = self.state.get(sfield)
                         if raw_v is None:
@@ -1308,7 +1352,7 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
 
         # Notify live event subscribers (Event Triggers, Companion Chit-Chat & instant UI verification)
         if not is_initial_sync and event_type:
-            self.record_event_timestamp(str(event_type))
+            self.record_event_timestamp(str(event_type), payload=ev if isinstance(ev, dict) else None)
         on_event_cb = getattr(self, "on_event", None)
         if not is_initial_sync and callable(on_event_cb):
             try:

@@ -519,6 +519,53 @@
       color: var(--tone-crimson-text);
     }
 
+    /* Chatter Settings */
+    .chatter-freq-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .chatter-pill-btn {
+      padding: 8px 4px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: var(--inset);
+      color: var(--dim);
+      font-size: 0.74rem;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+    }
+    .chatter-pill-btn.active {
+      border-color: rgba(56, 189, 248, 0.8);
+      background: rgba(56, 189, 248, 0.18);
+      color: var(--tone-cyan-bright);
+    }
+    .chatter-sub-label {
+      font-size: 0.68rem;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--amber);
+      margin: 8px 0 6px 0;
+    }
+    .chatter-toggle-chip {
+      padding: 7px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: var(--inset);
+      color: var(--dim);
+      font-size: 0.74rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .chatter-toggle-chip.active {
+      border-color: rgba(52, 211, 153, 0.72);
+      background: rgba(16, 185, 129, 0.18);
+      color: var(--tone-emerald-text);
+    }
+
     /* Cargo */
     .inv-controls {
       display: flex;
@@ -636,6 +683,32 @@
     }
     .hop-row.passed {
       opacity: 0.46;
+    }
+    .hop-sub-list {
+      margin: -2px 0 4px 12px;
+      padding-left: 8px;
+      border-left: 2px solid rgba(56, 189, 248, 0.35);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .hop-sub-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      font-size: 0.77rem;
+    }
+    .hop-sub-row.current {
+      border-color: rgba(56, 189, 248, 0.7);
+      background: rgba(56, 189, 248, 0.14);
+    }
+    .hop-sub-row.passed {
+      opacity: 0.42;
     }
 
     /* Collapsible Auto-Renumbering Construction Accordion */
@@ -1220,6 +1293,7 @@
       <button type="button" class="subtab-btn" data-subtab="shopping">🛒 Cart</button>
       <button type="button" class="subtab-btn" data-subtab="bgs_pp">⚔️ BGS / PP</button>
       <button type="button" class="subtab-btn" data-subtab="career">🏅 Career</button>
+      <button type="button" class="subtab-btn" data-subtab="chatter">🎙️ Chatter</button>
     </nav>
   </header>
 
@@ -1327,10 +1401,11 @@
 
     <section id="pane-route" class="deck-pane hidden">
       <div class="route-pills" role="tablist">
-        <button type="button" class="route-pill active" data-route="neutron">Neutron</button>
+        <button type="button" class="route-pill active" id="btnPhoneRouteUser" data-route="user">In-Game</button>
+        <button type="button" class="route-pill" data-route="neutron">Neutron</button>
         <button type="button" class="route-pill" data-route="cargo">Cargo Vector</button>
         <button type="button" class="route-pill" data-route="xeno">Xeno-Survey</button>
-        <button type="button" class="route-pill" data-route="carrier">Carrier</button>
+        <button type="button" class="route-pill hidden" id="btnPhoneRouteCarrier" data-route="carrier">Carrier</button>
         <button type="button" class="route-pill" data-route="riches">Riches</button>
       </div>
       <!-- === ROUTE PLOTTER FORM === -->
@@ -1549,6 +1624,40 @@
       </div>
     </section>
     <!-- === END CAREER TAB === -->
+
+    <!-- === CHATTER TAB === -->
+    <section id="pane-chatter" class="deck-pane hidden">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <span class="card-title" style="margin:0;">Crew Chit-Chat</span>
+          <span id="phoneChatterStatusPill" class="sys-mini-tag">SYNCING</span>
+        </div>
+        <div id="phoneChatterCcBody">
+          <div class="empty-state">Loading voice &amp; chatter controls…</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Ambient Radio Chatter</div>
+        <div id="phoneChatterRadioBody">
+          <div class="empty-state">Loading ambient radio controls…</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+          <span class="card-title" style="margin:0;">Module Callouts</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn-sm" id="btnPhoneCalloutsAllOn" style="border-color:rgba(52,211,153,0.5);color:var(--tone-emerald-text);">All On</button>
+            <button type="button" class="btn-sm" id="btnPhoneCalloutsAllOff" style="border-color:rgba(248,113,113,0.45);color:var(--tone-crimson-text);">All Off</button>
+          </div>
+        </div>
+        <div id="phoneChatterCalloutsBody">
+          <div class="empty-state">Loading module callout toggles…</div>
+        </div>
+      </div>
+    </section>
+    <!-- === END CHATTER TAB === -->
   </main>
 
   <script>
@@ -1614,12 +1723,17 @@
         massacre: 'career',
         reputation: 'career',
         ranks: 'career',
-        codex: 'career'
+        codex: 'career',
+        chatter: 'chatter',
+        radio: 'chatter',
+        callouts: 'chatter',
+        chitchat: 'chatter',
+        voice: 'chatter'
       };
 
       const deckState = {
         activeTab: 'controls',
-        selectedRouteType: 'neutron',
+        selectedRouteType: 'user',
         cargoSearch: '',
         cargoSortByCount: true,
         storedModSearch: '',
@@ -1635,6 +1749,8 @@
         historyStatsRequested: false,
         bookmarksCache: [],
         bookmarksLoaded: false,
+        chatterSettings: null,
+        chatterRequested: false,
         bmFolder: 'all',
         bmSearch: '',
         autoSwitchEnabled: false,
@@ -1697,7 +1813,13 @@
         } catch (_) {}
       }
 
-      const SUBTAB_ORDER = ['controls', 'ship', 'cargo', 'system', 'route', 'construction', 'shopping', 'bgs_pp', 'career'];
+      const SUBTAB_ORDER = ['controls', 'ship', 'cargo', 'system', 'route', 'construction', 'shopping', 'bgs_pp', 'career', 'chatter'];
+
+      function requestPhoneChatterSettings() {
+        const gid = deckState.latestMsg.game_id || 'elite_dangerous';
+        deckState.chatterRequested = true;
+        sendAction('get_chatter_settings', { game_id: gid });
+      }
 
       function switchSubTab(rawTab, opts) {
         if (opts && opts.manual) {
@@ -1727,6 +1849,9 @@
         }
         if (key === 'route' && !deckState.bookmarksLoaded) {
           requestPhoneBookmarks();
+        }
+        if (key === 'chatter' && !deckState.chatterRequested) {
+          requestPhoneChatterSettings();
         }
         renderActiveTab();
       }
@@ -2203,8 +2328,53 @@
         syncPhonePlotFormFields(t);
         const plotter = tabData.plotter || {};
         const routes = plotter.routes || {};
-        if (plotter.active_route_type && !deckState.routeUserPicked && routes[plotter.active_route_type]) {
-          deckState.selectedRouteType = plotter.active_route_type;
+        const userRoute = (t && t.user_nav_route && Array.isArray(t.user_nav_route.hops) && t.user_nav_route.hops.length)
+          ? t.user_nav_route
+          : null;
+        const hasCarrierRoute = Boolean(routes.carrier && Array.isArray(routes.carrier.hops) && routes.carrier.hops.length);
+        const showCarrier = Boolean((t && t.has_carrier_poi) || hasCarrierRoute);
+        const carrierPill = document.getElementById('btnPhoneRouteCarrier');
+        if (carrierPill) carrierPill.classList.toggle('hidden', !showCarrier);
+        if (!showCarrier && deckState.selectedRouteType === 'carrier') {
+          deckState.selectedRouteType = 'neutron';
+        }
+
+        const activeType = plotter.active_route_type || null;
+        const routeOrder = [];
+        if (activeType) routeOrder.push(activeType);
+        ['neutron', 'cargo', 'xeno', 'carrier', 'riches'].forEach((rt) => {
+          if (!routeOrder.includes(rt)) routeOrder.push(rt);
+        });
+        let matchedSpanshType = null;
+        if (userRoute) {
+          for (const rt of routeOrder) {
+            const cand = routes[rt];
+            if (cand && Array.isArray(cand.hops) && cand.hops.length) {
+              const candCurIdx = resolveRouteCurrentIndex(cand);
+              const m = matchUserRouteToSpansh(cand, candCurIdx, userRoute, false);
+              if (m && !m.isDetour) {
+                matchedSpanshType = rt;
+                break;
+              }
+            }
+          }
+        }
+        const firstLoadedSpansh = routeOrder.find((rt) => routes[rt] && Array.isArray(routes[rt].hops) && routes[rt].hops.length) || null;
+        const isUserNestedInSpansh = Boolean(matchedSpanshType);
+        const userPill = document.getElementById('btnPhoneRouteUser');
+        const showUserPill = Boolean(userRoute && !isUserNestedInSpansh);
+        if (userPill) userPill.classList.toggle('hidden', !showUserPill);
+
+        if (deckState.selectedRouteType === 'user' && !showUserPill && firstLoadedSpansh) {
+          deckState.selectedRouteType = matchedSpanshType || firstLoadedSpansh;
+        } else if (!deckState.routeUserPicked) {
+          if (activeType && routes[activeType] && Array.isArray(routes[activeType].hops) && routes[activeType].hops.length) {
+            deckState.selectedRouteType = activeType;
+          } else if (showUserPill) {
+            deckState.selectedRouteType = 'user';
+          } else if (firstLoadedSpansh) {
+            deckState.selectedRouteType = firstLoadedSpansh;
+          }
         }
         document.querySelectorAll('.route-pill').forEach((btn) => {
           btn.classList.toggle('active', btn.getAttribute('data-route') === deckState.selectedRouteType);
@@ -2212,26 +2382,38 @@
         const nextCard = document.getElementById('routeNextCard');
         const sumEl = document.getElementById('routeSummary');
         const hopsEl = document.getElementById('routeHops');
-        const route = routes[deckState.selectedRouteType];
+        const isUserMode = deckState.selectedRouteType === 'user';
+        const route = isUserMode ? userRoute : routes[deckState.selectedRouteType];
         if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
-          if (nextCard) nextCard.innerHTML = '<div class="empty-state">No plotted route in this mode.</div>';
+          if (nextCard) {
+            nextCard.innerHTML = `<div class="empty-state">${isUserMode ? 'No in-game route plotted in Galaxy Map.' : 'No plotted route in this mode.'}</div>`;
+          }
           if (sumEl) sumEl.textContent = '';
           if (hopsEl) hopsEl.innerHTML = '';
           renderPhoneBookmarks();
           return;
         }
         const hops = route.hops;
-        const curIdx = Number(route.current_hop_index || 0);
-        const nextHop = hops[curIdx] || null;
-        const remHops = Math.max(0, hops.length - curIdx);
-        const isActive = plotter.active_route_type === deckState.selectedRouteType;
+        const curIdx = resolveRouteCurrentIndex(route);
+        const matchInfo = !isUserMode ? matchUserRouteToSpansh(route, curIdx, userRoute, false) : null;
+        let routeStats = computeRouteJumpStats(route, curIdx);
+        if (matchInfo) {
+          routeStats = adjustJumpStatsWithUserRoute(routeStats, route, curIdx, matchInfo);
+        }
+        const nextHop = (curIdx >= 0 && curIdx < hops.length) ? hops[curIdx] : null;
+        const remHops = routeStats.remJumps;
+        const isActive = !isUserMode && plotter.active_route_type === deckState.selectedRouteType;
         let sumExtra = '';
-        if (deckState.selectedRouteType === 'carrier' && route.total_tritium_used != null) {
+        if (isUserMode && route.remaining_ly != null) {
+          sumExtra = ` • ${Math.round(Number(route.remaining_ly)).toLocaleString()} ly`;
+        } else if (deckState.selectedRouteType === 'carrier' && route.total_tritium_used != null) {
           sumExtra = ` • ${Number(route.total_tritium_used).toLocaleString()}t Tritium`;
         } else if (deckState.selectedRouteType === 'riches' && route.est_total_value != null) {
           sumExtra = ` • ~${Math.round(Number(route.est_total_value) / 1e6)}M Cr`;
+        } else if (routeStats.isMultiJump) {
+          sumExtra = ` • ${routeStats.remWaypoints} waypoints`;
         }
-        if (sumEl) sumEl.textContent = `${remHops} / ${hops.length} hops remaining${sumExtra}`;
+        if (sumEl) sumEl.textContent = `${routeStats.remJumps} / ${routeStats.totalJumps} jumps remaining${sumExtra}`;
 
         if (nextCard) {
           if (nextHop) {
@@ -2241,7 +2423,9 @@
             const isNeutron = Boolean(nextHop.is_neutron || nextHop.neutron || starType === 'neutron' || starClass.toLowerCase().includes('neutron'));
             const starLbl = starClass || (isNeutron ? 'Neutron' : (starType && starType !== 'other' ? starType : ''));
             const extraMeta = [];
-            if (deckState.selectedRouteType === 'carrier') {
+            if (isUserMode && nextHop.scoopable) {
+              extraMeta.push('⛽ Scoopable');
+            } else if (deckState.selectedRouteType === 'carrier') {
               if (nextHop.fuel_used != null) extraMeta.push(`${Number(nextHop.fuel_used)}t Trit`);
               if (nextHop.fuel_in_tank != null) extraMeta.push(`Tank ${Number(nextHop.fuel_in_tank)}t`);
               if (nextHop.restock_tritium) extraMeta.push('Restock');
@@ -2257,50 +2441,77 @@
               nextHop.remaining_ly != null ? `${Number(nextHop.remaining_ly).toFixed(1)} ly rem` : '',
               ...extraMeta,
             ].filter(Boolean).join(' • ');
+            const headerTag = isUserMode ? ' • In-Game Route' : (isActive ? ' • Active Route' : '');
+            const actionBtns = isUserMode
+              ? `<button type="button" id="edCopyHopBtn" class="btn-action primary">Copy System</button>`
+              : `<button type="button" id="edCopyHopBtn" class="btn-action">Copy System</button>
+                 <button type="button" id="edPlotHopBtn" class="btn-action">Plot Next Jump</button>
+                 <button type="button" id="edSetRouteBtn" class="btn-action primary">${isActive ? 'Active' : 'Set Active'}</button>`;
+            const immediateSub = (
+              matchInfo &&
+              !matchInfo.isDetour &&
+              matchInfo.matchedAbsIdx === curIdx &&
+              matchInfo.nextImmediateHop &&
+              String(matchInfo.nextImmediateHop.system || '').toLowerCase() !== sysName.toLowerCase()
+            )
+              ? `<div class="next-hop-meta" style="color:var(--tone-cyan-bright);margin-top:3px;">↳ Next jump: <strong>${esc(matchInfo.nextImmediateHop.system || '')}</strong>${matchInfo.nextImmediateHop.distance_ly != null ? ` (${Number(matchInfo.nextImmediateHop.distance_ly).toFixed(1)} ly)` : ''}</div>`
+              : '';
             nextCard.innerHTML = `
-              <div class="card-title" style="margin:0;">Next Waypoint ${isActive ? '• Active Route' : ''}</div>
+              <div class="card-title" style="margin:0;">Next Waypoint${headerTag}</div>
               <div class="next-hop-sys">${esc(sysName)}</div>
               <div class="next-hop-meta">${esc(meta || `${remHops} jumps left`)}</div>
-              <div class="hop-actions">
-                <button type="button" id="edCopyHopBtn" class="btn-action">Copy System</button>
-                <button type="button" id="edPlotHopBtn" class="btn-action">Plot Next Jump</button>
-                <button type="button" id="edSetRouteBtn" class="btn-action primary">${isActive ? 'Active' : 'Set Active'}</button>
-              </div>`;
+              ${immediateSub}
+              <div class="hop-actions">${actionBtns}</div>`;
             document.getElementById('edCopyHopBtn').onclick = () => {
               sendAction('copy_next_system', { system_name: sysName, route_type: deckState.selectedRouteType });
             };
-            document.getElementById('edPlotHopBtn').onclick = () => {
-              sendAction('trigger_bind', { phrase: 'plot next jump', game_id: deckState.latestMsg.game_id || 'elite_dangerous' });
-            };
-            document.getElementById('edSetRouteBtn').onclick = () => {
-              sendAction('set_active_plotter_route', { route_type: deckState.selectedRouteType });
-            };
+            const plotHopBtn = document.getElementById('edPlotHopBtn');
+            if (plotHopBtn) {
+              plotHopBtn.onclick = () => {
+                sendAction('trigger_bind', { phrase: 'plot next jump', game_id: deckState.latestMsg.game_id || 'elite_dangerous' });
+              };
+            }
+            const setRouteBtn = document.getElementById('edSetRouteBtn');
+            if (setRouteBtn) {
+              setRouteBtn.onclick = () => {
+                sendAction('set_active_plotter_route', { route_type: deckState.selectedRouteType });
+              };
+            }
           } else {
             nextCard.innerHTML = '<div class="empty-state">Route complete!</div>';
           }
         }
         if (hopsEl) {
-          setHtmlIfChanged(hopsEl, hops.map((h, idx) => {
+          const hopHtmlParts = [];
+          if (matchInfo && matchInfo.isDetour && isActive && matchInfo.subHops.length) {
+            hopHtmlParts.push(`<div class="hop-row current"><span>🧭 In-Game Detour → ${esc(matchInfo.destSystem || '')}</span><span style="color:var(--dim);font-size:0.74rem;">${matchInfo.remUserJumps}j</span></div>`);
+            hopHtmlParts.push(renderPhoneSubList(matchInfo.subHops));
+          }
+          hops.forEach((h, idx) => {
             const cls = idx < curIdx ? 'passed' : idx === curIdx ? 'current' : '';
             if (deckState.selectedRouteType === 'carrier') {
               const dist = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)} ly` : '';
               const trit = h.fuel_used != null ? `${Number(h.fuel_used)}t` : '';
               const badges = (h.restock_tritium ? ' ⛽' : '') + (h.has_icy_ring ? ' 🧊' : '');
-              return `<div class="hop-row ${cls}"><span>${idx + 1}. ${esc(h.system || '')}${esc(badges)}</span><span style="color:var(--dim);font-size:0.74rem;">${esc([trit, dist].filter(Boolean).join(' • '))}</span></div>`;
-            }
-            if (deckState.selectedRouteType === 'riches') {
+              hopHtmlParts.push(`<div class="hop-row ${cls}"><span>${idx + 1}. ${esc(h.system || '')}${esc(badges)}</span><span style="color:var(--dim);font-size:0.74rem;">${esc([trit, dist].filter(Boolean).join(' • '))}</span></div>`);
+            } else if (deckState.selectedRouteType === 'riches') {
               const rBodies = Array.isArray(h.bodies) ? h.bodies : [];
               const valStr = h.est_system_value != null ? `${Math.round(Number(h.est_system_value) / 1000).toLocaleString()}k Cr` : '';
               const bTxt = rBodies.length ? `${rBodies.length}b` : '';
-              return `<div class="hop-row ${cls}"><span>${idx + 1}. ${esc(h.system || '')}</span><span style="color:var(--dim);font-size:0.74rem;">${esc([bTxt, valStr].filter(Boolean).join(' • '))}</span></div>`;
+              hopHtmlParts.push(`<div class="hop-row ${cls}"><span>${idx + 1}. ${esc(h.system || '')}</span><span style="color:var(--dim);font-size:0.74rem;">${esc([bTxt, valStr].filter(Boolean).join(' • '))}</span></div>`);
+            } else {
+              const dist = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)} ly` : '';
+              const sc = String(h.star_class || '').trim();
+              const isNeut = Boolean(h.is_neutron || h.neutron || String(h.star_type || '').toLowerCase() === 'neutron');
+              const isFuel = !isNeut && Boolean(sc) && ['K', 'G', 'B', 'F', 'O', 'A', 'M'].includes(sc.charAt(0).toUpperCase());
+              const tag = isNeut ? ' ⚡' : (isFuel ? ` ⛽${sc}` : '');
+              hopHtmlParts.push(`<div class="hop-row ${cls}"><span>${idx + 1}. ${esc(h.system || '')}${esc(tag)}</span><span style="color:var(--dim);font-size:0.74rem;">${esc(dist)}</span></div>`);
             }
-            const dist = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)} ly` : '';
-            const sc = String(h.star_class || '').trim();
-            const isNeut = Boolean(h.is_neutron || h.neutron || String(h.star_type || '').toLowerCase() === 'neutron');
-            const isFuel = !isNeut && Boolean(sc) && ['K', 'G', 'B', 'F', 'O', 'A', 'M'].includes(sc.charAt(0).toUpperCase());
-            const tag = isNeut ? ' ⚡' : (isFuel ? ` ⛽${sc}` : '');
-            return `<div class="hop-row ${cls}"><span>${idx + 1}. ${esc(h.system || '')}${esc(tag)}</span><span style="color:var(--dim);font-size:0.74rem;">${esc(dist)}</span></div>`;
-          }).join(''));
+            if (matchInfo && !matchInfo.isDetour && matchInfo.matchedAbsIdx === idx && matchInfo.subHops.length) {
+              hopHtmlParts.push(renderPhoneSubList(matchInfo.subHops));
+            }
+          });
+          setHtmlIfChanged(hopsEl, hopHtmlParts.join(''));
         }
         renderPhoneBookmarks();
       }
@@ -2335,6 +2546,15 @@
           if (val != null && String(val).trim() !== '' && !el.value) el.value = String(val);
         };
         setIfClean('phonePlotSourceInput', tel.star_system || '');
+        const mode = document.getElementById('phonePlotModeSelect')?.value || 'neutron';
+        const jrEl = document.getElementById('phonePlotJumpInput');
+        if (jrEl && !deckState.plotFormDirty.has('phonePlotJumpInput') && document.activeElement !== jrEl) {
+          const maxJr = Number(tel.max_jump_range || 0);
+          const curJr = Number(tel.current_jump_range || 0);
+          const ladenJr = Number(tel.laden_jump_range || 0);
+          const prefJr = mode === 'cargo' ? (ladenJr || curJr || maxJr) : (curJr || maxJr);
+          if (prefJr > 0) jrEl.value = prefJr.toFixed(2);
+        }
         if (Number(tel.cargo_capacity || 0) > 0) setIfClean('phonePlotCargoInput', tel.cargo_capacity);
         const fc = tel.ed_carrier || {};
         if (fc.fuel_level != null) setIfClean('phonePlotTritiumInput', fc.fuel_level);
@@ -2608,7 +2828,15 @@
         const listEl = document.getElementById('sysPhoneList');
 
         if (titleEl) titleEl.textContent = intel.star_system || t.star_system || 'Unknown';
-        if (srcEl) srcEl.textContent = intel.loading ? 'SYNCING...' : String(intel.source || 'STANDBY').toUpperCase();
+        if (srcEl) {
+          if (intel.in_transit) {
+            srcEl.textContent = intel.loading
+              ? 'WITCHSPACE • SYNCING...'
+              : `WITCHSPACE • ${String(intel.source || 'READY').toUpperCase()}`;
+          } else {
+            srcEl.textContent = intel.loading ? 'SYNCING...' : String(intel.source || 'STANDBY').toUpperCase();
+          }
+        }
         if (cntEl) {
           const totalB = intel.body_count != null ? intel.body_count : bodies.length;
           const stC = intel.station_count != null ? intel.station_count : stations.filter((s) => !s.is_settlement).length;
@@ -3076,7 +3304,158 @@
         else if (deckState.activeTab === 'shopping') renderShopping();
         else if (deckState.activeTab === 'bgs_pp') renderBgsPp();
         else if (deckState.activeTab === 'career') renderCareer();
+        else if (deckState.activeTab === 'chatter') renderChatter();
       }
+
+      function renderChatter() {
+        const snap = deckState.chatterSettings;
+        const ccBody = document.getElementById('phoneChatterCcBody');
+        const radBody = document.getElementById('phoneChatterRadioBody');
+        const callBody = document.getElementById('phoneChatterCalloutsBody');
+        const pill = document.getElementById('phoneChatterStatusPill');
+        if (!ccBody || !radBody || !callBody) return;
+        if (!snap || !snap.ok) {
+          if (!deckState.chatterRequested) requestPhoneChatterSettings();
+          return;
+        }
+        const cc = snap.chitchat || {};
+        const ar = snap.ambient_radio || {};
+        const mcWrap = snap.module_callouts || {};
+        const toggles = Array.isArray(mcWrap.toggles) ? mcWrap.toggles : [];
+        const mcSettings = mcWrap.settings || {};
+        if (pill) {
+          const cf = String(cc.frequency || 'off').toUpperCase();
+          const rf = String(ar.frequency || 'off').toUpperCase();
+          pill.textContent = `CREW ${cf} • RADIO ${rf}`;
+        }
+
+        const ccFreqs = [
+          ['off', 'Off'],
+          ['rare', 'Rare (4-7m)'],
+          ['occasional', 'Occasional (2-4m)'],
+          ['chatty', 'Chatty (1-4m)'],
+        ];
+        const ccBehaviors = [
+          ['screen_peek', '👁️ Screen Peek'],
+          ['allow_profanity', '🌶️ Profanity'],
+          ['emotive_voice', '🎭 Emotive'],
+        ];
+        const ccTopics = [
+          ['topic_jokes', '😂 Jokes'],
+          ['topic_facts', '📚 Facts'],
+          ['topic_relevant', '🧭 Relevant'],
+        ];
+        const ccChats = [
+          ['chat_player', '👤 Player'],
+          ['chat_squadron', '🛡️ Squadron'],
+          ['chat_local', '📍 Local'],
+          ['chat_system', '🌐 System'],
+          ['chat_npc', '🤖 NPC'],
+          ['ship_scan', '🚀 Ship Scan'],
+          ['chat_translate', '🌍 Translate'],
+        ];
+        ccBody.innerHTML = `
+          <div class="chatter-freq-grid">
+            ${ccFreqs.map(([val, lbl]) => `<button type="button" class="chatter-pill-btn ${cc.frequency === val ? 'active' : ''}" data-cc-freq="${val}">${esc(lbl)}</button>`).join('')}
+          </div>
+          <div class="chatter-sub-label">Style &amp; Vision</div>
+          <div class="flag-chips">
+            ${ccBehaviors.map(([k, lbl]) => `<button type="button" class="chatter-toggle-chip ${cc[k] ? 'active' : ''}" data-cc-toggle="${k}">${lbl}</button>`).join('')}
+          </div>
+          <div class="chatter-sub-label">Topics</div>
+          <div class="flag-chips">
+            ${ccTopics.map(([k, lbl]) => `<button type="button" class="chatter-toggle-chip ${cc[k] ? 'active' : ''}" data-cc-toggle="${k}">${lbl}</button>`).join('')}
+          </div>
+          <div class="chatter-sub-label">Chat Window Relays</div>
+          <div class="flag-chips">
+            ${ccChats.map(([k, lbl]) => `<button type="button" class="chatter-toggle-chip ${cc[k] ? 'active' : ''}" data-cc-toggle="${k}">${lbl}</button>`).join('')}
+          </div>
+        `;
+
+        const arFreqs = [
+          ['off', 'Off'],
+          ['quiet', 'Quiet (4-8m)'],
+          ['moderate', 'Moderate (2-5m)'],
+          ['busy', 'Busy (1-3m)'],
+        ];
+        const arSubs = [
+          ['station_enabled', '🛰️ Station / Settlement'],
+          ['npc_enabled', '🚀 Nearby NPC Traffic'],
+          ['carrier_enabled', '⚓ Fleet / Sq. Carrier'],
+          ['bandpass_filter', '📻 Bandpass Filter'],
+        ];
+        radBody.innerHTML = `
+          <div class="chatter-freq-grid">
+            ${arFreqs.map(([val, lbl]) => `<button type="button" class="chatter-pill-btn ${ar.frequency === val ? 'active' : ''}" data-ar-freq="${val}">${esc(lbl)}</button>`).join('')}
+          </div>
+          <div class="flag-chips">
+            ${arSubs.map(([k, lbl]) => `<button type="button" class="chatter-toggle-chip ${ar[k] !== false ? 'active' : ''}" data-ar-toggle="${k}">${lbl}</button>`).join('')}
+          </div>
+        `;
+
+        const fallbackToggles = [
+          { key: 'exobiology', label: 'Exobiology (Distance & Commentary)', icon: '🧬', default: true },
+          { key: 'fss_bio_predictor', label: 'FSS High-Value & Bio Predictor', icon: '🔭', default: true },
+          { key: 'mining_prospector', label: 'Mining Prospector Callouts', icon: '⛏️', default: true },
+          { key: 'bgs_powerplay', label: 'BGS & Powerplay Alerts', icon: '⚔️', default: false },
+        ];
+        const useToggles = toggles.length ? toggles : fallbackToggles;
+        callBody.innerHTML = `
+          <div class="flag-chips">
+            ${useToggles.map((t) => {
+              const on = Object.prototype.hasOwnProperty.call(mcSettings, t.key) ? Boolean(mcSettings[t.key]) : Boolean(t.default);
+              return `<button type="button" class="chatter-toggle-chip ${on ? 'active' : ''}" data-mc-toggle="${esc(t.key)}" title="${esc(t.description || '')}">${esc(t.icon || '🔔')} ${esc(t.label || t.key)}</button>`;
+            }).join('')}
+          </div>
+        `;
+      }
+
+      function sendChatterUpdate(patch) {
+        const gid = deckState.latestMsg.game_id || 'elite_dangerous';
+        sendAction('update_chatter_settings', { game_id: gid, ...patch });
+      }
+
+      document.getElementById('pane-chatter')?.addEventListener('click', (e) => {
+        const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+        if (!btn) return;
+        const snap = deckState.chatterSettings || {};
+        const ccFreq = btn.getAttribute('data-cc-freq');
+        if (ccFreq) {
+          sendChatterUpdate({ chitchat: { frequency: ccFreq } });
+          return;
+        }
+        const ccToggle = btn.getAttribute('data-cc-toggle');
+        if (ccToggle) {
+          const cur = Boolean((snap.chitchat || {})[ccToggle]);
+          sendChatterUpdate({ chitchat: { [ccToggle]: !cur } });
+          return;
+        }
+        const arFreq = btn.getAttribute('data-ar-freq');
+        if (arFreq) {
+          sendChatterUpdate({ ambient_radio: { frequency: arFreq } });
+          return;
+        }
+        const arToggle = btn.getAttribute('data-ar-toggle');
+        if (arToggle) {
+          const cur = (snap.ambient_radio || {})[arToggle] !== false;
+          sendChatterUpdate({ ambient_radio: { [arToggle]: !cur } });
+          return;
+        }
+        const mcToggle = btn.getAttribute('data-mc-toggle');
+        if (mcToggle) {
+          const cur = Boolean(((snap.module_callouts || {}).settings || {})[mcToggle]);
+          sendChatterUpdate({ module_callouts: { [mcToggle]: !cur } });
+          return;
+        }
+        if (btn.id === 'btnPhoneCalloutsAllOn' || btn.id === 'btnPhoneCalloutsAllOff') {
+          const val = btn.id === 'btnPhoneCalloutsAllOn';
+          const toggles = ((snap.module_callouts || {}).toggles) || [];
+          const keys = toggles.length ? toggles.map((t) => t.key) : ['exobiology', 'fss_bio_predictor', 'mining_prospector', 'bgs_powerplay'];
+          const patch = {};
+          keys.forEach((k) => { if (k) patch[k] = val; });
+          sendChatterUpdate({ module_callouts: patch });
+        }
+      });
 
       document.querySelectorAll('.subtab-btn').forEach((btn) => {
         btn.addEventListener('click', () => switchSubTab(btn.getAttribute('data-subtab'), { manual: true }));
@@ -3246,7 +3625,7 @@
 
       /* === ROUTE PLOTTER FORM === */
       document.getElementById('phonePlotModeSelect')?.addEventListener('change', () => {
-        updatePhonePlotFormVisibility();
+        syncPhonePlotFormFields((deckState.latestMsg && deckState.latestMsg.telemetry) || {});
       });
       ['phonePlotSourceInput', 'phonePlotDestInput', 'phonePlotJumpInput', 'phonePlotRadiusInput',
         'phonePlotMaxHopsInput', 'phonePlotCargoInput', 'phonePlotExtraInput', 'phonePlotTritiumInput',
@@ -3415,12 +3794,137 @@
         }
       }
 
+      function computeRouteJumpStats(route, curIdx) {
+        const hops = (route && Array.isArray(route.hops)) ? route.hops : [];
+        if (!hops.length) {
+          return { remJumps: 0, totalJumps: 0, remWaypoints: 0, totalWaypoints: 0, isMultiJump: false };
+        }
+        const first = hops[0] || {};
+        const hasOriginRow = Number(first.jumps_to_next) === 0
+          || (Number(first.distance_ly || 0) === 0 && (first.status === 'completed' || first.status === 'passed'));
+        const totalWaypoints = hasOriginRow ? Math.max(0, hops.length - 1) : hops.length;
+        const effIdx = curIdx >= 0 ? Math.max(curIdx, hasOriginRow ? 1 : 0) : hops.length;
+        const remWaypoints = curIdx >= 0 ? Math.max(0, hops.length - effIdx) : 0;
+        const isMultiJump = hops.some((h) => h && Number(h.jumps_to_next || 0) > 0);
+        if (isMultiJump) {
+          const sumJumps = hops.reduce((acc, h) => acc + Math.max(0, Number((h && h.jumps_to_next) || 0)), 0);
+          const totalJumps = Math.max(sumJumps, Number((route && route.total_jumps) || 0));
+          const remJumps = curIdx >= 0
+            ? hops.slice(Math.max(0, curIdx)).reduce((acc, h) => acc + Math.max(0, Number((h && h.jumps_to_next) || 0)), 0)
+            : 0;
+          return { remJumps, totalJumps, remWaypoints, totalWaypoints, isMultiJump: true };
+        }
+        const totalJumps = Math.max(totalWaypoints, Number((route && route.total_jumps) || 0) || totalWaypoints);
+        const remJumps = remWaypoints;
+        return { remJumps, totalJumps, remWaypoints, totalWaypoints, isMultiJump: false };
+      }
+
+      function matchUserRouteToSpansh(route, curIdx, userRoute, remainingOnly = false) {
+        if (!userRoute || !Array.isArray(userRoute.hops) || !userRoute.hops.length) return null;
+        const userHops = userRoute.hops;
+        const userCurIdx = Math.max(0, Number(userRoute.current_hop_index || 0));
+        const remUserJumps = Math.max(0, userHops.length - userCurIdx);
+        if (remUserJumps <= 0) return null;
+        const userDest = String(userRoute.destination_system || (userHops[userHops.length - 1] && userHops[userHops.length - 1].system) || '').trim();
+        const userDestLow = userDest.toLowerCase();
+        const routeHops = (route && Array.isArray(route.hops)) ? route.hops : [];
+        let matchedAbsIdx = -1;
+        const startSearch = Math.max(0, curIdx);
+        for (let i = startSearch; i < routeHops.length; i++) {
+          const h = routeHops[i];
+          if (String((h && h.system) || '').trim().toLowerCase() === userDestLow && userDestLow) {
+            matchedAbsIdx = i;
+            break;
+          }
+        }
+        if (matchedAbsIdx >= 0) {
+          let subHops = [];
+          for (let i = 0; i < userHops.length; i++) {
+            const uh = userHops[i];
+            if (i === userHops.length - 1 && String((uh && uh.system) || '').trim().toLowerCase() === userDestLow) {
+              continue;
+            }
+            const status = i < userCurIdx ? 'completed' : (i === userCurIdx ? 'current' : 'pending');
+            subHops.push({ hop: uh, idx: i, status });
+          }
+          if (remainingOnly) {
+            subHops = subHops.filter((item) => item.idx >= userCurIdx);
+          }
+          return {
+            matchedAbsIdx,
+            subHops,
+            remUserJumps,
+            totalUserJumps: userHops.length,
+            nextImmediateHop: userHops[userCurIdx] || null,
+            isDetour: false,
+            destSystem: userDest,
+          };
+        }
+        let detourHops = userHops.map((uh, i) => ({
+          hop: uh,
+          idx: i,
+          status: i < userCurIdx ? 'completed' : (i === userCurIdx ? 'current' : 'pending'),
+        }));
+        if (remainingOnly) {
+          detourHops = detourHops.filter((item) => item.idx >= userCurIdx);
+        }
+        return {
+          matchedAbsIdx: -1,
+          subHops: detourHops,
+          remUserJumps,
+          totalUserJumps: userHops.length,
+          nextImmediateHop: userHops[userCurIdx] || null,
+          isDetour: true,
+          destSystem: userDest,
+        };
+      }
+
+      function adjustJumpStatsWithUserRoute(stats, route, curIdx, matchInfo) {
+        if (!matchInfo || matchInfo.isDetour || matchInfo.matchedAbsIdx !== curIdx || !route || !Array.isArray(route.hops)) {
+          return stats;
+        }
+        const hop = route.hops[curIdx];
+        const estLeg = Math.max(1, Number((hop && hop.jumps_to_next) || 1));
+        const delta = matchInfo.totalUserJumps - estLeg;
+        const remJumps = Math.max(0, stats.remJumps - estLeg + matchInfo.remUserJumps);
+        const totalJumps = Math.max(remJumps, stats.totalJumps + delta);
+        return { ...stats, remJumps, totalJumps };
+      }
+
+      function renderPhoneSubList(subHops) {
+        if (!subHops || !subHops.length) return '';
+        return `<div class="hop-sub-list">` + subHops.map((item) => {
+          const uh = item.hop || {};
+          const cls = item.status === 'completed' ? 'passed' : (item.status === 'current' ? 'current' : '');
+          const prefix = item.status === 'completed' ? '↳ ✓' : (item.status === 'current' ? '↳ ▶' : '↳');
+          const sc = String(uh.star_class || '').trim();
+          const isFuel = Boolean(uh.scoopable) || (Boolean(sc) && ['K', 'G', 'B', 'F', 'O', 'A', 'M'].includes(sc.charAt(0).toUpperCase()));
+          const tag = sc ? (isFuel ? ` ⛽${sc}` : ` ${sc}`) : '';
+          const dist = uh.distance_ly != null ? `${Number(uh.distance_ly).toFixed(1)} ly` : '';
+          return `<div class="hop-sub-row ${cls}"><span>${prefix} ${esc(uh.system || '')}${esc(tag)}</span><span style="color:var(--dim);font-size:0.72rem;">${esc(dist)}</span></div>`;
+        }).join('') + `</div>`;
+      }
+
+      function resolveRouteCurrentIndex(route) {
+        if (!route || !Array.isArray(route.hops) || !route.hops.length) return -1;
+        const hops = route.hops;
+        const curByStatus = hops.findIndex((h) => h && h.status === 'current');
+        if (curByStatus >= 0) return curByStatus;
+        const hasAnyStatus = hops.some((h) => h && typeof h.status === 'string');
+        if (hasAnyStatus) {
+          const firstPending = hops.findIndex((h) => h && h.status !== 'completed' && h.status !== 'passed');
+          return firstPending >= 0 ? firstPending : hops.length;
+        }
+        return Math.max(0, Number(route.current_hop_index || 0));
+      }
+
       function hasActivePhoneRoute(msg) {
         const plotter = (msg.tab_data && msg.tab_data.plotter) || (msg.telemetry && msg.telemetry.plotter) || {};
         if (!plotter.active_route_type || !plotter.routes) return false;
         const rt = plotter.routes[plotter.active_route_type];
         if (!rt || !Array.isArray(rt.hops) || !rt.hops.length) return false;
-        return Number(rt.current_hop_index || 0) < rt.hops.length;
+        const idx = resolveRouteCurrentIndex(rt);
+        return idx >= 0 && idx < rt.hops.length;
       }
 
       function hasActivePhoneConstruction(msg) {
@@ -3467,6 +3971,8 @@
           const atDepot = String(t.station || '').toLowerCase().includes('construction site')
             || String(t.station_type || '').toLowerCase().includes('constructiondepot');
           targetTab = (hasActivePhoneConstruction(msg) && (mktMatch || atDepot)) ? 'construction' : 'controls';
+        } else if (triggerEv === 'StartJump' && t.next_star_system && !hasActivePhoneRoute(msg)) {
+          targetTab = 'system';
         } else if (triggerEv === 'FSDJump' || triggerEv === 'SupercruiseEntry') {
           targetTab = hasActivePhoneRoute(msg) ? 'route' : 'system';
         } else if (triggerEv === 'UnderAttack') {
@@ -3498,8 +4004,17 @@
           renderActiveTab();
         } else if (msg.type === 'soleneth:switch_panel_tab') {
           if (msg.tab) switchSubTab(msg.tab, { manual: false });
+        } else if (msg.type === 'soleneth:chatter_settings') {
+          if (msg.settings && msg.settings.ok) {
+            deckState.chatterSettings = msg.settings;
+            if (deckState.activeTab === 'chatter') renderChatter();
+          }
         } else if (msg.type === 'soleneth:action_result') {
           const res = msg.result || {};
+          if ((msg.action === 'get_chatter_settings' || msg.action === 'update_chatter_settings') && res.ok) {
+            deckState.chatterSettings = res;
+            if (deckState.activeTab === 'chatter') renderChatter();
+          }
           if (msg.action === 'toggle_chitchat' && res.ok) {
             const ctrl = (deckState.latestMsg.tab_data || {}).controls;
             if (ctrl && typeof ctrl === 'object') {

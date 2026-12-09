@@ -10,6 +10,34 @@ from typing import Optional, Dict, Any
 from tools.dispatcher import register_tool
 
 
+def _get_active_plotter_route_summary(game_manager) -> Optional[Dict[str, Any]]:
+    """Returns a compact summary of the active ED Plotter route & next hop for LLM tools."""
+    plotter = getattr(game_manager, "ed_plotter", None) if game_manager else None
+    if plotter is None or not hasattr(plotter, "get_snapshot"):
+        return None
+    try:
+        snap = plotter.get_snapshot() or {}
+        if not isinstance(snap, dict):
+            return None
+        rt = snap.get("active_route_type")
+        routes = snap.get("routes") if isinstance(snap.get("routes"), dict) else {}
+        active_route = routes.get(rt) if (rt and isinstance(routes.get(rt), dict)) else None
+        next_hop = snap.get("active_next_hop") if isinstance(snap.get("active_next_hop"), dict) else None
+        next_sys = str((next_hop or {}).get("system") or "").strip()
+        if not active_route or not next_sys:
+            return None
+        return {
+            "route_type": rt,
+            "route_label": snap.get("active_route_label") or rt,
+            "destination_system": active_route.get("destination_system"),
+            "next_hop": next_sys,
+            "remaining_ly": active_route.get("remaining_ly"),
+            "total_jumps": active_route.get("total_jumps"),
+        }
+    except Exception:
+        return None
+
+
 def _resolve_tier2_game_model(engine=None, prefer_fast: bool = True) -> str:
     """Resolves the Settings-backed Game Mode REST model ID (Tier 1/2 only; hard-locked out of Tier 3/Neon)."""
     from core.model_discovery import get_configured_game_model
@@ -69,10 +97,13 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             res["is_game_running"] = is_running
             res["scratchpad"] = profile.get("scratchpad_raw", "") if profile else ""
             res["recent_copilot_observations"] = recent_obs
+            plotter_summary = _get_active_plotter_route_summary(game_manager)
+            if plotter_summary:
+                res["active_plotter_route"] = plotter_summary
             if hasattr(adapter, "get_status_summary"):
                 res["status_summary"] = adapter.get_status_summary()
             return res
-        return {
+        out = {
             "game": profile.get("display_name") if profile else "None",
             "active_profile": active_id,
             "game_mode_enabled": enabled,
@@ -81,6 +112,10 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             "scratchpad": profile.get("scratchpad_raw", "") if profile else "",
             "recent_copilot_observations": recent_obs
         }
+        plotter_summary = _get_active_plotter_route_summary(game_manager)
+        if plotter_summary:
+            out["active_plotter_route"] = plotter_summary
+        return out
 
     @dispatcher.register(
         name="get_current_game_status",
@@ -551,15 +586,25 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         raw = profile.get("scratchpad_raw", "")
         structured = profile.get("scratchpad", {})
         cat = (category or "all").lower().strip()
+        plotter_summary = _get_active_plotter_route_summary(game_manager)
         if cat == "raw":
-            return {"game": profile.get("display_name", active_id), "scratchpad_raw": raw}
+            out = {"game": profile.get("display_name", active_id), "scratchpad_raw": raw}
+            if plotter_summary:
+                out["active_plotter_route"] = plotter_summary
+            return out
         elif cat in structured:
-            return {"game": profile.get("display_name", active_id), category: structured[cat]}
-        return {
+            out = {"game": profile.get("display_name", active_id), category: structured[cat]}
+            if plotter_summary:
+                out["active_plotter_route"] = plotter_summary
+            return out
+        out = {
             "game": profile.get("display_name", active_id),
             "scratchpad_raw": raw,
             "structured_notes": structured
         }
+        if plotter_summary:
+            out["active_plotter_route"] = plotter_summary
+        return out
 
     @dispatcher.register(
         name="search_copilot_log",
@@ -1446,14 +1491,14 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         if not client:
             return {"status": "error", "message": "Vision client unavailable."}
         from core.game_nav import UniversalGameNavigator
-        from core.game_macro_runner import resolve_ui_task_telemetry_hooks
+        from core.game_macro_runner import resolve_ui_task_telemetry_config
         nav_gid, nav = _build_game_navigator(UniversalGameNavigator)
         profile = game_manager.get_profile(nav_gid) if (game_manager and nav_gid) else None
         goal_key = str(goal or "").lower().strip()
         learned_recipes = (profile.get("learned_ui_recipes") if isinstance(profile, dict) else None) or {}
         cached_recipe = learned_recipes.get(goal_key) if isinstance(learned_recipes, dict) else None
         tel_adapter = getattr(game_manager, "active_telemetry_adapter", None) if game_manager else None
-        verify_check, default_cleanup = resolve_ui_task_telemetry_hooks(
+        tel_cfg = resolve_ui_task_telemetry_config(
             goal,
             profile,
             telemetry_adapter=tel_adapter,
@@ -1464,8 +1509,12 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             max_steps=max_steps,
             preferred_input=preferred_input,
             learned_recipe=cached_recipe,
-            verify_event_check=verify_check,
-            default_cleanup_keys=default_cleanup,
+            verify_event_check=tel_cfg["verify_event_check"],
+            deny_event_check=tel_cfg["deny_event_check"],
+            default_cleanup_keys=tel_cfg["default_cleanup_keys"],
+            instant_cleanup_before_verify=tel_cfg["instant_cleanup_before_verify"],
+            instant_post_keys=tel_cfg["instant_post_keys"],
+            verify_event_wait_ms=tel_cfg["verify_event_wait_ms"],
         )
         # Self-learning cache: persist newly discovered winning key/click recipe for 5x faster future runs
         save_gid = nav_gid or active_id
@@ -1488,6 +1537,7 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         if (
             isinstance(res, dict)
             and res.get("status") == "verified_done"
+            and not res.get("instant_post_keys_ran")
             and "docking" in goal_key
             and isinstance(profile, dict)
             and bool(profile.get("autodock_enabled"))

@@ -333,6 +333,8 @@ class GuiBridge:
             if hm is not None:
                 hm.is_vr_active = lambda: bool(getattr(self, "_hud_bridge", None) and self._hud_bridge.is_vr_active())
                 hm.is_game_mode_active = lambda: bool(getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
+                hm.on_plotter_next_hop = self._on_plotter_next_hop_hotkey
+                self._sync_plotter_next_hop_hotkey()
             ge = getattr(self._engine, "game_engine", None)
             te = getattr(ge, "trigger_engine", None) if ge else None
             if te is not None:
@@ -955,10 +957,20 @@ class GuiBridge:
                         self._companion_server.notify_game_launched(gid, gname)
                     else:
                         self._companion_server.notify_game_closed(gid)
+                self._sync_plotter_next_hop_hotkey(gid if data.get("is_running") else "")
 
             if event_type in ("game_telemetry_update", "ed_plotter_update", "project_update", "panel_switch_tab"):
                 if getattr(self, "_companion_server", None) is not None:
                     self._companion_server.broadcast(event_type, data if isinstance(data, dict) else {})
+
+            if event_type == "chatter_settings_updated":
+                srv = getattr(self, "_companion_server", None)
+                if srv is not None and srv.is_running and getattr(self, "game_mgr", None):
+                    gid_c = str((data.get("game_id") if isinstance(data, dict) else "") or self.game_mgr.data.get("active_profile") or "").strip()
+                    if gid_c:
+                        snap_c = self._collect_chatter_settings_snapshot(gid_c)
+                        if snap_c.get("ok"):
+                            srv.broadcast("chatter_settings_updated", snap_c)
 
             if event_type in ("ttrpg_state_updated", "initiative_updated", "dice_roll_event"):
                 srv = getattr(self, "_companion_server", None)
@@ -6903,11 +6915,135 @@ class GuiBridge:
                     pass
 
     def get_ed_plotter_state(self) -> dict:
-        """Returns Elite Dangerous Plotter routes, telemetry header, and UI accordion/filter state."""
+        """Returns Elite Dangerous Plotter routes, telemetry header, UI accordion/filter state, and Plot Next Hop bind."""
         if not getattr(self.game_mgr, "ed_plotter", None):
             return {"success": False, "error": "Elite Plotter unavailable."}
         self._sync_ed_plotter_state_from_adapter()
-        return {"success": True, **self.game_mgr.ed_plotter.get_snapshot()}
+        snap = self.game_mgr.ed_plotter.get_snapshot()
+        gid = str(self.game_mgr.data.get("active_profile") or "").strip()
+        next_hop_bind = self.game_mgr.get_plotter_next_hop_bind(gid) if (gid and hasattr(self.game_mgr, "get_plotter_next_hop_bind")) else {}
+        ext_extras: Dict[str, Any] = {}
+        try:
+            ext = self._get_active_extension_for_game(gid) if gid else None
+            if ext is not None and hasattr(ext, "enrich_panel_telemetry"):
+                enriched = ext.enrich_panel_telemetry(gid, dict(snap.get("telemetry") or {}), game_manager=self.game_mgr)
+                if isinstance(enriched, dict):
+                    if "user_nav_route" in enriched:
+                        ext_extras["user_nav_route"] = enriched["user_nav_route"]
+                    if "has_carrier_poi" in enriched:
+                        ext_extras["has_carrier_poi"] = bool(enriched["has_carrier_poi"])
+                    snap_tel = snap.get("telemetry") if isinstance(snap.get("telemetry"), dict) else {}
+                    for jr_key in ("current_jump_range", "laden_jump_range", "max_jump_range"):
+                        if enriched.get(jr_key) is not None and float(enriched.get(jr_key) or 0) > 0:
+                            snap_tel[jr_key] = float(enriched[jr_key])
+                            ext_extras[jr_key] = float(enriched[jr_key])
+                    snap["telemetry"] = snap_tel
+        except Exception:
+            pass
+        return {"success": True, **snap, "next_hop_bind": next_hop_bind, **ext_extras}
+
+    def _sync_plotter_next_hop_hotkey(self, game_id: str = "") -> None:
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        hm = getattr(eng, "hotkey_manager", None) if eng else None
+        if hm is None or not hasattr(hm, "set_plotter_next_hop_binding"):
+            return
+        gid = str(game_id or (self.game_mgr.data.get("active_profile") if getattr(self, "game_mgr", None) else "") or "").strip()
+        bind = (
+            self.game_mgr.get_plotter_next_hop_bind(gid)
+            if (gid and getattr(self, "game_mgr", None) and hasattr(self.game_mgr, "get_plotter_next_hop_bind"))
+            else {}
+        )
+        hm.set_plotter_next_hop_binding(
+            hotkey=str(bind.get("hotkey") or ""),
+            vk=bind.get("vk"),
+            modifiers=bind.get("modifiers") or [],
+            display=str(bind.get("display") or ""),
+            controller_binding=str(bind.get("controller_binding") or ""),
+            controller_display=str(bind.get("controller_display") or ""),
+        )
+
+    def _on_plotter_next_hop_hotkey(self) -> None:
+        if not getattr(self, "game_mgr", None) or not self.game_mgr.is_game_mode_active():
+            return
+        if not getattr(self.game_mgr, "ed_plotter", None):
+            return
+        res = self.ed_plotter_plot_next_hop(async_run=True)
+        msg = res.get("message") or ("Plotting next hop..." if res.get("ok") else "No active plotter route.")
+        self._on_engine_event("chat_event", {"type": "system", "content": f"🗺️ [Route Plotter] {msg}", "source": "system"})
+
+    def set_ed_plotter_next_hop_hotkey(
+        self,
+        game_id: str,
+        hotkey: str = "",
+        vk: Optional[int] = None,
+        modifiers: Optional[list] = None,
+        display: str = "",
+    ) -> dict:
+        if not getattr(self, "game_mgr", None):
+            return {"success": False, "error": "GameManager unavailable."}
+        gid = str(game_id or self.game_mgr.data.get("active_profile") or "").strip()
+        if not gid:
+            return {"success": False, "error": "No active game profile."}
+        parsed_vk = vk
+        parsed_mods = list(modifiers or [])
+        if hotkey and parsed_vk in (None, "", 0):
+            try:
+                from core.hotkey_manager import parse_keybind_string
+                parsed_vk, parsed_mods = parse_keybind_string(hotkey)
+            except Exception:
+                pass
+        res = self.game_mgr.set_plotter_next_hop_bind(
+            gid,
+            hotkey=hotkey,
+            vk=parsed_vk,
+            modifiers=parsed_mods,
+            display=display or hotkey,
+        )
+        if res.get("success"):
+            self._sync_plotter_next_hop_hotkey(gid)
+        return res
+
+    def capture_ed_plotter_next_hop_controller(self, timeout_sec: float = 10.0, game_id: str = "") -> dict:
+        if isinstance(timeout_sec, str) and not game_id:
+            game_id = timeout_sec
+            timeout_sec = 10.0
+        cap = self.capture_ptt_controller_button(timeout_sec=float(timeout_sec or 10.0))
+        if isinstance(cap, dict) and cap.get("success") and cap.get("binding"):
+            gid = str(game_id or (self.game_mgr.data.get("active_profile") if getattr(self, "game_mgr", None) else "") or "").strip()
+            if not gid:
+                return {"success": False, "error": "No active game profile."}
+            binding = str(cap["binding"]).strip()
+            display = str(cap.get("display") or binding).strip()
+            save_res = self.game_mgr.set_plotter_next_hop_bind(
+                gid,
+                controller_binding=binding,
+                controller_display=display,
+            )
+            if save_res.get("success"):
+                self._sync_plotter_next_hop_hotkey(gid)
+            return {**cap, **save_res}
+        return cap
+
+    def clear_ed_plotter_next_hop_bind(self, game_id: str = "", kind: str = "all") -> dict:
+        if not getattr(self, "game_mgr", None):
+            return {"success": False, "error": "GameManager unavailable."}
+        gid = str(game_id or self.game_mgr.data.get("active_profile") or "").strip()
+        if not gid:
+            return {"success": False, "error": "No active game profile."}
+        k = str(kind or "all").strip().lower()
+        kwargs: Dict[str, Any] = {}
+        if k in ("key", "hotkey", "all"):
+            kwargs["hotkey"] = ""
+            kwargs["vk"] = None
+            kwargs["modifiers"] = []
+            kwargs["display"] = ""
+        if k in ("controller", "gamepad", "all"):
+            kwargs["controller_binding"] = ""
+            kwargs["controller_display"] = ""
+        res = self.game_mgr.set_plotter_next_hop_bind(gid, **kwargs)
+        if res.get("success"):
+            self._sync_plotter_next_hop_hotkey(gid)
+        return res
 
     def ed_plotter_copy_next_hop(self, route_type: str = "") -> dict:
         self._sync_ed_plotter_state_from_adapter()
@@ -6944,6 +7080,16 @@ class GuiBridge:
 
     def ed_plotter_set_xeno_high_payout(self, enabled: bool) -> dict:
         res = self.game_mgr.ed_plotter.set_xeno_high_payout_only(bool(enabled))
+        self._broadcast_companion_plotter()
+        return res
+
+    def ed_plotter_import_spansh_neutron(self, filename: str, raw_text: str) -> dict:
+        self._sync_ed_plotter_state_from_adapter()
+        res = self.game_mgr.ed_plotter.import_spansh_neutron_route(
+            raw_text=str(raw_text or ""),
+            filename=str(filename or ""),
+            set_active=True,
+        )
         self._broadcast_companion_plotter()
         return res
 
@@ -12857,6 +13003,7 @@ class GuiBridge:
             def _companion_tel_hook(game_id: str, event_type: str, raw_event: dict, state_snapshot: dict):
                 if callable(orig_tel_cb):
                     orig_tel_cb(game_id, event_type, raw_event, state_snapshot)
+                self._update_companion_witchspace_target(event_type, raw_event)
                 srv = getattr(self, "_companion_server", None)
                 if srv is not None and srv.is_running and self._get_companion_mode() == "game":
                     tabs = self._get_companion_tabs_for_game(game_id)
@@ -12874,8 +13021,16 @@ class GuiBridge:
                                 adapter_state=state_snapshot,
                             )
                     san = self._sanitize_companion_telemetry(state_snapshot)
+                    intel_attached = self._attach_companion_ed_system_intel(
+                        san,
+                        {"mode": "game"},
+                        game_id,
+                        state_snapshot,
+                        event_type=event_type,
+                        raw_event=raw_event,
+                    )
                     ext_extra = self._attach_companion_extension_telemetry(san, game_id)
-                    if tab_updates or ext_extra:
+                    if tab_updates or ext_extra or intel_attached:
                         srv.broadcast("game_telemetry_update", {
                             "game_id": game_id,
                             "event_type": event_type,
@@ -13160,27 +13315,140 @@ class GuiBridge:
             "game_status": san["status"],
         }
 
-    def _attach_companion_ed_system_intel(self, san: dict, active_game: dict, gid: str, adapter_state) -> None:
-        if active_game.get("mode") not in ("game", "game_preview") or not gid:
+    def _update_companion_witchspace_target(self, event_type: str, raw_event: Any) -> None:
+        raw = raw_event if isinstance(raw_event, dict) else {}
+        ev_low = str(event_type or raw.get("event") or "").strip().lower()
+        if ev_low == "startjump":
+            if str(raw.get("JumpType") or "").strip().lower() == "hyperspace":
+                sys_name = str(raw.get("StarSystem") or "").strip()
+                if sys_name:
+                    self._companion_witchspace_target = {
+                        "star_system": sys_name,
+                        "system_address": raw.get("SystemAddress"),
+                        "ts": time.time(),
+                    }
+        elif ev_low in ("fsdjump", "location", "shutdown"):
+            self._companion_witchspace_target = None
+
+    def _on_ed_system_intel_ready(self, star_system: str, snap: dict) -> None:
+        srv = getattr(self, "_companion_server", None)
+        if srv is None or not getattr(srv, "is_running", False):
             return
+        try:
+            if hasattr(self, "_get_companion_mode") and self._get_companion_mode() != "game":
+                return
+            active_game = self._build_companion_active_game() if hasattr(self, "_build_companion_active_game") else {}
+            gid = str((active_game or {}).get("game_id") or "").strip()
+            if not gid and getattr(self, "game_mgr", None):
+                gid = str((self.game_mgr.data or {}).get("active_profile") or "").strip()
+            if not gid:
+                return
+            ready_sys = str(star_system or "").strip()
+            if not ready_sys:
+                return
+            wt = getattr(self, "_companion_witchspace_target", None)
+            in_transit = bool(
+                isinstance(wt, dict)
+                and str(wt.get("star_system") or "").strip().lower() == ready_sys.lower()
+            )
+            cur_sys = ""
+            adapter = getattr(self.game_mgr, "active_telemetry_adapter", None) if getattr(self, "game_mgr", None) else None
+            ad_state = adapter.get_state() if (adapter is not None and hasattr(adapter, "get_state")) else {}
+            if isinstance(ad_state, dict):
+                cur_sys = str(ad_state.get("star_system") or "").strip()
+            if not in_transit and cur_sys and cur_sys.lower() != ready_sys.lower():
+                return
+
+            san = self._sanitize_companion_telemetry(ad_state) if hasattr(self, "_sanitize_companion_telemetry") else {
+                "telemetry": {},
+                "flags": {},
+                "status": "live",
+            }
+            if isinstance(san.get("telemetry"), dict) and isinstance(snap, dict):
+                intel_copy = dict(snap)
+                if in_transit:
+                    intel_copy["in_transit"] = True
+                san["telemetry"]["system_intel"] = intel_copy
+            srv.broadcast(
+                "game_telemetry_update",
+                {
+                    "game_id": gid,
+                    "event_type": "SystemIntelReady",
+                    "game_telemetry": san.get("telemetry") or {},
+                    "game_flags": san.get("flags") or {},
+                    "game_status": san.get("status") or "live",
+                },
+            )
+        except Exception:
+            pass
+
+    def _attach_companion_ed_system_intel(
+        self,
+        san: dict,
+        active_game: dict,
+        gid: str,
+        adapter_state,
+        event_type: str = "",
+        raw_event: Optional[dict] = None,
+    ) -> bool:
+        if active_game.get("mode") not in ("game", "game_preview") or not gid:
+            return False
         try:
             from core.game_extensions import load_bundled_submodule
             plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
             prof = self.game_mgr.get_profile(gid) if getattr(self, "game_mgr", None) else None
             if plotter_mod and plotter_mod.is_elite_dangerous_game(gid, prof):
                 tele_d = san.get("telemetry") if isinstance(san.get("telemetry"), dict) else {}
-                star_sys = str(tele_d.get("star_system") or "").strip()
+                raw = raw_event if isinstance(raw_event, dict) else {}
+                ev_low = str(event_type or raw.get("event") or "").strip().lower()
+                wt = getattr(self, "_companion_witchspace_target", None)
+                if isinstance(wt, dict) and (time.time() - float(wt.get("ts") or 0.0)) > 120.0:
+                    wt = None
+                    self._companion_witchspace_target = None
+
+                in_transit = False
+                sys_addr = None
+                star_sys = ""
+                if ev_low == "startjump" and str(raw.get("JumpType") or "").strip().lower() == "hyperspace":
+                    star_sys = str(raw.get("StarSystem") or "").strip()
+                    sys_addr = raw.get("SystemAddress")
+                    in_transit = bool(star_sys)
+                elif isinstance(wt, dict) and str(wt.get("star_system") or "").strip():
+                    star_sys = str(wt["star_system"]).strip()
+                    sys_addr = wt.get("system_address")
+                    in_transit = True
+
+                if not star_sys:
+                    star_sys = str(tele_d.get("star_system") or "").strip()
                 if not star_sys or star_sys.lower() in ("unknown", "—", "none"):
                     star_sys = self._resolve_last_known_ed_system()
                 if star_sys:
                     intel_mod = load_bundled_submodule("elite_dangerous", "system_intel")
                     if intel_mod is not None:
-                        tele_d["system_intel"] = intel_mod.get_ed_system_intel_manager().get_system_intel_nonblocking(
-                            star_sys,
-                            adapter_state=adapter_state if isinstance(adapter_state, dict) else tele_d,
-                        )
+                        mgr = intel_mod.get_ed_system_intel_manager()
+                        if not getattr(self, "_ed_intel_push_registered", False) and hasattr(mgr, "register_on_ready_callback"):
+                            mgr.register_on_ready_callback(self._on_ed_system_intel_ready)
+                            self._ed_intel_push_registered = True
+                        ad_dict = adapter_state if isinstance(adapter_state, dict) else tele_d
+                        if sys_addr is None and isinstance(ad_dict, dict):
+                            sys_addr = ad_dict.get("system_address")
+                        try:
+                            snap = mgr.get_system_intel_nonblocking(
+                                star_sys,
+                                adapter_state=ad_dict,
+                                system_address=sys_addr,
+                            )
+                        except TypeError:
+                            snap = mgr.get_system_intel_nonblocking(star_sys, adapter_state=ad_dict)
+                        if isinstance(snap, dict):
+                            intel_copy = dict(snap)
+                            if in_transit:
+                                intel_copy["in_transit"] = True
+                            tele_d["system_intel"] = intel_copy
+                            return True
         except Exception:
             pass
+        return False
 
     def _attach_companion_extension_telemetry(self, san: dict, gid: str) -> bool:
         """Attaches extension-provided telemetry blocks to companion snapshots in a game-agnostic manner."""
@@ -13810,8 +14078,8 @@ class GuiBridge:
                 pass
         tel_adapter = getattr(self.game_mgr, "active_telemetry_adapter", None) or getattr(self.game_mgr, "ed_watcher", None)
 
-        from core.game_nav import UniversalGameNavigator
-        nav = UniversalGameNavigator(
+        from core.game_nav import GameNavigator
+        nav = GameNavigator(
             client=client,
             model_endpoint=model_endpoint,
             target_process=(prof or {}).get("process_name") or (prof or {}).get("display_name") or "EliteDangerous64.exe",
@@ -13943,6 +14211,57 @@ class GuiBridge:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    def _collect_chatter_settings_snapshot(self, gid: str) -> dict:
+        """Returns consolidated Chit-Chat, Ambient Radio, and Module Callout settings for `gid`."""
+        if not getattr(self, "game_mgr", None) or not gid:
+            return {"ok": False, "error": "GameManager or active profile unavailable."}
+        cc = self.game_mgr.get_chitchat_settings(gid)
+        ar = (
+            self.game_mgr.get_ambient_radio_settings(gid)
+            if hasattr(self.game_mgr, "get_ambient_radio_settings")
+            else {}
+        )
+        ext = self._get_active_extension_for_game(gid)
+        toggles = ext.get_callout_toggles() if (ext is not None and hasattr(ext, "get_callout_toggles")) else []
+        if not isinstance(toggles, list):
+            toggles = []
+        mc = (
+            self.game_mgr.get_module_callout_settings(gid, schema=toggles)
+            if hasattr(self.game_mgr, "get_module_callout_settings")
+            else {}
+        )
+        return {
+            "ok": True,
+            "game_id": gid,
+            "chitchat": cc,
+            "ambient_radio": ar,
+            "module_callouts": {
+                "toggles": toggles,
+                "settings": mc,
+            },
+        }
+
+    def _broadcast_quick_controls_update(self, gid: str) -> None:
+        srv = getattr(self, "_companion_server", None)
+        if srv is not None and srv.is_running:
+            try:
+                from core.companion_server import resolve_companion_tab_data
+                tabs = self._get_companion_tabs_for_game(gid)
+                tab_updates = {
+                    t["id"]: resolve_companion_tab_data(
+                        "quick_controls",
+                        game_mgr=self.game_mgr,
+                        gui_bridge=self,
+                        game_id=gid,
+                    )
+                    for t in tabs
+                    if isinstance(t, dict) and t.get("source") == "quick_controls"
+                }
+                if tab_updates:
+                    srv.broadcast("game_telemetry_update", {"game_id": gid, "tab_data": tab_updates})
+            except Exception:
+                pass
+
     def panel_companion_action(self, action: str, payload: Optional[dict] = None) -> dict:
         """Unified allowlisted action bridge for sandboxed Desktop panels (`soleneth:action`)."""
         act = str(action or "").strip()
@@ -13970,7 +14289,7 @@ class GuiBridge:
                     **res,
                 }
             return {"ok": False, "status": "error", "message": "Extension action failed."}
-        if act in ("trigger_bind", "toggle_chitchat", "set_active_plotter_route", "copy_next_system", "skip_plotter_hop", "clear_plotter_route", "refresh_snapshot"):
+        if act in ("trigger_bind", "toggle_chitchat", "get_chatter_settings", "update_chatter_settings", "set_active_plotter_route", "copy_next_system", "skip_plotter_hop", "clear_plotter_route", "refresh_snapshot"):
             res = self._handle_companion_action(act, pl)
             if isinstance(res, dict):
                 ok = bool(res.get("ok"))
@@ -14538,26 +14857,64 @@ class GuiBridge:
             res = self.game_mgr.set_chitchat_paused(gid, paused=bool(paused))
             if res.get("success"):
                 self._on_engine_event("chitchat_settings_updated", res)
-                srv = getattr(self, "_companion_server", None)
-                if srv is not None and srv.is_running:
-                    try:
-                        from core.companion_server import resolve_companion_tab_data
-                        tabs = self._get_companion_tabs_for_game(gid)
-                        tab_updates = {
-                            t["id"]: resolve_companion_tab_data(
-                                "quick_controls",
-                                game_mgr=self.game_mgr,
-                                gui_bridge=self,
-                                game_id=gid,
-                            )
-                            for t in tabs
-                            if isinstance(t, dict) and t.get("source") == "quick_controls"
-                        }
-                        if tab_updates:
-                            srv.broadcast("game_telemetry_update", {"game_id": gid, "tab_data": tab_updates})
-                    except Exception:
-                        pass
+                self._broadcast_quick_controls_update(gid)
             return {"ok": bool(res.get("success")), **res}
+
+        if action == "get_chatter_settings":
+            if not getattr(self, "game_mgr", None):
+                return {"ok": False, "error": "GameManager unavailable."}
+            gid = str(payload.get("game_id") or self.game_mgr.data.get("active_profile") or "").strip()
+            if not gid:
+                return {"ok": False, "error": "No active game profile."}
+            return self._collect_chatter_settings_snapshot(gid)
+
+        if action == "update_chatter_settings":
+            if not getattr(self, "game_mgr", None):
+                return {"ok": False, "error": "GameManager unavailable."}
+            gid = str(payload.get("game_id") or self.game_mgr.data.get("active_profile") or "").strip()
+            if not gid:
+                return {"ok": False, "error": "No active game profile."}
+
+            cc_patch = payload.get("chitchat")
+            if isinstance(cc_patch, dict):
+                cur_cc = self.game_mgr.get_chitchat_settings(gid)
+                allowed_cc = (
+                    "frequency", "screen_peek", "allow_profanity", "emotive_voice",
+                    "topic_jokes", "topic_facts", "topic_relevant",
+                    "chat_local", "chat_system", "chat_npc",
+                    "chat_squadron", "chat_player", "chat_translate", "ship_scan",
+                )
+                merged_cc = dict(cur_cc)
+                for k in allowed_cc:
+                    if k in cc_patch:
+                        merged_cc[k] = cc_patch[k]
+                cc_res = self.game_mgr.set_chitchat_settings(gid, **merged_cc)
+                if cc_res.get("success"):
+                    self._on_engine_event("chitchat_settings_updated", cc_res)
+                    self._broadcast_quick_controls_update(gid)
+
+            ar_patch = payload.get("ambient_radio")
+            if isinstance(ar_patch, dict) and hasattr(self.game_mgr, "set_ambient_radio_settings"):
+                ar_kwargs = {
+                    k: ar_patch[k]
+                    for k in ("frequency", "station_enabled", "npc_enabled", "carrier_enabled", "bandpass_filter")
+                    if k in ar_patch
+                }
+                if ar_kwargs:
+                    self.game_mgr.set_ambient_radio_settings(gid, **ar_kwargs)
+
+            mc_patch = payload.get("module_callouts")
+            if isinstance(mc_patch, dict):
+                self.set_game_callout_toggles(gid, settings=mc_patch)
+
+            snap = self._collect_chatter_settings_snapshot(gid)
+            srv = getattr(self, "_companion_server", None)
+            if snap.get("ok") and srv is not None and srv.is_running:
+                try:
+                    srv.broadcast("chatter_settings_updated", snap)
+                except Exception:
+                    pass
+            return snap
 
         if action == "extension_action":
             if not getattr(self, "game_mgr", None):

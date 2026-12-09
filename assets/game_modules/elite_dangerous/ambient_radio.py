@@ -49,6 +49,110 @@ _STATION_SIGNAL_TYPES = (
     "station",
 )
 
+_FACILITY_SUFFIX_RE = re.compile(
+    r"\b([A-Z][a-zA-Z0-9'-]+(?:\s+[A-Z0-9][a-zA-Z0-9'-]+){0,3}\s+"
+    r"(?:Station|City|Orbital|Port|Dock|Hub|Outpost|Settlement|Terminal|Gateway|Base|Enterprise|Ring|Citadel|Keep|Beacon|Depot|Prospect|Landing|Survey|Plant|Refinery|Installation|Carrier|Vision|Point|Reach|Works|Hold|Colony|Exchange|Market))\b"
+)
+_DOCKING_TARGET_RE = re.compile(
+    r"\b(?:request(?:ing)?\s+docking\s+(?:at|to|with|for)|docking\s+(?:at|to|with|for)|inbound\s+(?:to|for)|approach(?:ing)?\s+(?:to\s+)?|cleared\s+(?:for|at)\s+(?:docking\s+at\s+)?)"
+    r"([A-Z][a-zA-Z0-9'-]+(?:\s+[A-Z0-9][a-zA-Z0-9'-]+){0,3})"
+)
+_GENERIC_DOCKING_RE = re.compile(
+    r"\b(?:request(?:ing)?\s+docking|docking\s+(?:clearance|permission|bay|pad)|landing\s+pad|starport)\b",
+    re.IGNORECASE,
+)
+
+_SYNTH_CALLSIGN_PREFIXES: Tuple[str, ...] = (
+    "ALP", "VKT", "KIL", "NVX", "SOL", "LKN", "ZPG", "GTM",
+    "FDL", "BRV", "CRV", "DLT", "ECH", "FLC", "GLD", "HZN",
+    "ION", "JPR", "KST", "LNX", "MRK", "NBL", "ORN", "PNT",
+)
+
+_WANTED_ROLES = frozenset({
+    "Pirate Raider",
+    "Raider Scout",
+    "Blockade Smuggler",
+    "Syndicate Enforcer",
+    "Freebooter",
+    "Smuggler",
+})
+
+# Each entry: (ship_type, role_label, topic_hint)
+_SYNTH_NPC_POOLS: Dict[str, List[Tuple[str, str, str]]] = {
+    "extraction_refinery": [
+        ("Panther Clipper", "Bulk Ore Super-Freighter", "heavy ore tonnage, thruster trim under max payload, or clearing the mail slot"),
+        ("Type-11 Prospector", "Deep-Core Miner", "seismic charge placement, abrasion blasters, or cracking a motherlode core"),
+        ("Type-9 Heavy", "Mining Rig Hauler", "collector limpet swarm status, refinery hopper capacity, or hauling refined metals"),
+        ("Type-8 Transporter", "Medium-Pad Ore Runner", "outpost ore delivery run, cargo rack balance, or brisk supercruise transit"),
+        ("Python", "Core Prospector", "sub-surface displacement mining or pulse wave analyzer returns in the ring"),
+        ("Keelback", "Ring Escort Miner", "fighter bay cover against ring pirates while refining bromellite or platinum"),
+        ("Asp Explorer", "Belt Surveyor", "prospector limpet assay results and metallic ring hotspot coordinates"),
+    ],
+    "high_tech_industrial": [
+        ("Panther Clipper", "Mega-Freighter Logistics", "moving bulk machinery or heavy industrial freight on tight corporate schedules"),
+        ("Lynx Highliner", "Executive Shuttle", "ferrying corporate directors, board couriers, or priority tech specialists"),
+        ("Anaconda", "Corporate Courier", "priority prototype components, encrypted manifests, or high-mass shield draw"),
+        ("Type-8 Transporter", "Industrial Supply Runner", "micro-weave cooling hoses, power generators, or outpost resupply run"),
+        ("Corsair", "Corporate Security Escort", "convoy screening, interdiction deterrence, or perimeter sensor sweeps"),
+        ("Python Mark II", "Tech Interceptor", "high-speed courier escort or thermal tuning checks on overcharged thrusters"),
+        ("Diamondback Explorer", "Data Relay Surveyor", "telemetry packet handoffs, wake scans, or cold-running recon"),
+    ],
+    "tourism_service": [
+        ("Lynx Highliner", "Luxury Passenger Liner", "cabin hospitality, smooth orbital approach for VIP guests, or scenic route timing"),
+        ("Beluga Liner", "Luxury Cruise Liner", "sightseeing beacon itinerary, wide-beam mail-slot clearance, or passenger comfort"),
+        ("Orca", "VIP Charter", "private luxury charter arrival, cabin champagne service, or tourist beacon photos"),
+        ("Dolphin", "Sightseeing Charter", "cool-running tourist hop, planetary ring flyby, or guest excursion schedule"),
+        ("Imperial Clipper", "Diplomatic Yacht", "high-profile envoy transit, imperial escort etiquette, or priority pad request"),
+        ("Cobra Mark V", "Express Charter Courier", "fast courier charter, late-boarding VIP transfer, or smooth atmospheric entry"),
+    ],
+    "agriculture_colony": [
+        ("Panther Clipper", "Colony Bulk Lifter", "hauling thousands of tons of colonisation steel, composites, or biowaste"),
+        ("Type-9 Heavy", "Agri-Freighter", "grain/hydroponic bulk haul, agricultural equipment, or orbital depot drop-off"),
+        ("Type-8 Transporter", "Settlement Supply Shuttle", "medium-pad supply run to surface farms and colonisation outposts"),
+        ("Lynx Highliner", "Colonist Transport", "bringing fresh settlers, homestead engineers, and medical staff to the frontier"),
+        ("Type-7 Transporter", "Terraforming Cargo Rig", "atmospheric processor parts, water purifiers, or orbital-to-surface shuttling"),
+        ("Caspian Explorer", "Terraforming Surveyor", "biosphere monitoring, soil telemetry, or mapping frontier settlement sites"),
+        ("Cobra Mark V", "Frontier Mail Runner", "light express mail, seed banks, or spare tractor parts for remote homesteads"),
+    ],
+    "military_high_sec": [
+        ("Federal Corvette", "Naval Patrol Flagship", "capital-grade sector sweep, heavy hardpoint readiness, or naval picket rotation"),
+        ("Python Mark II", "System Defense Interceptor", "high-speed pursuit intercept, wake tracking, or contraband interdiction"),
+        ("Kestrel Mark II", "Light Strike Fighter", "agile wingman patrol, close-orbit escort, or combat air patrol check-in"),
+        ("Corsair", "Tactical Gunship", "bounty sweep, armed patrol vector, or hardpoint power-distributor check"),
+        ("Alliance Chieftain", "Defense Patrol Wing", "anti-piracy response wing, hull reinforcement check, or nav beacon patrol"),
+        ("Vulture", "Heavy Patrol Fighter", "close-range dogfight readiness or system authority checkpoint sweep"),
+        ("Type-10 Defender", "Armored Munitions Convoy", "turreted convoy defense, heavy armor plating, or military resupply run"),
+    ],
+    "anarchy_low_sec": [
+        ("Corsair", "Pirate Raider", "scanning trader cargo holds for juicy haulage, hatch-breaker limpets, or ambush vectors"),
+        ("Kestrel Mark II", "Raider Scout", "fast interdiction scouting, wake-sniping targets, or spotting unescorted freighters"),
+        ("Krait MkII", "Freebooter", "salvage hunting, shady black-market fence runs, or dodging system bounties"),
+        ("Cobra Mark V", "Blockade Smuggler", "running silent with heat sinks, cold-running past patrols, or hot cargo drop"),
+        ("Python Mark II", "Bounty Hunter", "hunting wanted targets, KWS warrant checks, or plasma accelerator heat levels"),
+        ("Mamba", "Syndicate Enforcer", "high-speed intercept pass, settling syndicate debts, or reckless boost runs"),
+        ("Vulture", "Mercenary", "conflict zone contract work, rearming multicannons, or lone-wolf patrol"),
+    ],
+    "deep_space": [
+        ("Caspian Explorer", "Deep-Space Cartographer", "mapping uncharted rings, exobiology surface sweeps, or neutron boost prep"),
+        ("Mandalay", "Long-Range Scout", "SCO supercruise overdrive efficiency, planetary flybys, or first-footfall hunting"),
+        ("Krait Phantom", "Expedition Surveyor", "deep-black FSS sweeps, AFMU field repairs, or high-value terraformables"),
+        ("Diamondback Explorer", "Exobiology Field Runner", "scouting stratum/bacterium biosignals on icy or rocky moons"),
+        ("Asp Explorer", "Fuel Rat Rescue Responder", "standing by on rescue frequencies, fuel transfer limpets, or scoop checks"),
+        ("Cobra Mark V", "Deep-Range Recon", "nimble canyon reconnaissance, surface landing checks, or distant beacon scans"),
+    ],
+    "default": [
+        ("Panther Clipper", "Heavy Trade Liner", "heavy freight scheduling, wide-hull approach trim, or bulk market run"),
+        ("Lynx Highliner", "Regional Passenger Liner", "regional commuter hop, schedule check, or docking corridor traffic"),
+        ("Type-8 Transporter", "Independent Freighter", "SCO-assisted haulage, outpost cargo manifest, or local trade margin"),
+        ("Type-7 Transporter", "Freighter", "routine commodity transfer, thermal management, or pad clearance"),
+        ("Viper Mark III", "System Security Patrol", "routine nav beacon scan, traffic compliance check, or patrol vector"),
+        ("Kestrel Mark II", "Security Recon", "fast interceptor sweep, suspicious wake check, or local traffic watch"),
+        ("Dolphin", "Charter Craft", "passenger transfer, local system tour, or thermal-cool flight check"),
+        ("Mandalay", "Independent Courier", "SCO cruise leg, data courier delivery, or clean jump vector"),
+        ("Cobra Mark V", "Freelance Runner", "multi-role mission run, courier packet delivery, or quick turnaround"),
+    ],
+}
+
 
 def _clean_ed_str(raw: Any) -> str:
     s = str(raw or "").strip()
@@ -276,6 +380,8 @@ class AmbientRadioEngine:
         self._next_timer_at: Dict[str, float] = {}
         self._last_carrier_welcome_ts: Dict[str, float] = {}
         self._last_carrier_speaker_id: Dict[str, str] = {}
+        self._recent_synth_roles: Deque[str] = collections.deque(maxlen=6)
+        self._last_chatter_pad: Optional[int] = None
         self._last_ambient_spoken_ts: float = 0.0
         self._carrier_welcome_cooldown_sec: float = 180.0
         self._running = True
@@ -589,30 +695,179 @@ class AmbientRadioEngine:
     # --- Prompt Builders ---
 
     @staticmethod
-    def synthesize_local_ship(system_ctx: Dict[str, Any]) -> Dict[str, Any]:
+    def synthesize_local_ship(
+        system_ctx: Dict[str, Any],
+        recent_roles: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
         economy = str(system_ctx.get("economy") or "").lower()
         security = str(system_ctx.get("security") or "").lower()
         allegiance = str(system_ctx.get("allegiance") or "Independent")
 
         if "extraction" in economy or "refinery" in economy:
-            ships = [("Type-9 Heavy", "Mining Rig Hauler"), ("Asp Explorer", "Prospector"), ("Python", "Ore Hauler")]
+            bucket = "extraction_refinery"
         elif "high tech" in economy or "industrial" in economy:
-            ships = [("Anaconda", "Corporate Courier"), ("Python", "Supply Runner"), ("Diamondback Explorer", "Surveyor")]
+            bucket = "high_tech_industrial"
+        elif "tourism" in economy or "service" in economy:
+            bucket = "tourism_service"
+        elif "agri" in economy or "colony" in economy or "terraforming" in economy:
+            bucket = "agriculture_colony"
+        elif "military" in economy or "high" in security:
+            bucket = "military_high_sec"
         elif "anarchy" in security or "low" in security:
-            ships = [("Krait MkII", "Freebooter"), ("Cobra MkIII", "Smuggler"), ("Vulture", "Mercenary")]
+            bucket = "anarchy_low_sec"
+        elif (
+            "known_facilities" in system_ctx
+            and not system_ctx.get("known_facilities")
+            and (not economy or "none" in economy)
+        ):
+            bucket = "deep_space"
         else:
-            ships = [("Type-7 Transporter", "Freighter"), ("Viper MkIII", "System Security Patrol"), ("Dolphin", "Charter Craft")]
+            bucket = "default"
 
-        ship_type, role = random.choice(ships)
-        callsign = f"{random.choice(['ALP', 'VKT', 'KIL', 'NVX', 'SOL'])}-{random.randint(10, 99)}"
+        pool = list(_SYNTH_NPC_POOLS.get(bucket) or _SYNTH_NPC_POOLS["default"])
+        if bucket not in ("deep_space", "default") and random.random() < 0.20:
+            visitor_pool = _SYNTH_NPC_POOLS["default"] + _SYNTH_NPC_POOLS["deep_space"]
+            pool = visitor_pool
+
+        recent_set = {str(r).strip().lower() for r in (recent_roles or []) if str(r).strip()}
+        fresh = [item for item in pool if item[1].lower() not in recent_set]
+        candidates = fresh if fresh else pool
+
+        ship_type, role, topic_hint = random.choice(candidates)
+        callsign = f"{random.choice(_SYNTH_CALLSIGN_PREFIXES)}-{random.randint(10, 99)}"
+        if role in _WANTED_ROLES:
+            is_wanted = random.random() < 0.50
+        elif "anarchy" in security:
+            is_wanted = random.random() < 0.35
+        else:
+            is_wanted = False
         return {
             "pilot_name": f"{role} {callsign}",
             "ship_type": ship_type,
+            "role": role,
+            "topic_hint": topic_hint,
             "faction": allegiance,
-            "legal_status": "Wanted" if "anarchy" in security and random.random() < 0.35 else "Clean",
+            "legal_status": "Wanted" if is_wanted else "Clean",
             "bounty": 0,
             "source": "synthesized",
         }
+
+    def _get_established_system_facilities(
+        self,
+        star_system: str,
+        ctx: Optional[Dict[str, Any]] = None,
+    ) -> List[str]:
+        """Returns deduplicated established Stations, Settlements, and Fleet Carriers in `star_system`."""
+        clean_sys = str(star_system or "").strip()
+        seen: set = set()
+        facilities: List[str] = []
+
+        def _add(name: Any) -> None:
+            s = str(name or "").strip()
+            if not s:
+                return
+            low = s.lower()
+            if low not in seen:
+                seen.add(low)
+                facilities.append(s)
+
+        if clean_sys:
+            try:
+                from .system_intel import get_ed_system_intel_manager
+                intel_mgr = get_ed_system_intel_manager()
+                intel = intel_mgr.get_cached_system_intel(clean_sys)
+                if isinstance(intel, dict):
+                    for st in (intel.get("stations") or []):
+                        if isinstance(st, dict):
+                            _add(st.get("name"))
+                else:
+                    intel_mgr.precache_system(clean_sys)
+            except Exception as exc:
+                logger.debug("[AMBIENT_RADIO] system_intel lookup error for '%s': %s", clean_sys, exc)
+
+            sys_low = clean_sys.lower()
+            with self._lock:
+                for rec in self._entity_registry.values():
+                    if not isinstance(rec, dict):
+                        continue
+                    etype = str(rec.get("entity_type") or "").lower()
+                    rsys = str(rec.get("star_system") or "").strip().lower()
+                    if etype in ("station", "settlement", "carrier") and (not rsys or rsys == sys_low):
+                        _add(rec.get("entity_name"))
+
+        if isinstance(ctx, dict):
+            _add(ctx.get("station_name"))
+
+        return facilities
+
+    @staticmethod
+    def _filter_hallucinated_facilities(
+        line: str,
+        known_facilities: List[str],
+        star_system: str = "",
+    ) -> Optional[str]:
+        """
+        Guards NPC radio lines against invented starport/settlement/carrier names.
+        Replaces unknown facility names with an established local facility when available,
+        or drops the line when the system has no established stations/carriers.
+        """
+        clean_line = str(line or "").strip()
+        if not clean_line:
+            return None
+
+        known_clean = [str(f).strip() for f in (known_facilities or []) if str(f).strip()]
+        known_lows = [f.lower() for f in known_clean]
+        sys_low = str(star_system or "").strip().lower()
+        safe_generic = {
+            "flight control",
+            "traffic control",
+            "system authority",
+            "system security",
+            "fleet carrier",
+            "squadron carrier",
+            "starport",
+            "orbital station",
+            "local port",
+            "commander",
+            "cmdr",
+        }
+
+        def _is_allowed(cand: str) -> bool:
+            cl = cand.strip().lower()
+            if not cl or cl in safe_generic or cl.startswith(("pad ", "bay ", "slot ", "docking ")):
+                return True
+            if sys_low and (cl == sys_low or cl in sys_low or sys_low in cl):
+                return True
+            return any(cl == kf or cl in kf or kf in cl for kf in known_lows)
+
+        raw_spans: List[Tuple[int, int, str]] = []
+        for pattern in (_DOCKING_TARGET_RE, _FACILITY_SUFFIX_RE):
+            for m in pattern.finditer(clean_line):
+                cand = m.group(1)
+                if not _is_allowed(cand):
+                    raw_spans.append((m.start(1), m.end(1), cand))
+
+        if raw_spans:
+            if not known_clean:
+                return None
+            # Merge overlapping spans, preferring longer matches
+            raw_spans.sort(key=lambda sp: (sp[0], -(sp[1] - sp[0])))
+            merged: List[Tuple[int, int, str]] = []
+            for sp in raw_spans:
+                if merged and sp[0] < merged[-1][1]:
+                    if (sp[1] - sp[0]) > (merged[-1][1] - merged[-1][0]):
+                        merged[-1] = sp
+                else:
+                    merged.append(sp)
+            out = clean_line
+            for start, end, _ in sorted(merged, key=lambda sp: sp[0], reverse=True):
+                replacement = random.choice(known_clean)
+                out = out[:start] + replacement + out[end:]
+            return out
+
+        if not known_clean and _GENERIC_DOCKING_RE.search(clean_line):
+            return None
+        return clean_line
 
     @staticmethod
     def build_npc_chatter_prompt(vessel: Dict[str, Any], system_ctx: Dict[str, Any]) -> str:
@@ -623,15 +878,63 @@ class AmbientRadioEngine:
         system_name = system_ctx.get("star_system") or "this system"
         economy = system_ctx.get("economy") or "mixed"
         security = system_ctx.get("security") or "medium"
+        known_facilities = [str(x).strip() for x in (system_ctx.get("known_facilities") or []) if str(x).strip()]
+
+        if known_facilities:
+            fac_list = ", ".join(known_facilities[:15])
+            examples = "traffic control check-in, mining rig status, security patrol sweep, or trader/pirate banter"
+            facility_rule = (
+                f"Established stations, settlements, and fleet carriers in this system: {fac_list}. "
+                f"If mentioning docking, approach, or flight control, you MUST ONLY reference names from this exact list — "
+                f"NEVER invent or name any other station, city, settlement, or carrier."
+            )
+        else:
+            examples = "deep-space transit check, fuel scooping status, exploration scan update, mining rig status, or security/pirate banter"
+            facility_rule = (
+                "This system has NO known stations, settlements, or fleet carriers. "
+                "Do NOT mention docking requests, flight control, starports, cities, settlements, or stations."
+            )
 
         status_hint = f", legal={legal}" if legal else ""
+        topic_hint = str(vessel.get("topic_hint") or "").strip()
+        flavor_clause = f"Role flavor ideas: {topic_hint}. " if topic_hint else ""
         return (
             f"Write ONE realistic, original 1-2 sentence over-the-air ship-to-ship or traffic-control radio transmission "
             f"spoken by pilot '{pilot}' flying a {ship} ({faction}{status_hint}) in Elite Dangerous system {system_name} "
             f"(economy: {economy}, security: {security}). "
-            f"Examples: traffic control check-in, mining rig status, security patrol sweep, or trader/pirate banter. "
+            f"Examples: {examples}. "
+            f"{flavor_clause}"
+            f"{facility_rule} "
             f"Do NOT quote canned Elite NPC lines. Output ONLY the spoken radio dialogue (no stage directions or quotes)."
         )
+
+    @staticmethod
+    def _resolve_station_pad_range(station_type: str = "", station_name: str = "") -> Tuple[int, int]:
+        st = f"{station_type} {station_name}".strip().lower()
+        if "outpost" in st:
+            return (1, 4)
+        if "settlement" in st or "onfoot" in st:
+            return (1, 2)
+        if "carrier" in st or "megaship" in st:
+            return (1, 16)
+        if "planetary" in st or "crater" in st or "surface" in st:
+            return (1, 12)
+        if any(k in st for k in ("orbis", "coriolis", "ocellus", "asteroid", "bernal", "starport")):
+            return (1, 45)
+        return (1, 12)
+
+    @classmethod
+    def _pick_valid_pad(
+        cls,
+        station_type: str = "",
+        station_name: str = "",
+        exclude_pad: Optional[int] = None,
+    ) -> int:
+        lo, hi = cls._resolve_station_pad_range(station_type, station_name)
+        candidates = list(range(lo, hi + 1))
+        if exclude_pad is not None and len(candidates) > 1 and exclude_pad in candidates:
+            candidates = [p for p in candidates if p != exclude_pad]
+        return random.choice(candidates)
 
     @staticmethod
     def build_station_chatter_prompt(system_ctx: Dict[str, Any]) -> str:
@@ -639,6 +942,14 @@ class AmbientRadioEngine:
         st_type = system_ctx.get("station_type") or "Starport"
         allegiance = system_ctx.get("allegiance") or "Independent"
         system_name = system_ctx.get("star_system") or "local space"
+        lo, hi = AmbientRadioEngine._resolve_station_pad_range(st_type, station)
+        pad_num = system_ctx.get("pad_num")
+        if not isinstance(pad_num, int) or not (lo <= pad_num <= hi):
+            pad_num = AmbientRadioEngine._pick_valid_pad(
+                st_type,
+                station,
+                exclude_pad=system_ctx.get("last_chatter_pad"),
+            )
         angle = random.choice([
             "docking bay clearance or approach vector callout",
             "landing pad maintenance or limpet refueling update",
@@ -648,11 +959,14 @@ class AmbientRadioEngine:
         return (
             f"Write ONE crisp, immersive 1-2 sentence ambient station radio broadcast from {station} "
             f"({st_type}, {allegiance} allegiance in {system_name}) covering a {angle}. "
+            f"Valid landing pads at this facility are Pads {lo}-{hi} "
+            f"(if mentioning a pad, use Pad {pad_num} or another pad strictly within {lo}-{hi}; NEVER mention a pad outside {lo}-{hi}). "
             f"Sound like authentic flight deck / ATC chatter. Output ONLY the spoken radio line."
         )
 
     @staticmethod
-    def _pick_role_slice_topic(speaker_role: str) -> str:
+    def _pick_role_slice_topic(speaker_role: str, pad_num: Optional[int] = None) -> str:
+        p = int(pad_num) if isinstance(pad_num, int) and 1 <= pad_num <= 16 else random.randint(1, 16)
         role = str(speaker_role or "").lower()
         if "engineer" in role or "tritium" in role:
             return random.choice([
@@ -677,7 +991,7 @@ class AmbientRadioEngine:
         if "shipyard" in role or "outfitting" in role:
             return random.choice([
                 "hangar bay crane calibration, ship transfer arrivals, or fresh outfitting stock",
-                "repair limpets patching a minor hull scuff on Pad 4 or tuning hardpoint mounts",
+                f"repair limpets patching a minor hull scuff on Pad {p} or tuning hardpoint mounts",
             ])
         if "vista" in role or "cartograph" in role or "science" in role:
             return random.choice([
@@ -690,7 +1004,7 @@ class AmbientRadioEngine:
                 "a rowdy visiting CMDR escorted off the concourse or turret readiness checks",
             ])
         return random.choice([
-            "landing pad clearances, light-hearted deck crew banter on Pad 4, or flight-deck operations",
+            f"landing pad clearances, light-hearted deck crew banter on Pad {p}, or flight-deck operations",
             "squadron check-ins, flight deck traffic, or carrier readiness updates",
         ])
 
@@ -732,7 +1046,14 @@ class AmbientRadioEngine:
             detail_bits.append(f"Commander was away for ~{mins} minutes")
 
         telem_clause = f" Optional ship context: {'; '.join(detail_bits)}." if detail_bits else ""
-        slice_topic = AmbientRadioEngine._pick_role_slice_topic(speaker_role)
+        pad_num = telemetry_ctx.get("pad_num")
+        if not isinstance(pad_num, int) or not (1 <= pad_num <= 16):
+            pad_num = AmbientRadioEngine._pick_valid_pad(
+                "FleetCarrier",
+                carrier_name,
+                exclude_pad=telemetry_ctx.get("last_chatter_pad"),
+            )
+        slice_topic = AmbientRadioEngine._pick_role_slice_topic(speaker_role, pad_num=pad_num)
 
         lead_action = (
             "Check in with the docked Commander over carrier comms in 2-3 natural spoken sentences"
@@ -1219,11 +1540,14 @@ class AmbientRadioEngine:
             prev_visit = visit_map.get(carrier_name.lower())
             time_away_sec = (now - prev_visit) if prev_visit else None
             visit_map[carrier_name.lower()] = now
+            pad_num = self._pick_valid_pad("FleetCarrier", carrier_name, exclude_pad=self._last_chatter_pad)
+            self._last_chatter_pad = pad_num
             telemetry_ctx = {
                 "hull_health": ctx.get("hull_health"),
                 "cargo_count": ctx.get("cargo_count"),
                 "cargo_items": ctx.get("cargo_items"),
                 "time_away_sec": time_away_sec,
+                "pad_num": pad_num,
             }
 
         speaker = self.select_carrier_speaker(game_id, roster_kind, telemetry_ctx=telemetry_ctx)
@@ -1304,10 +1628,14 @@ class AmbientRadioEngine:
                 station_type=ctx.get("station_type") or "",
             )
             if carrier_kind and settings.get("carrier_enabled", True):
+                with self._lock:
+                    pad_num = self._pick_valid_pad("FleetCarrier", ctx.get("station_name") or "", exclude_pad=self._last_chatter_pad)
+                    self._last_chatter_pad = pad_num
                 telem_ctx = {
                     "hull_health": ctx.get("hull_health"),
                     "cargo_count": ctx.get("cargo_count"),
                     "cargo_items": ctx.get("cargo_items"),
+                    "pad_num": pad_num,
                 }
                 speaker = self.select_carrier_speaker(game_id, carrier_kind, telemetry_ctx=telem_ctx)
                 carrier_name = ctx.get("station_name") or (prof or {}).get(f"{carrier_kind}_identifier") or "Carrier"
@@ -1326,16 +1654,31 @@ class AmbientRadioEngine:
                 station_type_hint = ""
             else:
                 sender = ctx.get("station_name") or "Station Flight Control"
+                station_type_hint = ctx.get("station_type") or ""
+                with self._lock:
+                    pad_num = self._pick_valid_pad(station_type_hint, sender, exclude_pad=self._last_chatter_pad)
+                    self._last_chatter_pad = pad_num
+                ctx["pad_num"] = pad_num
                 prompt = self.build_station_chatter_prompt(ctx)
                 voice_name, accent = self.tts_manager.voice_selector.select_voice(sender, allegiance=allegiance)
                 pace = "natural"
-                station_type_hint = ctx.get("station_type") or ""
                 emit_channel = "settlement" if self._is_settlement_type(station_type_hint, sender) else "station"
         else:
+            ctx["known_facilities"] = self._get_established_system_facilities(
+                ctx.get("star_system") or "",
+                ctx=ctx,
+            )
             vessel = self.traffic_buffer.pick_vessel(
                 star_system=ctx.get("star_system") or "",
                 exclude_fn=self.is_non_ship_entity,
-            ) or self.synthesize_local_ship(ctx)
+            )
+            if vessel is None:
+                with self._lock:
+                    recent_roles = list(self._recent_synth_roles)
+                vessel = self.synthesize_local_ship(ctx, recent_roles=recent_roles)
+                if vessel.get("role"):
+                    with self._lock:
+                        self._recent_synth_roles.append(str(vessel["role"]))
             sender = vessel.get("pilot_name") or "Nearby Traffic"
             prompt = self.build_npc_chatter_prompt(vessel, ctx)
             voice_name, accent = self.tts_manager.voice_selector.select_voice(
@@ -1353,6 +1696,14 @@ class AmbientRadioEngine:
             tok_cap = 300 if emit_channel in ("fleet_carrier", "squadron_carrier") else 220
             with (scope_fn() if callable(scope_fn) else contextlib.nullcontext()):
                 line = self._generate_radio_line(prompt, max_tokens=tok_cap)
+                if mode == "npc" and line:
+                    line = self._filter_hallucinated_facilities(
+                        line,
+                        ctx.get("known_facilities") or [],
+                        star_system=ctx.get("star_system") or "",
+                    ) or ""
+                    if not line:
+                        return {"action": "npc_skipped", "reason": "hallucinated_facility"}
                 if not line:
                     return {"action": f"{mode}_skipped", "reason": "no_line"}
                 queued = self._speak_ambient(

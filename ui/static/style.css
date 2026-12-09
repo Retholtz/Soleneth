@@ -5052,6 +5052,30 @@ select option,
   box-shadow: inset 3px 0 0 #3b82f6;
 }
 
+.plotter-sub-row td {
+  background: rgba(15, 23, 42, 0.45);
+  font-size: 0.8rem;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+}
+
+.plotter-sub-row.plotter-row-current td {
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.plotter-sub-row.plotter-row-completed {
+  opacity: 0.42;
+}
+
+.plotter-sub-indent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 16px;
+  border-left: 2px solid rgba(56, 189, 248, 0.4);
+}
+
 .plotter-next-badge {
   display: inline-flex;
   align-items: center;

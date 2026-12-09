@@ -414,6 +414,7 @@ class HotkeyManager:
         on_vr_hud_reset: Optional[Callable[[], None]] = None,
         is_vr_active: Optional[Callable[[], bool]] = None,
         on_hud_tab_cycle: Optional[Callable[[], None]] = None,
+        on_plotter_next_hop: Optional[Callable[[], None]] = None,
         is_game_mode_active: Optional[Callable[[], bool]] = None,
         config_getter: Optional[Callable[[], dict]] = None,
     ):
@@ -423,6 +424,7 @@ class HotkeyManager:
         self.on_vr_hud_reset = on_vr_hud_reset
         self.is_vr_active = is_vr_active
         self.on_hud_tab_cycle = on_hud_tab_cycle
+        self.on_plotter_next_hop = on_plotter_next_hop
         self.is_game_mode_active = is_game_mode_active
         self.config_getter = config_getter or (lambda: {})
 
@@ -457,6 +459,15 @@ class HotkeyManager:
         self.hud_tab_cycle_controller_binding: str = ""
         self.hud_tab_cycle_controller_display: str = ""
         self._controller_action_down: Dict[str, bool] = {}
+
+        # Per-Game Plotter Next Hop Hotkey & Controller/HOTAS Binding (Game-Mode & Plotter scoped)
+        self.plotter_next_hop_vk: Optional[int] = None
+        self.plotter_next_hop_modifiers: List[str] = []
+        self.plotter_next_hop_display: str = ""
+        self._is_plotter_next_hop_key_down = False
+        self.plotter_next_hop_controller_binding: str = ""
+        self.plotter_next_hop_controller_display: str = ""
+        self._last_plotter_next_hop_ts: float = 0.0
 
         self._is_key_down = False
         self._is_gamepad_down = False
@@ -575,6 +586,7 @@ class HotkeyManager:
         self._is_hud_key_down = False
         self._is_vr_reset_key_down = False
         self._is_hud_tab_key_down = False
+        self._is_plotter_next_hop_key_down = False
         self._controller_action_down.clear()
         if self._running and self._has_any_controller_binding():
             self._ensure_gamepad_thread()
@@ -586,6 +598,37 @@ class HotkeyManager:
             f"key={self.key_display}, VK={self.target_vk:#04x}, mods={self.target_modifiers}) | "
             f"HUD(key={self.hud_mode_display}, VK={self.hud_mode_vk:#04x}, mods={self.hud_mode_modifiers})"
         )
+
+    def set_plotter_next_hop_binding(
+        self,
+        hotkey: str = "",
+        vk: Optional[int] = None,
+        modifiers: Optional[List[str]] = None,
+        display: str = "",
+        controller_binding: str = "",
+        controller_display: str = "",
+    ) -> None:
+        """Sets (or clears) the per-game keyboard and controller/HOTAS binding for Plot Next Hop."""
+        hk = str(hotkey or "").strip()
+        self.plotter_next_hop_display = str(display or hk).strip()
+        if vk not in (None, "", 0):
+            self.plotter_next_hop_vk = int(vk)
+            self.plotter_next_hop_modifiers = list(modifiers or [])
+        elif hk:
+            self.plotter_next_hop_vk, self.plotter_next_hop_modifiers = parse_keybind_string(hk)
+        else:
+            self.plotter_next_hop_vk = None
+            self.plotter_next_hop_modifiers = []
+        self._is_plotter_next_hop_key_down = False
+
+        self.plotter_next_hop_controller_binding = str(controller_binding or "").strip()
+        self.plotter_next_hop_controller_display = str(
+            controller_display or self.plotter_next_hop_controller_binding
+        ).strip()
+        if not self.plotter_next_hop_controller_binding:
+            self._controller_action_down.pop("plotter_next_hop", None)
+        if self._running and self._has_any_controller_binding():
+            self._ensure_gamepad_thread()
 
     def set_input_focused(self, focused: bool):
         """
@@ -746,6 +789,34 @@ class HotkeyManager:
                     elif is_up:
                         self._is_hud_tab_key_down = False
 
+                # 2.6. Check Plot Next Hop Hotkey (per-game Plotter binding, gated to active Game Mode)
+                if self.plotter_next_hop_vk and vk == self.plotter_next_hop_vk:
+                    if is_down:
+                        typing_blk = (
+                            self._input_focused
+                            and self._is_soleneth_foreground()
+                            and not self.plotter_next_hop_modifiers
+                        )
+                        if not typing_blk and self._check_modifiers(self.plotter_next_hop_modifiers):
+                            if not self._is_plotter_next_hop_key_down:
+                                gm_active = True
+                                if callable(self.is_game_mode_active):
+                                    try:
+                                        gm_active = bool(self.is_game_mode_active())
+                                    except Exception:
+                                        gm_active = False
+                                if gm_active:
+                                    self._is_plotter_next_hop_key_down = True
+                                    now_hop = time.time()
+                                    if (now_hop - float(self._last_plotter_next_hop_ts or 0.0)) >= 1.5:
+                                        self._last_plotter_next_hop_ts = now_hop
+                                        self._dispatch_callback(
+                                            self.on_plotter_next_hop,
+                                            log_msg="[PLOTTER] Hotkey pressed -> Plot Next Hop",
+                                        )
+                    elif is_up:
+                        self._is_plotter_next_hop_key_down = False
+
                 # 3. Check Push-to-Talk Hotkey (active when audio mode is PTT)
                 if self.enabled and vk == self.target_vk:
                     is_foreground_soleneth = self._is_soleneth_foreground()
@@ -886,7 +957,8 @@ class HotkeyManager:
         """Returns True if any runtime controller/HOTAS binding (PTT or action slot) is configured."""
         ptt_active = bool(self.enabled and (self.ptt_gamepad_mask or self.ptt_controller_binding))
         tab_active = bool(self.hud_tab_cycle_controller_binding)
-        return ptt_active or tab_active
+        hop_active = bool(self.plotter_next_hop_controller_binding)
+        return ptt_active or tab_active or hop_active
 
     def _is_binding_pressed(
         self,
@@ -996,6 +1068,33 @@ class HotkeyManager:
                 self._controller_action_down["hud_tab_cycle"] = False
         elif self._controller_action_down.get("hud_tab_cycle"):
             self._controller_action_down["hud_tab_cycle"] = False
+
+        # Slot 3: Per-game Plot Next Hop (gated to active Game Mode + 1.5s debounce)
+        hop_binding = str(self.plotter_next_hop_controller_binding or "").strip()
+        if hop_binding:
+            pressed = self._is_binding_pressed(hop_binding, 0, xinput_dll, winmm_dll)
+            prev_down = bool(self._controller_action_down.get("plotter_next_hop", False))
+            if pressed and not prev_down:
+                self._controller_action_down["plotter_next_hop"] = True
+                gm_active = True
+                if callable(self.is_game_mode_active):
+                    try:
+                        gm_active = bool(self.is_game_mode_active())
+                    except Exception:
+                        gm_active = False
+                if gm_active:
+                    now_hop = time.time()
+                    if (now_hop - float(self._last_plotter_next_hop_ts or 0.0)) >= 1.5:
+                        self._last_plotter_next_hop_ts = now_hop
+                        lbl = self.plotter_next_hop_controller_display or hop_binding
+                        self._dispatch_callback(
+                            self.on_plotter_next_hop,
+                            log_msg=f"[PLOTTER] Controller ({lbl}) pressed -> Plot Next Hop",
+                        )
+            elif not pressed and prev_down:
+                self._controller_action_down["plotter_next_hop"] = False
+        elif self._controller_action_down.get("plotter_next_hop"):
+            self._controller_action_down["plotter_next_hop"] = False
 
     def _gamepad_poll_loop(self):
         """Lightweight 50Hz multi-binding Controller/HOTAS poller."""
@@ -1143,6 +1242,7 @@ class HotkeyManager:
         self._is_hud_key_down = False
         self._is_vr_reset_key_down = False
         self._is_hud_tab_key_down = False
+        self._is_plotter_next_hop_key_down = False
         self._controller_action_down.clear()
         self._input_focused = False
         self._refresh_child_pids_async()
@@ -1163,6 +1263,7 @@ class HotkeyManager:
         self._is_hud_key_down = False
         self._is_vr_reset_key_down = False
         self._is_hud_tab_key_down = False
+        self._is_plotter_next_hop_key_down = False
         self._controller_action_down.clear()
 
     def stop(self):

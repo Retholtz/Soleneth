@@ -7,13 +7,15 @@
   "panel_label": "Bridge",
   "hud_panel": "hud.html",
   "hud_tabs": [
+    { "id": "route", "label": "Route", "hide_chat_input": true },
     { "id": "construction", "label": "Construction", "hide_chat_input": true },
     { "id": "blueprints", "label": "Blueprints", "hide_chat_input": true }
   ],
   "hud_tab_aliases": {
     "chat": ["hud chat", "overlay chat"],
     "construction": ["hud construction", "overlay construction"],
-    "blueprints": ["hud blueprint", "hud blueprints", "overlay blueprint", "overlay blueprints"]
+    "blueprints": ["hud blueprint", "hud blueprints", "overlay blueprint", "overlay blueprints"],
+    "route": ["hud route", "overlay route", "hud plotter", "overlay plotter"]
   },
   "description": "Live journal and status telemetry, XML keybind scanner, Spansh/Inara/EDSM intel, voice macros, GalNet news, VR presets, and Companion Deck tabs for Elite Dangerous.",
   "game_ids": [
@@ -1095,7 +1097,7 @@
       "name": "Low Fuel Warning (<25%)",
       "event": "FuelLevel",
       "event_label": "Low Fuel Threshold (FuelLevel)",
-      "condition": "state.fuel_pct < 25 and state.fuel_pct >= 10",
+      "condition": "!state.docked and state.fuel_pct < 25 and state.fuel_pct >= 10",
       "action_type": "speak",
       "action_label": "Warn Fuel Below 25%",
       "description": "Warns you when your main fuel tank drops below 25%.",
@@ -1109,7 +1111,7 @@
       "name": "Critical Fuel Warning (<10%)",
       "event": "FuelLevel",
       "event_label": "Low Fuel Threshold (FuelLevel)",
-      "condition": "state.fuel_pct < 10",
+      "condition": "!state.docked and state.fuel_pct < 10",
       "action_type": "speak",
       "action_label": "Urgent Warning: Fuel Below 10%",
       "description": "Delivers an urgent warning when your main fuel tank drops below 10%.",
@@ -2169,9 +2171,14 @@
           "max_steps": 5,
           "abort_if_not_found": true,
           "verify_on_events": [
-            "DockingRequested",
-            "DockingGranted"
+            "DockingGranted",
+            "DockingRequested"
           ],
+          "deny_on_events": [
+            "DockingDenied"
+          ],
+          "instant_cleanup_before_verify": true,
+          "verify_wait_ms": 2600,
           "cleanup_bind": "nav panel"
         },
         {
@@ -2554,7 +2561,9 @@
       "shields_up": true,
       "fuel_main": null,
       "fuel_capacity": null,
+      "fuel_reserve_capacity": null,
       "fuel_pct": null,
+      "unladen_mass": null,
       "next_star_system": null,
       "next_star_class": "",
       "next_star_scoopable": null,
@@ -2562,6 +2571,8 @@
       "cargo_capacity": null,
       "cargo_items": [],
       "max_jump_range": null,
+      "current_jump_range": null,
+      "laden_jump_range": null,
       "legal_status": "Clean",
       "pips": [
         2.0,
@@ -2819,6 +2830,71 @@
         "derived_rules": [
           {
             "source_state": "ship_type",
+            "target_state": "ship_pad_size",
+            "default": "M",
+            "bool_equals_state": {
+              "needs_large_pad": "L"
+            },
+            "cases": [
+              {
+                "in": [
+                  "anaconda",
+                  "belugaliner",
+                  "caspian",
+                  "cutter",
+                  "empire_trader",
+                  "explorer_nx",
+                  "federation_corvette",
+                  "orca",
+                  "panther_clipper",
+                  "pantherlx",
+                  "panthermkii",
+                  "type7",
+                  "type9",
+                  "type9_military"
+                ],
+                "contains_any": [
+                  "anaconda",
+                  "beluga",
+                  "caspian",
+                  "clipper",
+                  "corvette",
+                  "cutter",
+                  "explorer_nx",
+                  "orca",
+                  "panther",
+                  "type7",
+                  "type9",
+                  "type10"
+                ],
+                "value": "L"
+              },
+              {
+                "in": [
+                  "adder",
+                  "cobra_mkiii",
+                  "cobramkiii",
+                  "cobramkiv",
+                  "cobramkv",
+                  "diamondback",
+                  "diamondbackxl",
+                  "dolphin",
+                  "eagle",
+                  "empire_courier",
+                  "empire_eagle",
+                  "hauler",
+                  "sidewinder",
+                  "smallcombat01_nx",
+                  "viper",
+                  "viper_mkiv",
+                  "vulture"
+                ],
+                "value": "S"
+              }
+            ]
+          },
+          {
+            "source_state": "ship_type",
             "target_state": "ship_display_name",
             "fallback_to_source": true,
             "value_map": {
@@ -3047,8 +3123,10 @@
             "default": 1.0
           },
           "cargo_capacity": "CargoCapacity",
+          "unladen_mass": "UnladenMass",
           "max_jump_range": "MaxJumpRange",
-          "fuel_capacity": "FuelCapacity.Main"
+          "fuel_capacity": "FuelCapacity.Main",
+          "fuel_reserve_capacity": "FuelCapacity.Reserve"
         },
         "derived_rules": [
           {
@@ -3063,12 +3141,14 @@
                 "in": [
                   "anaconda",
                   "belugaliner",
+                  "caspian",
                   "cutter",
                   "empire_trader",
+                  "explorer_nx",
                   "federation_corvette",
-                  "federation_dropship_mkii",
-                  "independant_trader",
                   "orca",
+                  "panther_clipper",
+                  "pantherlx",
                   "panthermkii",
                   "type7",
                   "type9",
@@ -3076,15 +3156,17 @@
                 ],
                 "contains_any": [
                   "anaconda",
+                  "beluga",
+                  "caspian",
+                  "clipper",
                   "corvette",
                   "cutter",
-                  "beluga",
+                  "explorer_nx",
+                  "orca",
+                  "panther",
                   "type7",
                   "type9",
-                  "type10",
-                  "orca",
-                  "clipper",
-                  "panther"
+                  "type10"
                 ],
                 "value": "L"
               },
@@ -3103,6 +3185,7 @@
                   "empire_eagle",
                   "hauler",
                   "sidewinder",
+                  "smallcombat01_nx",
                   "viper",
                   "viper_mkiv",
                   "vulture"

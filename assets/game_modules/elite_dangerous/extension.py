@@ -6,8 +6,11 @@ Ambient Radio Chatter, and SQLite Journal Indexer) outside of `core/`.
 
 from __future__ import annotations
 
+import datetime
+import json
 import math
 import os
+import re
 import time
 from typing import Any, Dict, List, Optional
 
@@ -27,7 +30,12 @@ from .material_optimizer import (
     parse_ship_build_json,
     resolve_horizons_material,
 )
-from .plotter import ElitePlotterManager, is_elite_dangerous_game
+from .plotter import (
+    ElitePlotterManager,
+    compute_ship_jump_ranges,
+    extract_fsd_loadout_specs,
+    is_elite_dangerous_game,
+)
 from .surface_nav import SurfaceNavManager
 
 logger = get_logger("EliteDangerousExtension")
@@ -154,6 +162,52 @@ def _format_carrier_stats_payload(raw_ev: Dict[str, Any], current_system: str = 
     }
 
 
+_STORED_MODULES_CACHE_PATH = os.path.join("data", "ed_stored_modules_cache.json")
+
+
+def _format_stored_modules_payload(sm_ev: Dict[str, Any]) -> List[Dict[str, Any]]:
+    if not isinstance(sm_ev, dict) or not isinstance(sm_ev.get("Items"), list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for it in sm_ev["Items"]:
+        if not isinstance(it, dict):
+            continue
+        mod_name = str(it.get("Name_Localised") or it.get("Name") or "").strip()
+        if not mod_name:
+            continue
+        out.append({
+            "name": mod_name,
+            "system": "In Transit" if it.get("InTransit") else str(it.get("StarSystem") or "").strip(),
+            "station": str(it.get("StationName") or "").strip(),
+            "engineering": str(it.get("EngineerModifications") or "").strip(),
+            "level": it.get("Level"),
+            "hot": bool(it.get("Hot")),
+            "buy_price": it.get("BuyPrice"),
+        })
+    return out
+
+
+def _save_stored_modules_cache(items: List[Dict[str, Any]], cache_path: str = _STORED_MODULES_CACHE_PATH) -> None:
+    try:
+        os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
+        with open(cache_path, "w", encoding="utf-8") as fh:
+            json.dump({"updated_at": time.time(), "items": list(items)}, fh, indent=2)
+    except Exception:
+        pass
+
+
+def _load_stored_modules_cache(cache_path: str = _STORED_MODULES_CACHE_PATH) -> List[Dict[str, Any]]:
+    try:
+        if not os.path.exists(cache_path):
+            return []
+        with open(cache_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        items = data.get("items") if isinstance(data, dict) else None
+        return [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
+    except Exception:
+        return []
+
+
 def _format_reputation_payload(raw_ev: Dict[str, Any]) -> Optional[Dict[str, float]]:
     if not isinstance(raw_ev, dict) or not raw_ev:
         return None
@@ -194,9 +248,117 @@ class EliteDangerousExtension(GameExtension):
         self._live_carrier_stats: Optional[Dict[str, Any]] = None
         self._live_carrier_system: str = ""
         self._live_reputation: Optional[Dict[str, float]] = None
+        self._live_stored_modules: Optional[List[Dict[str, Any]]] = None
+        self._stored_modules_cache_path: str = _STORED_MODULES_CACHE_PATH
         self._live_loadout_modules: List[Dict[str, Any]] = []
+        self._live_loadout_event: Optional[Dict[str, Any]] = None
         self._auto_tab_seq: int = 0
         self._last_auto_tab_event: Optional[Dict[str, Any]] = None
+        self._nav_route_cache_mtime: float = 0.0
+        self._nav_route_cache_raw: Optional[List[Dict[str, Any]]] = None
+        self._community_goals: Dict[str, Dict[str, Any]] = {}
+
+    @staticmethod
+    def _parse_iso_expiry_ts(raw_expiry: Any) -> Optional[float]:
+        s = str(raw_expiry or "").strip()
+        if not s:
+            return None
+        try:
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            if len(s) == 10 and s[4] == "-" and s[7] == "-":
+                s = s + "T23:59:59+00:00"
+            dt = datetime.datetime.fromisoformat(s)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            return dt.timestamp()
+        except Exception:
+            return None
+
+    def prune_expired_events(
+        self,
+        profile: Optional[Dict[str, Any]] = None,
+        now_ts: Optional[float] = None,
+    ) -> int:
+        """Removes expired Community Goals, seasonal events, and expired copilot_log entries."""
+        now = float(now_ts) if now_ts is not None else time.time()
+        pruned = 0
+
+        expired_cg_ids = [
+            cgid
+            for cgid, cg in self._community_goals.items()
+            if isinstance(cg, dict) and cg.get("expiry_ts") is not None and float(cg["expiry_ts"]) < now
+        ]
+        for cgid in expired_cg_ids:
+            self._community_goals.pop(cgid, None)
+            pruned += 1
+
+        if isinstance(profile, dict):
+            act_events = profile.get("active_events")
+            if isinstance(act_events, list) and act_events:
+                kept_ev = []
+                for ev in act_events:
+                    if not isinstance(ev, dict):
+                        continue
+                    exp_ts = self._parse_iso_expiry_ts(ev.get("expires_at") or ev.get("expiry"))
+                    if exp_ts is not None and exp_ts < now:
+                        pruned += 1
+                    else:
+                        kept_ev.append(ev)
+                if len(kept_ev) != len(act_events):
+                    profile["active_events"] = kept_ev
+
+            clog = profile.get("copilot_log")
+            if isinstance(clog, list) and clog:
+                kept_log = []
+                for entry in clog:
+                    if not isinstance(entry, dict):
+                        kept_log.append(entry)
+                        continue
+                    exp_ts = self._parse_iso_expiry_ts(entry.get("expires_at") or entry.get("expiry"))
+                    if exp_ts is not None and exp_ts < now:
+                        pruned += 1
+                    else:
+                        kept_log.append(entry)
+                if len(kept_log) != len(clog):
+                    profile["copilot_log"] = kept_log
+
+        return pruned
+
+    def get_active_events_summary(
+        self,
+        profile: Optional[Dict[str, Any]] = None,
+        now_ts: Optional[float] = None,
+    ) -> str:
+        """Returns a concise one-line summary of active Community Goals and seasonal events."""
+        self.prune_expired_events(profile, now_ts=now_ts)
+        bits: List[str] = []
+        for cg in self._community_goals.values():
+            title = str(cg.get("title") or "").strip()
+            if not title:
+                continue
+            contrib = cg.get("player_contribution")
+            stn = str(cg.get("station") or "").strip()
+            sys_n = str(cg.get("system") or "").strip()
+            loc_str = f" @ {stn} ({sys_n})" if stn and sys_n else (f" ({sys_n})" if sys_n else "")
+            if contrib is not None:
+                bits.append(f"CG: {title}{loc_str} — {contrib} contributed")
+            else:
+                bits.append(f"CG: {title}{loc_str}")
+        if isinstance(profile, dict):
+            for ev in (profile.get("active_events") or []):
+                if not isinstance(ev, dict):
+                    continue
+                etitle = str(ev.get("title") or ev.get("name") or "").strip()
+                if not etitle:
+                    continue
+                done = ev.get("completed")
+                tot = ev.get("total")
+                if done is not None and tot is not None:
+                    bits.append(f"Event: {etitle} ({done}/{tot} complete)")
+                else:
+                    bits.append(f"Event: {etitle}")
+        return "; ".join(bits)
 
     def matches_game(self, game_id: str, profile: Optional[Dict[str, Any]] = None) -> bool:
         return bool(is_elite_dangerous_game(game_id, profile))
@@ -421,8 +583,10 @@ class EliteDangerousExtension(GameExtension):
 
         ev_name = str(event_type or (raw_event.get("event") if isinstance(raw_event, dict) else "") or "").strip()
         if isinstance(raw_event, dict):
-            if ev_name == "Loadout" and isinstance(raw_event.get("Modules"), list):
-                self._live_loadout_modules = list(raw_event.get("Modules") or [])
+            if ev_name == "Loadout":
+                self._live_loadout_event = dict(raw_event)
+                if isinstance(raw_event.get("Modules"), list):
+                    self._live_loadout_modules = list(raw_event.get("Modules") or [])
             elif ev_name == "CarrierStats":
                 parsed_fc = _format_carrier_stats_payload(raw_event, current_system=self._live_carrier_system)
                 if parsed_fc is not None:
@@ -437,14 +601,109 @@ class EliteDangerousExtension(GameExtension):
                 parsed_rep = _format_reputation_payload(raw_event)
                 if parsed_rep is not None:
                     self._live_reputation = parsed_rep
+            elif ev_name == "StoredModules":
+                parsed_mods = _format_stored_modules_payload(raw_event)
+                self._live_stored_modules = parsed_mods
+                self._profile_extras_cache.clear()
+                if parsed_mods:
+                    _save_stored_modules_cache(parsed_mods, self._stored_modules_cache_path)
+            elif ev_name == "CommunityGoal":
+                for cg in (raw_event.get("CurrentGoals") or []):
+                    if not isinstance(cg, dict) or cg.get("CGID") is None:
+                        continue
+                    cgid = str(cg["CGID"])
+                    exp_str = str(cg.get("Expiry") or "").strip()
+                    self._community_goals[cgid] = {
+                        "cgid": cg["CGID"],
+                        "title": str(cg.get("Title") or "").strip(),
+                        "system": str(cg.get("SystemName") or "").strip(),
+                        "station": str(cg.get("MarketName") or "").strip(),
+                        "expiry": exp_str,
+                        "expiry_ts": self._parse_iso_expiry_ts(exp_str),
+                        "is_complete": bool(cg.get("IsComplete")),
+                        "player_contribution": cg.get("PlayerContribution"),
+                        "top_tier": (cg.get("TopTier") or {}).get("Name") if isinstance(cg.get("TopTier"), dict) else None,
+                        "current_total": cg.get("CurrentTotal"),
+                    }
+                self.prune_expired_events(prof)
+            elif ev_name in ("CommunityGoalDiscard", "CommunityGoalReward"):
+                cgid = str(raw_event.get("CGID") or "").strip()
+                if cgid:
+                    self._community_goals.pop(cgid, None)
+            elif ev_name in ("FSDJump", "Location"):
+                self.prune_expired_events(prof)
 
-        if ev_name in ("Docked", "FSDJump", "SupercruiseEntry", "UnderAttack", "Touchdown", "Disembark"):
+        is_hyperspace_start = (
+            ev_name == "StartJump"
+            and isinstance(raw_event, dict)
+            and str(raw_event.get("JumpType") or "").strip().lower() == "hyperspace"
+        )
+        if ev_name in ("Docked", "FSDJump", "SupercruiseEntry", "UnderAttack", "Touchdown", "Disembark") or is_hyperspace_start:
             self._auto_tab_seq += 1
             self._last_auto_tab_event = {
                 "seq": self._auto_tab_seq,
                 "event": ev_name,
                 "ts": time.time(),
             }
+
+        self._precache_system_intel_from_event(ev_name, raw_event, state_snapshot)
+
+    def _precache_system_intel_from_event(
+        self,
+        ev_name: str,
+        raw_event: Any,
+        state_snapshot: Dict[str, Any],
+    ) -> None:
+        """Preemptively fetches EDSM/Spansh system intel when plotting or targeting a jump."""
+        try:
+            from .system_intel import get_ed_system_intel_manager
+            intel_mgr = get_ed_system_intel_manager()
+        except Exception:
+            return
+        raw = raw_event if isinstance(raw_event, dict) else {}
+
+        def _safe_addr(val: Any) -> Optional[int]:
+            try:
+                num = int(val)
+                return num if num > 0 else None
+            except (TypeError, ValueError):
+                return None
+
+        if ev_name == "FSDTarget":
+            target_sys = str(raw.get("Name") or "").strip()
+            if target_sys:
+                intel_mgr.precache_system(target_sys, system_address=_safe_addr(raw.get("SystemAddress")), adapter_state=state_snapshot)
+        elif ev_name == "StartJump":
+            if str(raw.get("JumpType") or "").strip().lower() == "hyperspace":
+                target_sys = str(raw.get("StarSystem") or "").strip()
+                if target_sys:
+                    intel_mgr.precache_system(target_sys, system_address=_safe_addr(raw.get("SystemAddress")), adapter_state=state_snapshot)
+        elif ev_name in ("NavRoute", "RoutePlotted"):
+            dest_sys = str(raw.get("destination_system") or (state_snapshot or {}).get("route_destination") or "").strip()
+            if dest_sys:
+                intel_mgr.precache_system(dest_sys, adapter_state=state_snapshot)
+            try:
+                nav_path = os.path.expandvars(
+                    os.path.join("%USERPROFILE%", "Saved Games", "Frontier Developments", "Elite Dangerous", "NavRoute.json")
+                )
+                if os.path.isfile(nav_path):
+                    with open(nav_path, "r", encoding="utf-8", errors="replace") as fh:
+                        nav_data = json.load(fh)
+                    route = nav_data.get("Route") if isinstance(nav_data, dict) else None
+                    if isinstance(route, list) and len(route) >= 2 and isinstance(route[1], dict):
+                        hop_sys = str(route[1].get("StarSystem") or "").strip()
+                        if hop_sys:
+                            intel_mgr.precache_system(
+                                hop_sys,
+                                system_address=_safe_addr(route[1].get("SystemAddress")),
+                                adapter_state=state_snapshot,
+                            )
+            except Exception as exc:
+                logger.debug("[ED_EXT] NavRoute.json next-hop precache error: %s", exc)
+        elif ev_name in ("FSDJump", "Location", "CarrierJump"):
+            cur_sys = str(raw.get("StarSystem") or "").strip()
+            if cur_sys:
+                intel_mgr.precache_system(cur_sys, system_address=_safe_addr(raw.get("SystemAddress")), adapter_state=state_snapshot)
 
     def _get_profile_extras(self, game_id: str, game_manager: Any = None) -> Dict[str, Any]:
         gm = game_manager or self.game_manager
@@ -471,24 +730,15 @@ class EliteDangerousExtension(GameExtension):
                             if isinstance(events.get("Reputation"), dict):
                                 rep_data = _format_reputation_payload(events["Reputation"])
                             sm_ev = events.get("StoredModules")
-                            if isinstance(sm_ev, dict) and isinstance(sm_ev.get("Items"), list):
-                                for it in sm_ev["Items"]:
-                                    if not isinstance(it, dict):
-                                        continue
-                                    mod_name = str(it.get("Name_Localised") or it.get("Name") or "").strip()
-                                    if not mod_name:
-                                        continue
-                                    stored_modules.append({
-                                        "name": mod_name,
-                                        "system": "In Transit" if it.get("InTransit") else str(it.get("StarSystem") or "").strip(),
-                                        "station": str(it.get("StationName") or "").strip(),
-                                        "engineering": str(it.get("EngineerModifications") or "").strip(),
-                                        "level": it.get("Level"),
-                                        "hot": bool(it.get("Hot")),
-                                        "buy_price": it.get("BuyPrice"),
-                                    })
+                            if isinstance(sm_ev, dict):
+                                stored_modules = _format_stored_modules_payload(sm_ev)
+                                if stored_modules:
+                                    _save_stored_modules_cache(stored_modules, self._stored_modules_cache_path)
             except Exception as e:
                 logger.debug("[ED_EXT] _get_profile_extras error: %s", e)
+
+            if not stored_modules:
+                stored_modules = _load_stored_modules_cache(self._stored_modules_cache_path)
 
             base = {
                 "ed_carrier": carrier_data,
@@ -503,6 +753,8 @@ class EliteDangerousExtension(GameExtension):
             base["ed_carrier"] = {**base["ed_carrier"], "current_system": self._live_carrier_system}
         if self._live_reputation is not None:
             base["ed_reputation"] = dict(self._live_reputation)
+        if self._live_stored_modules is not None:
+            base["ed_stored_modules"] = list(self._live_stored_modules)
         return base
 
     def _build_shopping_list_payload(self, game_manager: Any = None) -> Dict[str, Any]:
@@ -552,6 +804,220 @@ class EliteDangerousExtension(GameExtension):
         except Exception:
             pass
         return []
+
+    def _get_active_loadout_event(self, game_id: str, game_manager: Any = None) -> Optional[Dict[str, Any]]:
+        if isinstance(self._live_loadout_event, dict) and self._live_loadout_event:
+            return dict(self._live_loadout_event)
+        gm = game_manager or self.game_manager
+        try:
+            if gm is not None and hasattr(gm, "_get_module_local_profile_cfg"):
+                prof = gm.get_profile(game_id) if hasattr(gm, "get_profile") else None
+                lp_cfg = gm._get_module_local_profile_cfg(game_id, profile=prof)
+                if isinstance(lp_cfg, dict):
+                    from core.local_profile_index import get_local_profile_index
+                    events = get_local_profile_index()._ensure_indexed(game_id, lp_cfg)
+                    lo = events.get("Loadout") if isinstance(events, dict) else None
+                    if isinstance(lo, dict) and lo:
+                        return dict(lo)
+        except Exception:
+            pass
+        return None
+
+    def _compute_live_jump_ranges(
+        self,
+        game_id: str,
+        telemetry: Optional[Dict[str, Any]],
+        game_manager: Any = None,
+    ) -> Dict[str, Any]:
+        tel = telemetry if isinstance(telemetry, dict) else {}
+        lo = self._get_active_loadout_event(game_id, game_manager=game_manager) or {}
+        lo_fuel = lo.get("FuelCapacity") if isinstance(lo.get("FuelCapacity"), dict) else {}
+
+        def _fval(val: Any, default: float = 0.0) -> float:
+            try:
+                return float(val) if val is not None else default
+            except (TypeError, ValueError):
+                return default
+
+        max_jr = _fval(tel.get("max_jump_range"), _fval(lo.get("MaxJumpRange"), 0.0))
+        u_mass = _fval(tel.get("unladen_mass"), _fval(lo.get("UnladenMass"), 0.0))
+        f_main = _fval(tel.get("fuel_capacity"), _fval(lo_fuel.get("Main"), 0.0))
+        f_res = _fval(tel.get("fuel_reserve_capacity"), _fval(lo_fuel.get("Reserve"), 0.0))
+        cargo_cap = int(_fval(tel.get("cargo_capacity"), _fval(lo.get("CargoCapacity"), 0.0)))
+        cargo_cnt = _fval(tel.get("cargo_count"), 0.0)
+        modules = lo.get("Modules") if isinstance(lo.get("Modules"), list) else self._get_active_loadout_modules(game_id, game_manager=game_manager)
+
+        specs = extract_fsd_loadout_specs(modules) if modules else {"fsd_booster_bonus": 0.0, "fsd_max_fuel": 0.0}
+        ranges = compute_ship_jump_ranges(
+            max_jump_range=max_jr,
+            unladen_mass=u_mass,
+            fuel_capacity_main=f_main,
+            fuel_capacity_reserve=f_res,
+            cargo_capacity=cargo_cap,
+            cargo_count=cargo_cnt,
+            fsd_booster_bonus=specs["fsd_booster_bonus"],
+            fsd_max_fuel=specs["fsd_max_fuel"],
+        )
+        return {
+            **ranges,
+            "unladen_mass": u_mass,
+            "fuel_capacity": f_main,
+            "fuel_reserve_capacity": f_res,
+            "cargo_capacity": cargo_cap,
+            "cargo_count": cargo_cnt,
+            "fsd_booster_bonus": specs["fsd_booster_bonus"],
+            "fsd_max_fuel": specs["fsd_max_fuel"],
+        }
+
+    _CARRIER_CALLSIGN_RE = re.compile(r"^[A-Za-z0-9]{3}-[A-Za-z0-9]{3}$")
+
+    @classmethod
+    def _has_carrier_poi_or_config(
+        cls,
+        prof: Optional[Dict[str, Any]],
+        extras: Optional[Dict[str, Any]],
+        plotter: Any = None,
+    ) -> bool:
+        """Returns True if the profile tracks/owns a Fleet Carrier or has a plotted carrier route."""
+        if isinstance(extras, dict) and isinstance(extras.get("ed_carrier"), dict) and bool(extras["ed_carrier"]):
+            return True
+        if isinstance(prof, dict):
+            if str(prof.get("fleet_carrier_identifier") or "").strip() or str(prof.get("squadron_carrier_identifier") or "").strip():
+                return True
+            known_pois = prof.get("known_pois")
+            if isinstance(known_pois, dict):
+                for pkey, pval in known_pois.items():
+                    if "carrier" in str(pkey or "").lower():
+                        return True
+                    if isinstance(pval, dict):
+                        blob = " ".join(
+                            str(pval.get(k) or "")
+                            for k in ("id", "name", "type", "category")
+                        ).lower()
+                        aliases = " ".join(str(a or "") for a in (pval.get("aliases") or [])).lower()
+                        if "carrier" in blob or "carrier" in aliases:
+                            return True
+                        cs = str(pval.get("callsign") or "").strip()
+                        if cs and cls._CARRIER_CALLSIGN_RE.match(cs):
+                            return True
+        if plotter is not None and hasattr(plotter, "get_snapshot"):
+            try:
+                snap = plotter.get_snapshot()
+                c_route = (snap.get("routes") or {}).get("carrier") if isinstance(snap, dict) else None
+                if isinstance(c_route, dict) and c_route.get("hops"):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _read_user_nav_route(
+        self,
+        current_system: str = "",
+        nav_route_path: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Reads Elite Dangerous's NavRoute.json and returns structured hop progress + distances."""
+        nav_path = nav_route_path or os.path.expandvars(
+            os.path.join("%USERPROFILE%", "Saved Games", "Frontier Developments", "Elite Dangerous", "NavRoute.json")
+        )
+        if not nav_path or not os.path.isfile(nav_path):
+            return None
+        try:
+            if nav_route_path is None:
+                mtime = os.path.getmtime(nav_path)
+                if self._nav_route_cache_raw is not None and mtime == self._nav_route_cache_mtime:
+                    raw_route = self._nav_route_cache_raw
+                else:
+                    with open(nav_path, "r", encoding="utf-8", errors="replace") as fh:
+                        data = json.load(fh)
+                    raw_route = data.get("Route") if isinstance(data, dict) else None
+                    if isinstance(raw_route, list):
+                        self._nav_route_cache_raw = raw_route
+                        self._nav_route_cache_mtime = mtime
+                    else:
+                        self._nav_route_cache_raw = None
+                        self._nav_route_cache_mtime = mtime
+                        return None
+            else:
+                with open(nav_path, "r", encoding="utf-8", errors="replace") as fh:
+                    data = json.load(fh)
+                raw_route = data.get("Route") if isinstance(data, dict) else None
+        except Exception as exc:
+            logger.debug("[ED_EXT] NavRoute.json read error: %s", exc)
+            return None
+
+        if not isinstance(raw_route, list) or len(raw_route) < 2:
+            return None
+
+        valid_entries = [r for r in raw_route if isinstance(r, dict) and str(r.get("StarSystem") or "").strip()]
+        if len(valid_entries) < 2:
+            return None
+
+        start_sys = str(valid_entries[0].get("StarSystem") or "").strip()
+        dest_sys = str(valid_entries[-1].get("StarSystem") or "").strip()
+
+        hops: List[Dict[str, Any]] = []
+        for idx in range(1, len(valid_entries)):
+            prev_e = valid_entries[idx - 1]
+            cur_e = valid_entries[idx]
+            sys_name = str(cur_e.get("StarSystem") or "").strip()
+            star_class = str(cur_e.get("StarClass") or "").strip()
+            scoopable = bool(star_class) and star_class[0].upper() in ("K", "G", "B", "F", "O", "A", "M")
+            p0 = prev_e.get("StarPos")
+            p1 = cur_e.get("StarPos")
+            dist_ly: Optional[float] = None
+            if (
+                isinstance(p0, (list, tuple))
+                and isinstance(p1, (list, tuple))
+                and len(p0) == 3
+                and len(p1) == 3
+            ):
+                try:
+                    dist_ly = round(
+                        math.dist([float(p0[0]), float(p0[1]), float(p0[2])], [float(p1[0]), float(p1[1]), float(p1[2])]),
+                        2,
+                    )
+                except (TypeError, ValueError):
+                    dist_ly = None
+            hops.append({
+                "system": sys_name,
+                "system_address": cur_e.get("SystemAddress"),
+                "star_class": star_class,
+                "scoopable": scoopable,
+                "distance_ly": dist_ly,
+                "remaining_ly": 0.0,
+            })
+
+        # Compute remaining LY after each hop
+        running_rem = 0.0
+        for idx in range(len(hops) - 1, -1, -1):
+            hops[idx]["remaining_ly"] = round(running_rem, 1)
+            if hops[idx]["distance_ly"] is not None:
+                running_rem += float(hops[idx]["distance_ly"])
+
+        cur_low = str(current_system or "").strip().lower()
+        cur_idx = 0
+        if cur_low:
+            for r_idx, r_entry in enumerate(valid_entries):
+                if str(r_entry.get("StarSystem") or "").strip().lower() == cur_low:
+                    cur_idx = r_idx
+                    break
+
+        total_rem_ly = sum(
+            float(h["distance_ly"])
+            for h in hops[cur_idx:]
+            if h.get("distance_ly") is not None
+        )
+
+        return {
+            "route_type": "user",
+            "start_system": start_sys,
+            "destination_system": dest_sys,
+            "total_jumps": len(hops),
+            "remaining_jumps": max(0, len(hops) - cur_idx),
+            "remaining_ly": round(total_rem_ly, 1),
+            "current_hop_index": cur_idx,
+            "hops": hops,
+        }
 
     def enrich_panel_telemetry(
         self,
@@ -622,6 +1088,20 @@ class EliteDangerousExtension(GameExtension):
         shopping_payload = self._build_shopping_list_payload(gm)
         ed_material_trades = self._compute_material_trades_payload(shopping_payload)
         ed_massacre_stacks = self._ensure_massacre_tracker(gm).build_snapshot()
+        cur_sys = str(telemetry.get("star_system") or "").strip() if isinstance(telemetry, dict) else ""
+        user_nav_route = self._read_user_nav_route(current_system=cur_sys)
+        has_carrier_poi = self._has_carrier_poi_or_config(prof, extras, plotter=self.plotter)
+        events_summary = self.get_active_events_summary(prof)
+        jr_info = self._compute_live_jump_ranges(
+            game_id,
+            telemetry if isinstance(telemetry, dict) else None,
+            game_manager=gm,
+        )
+        if jr_info.get("max_jump_range", 0.0) > 0 and self.plotter is not None:
+            try:
+                self.plotter.sync_telemetry_from_state(jr_info)
+            except Exception:
+                pass
         out: Dict[str, Any] = {
             "bgs_powerplay": self.bgs_powerplay.get_state_snapshot(),
             "shopping_list": shopping_payload,
@@ -629,10 +1109,19 @@ class EliteDangerousExtension(GameExtension):
             "ed_massacre_stacks": ed_massacre_stacks,
             "unsold_data": unsold_data,
             "ed_surface_nav": ed_surface_nav,
+            "user_nav_route": user_nav_route,
+            "has_carrier_poi": has_carrier_poi,
+            "active_community_goals": list(self._community_goals.values()),
+            "active_events_summary": events_summary,
             "auto_tab_event": dict(self._last_auto_tab_event) if self._last_auto_tab_event else None,
             "auto_tab_prefs": auto_tab_prefs,
             **extras,
         }
+        if jr_info.get("max_jump_range", 0.0) > 0:
+            out["current_jump_range"] = jr_info["current_jump_range"]
+            out["laden_jump_range"] = jr_info["laden_jump_range"]
+            if not isinstance(telemetry, dict) or not telemetry.get("max_jump_range"):
+                out["max_jump_range"] = jr_info["max_jump_range"]
         if cargo_cap and (not isinstance(telemetry, dict) or not telemetry.get("cargo_capacity")):
             out["cargo_capacity"] = cargo_cap
         return out
@@ -1363,11 +1852,32 @@ class EliteDangerousExtension(GameExtension):
             snap = self.surface_nav.build_snapshot(active_sample=active_sample)
             return {**res, "ext_action": action, "ed_surface_nav": snap}
 
+        if action == "import_spansh_neutron_route":
+            plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+            if plotter is None:
+                plotter = ElitePlotterManager()
+                self.plotter = plotter
+            res = plotter.import_spansh_neutron_route(
+                raw_text=str(data.get("raw_text") or ""),
+                filename=str(data.get("filename") or ""),
+                set_active=bool(data.get("set_active", True)),
+            )
+            return {**res, "ext_action": action}
+
         if action == "plot_spansh_route":
             plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
             if plotter is None:
                 plotter = ElitePlotterManager()
                 self.plotter = plotter
+            try:
+                adapter = getattr(gm, "active_telemetry_adapter", None) or getattr(gm, "ed_watcher", None) if gm is not None else None
+                live_tel = adapter.get_state() if (adapter is not None and hasattr(adapter, "get_state")) else (plotter.get_snapshot().get("telemetry") or {})
+                gid_cur = str(getattr(adapter, "game_id", "") or "elite_dangerous")
+                jr_info = self._compute_live_jump_ranges(gid_cur, live_tel if isinstance(live_tel, dict) else {}, game_manager=gm)
+                if jr_info.get("max_jump_range", 0.0) > 0:
+                    plotter.sync_telemetry_from_state(jr_info)
+            except Exception:
+                pass
             rt = str(data.get("route_type") or "neutron").strip().lower()
             if rt == "neutron":
                 res = plotter.plot_neutron_route(

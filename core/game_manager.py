@@ -5228,6 +5228,65 @@ class GameManager:
             self._save_profiles(self.data, target_game_id=game_id)
             return {"success": True, "game_id": game_id}
 
+    # --- Per-Game Plotter Next Hop Bind (Isolated from Global Hotkeys) ---
+
+    def get_plotter_next_hop_bind(self, game_id: str) -> Dict[str, Any]:
+        """Returns per-game Plot Next Hop keyboard/controller bind from data/games/<game_id>.json."""
+        profile = self.get_profile(game_id) if game_id else None
+        raw = profile.get("plotter_next_hop_bind") if isinstance(profile, dict) else None
+        if not isinstance(raw, dict):
+            return {
+                "hotkey": "",
+                "vk": None,
+                "modifiers": [],
+                "display": "",
+                "controller_binding": "",
+                "controller_display": "",
+            }
+        return {
+            "hotkey": str(raw.get("hotkey") or "").strip(),
+            "vk": raw.get("vk"),
+            "modifiers": list(raw.get("modifiers") or []),
+            "display": str(raw.get("display") or raw.get("hotkey") or "").strip(),
+            "controller_binding": str(raw.get("controller_binding") or "").strip(),
+            "controller_display": str(raw.get("controller_display") or raw.get("controller_binding") or "").strip(),
+        }
+
+    def set_plotter_next_hop_bind(
+        self,
+        game_id: str,
+        hotkey: Optional[str] = None,
+        vk: Optional[int] = None,
+        modifiers: Optional[List[str]] = None,
+        display: Optional[str] = None,
+        controller_binding: Optional[str] = None,
+        controller_display: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Persists per-game Plot Next Hop keyboard and/or controller bind in data/games/<game_id>.json."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            cur = self.get_plotter_next_hop_bind(game_id)
+            if hotkey is not None:
+                cur["hotkey"] = str(hotkey or "").strip()
+                cur["vk"] = vk if (cur["hotkey"] and vk not in (None, "", 0)) else None
+                cur["modifiers"] = list(modifiers or []) if cur["hotkey"] else []
+                cur["display"] = str(display if display is not None else cur["hotkey"]).strip()
+            if controller_binding is not None:
+                cur["controller_binding"] = str(controller_binding or "").strip()
+                cur["controller_display"] = (
+                    str(controller_display if controller_display is not None else cur["controller_binding"]).strip()
+                    if cur["controller_binding"]
+                    else ""
+                )
+            if any([cur["hotkey"], cur["controller_binding"]]):
+                profile["plotter_next_hop_bind"] = dict(cur)
+            else:
+                profile.pop("plotter_next_hop_bind", None)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "game_id": game_id, **cur}
+
     # --- Event Triggers (When / If -> Then) CRUD (100% Game-Agnostic) ---
 
     def get_trigger_events(self, game_id: str) -> List[Dict[str, str]]:

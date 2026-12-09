@@ -782,6 +782,8 @@ class CompanionChitChatManager:
         self._session_scan_token: str = uuid.uuid4().hex[:12]
         self._slf_destroyed_map: Dict[str, bool] = {}
         self._last_slf_notice_ts: Dict[str, float] = {}
+        self._last_interdicted_ts: Dict[str, float] = {}
+        self._last_hazard_ts: Dict[str, float] = {}
         self._last_chitchat_ts: float = 0.0
         self._last_chat_relay_ts: float = 0.0
         self._last_peek_ts: float = 0.0
@@ -796,6 +798,7 @@ class CompanionChitChatManager:
         self._recent_topics: List[str] = []
         self._recent_angles: List[str] = []
         self._recent_spoken_lines: List[str] = []
+        self._last_mentioned_copilot_log_id: str = ""
         self._last_scenic_ts: float = 0.0
         self._news_cache: Dict[str, Tuple[float, List[Dict[str, str]]]] = {}
         self._visited_locations: set = set()
@@ -1477,12 +1480,37 @@ class CompanionChitChatManager:
         except Exception as e:
             logger.debug("[CHITCHAT] Failed saving session scan log: %s", e)
 
+    def _detect_emergency_drop(
+        self,
+        game_id: str,
+        event_type: str,
+        raw_event: Optional[Dict[str, Any]],
+        state_snapshot: Optional[Dict[str, Any]],
+    ) -> Tuple[bool, str]:
+        """Detects non-routine emergency SupercruiseExit drops (star exclusion, interdiction, hull/heat hazard)."""
+        if str(event_type or "").strip().lower() != "supercruiseexit":
+            return False, ""
+        ev = raw_event if isinstance(raw_event, dict) else {}
+        st = state_snapshot if isinstance(state_snapshot, dict) else {}
+        if str(ev.get("BodyType") or "").strip().lower() == "star":
+            return True, "star_exclusion"
+        now = time.time()
+        with self._lock:
+            interdict_age = now - float(self._last_interdicted_ts.get(game_id, 0.0) or 0.0)
+            hazard_age = now - float(self._last_hazard_ts.get(game_id, 0.0) or 0.0)
+        if bool(st.get("being_interdicted")) or interdict_age <= 8.0:
+            return True, "interdiction"
+        if hazard_age <= 6.0:
+            return True, "hazard"
+        return False, ""
+
     def _enrich_event_context(
         self,
         event_type: str,
         raw_event: Optional[Dict[str, Any]],
         state_snapshot: Optional[Dict[str, Any]],
         slf_redeployed_after_loss: bool = False,
+        emergency_drop_reason: str = "",
     ) -> str:
         ev = raw_event or {}
         st = state_snapshot or {}
@@ -1512,6 +1540,31 @@ class CompanionChitChatManager:
                 bits.append(f"Hull integrity dropped to {hp}%")
             except Exception:
                 pass
+        if emergency_drop_reason == "star_exclusion":
+            body_lbl = str(ev.get("Body") or st.get("star_system") or "the star").strip()
+            bits.append(
+                f"EMERGENCY DROP out of supercruise — hit star exclusion zone at {body_lbl}! "
+                f"Rough, forced emergency stop (NOT a smooth drop); check heat and hull immediately"
+            )
+        elif emergency_drop_reason == "interdiction":
+            bits.append(
+                "FORCED DROP from FSD interdiction — tactical alert, combat/evasion drop (NOT a routine smooth drop)"
+            )
+        elif emergency_drop_reason == "hazard":
+            bits.append(
+                "EMERGENCY DROP out of supercruise under hull/heat stress — rough forced emergency stop (NOT a smooth drop)"
+            )
+        if str(event_type).lower() == "interdicted":
+            interdictor = str(ev.get("Interdictor") or "hostile contact").strip()
+            faction = str(ev.get("Faction") or "").strip()
+            fac_part = f" ({faction})" if faction else ""
+            if ev.get("Submitted"):
+                bits.append(f"Commander submitted to FSD interdiction by {interdictor}{fac_part}")
+            else:
+                bits.append(f"FORCED EMERGENCY PULL OUT OF HYPERSPACE/SUPERCRUISE by FSD interdictor {interdictor}{fac_part} — battle stations!")
+        if str(event_type).lower() == "escapeinterdiction":
+            interdictor = str(ev.get("Interdictor") or "hostile contact").strip()
+            bits.append(f"Evaded FSD interdiction from {interdictor} — back on vector")
         if str(event_type).lower() == "fighterdestroyed":
             bits.append(
                 "Our deployed Ship-Launched Fighter (SLF) was just destroyed! "
@@ -1632,6 +1685,13 @@ class CompanionChitChatManager:
 
         # Dedicated In-Game Chat Window Channel Filtering (Local / System / NPC / Squadron / Player + Translate)
         ev_dict = raw_event if isinstance(raw_event, dict) else {}
+        ev_raw_low = str(event_type or "").strip().lower()
+        if ev_raw_low == "interdicted":
+            with self._lock:
+                self._last_interdicted_ts[game_id] = time.time()
+        elif ev_raw_low in ("hulldamage", "heatwarning", "heatdamage"):
+            with self._lock:
+                self._last_hazard_ts[game_id] = time.time()
         is_chat_ev = bool(
             ev_dict.get("Channel") is not None
             and (ev_dict.get("Message_Localised") or ev_dict.get("Message"))
@@ -1980,7 +2040,13 @@ class CompanionChitChatManager:
             return False
 
         ev_low_banter = str(event_type or "").lower()
-        is_combat_or_urgent_ev = ev_low_banter in (
+        is_emerg_drop, emerg_reason = self._detect_emergency_drop(
+            game_id,
+            event_type,
+            raw_event,
+            state_snapshot,
+        )
+        is_combat_or_urgent_ev = is_emerg_drop or ev_low_banter in (
             "underattack", "interdicted", "shieldstate", "hulldamage", "heatwarning", "heatdamage",
             "fighterdestroyed", "died", "escapeinterdiction", "bounty", "repairall",
         )
@@ -2013,6 +2079,7 @@ class CompanionChitChatManager:
                 raw_event,
                 state_snapshot,
                 slf_redeployed_after_loss=slf_redeployed_after_loss,
+                emergency_drop_reason=emerg_reason,
             )
             # Only run Screen Peek on scenic / urgent moments (skip on Jokes, Facts & News so stars don't hijack the topic!)
             want_peek = bool(settings["screen_peek"]) and (is_combat_or_urgent_ev or angle == "scenic_observation")
@@ -2026,7 +2093,7 @@ class CompanionChitChatManager:
                 ctx_note,
                 settings,
                 screen_note=peek.get("scene", ""),
-                urgent=bool(peek.get("urgent", False)),
+                urgent=bool(peek.get("urgent", False) or is_emerg_drop),
                 banter_angle=angle,
                 theme_seed=theme_seed,
                 event_type=event_type,
@@ -2041,6 +2108,33 @@ class CompanionChitChatManager:
 
         threading.Thread(target=_run_bg, daemon=True, name="ChitChatEventWorker").start()
         return True
+
+    def _consume_fresh_copilot_discovery(
+        self,
+        prof: Dict[str, Any],
+        max_age_sec: float = 300.0,
+    ) -> str:
+        """Returns the latest copilot_log summary at most once, and only if within max_age_sec."""
+        log_entries = prof.get("copilot_log") or []
+        if not log_entries or not isinstance(log_entries[-1], dict):
+            return ""
+        latest = log_entries[-1]
+        summary = str(latest.get("summary") or "").strip()[:140]
+        if not summary:
+            return ""
+        ts = latest.get("timestamp")
+        if ts is not None:
+            try:
+                if (time.time() - float(ts)) > max_age_sec:
+                    return ""
+            except (TypeError, ValueError):
+                pass
+        entry_key = str(latest.get("id") or summary).strip()
+        with self._lock:
+            if entry_key == getattr(self, "_last_mentioned_copilot_log_id", ""):
+                return ""
+            self._last_mentioned_copilot_log_id = entry_key
+        return summary
 
     def _idle_loop(self) -> None:
         while self._running:
@@ -2106,12 +2200,14 @@ class CompanionChitChatManager:
             st = adapter.get_state() if (adapter and hasattr(adapter, "get_state")) else {}
             loc = st.get("star_system") or st.get("zone") or st.get("region") or prof.get("display_name") or "current area"
             goals = str(prof.get("scratchpad_raw") or "").strip()[:160]
-            log_entries = prof.get("copilot_log") or []
-            recent_log = str(log_entries[-1].get("summary") or "")[:140] if (log_entries and isinstance(log_entries[-1], dict)) else ""
+            recent_log = self._consume_fresh_copilot_discovery(prof) if settings.get("topic_relevant", True) else ""
+            active_ev_summary = str(st.get("active_events_summary") or "").strip()
             ctx_parts = [f"Quiet stretch in {loc}"]
             if goals and settings.get("topic_relevant", True):
                 ctx_parts.append(f"Player goals: {goals}")
-            if recent_log and settings.get("topic_relevant", True):
+            if active_ev_summary and settings.get("topic_relevant", True):
+                ctx_parts.append(f"Active event progress: {active_ev_summary}")
+            if recent_log:
                 ctx_parts.append(f"Recent discovery: {recent_log}")
             want_peek = bool(settings["screen_peek"]) and angle == "scenic_observation"
             peek = self._describe_screen_peek(active_id) if want_peek else {"notable": False, "urgent": False, "mood": "calm", "scene": ""}

@@ -56,6 +56,8 @@ ALLOWED_ACTIONS = frozenset(
         "trigger_macro",
         "trigger_bind",
         "toggle_chitchat",
+        "get_chatter_settings",
+        "update_chatter_settings",
         "sync_document_to_drive",
         "extension_action",
         "preview_game_module",
