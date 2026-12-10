@@ -831,6 +831,7 @@
     }
     .sys-mini-tag.bio { border-color: rgba(52, 211, 153, 0.45); color: var(--tone-emerald-text); background: rgba(52, 211, 153, 0.12); }
     .sys-mini-tag.geo { border-color: rgba(245, 158, 11, 0.45); color: var(--amber-bright); background: rgba(245, 158, 11, 0.12); }
+    .sys-mini-tag.sec-warn { border-color: rgba(244, 63, 94, 0.55); color: var(--tone-crimson-text, #fda4af); background: rgba(244, 63, 94, 0.16); }
     .sys-inline-detail {
       margin-top: -2px;
       margin-bottom: 4px;
@@ -1556,7 +1557,10 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
             <span class="card-title" style="margin:0;">System BGS &amp; Conflicts</span>
-            <div id="phoneBgsSysName" style="font-size:0.72rem;color:var(--dim);">—</div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span id="phoneBgsSysName" style="font-size:0.72rem;color:var(--dim);">—</span>
+              <span id="phoneBgsSecurityBadge" class="sys-mini-tag sec-warn hidden"></span>
+            </div>
           </div>
           <span id="phoneBgsTickPill" class="sys-mini-tag">BGS Tick: 14:00 UTC</span>
         </div>
@@ -1674,7 +1678,7 @@
         federation_dropship_mkii: 'Federal Assault Ship', federation_gunship: 'Federal Gunship',
         ferdelance: 'Fer-de-Lance', hauler: 'Hauler', independant_trader: 'Keelback',
         krait_light: 'Krait Phantom', krait_mkii: 'Krait Mark II', lakonminer: 'Type-11 Prospector',
-        mamba: 'Mamba', mandalay: 'Mandalay', mediumtransport01: 'Lynx Highliner',
+        mamba: 'Mamba', mandalay: 'Mandalay', mediumsmuggler01: 'Copperhead', medsmuggler1: 'Copperhead', mediumtransport01: 'Lynx Highliner',
         orca: 'Orca', panther_clipper: 'Panther Clipper',
         pantherlx: 'Panther Clipper', panthermkii: 'Panther Clipper', python: 'Python',
         python_nx: 'Python Mark II', sidewinder: 'Sidewinder', smallcombat01_nx: 'Kestrel Mark II',
@@ -1790,6 +1794,10 @@
           .replace(/>/g, '&gt;')
           .replace(/"/g, '&quot;')
           .replace(/'/g, '&#39;');
+      }
+
+      function isCriminalOrUnpolicedSecurity(sec) {
+        return /criminal|unpoliced/i.test(String(sec || ''));
       }
 
       function formatShipType(rawType, displayType) {
@@ -2031,6 +2039,31 @@
         if (hasCodex) {
           const c = s.frontier_codex || {};
           const trdMin = Number((c.Trading && c.Trading.Market_Profits) || 0) + Number((c.Mining && c.Mining.Mining_Profits) || 0);
+          const crime = c.Crime || {};
+          const pfbTotal = Number(crime.pfb_total || 0);
+          const payoffTotal = Number(crime.Payoff_shipscan_Total || 0)
+            + Number(crime.Payoff_contact_Total || 0)
+            + Number(crime.Payoff_underworld_Total || 0);
+          const clearedBounties = Number(crime.Total_Cleared_Unclaimed_Bounties || 0);
+          const piracyDemands = Number(crime.Piracy_Demands_Total || 0);
+          const hasCrimeStats = (
+            pfbTotal > 0
+            || payoffTotal > 0
+            || clearedBounties > 0
+            || piracyDemands > 0
+            || Number(crime.pfb_received || 0) > 0
+            || Number(crime.Total_Cleared_Unclaimed_Crimes || 0) > 0
+          );
+          const crimeGrid = hasCrimeStats ? `
+            <div style="margin-top:6px;border-top:1px solid rgba(148,163,184,0.14);padding-top:6px;">
+              <div style="font-size:0.66rem;font-weight:700;color:var(--dim);letter-spacing:0.04em;text-transform:uppercase;margin-bottom:4px;">Crime &amp; Smuggling</div>
+              <div class="kv-grid">
+                <div class="kv-box"><div class="kv-k">Pilots' Fed Bounties</div><div class="kv-v">${formatCreditsShort(pfbTotal)}</div></div>
+                <div class="kv-box"><div class="kv-k">Total Payoffs</div><div class="kv-v">${formatCreditsShort(payoffTotal)}</div></div>
+                <div class="kv-box"><div class="kv-k">Cleared Bounties</div><div class="kv-v">${clearedBounties.toLocaleString()}</div></div>
+                <div class="kv-box"><div class="kv-k">Piracy Demands</div><div class="kv-v">${piracyDemands.toLocaleString()}</div></div>
+              </div>
+            </div>` : '';
           codexGrid = `
             <div class="kv-grid" style="margin-top:6px;">
               <div class="kv-box"><div class="kv-k">Wealth</div><div class="kv-v" style="color:var(--tone-emerald-text);">${formatCreditsShort((c.Bank_Account && c.Bank_Account.Current_Wealth) || 0)}</div></div>
@@ -2038,7 +2071,7 @@
               <div class="kv-box"><div class="kv-k">Exobio Profit</div><div class="kv-v">${formatCreditsShort((c.Exobiology && c.Exobiology.Organic_Data_Profits) || 0)}</div></div>
               <div class="kv-box"><div class="kv-k">Trade/Min Profit</div><div class="kv-v">${formatCreditsShort(trdMin)}</div></div>
               <div class="kv-box"><div class="kv-k">Max Dist Start</div><div class="kv-v">${Math.round(Number((c.Exploration && c.Exploration.Greatest_Distance_From_Start) || 0)).toLocaleString()} ly</div></div>
-            </div>`;
+            </div>${crimeGrid}`;
         }
         setHtmlIfChanged(body, `
           <div class="kv-grid">
@@ -2856,11 +2889,16 @@
             ['Population', info.population != null ? Number(info.population).toLocaleString() : '—'],
             ['Faction', info.controlling_faction || '—'],
           ];
-          setHtmlIfChanged(metaEl, pairs.map(([k, v]) => `
+          setHtmlIfChanged(metaEl, pairs.map(([k, v]) => {
+            const valHtml = (k === 'Security' && isCriminalOrUnpolicedSecurity(v))
+              ? `<span class="sys-mini-tag sec-warn">⚠ ${esc(v)}</span>`
+              : esc(v);
+            return `
             <div class="kv-box">
               <div class="kv-k">${esc(k)}</div>
-              <div class="kv-v" style="font-size:0.78rem;">${esc(v)}</div>
-            </div>`).join(''));
+              <div class="kv-v" style="font-size:0.78rem;">${valHtml}</div>
+            </div>`;
+          }).join(''));
         }
         if (!listEl) return;
 
@@ -3225,6 +3263,17 @@
 
         const sysNameEl = document.getElementById('phoneBgsSysName');
         if (sysNameEl) sysNameEl.textContent = bgs.star_system || t.star_system || '—';
+        const bgsSecBadge = document.getElementById('phoneBgsSecurityBadge');
+        if (bgsSecBadge) {
+          const bgsSec = (t && (t.system_security || (t.system_intel && t.system_intel.system_info && t.system_intel.system_info.security))) || '';
+          if (isCriminalOrUnpolicedSecurity(bgsSec)) {
+            bgsSecBadge.textContent = `⚠ ${bgsSec}`;
+            bgsSecBadge.classList.remove('hidden');
+          } else {
+            bgsSecBadge.textContent = '';
+            bgsSecBadge.classList.add('hidden');
+          }
+        }
         const tickEl = document.getElementById('phoneBgsTickPill');
         if (tickEl) {
           tickEl.textContent = tick.tick_countdown_label

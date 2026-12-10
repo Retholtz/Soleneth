@@ -1017,7 +1017,7 @@
   </style>
 </head>
 <body class="mode-normal status-standby">
-  <div class="overlay-card pywebview-drag-region" id="overlayCard" title="Drag to reposition (Click pill to expand in Mini Mode)">
+  <div class="overlay-card" id="overlayCard" title="Drag to reposition (Click pill to expand in Mini Mode)">
 
     <!-- Dot Mode Content (visible only in .mode-dot) -->
     <div class="dot-mode-content" id="dotModeContent">
@@ -1025,7 +1025,7 @@
     </div>
 
     <!-- Mini Mode Pill Layout (visible only in .mode-mini) -->
-    <div class="mini-pill-content pywebview-drag-region" id="miniPillContent">
+    <div class="mini-pill-content" id="miniPillContent">
       <div class="mini-status-dot" id="miniStatusDot"></div>
       <div class="mini-text-stack">
         <span class="mini-title-label" id="miniTitleLabel">Soleneth:</span>
@@ -1579,6 +1579,7 @@
       // =========================================================================
       let isDragging = false;
       let nativeDragActive = false;
+      let activeDragPointerId = null;
       let dragStartX = 0;
       let dragStartY = 0;
       let dragStartScreenX = 0;
@@ -1587,20 +1588,28 @@
       let suppressNextClick = false;
       let suppressTimeoutId = null;
 
-      function onDragMouseDown(e) {
+      let dragRafId = null;
+      let pendingDragCoords = null;
+
+      function onDragPointerDown(e) {
         // Exclude interactive buttons, toggles, controls, and resize handles
         if (e.target.closest('button, input, select, textarea, .mode-toggle-group, .window-controls, .hud-resizer, .no-drag')) {
           return;
         }
-        if (e.button !== 0) return; // Only left-click drags
+        if (e.button !== 0) return; // Only primary button drags
 
         // Allow text selection inside Max mode transcript turns
         if (currentMode === "max" && e.target.closest('.transcript-turn') && window.getSelection().toString().length > 0) {
           return;
         }
 
+        if (isDragging) {
+          endDrag(e);
+        }
+
         isDragging = true;
         nativeDragActive = false;
+        activeDragPointerId = e.pointerId !== undefined ? e.pointerId : null;
         hasMovedDuringDrag = false;
         dragStartX = e.clientX;
         dragStartY = e.clientY;
@@ -1608,15 +1617,28 @@
         dragStartScreenY = e.screenY;
         overlayCard.classList.add("dragging");
 
-        window.addEventListener("mousemove", onDragMouseMove);
-        window.addEventListener("mouseup", onDragMouseUp);
+        if (activeDragPointerId !== null && overlayCard.setPointerCapture) {
+          try {
+            overlayCard.setPointerCapture(activeDragPointerId);
+          } catch (_) {}
+        }
+
+        window.addEventListener("pointermove", onDragPointerMove);
+        window.addEventListener("pointerup", endDrag);
+        window.addEventListener("pointercancel", endDrag);
       }
 
-      let dragRafId = null;
-      let pendingDragCoords = null;
+      function onDragPointerMove(e) {
+        if (!isDragging) return;
+        if ((e.buttons & 1) === 0) {
+          if (nativeDragActive && window.pywebview && window.pywebview.api && window.pywebview.api.stop_drag) {
+            window.pywebview.api.stop_drag();
+          }
+          endDrag(e);
+          return;
+        }
+        if (nativeDragActive) return;
 
-      function onDragMouseMove(e) {
-        if (!isDragging || nativeDragActive) return;
         const dx = Math.abs(e.screenX - dragStartScreenX);
         const dy = Math.abs(e.screenY - dragStartScreenY);
         if (dx <= 3 && dy <= 3) return;
@@ -1630,6 +1652,9 @@
           window.pywebview.api.start_drag().then((res) => {
             if (!res || !res.success) {
               nativeDragActive = false;
+              if (res && res.reason === "button_released") {
+                endDrag(e);
+              }
             }
           }).catch(() => {
             nativeDragActive = false;
@@ -1656,44 +1681,64 @@
         }
       }
 
-      function onDragMouseUp(e) {
-        if (isDragging) {
-          const usedNativeDrag = nativeDragActive;
-          isDragging = false;
-          nativeDragActive = false;
-          if (dragRafId) {
-            cancelAnimationFrame(dragRafId);
-            dragRafId = null;
-          }
-          pendingDragCoords = null;
-          overlayCard.classList.remove("dragging");
-          window.removeEventListener("mousemove", onDragMouseMove);
-          window.removeEventListener("mouseup", onDragMouseUp);
+      function endDrag(e) {
+        if (!isDragging) return;
+        const usedNativeDrag = nativeDragActive;
+        const ptrId = activeDragPointerId;
+        isDragging = false;
+        nativeDragActive = false;
+        activeDragPointerId = null;
+        if (dragRafId) {
+          cancelAnimationFrame(dragRafId);
+          dragRafId = null;
+        }
+        pendingDragCoords = null;
+        overlayCard.classList.remove("dragging");
+        window.removeEventListener("pointermove", onDragPointerMove);
+        window.removeEventListener("pointerup", endDrag);
+        window.removeEventListener("pointercancel", endDrag);
 
-          if (hasMovedDuringDrag) {
-            suppressNextClick = true;
-            if (suppressTimeoutId) clearTimeout(suppressTimeoutId);
-            suppressTimeoutId = setTimeout(() => {
-              suppressNextClick = false;
-              hasMovedDuringDrag = false;
-            }, 300);
-
-            // Native Win32 drag loop clamps & persists position automatically on mouse release
-            if (!usedNativeDrag && window.pywebview && window.pywebview.api && window.pywebview.api.save_hud_position) {
-              window.pywebview.api.save_hud_position();
+        if (ptrId !== null && overlayCard.releasePointerCapture) {
+          try {
+            if (!overlayCard.hasPointerCapture || overlayCard.hasPointerCapture(ptrId)) {
+              overlayCard.releasePointerCapture(ptrId);
             }
+          } catch (_) {}
+        }
+
+        if (hasMovedDuringDrag) {
+          suppressNextClick = true;
+          if (suppressTimeoutId) clearTimeout(suppressTimeoutId);
+          suppressTimeoutId = setTimeout(() => {
+            suppressNextClick = false;
+            hasMovedDuringDrag = false;
+          }, 300);
+
+          // Native Win32 drag loop clamps & persists position automatically on mouse release
+          if (!usedNativeDrag && window.pywebview && window.pywebview.api && window.pywebview.api.save_hud_position) {
+            window.pywebview.api.save_hud_position();
           }
         }
       }
 
-      overlayCard.addEventListener("mousedown", onDragMouseDown);
-      window.addEventListener("blur", onDragMouseUp);
+      window.__onNativeDragEnded = function() {
+        endDrag();
+      };
+
+      overlayCard.addEventListener("pointerdown", onDragPointerDown);
+      overlayCard.addEventListener("lostpointercapture", () => {
+        if (!nativeDragActive) endDrag();
+      });
+      window.addEventListener("blur", endDrag);
+      window.addEventListener("contextmenu", endDrag);
 
       // =========================================================================
       // 8-Directional Window Resizing & Scaling (Normal & Max Modes)
       // =========================================================================
       let isResizing = false;
       let resizeDir = null;
+      let activeResizePointerId = null;
+      let activeResizeEl = null;
       let resizeStartX = 0;
       let resizeStartY = 0;
       let resizeStartW = 0;
@@ -1703,14 +1748,20 @@
       let pendingResize = null;
 
       document.querySelectorAll(".hud-resizer").forEach(el => {
-        el.addEventListener("mousedown", async (e) => {
+        el.addEventListener("pointerdown", async (e) => {
           if (e.button !== 0) return;
           if (currentMode === "mini") return; // Mini mode is locked pill
           e.preventDefault();
           e.stopPropagation();
 
+          if (isResizing) {
+            endResize();
+          }
+
           isResizing = true;
           resizeDir = el.getAttribute("data-dir") || "br";
+          activeResizePointerId = e.pointerId !== undefined ? e.pointerId : null;
+          activeResizeEl = el;
           resizeStartX = e.screenX;
           resizeStartY = e.screenY;
           resizeStartW = window.innerWidth;
@@ -1718,9 +1769,16 @@
           resizeStartWinX = window.screenX || 0;
           resizeStartWinY = window.screenY || 0;
 
-          // Attach listeners synchronously BEFORE any await so a quick mouseup is never missed
-          window.addEventListener("mousemove", onResizeMouseMove);
-          window.addEventListener("mouseup", onResizeMouseUp);
+          if (activeResizePointerId !== null && el.setPointerCapture) {
+            try {
+              el.setPointerCapture(activeResizePointerId);
+            } catch (_) {}
+          }
+
+          // Attach listeners synchronously BEFORE any await so a quick pointerup is never missed
+          window.addEventListener("pointermove", onResizePointerMove);
+          window.addEventListener("pointerup", endResize);
+          window.addEventListener("pointercancel", endResize);
 
           if (window.pywebview && window.pywebview.api && window.pywebview.api.get_window_bounds) {
             try {
@@ -1733,10 +1791,18 @@
             } catch(err) {}
           }
         });
+
+        el.addEventListener("lostpointercapture", () => {
+          endResize();
+        });
       });
 
-      function onResizeMouseMove(e) {
+      function onResizePointerMove(e) {
         if (!isResizing) return;
+        if ((e.buttons & 1) === 0) {
+          endResize();
+          return;
+        }
         const dx = e.screenX - resizeStartX;
         const dy = e.screenY - resizeStartY;
 
@@ -1779,6 +1845,7 @@
         if (!pendingResize) {
           pendingResize = requestAnimationFrame(() => {
             pendingResize = null;
+            if (!isResizing) return;
             if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_overlay) {
               window.pywebview.api.resize_overlay(
                 Math.round(newW),
@@ -1791,19 +1858,56 @@
         }
       }
 
-      function onResizeMouseUp(e) {
-        if (isResizing) {
-          isResizing = false;
-          window.removeEventListener("mousemove", onResizeMouseMove);
-          window.removeEventListener("mouseup", onResizeMouseUp);
+      function endResize() {
+        if (!isResizing) return;
+        const ptrId = activeResizePointerId;
+        const capEl = activeResizeEl;
+        isResizing = false;
+        activeResizePointerId = null;
+        activeResizeEl = null;
+        if (pendingResize) {
+          cancelAnimationFrame(pendingResize);
+          pendingResize = null;
+        }
+        window.removeEventListener("pointermove", onResizePointerMove);
+        window.removeEventListener("pointerup", endResize);
+        window.removeEventListener("pointercancel", endResize);
 
-          const finalW = window.innerWidth;
-          const finalH = window.innerHeight;
-          if (window.pywebview && window.pywebview.api && window.pywebview.api.save_hud_size) {
-            window.pywebview.api.save_hud_size(currentMode, finalW, finalH);
-          }
+        if (ptrId !== null && capEl && capEl.releasePointerCapture) {
+          try {
+            if (!capEl.hasPointerCapture || capEl.hasPointerCapture(ptrId)) {
+              capEl.releasePointerCapture(ptrId);
+            }
+          } catch (_) {}
+        }
+
+        const finalW = window.innerWidth;
+        const finalH = window.innerHeight;
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.save_hud_size) {
+          window.pywebview.api.save_hud_size(currentMode, finalW, finalH);
         }
       }
+
+      window.addEventListener("blur", endResize);
+      window.addEventListener("contextmenu", endResize);
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          if (nativeDragActive && window.pywebview && window.pywebview.api && window.pywebview.api.stop_drag) {
+            window.pywebview.api.stop_drag();
+          }
+          endDrag();
+          endResize();
+        }
+      });
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          if (nativeDragActive && window.pywebview && window.pywebview.api && window.pywebview.api.stop_drag) {
+            window.pywebview.api.stop_drag();
+          }
+          endDrag();
+          endResize();
+        }
+      });
 
       if (modeDotBtn) {
         modeDotBtn.addEventListener("click", (e) => {

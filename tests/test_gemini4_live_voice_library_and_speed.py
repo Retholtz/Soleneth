@@ -597,6 +597,264 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
         )
         self.assertEqual(b"".join(emitted_crew), raw_pcm)
 
+    def test_economy_tts_429_falls_back_to_gemini4_live_with_cooldown(self):
+        import asyncio
+        import queue
+        from collections import OrderedDict
+        from unittest.mock import AsyncMock
+
+        quota_429_msg = (
+            "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': "
+            "'Quota exceeded for metric: generativelanguage.googleapis.com/"
+            "generate_requests_per_model_per_day, limit: 100, model: gemini-3.8-flash-tts. "
+            "Please retry in 16h45m59.5s.', 'status': 'RESOURCE_EXHAUSTED', "
+            "'details': [{'retryDelay': '60359s'}]}}"
+        )
+        live_pcm = _make_sine_pcm_24k(520.0, 0.04)
+        rest_pcm = _make_sine_pcm_24k(330.0, 0.04)
+
+        def _make_engine(api_key: str = "AIzaTier1Key"):
+            eng = MagicMock(spec=SolenethEngine)
+            eng.is_running = True
+            eng._kill_playback_flag = False
+            eng._text_queue = queue.Queue()
+            eng._tts_live_cache = OrderedDict()
+            eng._tts_live_lock = asyncio.Lock()
+            eng._rest_tts_quota_cooldown_until = {}
+            eng._rest_tts_quota_notified = set()
+            eng.user_memory = None
+            eng.config_getter = MagicMock(return_value={"api": {"gemini_api_key": api_key}})
+            eng.get_voice_pace = MagicMock(return_value="brisk")
+            eng.is_game_economy_mode_active = MagicMock(return_value=True)
+            eng.is_ttrpg_session_active = MagicMock(return_value=False)
+            eng.game_engine = None
+            eng.game_mgr = None
+            eng.notify = MagicMock()
+            eng.kill_audio = MagicMock()
+            eng._handle_tts_failure = MagicMock()
+            eng._resolve_active_feature_tag = SolenethEngine._resolve_active_feature_tag.__get__(eng, SolenethEngine)
+            eng._extract_pcm_24k_from_audio_bytes = SolenethEngine._extract_pcm_24k_from_audio_bytes
+            eng._split_economy_tts_chunks = SolenethEngine._split_economy_tts_chunks
+            eng._resolve_live_model_id = MagicMock(return_value="gemini-4-live")
+            eng._build_live_thinking_config = MagicMock(return_value=None)
+            eng._build_gemini_live_tts_config = SolenethEngine._build_gemini_live_tts_config.__get__(eng, SolenethEngine)
+            eng._prewarm_tts_live_session = AsyncMock()
+            return eng
+
+        def _make_live_connector(live_calls: list):
+            def _live_connect(model=None, config=None):
+                call_rec = {"model": model, "config": config, "sent_texts": []}
+                live_calls.append(call_rec)
+
+                class _FakeLiveCtx:
+                    async def __aenter__(self_ctx):
+                        class _FakeSession:
+                            async def send_client_content(self_s, turns=None, turn_complete=True):
+                                txt = turns.parts[0].text if turns and getattr(turns, "parts", None) else ""
+                                call_rec["sent_texts"].append(txt)
+
+                            def receive(self_s):
+                                async def _gen():
+                                    yield SimpleNamespace(
+                                        server_content=SimpleNamespace(
+                                            model_turn=SimpleNamespace(
+                                                parts=[SimpleNamespace(inline_data=SimpleNamespace(data=live_pcm))]
+                                            ),
+                                            turn_complete=True,
+                                        ),
+                                        usage_metadata=None,
+                                    )
+                                return _gen()
+
+                        return _FakeSession()
+
+                    async def __aexit__(self_ctx, exc_type, exc, tb):
+                        return False
+
+                return _FakeLiveCtx()
+
+            return _live_connect
+
+        # 1. Immediate 429 on Chunk 0 -> fails fast (1 attempt, no 0.25s retry), falls back to gemini-4-live, notifies once
+        eng = _make_engine("AIzaTier1Key")
+        live_calls = []
+        cli_tier1 = MagicMock()
+        cli_tier1._api_key = "AIzaTier1Key"
+        cli_tier1.aio.models.generate_content = AsyncMock(side_effect=RuntimeError(quota_429_msg))
+        cli_tier1.aio.live.connect = MagicMock(side_effect=_make_live_connector(live_calls))
+
+        emitted_1 = []
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng,
+                text="Frame shift drive charging, Commander.",
+                tts_engine="gemini-3.8-flash-tts",
+                voice_name="Sulafat",
+                client=cli_tier1,
+                on_pcm_chunk=emitted_1.append,
+                voice_accent="British",
+                voice_pace="brisk",
+                feature_tag="game_ptt_copilot",
+            )
+        )
+        self.assertEqual(cli_tier1.aio.models.generate_content.await_count, 1)
+        self.assertEqual(len(live_calls), 1)
+        self.assertEqual(live_calls[0]["model"], "gemini-4-live")
+        self.assertIn("Frame shift drive charging, Commander.", live_calls[0]["sent_texts"][0])
+        self.assertEqual(b"".join(emitted_1), live_pcm)
+        eng._handle_tts_failure.assert_not_called()
+        chat_notices = [
+            c.args[1]["content"]
+            for c in eng.notify.call_args_list
+            if len(c.args) >= 2 and c.args[0] == "chat_event" and c.args[1].get("type") == "system"
+        ]
+        self.assertEqual(len(chat_notices), 1)
+        self.assertIn("gemini-3.8-flash-tts", chat_notices[0])
+        self.assertIn("Gemini 4 Live", chat_notices[0])
+
+        # 2. Subsequent crew turn during cooldown bypasses flash-tts REST directly to gemini-4-live without duplicate notice
+        cli_tier1.aio.models.generate_content.reset_mock()
+        emitted_2 = []
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng,
+                text="Fuel scooping complete.",
+                tts_engine="gemini_live",
+                voice_name="Sulafat",
+                client=cli_tier1,
+                on_pcm_chunk=emitted_2.append,
+                voice_accent="British",
+                voice_pace="brisk",
+                feature_tag="game_ptt_copilot",
+            )
+        )
+        cli_tier1.aio.models.generate_content.assert_not_called()
+        self.assertEqual(len(live_calls), 2)
+        self.assertEqual(b"".join(emitted_2), live_pcm)
+        chat_notices_after = [
+            c.args[1]["content"]
+            for c in eng.notify.call_args_list
+            if len(c.args) >= 2 and c.args[0] == "chat_event" and c.args[1].get("type") == "system"
+        ]
+        self.assertEqual(len(chat_notices_after), 1)
+
+        # 3. Ambient radio (gemini-3.8-flash-lite-tts) keeps using REST unaffected by flash-tts cooldown
+        fake_rest_resp = SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[SimpleNamespace(inline_data=SimpleNamespace(data=rest_pcm))]
+                    )
+                )
+            ]
+        )
+        cli_tier1.aio.models.generate_content = AsyncMock(return_value=fake_rest_resp)
+        emitted_radio = []
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng,
+                text="System traffic control advisory.",
+                tts_engine="gemini-3.8-flash-lite-tts",
+                voice_name="Sulafat",
+                client=cli_tier1,
+                on_pcm_chunk=emitted_radio.append,
+                feature_tag="elite_ambient_radio",
+            )
+        )
+        cli_tier1.aio.models.generate_content.assert_awaited_once()
+        self.assertEqual(
+            cli_tier1.aio.models.generate_content.call_args.kwargs["model"],
+            "gemini-3.8-flash-lite-tts",
+        )
+        self.assertEqual(b"".join(emitted_radio), rest_pcm)
+        self.assertEqual(len(live_calls), 2)
+
+        # 4. Switching API key isolates cooldown and tries flash-tts REST cleanly again
+        cli_tier2 = MagicMock()
+        cli_tier2._api_key = "AIzaTier2Key"
+        cli_tier2.aio.models.generate_content = AsyncMock(return_value=fake_rest_resp)
+        cli_tier2.aio.live.connect = MagicMock(side_effect=_make_live_connector(live_calls))
+        emitted_t2 = []
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng,
+                text="Welcome aboard, Commander.",
+                tts_engine="gemini-3.8-flash-tts",
+                voice_name="Sulafat",
+                client=cli_tier2,
+                on_pcm_chunk=emitted_t2.append,
+                feature_tag="game_ptt_copilot",
+            )
+        )
+        cli_tier2.aio.models.generate_content.assert_awaited_once()
+        self.assertEqual(
+            cli_tier2.aio.models.generate_content.call_args.kwargs["model"],
+            "gemini-3.8-flash-tts",
+        )
+        self.assertEqual(b"".join(emitted_t2), rest_pcm)
+
+        # 5. Mid-utterance 429 on Chunk 1 only forwards unspoken Chunk 1+ to gemini-4-live (no double-speak of Chunk 0)
+        eng_mid = _make_engine("AIzaMidChunkKey")
+        mid_live_calls = []
+        chunk1_sent = "First telemetry check is nominal across all subsystems and capacitor banks stay safely online."
+        chunk2_sent = "Second diagnostic sweep confirms frame shift drive injectors and neutron plotters stay synchronized for departure."
+        full_long_text = f"{chunk1_sent} {chunk2_sent}"
+        rest_chunks = eng_mid._split_economy_tts_chunks(full_long_text)
+        self.assertGreaterEqual(len(rest_chunks), 2)
+
+        mid_call_count = {"n": 0}
+
+        async def _chunk0_ok_chunk1_429(*args, **kwargs):
+            mid_call_count["n"] += 1
+            if mid_call_count["n"] == 1:
+                return fake_rest_resp
+            raise RuntimeError(quota_429_msg)
+
+        cli_mid = MagicMock()
+        cli_mid._api_key = "AIzaMidChunkKey"
+        cli_mid.aio.models.generate_content = AsyncMock(side_effect=_chunk0_ok_chunk1_429)
+        cli_mid.aio.live.connect = MagicMock(side_effect=_make_live_connector(mid_live_calls))
+        emitted_mid = []
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng_mid,
+                text=full_long_text,
+                tts_engine="gemini-3.8-flash-tts",
+                voice_name="Sulafat",
+                client=cli_mid,
+                on_pcm_chunk=emitted_mid.append,
+                feature_tag="game_ptt_copilot",
+            )
+        )
+        self.assertEqual(b"".join(emitted_mid), rest_pcm + live_pcm)
+        self.assertEqual(len(mid_live_calls), 1)
+        sent_live_txt = " ".join(mid_live_calls[0]["sent_texts"])
+        self.assertIn(chunk2_sent, sent_live_txt)
+        self.assertNotIn(chunk1_sent, sent_live_txt)
+
+        # 6. Non-429 REST errors keep existing retry-once + _handle_tts_failure behavior (no Live fallback or cooldown)
+        eng_err = _make_engine("AIzaNon429Key")
+        err_live_calls = []
+        cli_500 = MagicMock()
+        cli_500._api_key = "AIzaNon429Key"
+        cli_500.aio.models.generate_content = AsyncMock(side_effect=RuntimeError("500 Internal Server Error"))
+        cli_500.aio.live.connect = MagicMock(side_effect=_make_live_connector(err_live_calls))
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng_err,
+                text="Short status check.",
+                tts_engine="gemini-3.8-flash-tts",
+                voice_name="Sulafat",
+                client=cli_500,
+                on_pcm_chunk=lambda _: None,
+                feature_tag="game_ptt_copilot",
+            )
+        )
+        self.assertEqual(cli_500.aio.models.generate_content.await_count, 2)
+        self.assertEqual(len(err_live_calls), 0)
+        eng_err._handle_tts_failure.assert_called_once()
+        self.assertEqual(eng_err._rest_tts_quota_cooldown_until, {})
+
 
 if __name__ == "__main__":
     unittest.main()

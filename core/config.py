@@ -106,6 +106,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "duck_percentage": 60,
         "target_mode": "all_except_soleneth",
         "restore_delay_ms": 150,
+        "app_defaults": {},
     },
     "hardware_telemetry": {
         "enabled": True,
@@ -252,6 +253,8 @@ def load_settings(settings_path: Optional[str] = None) -> Settings:
     duck_cfg.setdefault("duck_percentage", 60)
     duck_cfg.setdefault("target_mode", "all_except_soleneth")
     duck_cfg.setdefault("restore_delay_ms", 150)
+    if not isinstance(duck_cfg.get("app_defaults"), dict):
+        duck_cfg["app_defaults"] = {}
 
     # Ensure hardware_telemetry structure is populated
     hw_cfg = settings_data.setdefault("hardware_telemetry", {})

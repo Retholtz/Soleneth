@@ -3,6 +3,7 @@ import base64
 from collections import OrderedDict
 import datetime
 import difflib
+import hashlib
 import io
 import json
 import os
@@ -824,6 +825,18 @@ RAW_GEMINI_VOICES = [
 GEMINI_VOICES = sorted(RAW_GEMINI_VOICES, key=lambda x: x["name"])
 
 
+def _sanitize_proactive_callout_text(text: str) -> str:
+    """Corrects recurring Flash slip-ups (e.g. 'Framing shift drive' -> 'Frame Shift Drive')."""
+    if not text:
+        return ""
+    return re.sub(
+        r"\bframing\s+shift\s+drive(s?)\b",
+        lambda m: f"Frame Shift Drive{m.group(1)}",
+        str(text),
+        flags=re.IGNORECASE,
+    )
+
+
 def sanitize_speech_text(text: str) -> str:
     """
     Sanitizes markdown and structured text into clean, continuous conversational
@@ -889,6 +902,139 @@ def sanitize_speech_text(text: str) -> str:
     # Collapse multiple spaces
     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
     return cleaned
+
+
+def _is_tts_quota_429_error(err: Optional[Exception]) -> bool:
+    """Returns True when an exception represents a 429 / RESOURCE_EXHAUSTED quota or rate-limit error."""
+    if err is None:
+        return False
+    if getattr(err, "code", None) == 429 or getattr(err, "status_code", None) == 429:
+        return True
+    low = str(err).lower()
+    return any(
+        tok in low
+        for tok in (
+            "429",
+            "resource_exhausted",
+            "quota exceeded",
+            "rate limit",
+            "generate_requests_per_model_per_day",
+        )
+    )
+
+
+def _parse_tts_quota_cooldown_seconds(err: Exception) -> Tuple[float, bool]:
+    """Parses `(cooldown_seconds, is_daily_quota)` from a 429 RESOURCE_EXHAUSTED error payload."""
+    err_str = str(err or "")
+    low = err_str.lower()
+    is_daily = any(
+        tok in low
+        for tok in (
+            "per_day",
+            "perday",
+            "requests per day",
+            "generaterequestsperday",
+        )
+    )
+
+    parsed_delay = 0.0
+    m_delay = re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", err_str, re.IGNORECASE)
+    if m_delay:
+        parsed_delay = float(m_delay.group(1))
+    else:
+        m_in = re.search(r"retry in\s+(?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s", err_str, re.IGNORECASE)
+        if m_in:
+            hrs = int(m_in.group(1) or 0)
+            mins = int(m_in.group(2) or 0)
+            secs = float(m_in.group(3))
+            parsed_delay = (hrs * 3600.0) + (mins * 60.0) + secs
+
+    if is_daily:
+        cooldown_s = max(300.0, min(86400.0, parsed_delay)) if parsed_delay > 0 else 1800.0
+    else:
+        cooldown_s = max(60.0, min(300.0, parsed_delay)) if parsed_delay > 0 else 90.0
+    return cooldown_s, is_daily
+
+
+def _get_rest_tts_quota_key(engine: Any, model_name: str, client: Any) -> Tuple[str, str]:
+    """Builds a `(model_name, api_key_fingerprint)` key so switching API keys isolates quota cooldowns."""
+    key_val: Optional[str] = None
+    raw_client_key = getattr(client, "_api_key", None)
+    if isinstance(raw_client_key, str) and raw_client_key.strip():
+        key_val = raw_client_key.strip()
+    if not key_val:
+        api_client = getattr(client, "_api_client", None)
+        raw_inner_key = getattr(api_client, "api_key", None) if api_client is not None else None
+        if isinstance(raw_inner_key, str) and raw_inner_key.strip():
+            key_val = raw_inner_key.strip()
+    if not key_val:
+        cfg_getter = getattr(engine, "config_getter", None)
+        if callable(cfg_getter):
+            try:
+                cfg = cfg_getter()
+                if isinstance(cfg, dict):
+                    api_cfg = cfg.get("api")
+                    raw_cfg_key = api_cfg.get("gemini_api_key", "") if isinstance(api_cfg, dict) else ""
+                    if isinstance(raw_cfg_key, str) and raw_cfg_key.strip():
+                        key_val = raw_cfg_key.strip()
+            except Exception:
+                pass
+
+    if key_val:
+        fp = hashlib.sha256(key_val.encode("utf-8")).hexdigest()[:12]
+    else:
+        fp = f"client:{id(client)}"
+    return (str(model_name or "").strip().lower(), fp)
+
+
+def _is_rest_tts_on_quota_cooldown(
+    engine: Any,
+    model_name: str,
+    client: Any,
+    now: Optional[float] = None,
+) -> bool:
+    """Checks if `(model_name, api_key)` is currently in a 429 cooldown window (safe on MagicMock specs)."""
+    store = getattr(engine, "_rest_tts_quota_cooldown_until", None)
+    if not isinstance(store, dict):
+        return False
+    key = _get_rest_tts_quota_key(engine, model_name, client)
+    until = store.get(key)
+    if until is None:
+        return False
+    t_now = time.monotonic() if now is None else float(now)
+    if t_now >= until:
+        store.pop(key, None)
+        notified = getattr(engine, "_rest_tts_quota_notified", None)
+        if isinstance(notified, set):
+            notified.discard(key)
+        return False
+    return True
+
+
+def _mark_rest_tts_quota_cooldown(
+    engine: Any,
+    model_name: str,
+    client: Any,
+    err: Exception,
+    now: Optional[float] = None,
+) -> Tuple[float, bool, bool]:
+    """Records a 429 cooldown for `(model_name, api_key)` and returns `(cooldown_s, is_daily, first_notice)`."""
+    cooldown_s, is_daily = _parse_tts_quota_cooldown_seconds(err)
+    store = getattr(engine, "_rest_tts_quota_cooldown_until", None)
+    if not isinstance(store, dict):
+        store = {}
+        engine._rest_tts_quota_cooldown_until = store
+    notified = getattr(engine, "_rest_tts_quota_notified", None)
+    if not isinstance(notified, set):
+        notified = set()
+        engine._rest_tts_quota_notified = notified
+
+    key = _get_rest_tts_quota_key(engine, model_name, client)
+    t_now = time.monotonic() if now is None else float(now)
+    store[key] = t_now + cooldown_s
+    first_notice = key not in notified
+    notified.add(key)
+    return cooldown_s, is_daily, first_notice
 
 
 class SolenethEngine:
@@ -1116,7 +1262,8 @@ class SolenethEngine:
             enabled=duck_cfg.get("enabled", True),
             duck_percentage=duck_cfg.get("duck_percentage", 60),
             restore_delay_ms=duck_cfg.get("restore_delay_ms", 150),
-            is_output_active_fn=_is_audio_output_active
+            is_output_active_fn=_is_audio_output_active,
+            app_defaults=duck_cfg.get("app_defaults", {}),
         )
 
         # Real-Time Hardware Telemetry & PresentMon FPS Engine
@@ -1170,6 +1317,8 @@ class SolenethEngine:
         # Persistent Modular Live STT / TTS Session State (Bounded LRU Cache for Multi-Voice Roster)
         self._tts_live_cache: OrderedDict = OrderedDict()
         self._tts_live_cache_max = 4
+        self._rest_tts_quota_cooldown_until: Dict[Tuple[str, str], float] = {}
+        self._rest_tts_quota_notified: set = set()
         self._tts_live_ctx = None
         self._tts_live_session = None
         self._tts_live_key = None
@@ -3204,7 +3353,19 @@ class SolenethEngine:
         # Never duck during thinking, transcribing, or tool execution.
         if new_state == "speaking" or (new_state == "hearing" and duck_on_listening):
             await duck_svc.duck()
-        elif new_state in ("thinking", "transcribing", "executing", "idle", "ready", "standby", "listening", "disconnected"):
+        elif new_state in (
+            "thinking",
+            "transcribing",
+            "executing",
+            "idle",
+            "ready",
+            "standby",
+            "listening",
+            "disconnected",
+            "error",
+            "reconnecting",
+            "connecting",
+        ):
             await duck_svc.unduck()
         elif new_state == "hearing" and not duck_on_listening and not getattr(self, "is_speaking", False):
             await duck_svc.unduck()
@@ -3331,6 +3492,31 @@ class SolenethEngine:
             game_name=game_name or prof.get("display_name") or game_id,
             running_state=running_state,
         )
+
+        # Audio Ducking: recover orphaned game volume when a game launches, and ensure restore on game exit
+        duck_svc = getattr(self, "audio_ducking_service", None)
+        if duck_svc is not None:
+            raw_game_exe = prof.get("executable") or prof.get("process_name") or (f"{game_id}.exe" if game_id else "")
+            game_exe = os.path.basename(raw_game_exe).lower().strip() if raw_game_exe else ""
+            if running_state and game_exe and getattr(duck_svc, "_pending_restores", None):
+                def _recover_game_audio(exe_target: str = game_exe) -> None:
+                    for delay in (0.0, 3.0, 7.0):
+                        if delay > 0.0:
+                            time.sleep(delay)
+                        if getattr(duck_svc, "_shutting_down", False) or not getattr(duck_svc, "_pending_restores", None):
+                            break
+                        try:
+                            duck_svc.recover_orphaned_volumes({exe_target})
+                        except Exception:
+                            pass
+
+                threading.Thread(target=_recover_game_audio, daemon=True, name="GameAudioRecovery").start()
+            elif not running_state and not getattr(self, "is_speaking", False):
+                if getattr(duck_svc, "_is_ducked", False) or getattr(duck_svc, "_session_volumes", None):
+                    try:
+                        duck_svc.restore_all()
+                    except Exception:
+                        pass
 
     def _check_proactive_companion_launch(
         self,
@@ -3767,6 +3953,29 @@ class SolenethEngine:
                     return
 
         if callout_text:
+            callout_text = _sanitize_proactive_callout_text(callout_text)
+            if gid and (gm or getattr(self, "game_engine", None)):
+                try:
+                    ge_ref = getattr(self, "game_engine", None)
+                    adapter = getattr(gm, "active_telemetry_adapter", None) if gm else None
+                    st_snap = adapter.get_state() if (adapter is not None and hasattr(adapter, "get_state")) else {}
+                    g_prof = gm.get_profile(gid) if (gm and hasattr(gm, "get_profile")) else None
+                    ext_maps = []
+                    gm_exts = getattr(gm, "active_extensions", None) if gm else None
+                    if isinstance(gm_exts, dict):
+                        ext_maps.append(gm_exts)
+                    ge_exts = getattr(ge_ref, "active_extensions", None) if ge_ref else None
+                    if isinstance(ge_exts, dict) and ge_exts is not gm_exts:
+                        ext_maps.append(ge_exts)
+                    for emap in ext_maps:
+                        for ext in emap.values():
+                            if hasattr(ext, "matches_game") and ext.matches_game(gid, g_prof) and hasattr(ext, "sanitize_proactive_callout"):
+                                sanitized = ext.sanitize_proactive_callout(callout_text, state_snapshot=st_snap)
+                                if isinstance(sanitized, str) and sanitized:
+                                    callout_text = sanitized
+                                break
+                except Exception:
+                    pass
             try:
                 segments = parse_character_roster_segments_ex(callout_text)
                 force_single = (not banter_enabled) or ("SINGLE SPEAKER ONLY" in llm_prompt)
@@ -8506,7 +8715,10 @@ class SolenethEngine:
     ) -> None:
         """Opens and caches the Gemini 4 Live TTS WebSocket in a bounded LRU cache so multi-voice turns connect with zero handshake wait."""
         try:
-            if client is None or self.is_game_economy_mode_active():
+            if client is None or (
+                self.is_game_economy_mode_active()
+                and not _is_rest_tts_on_quota_cooldown(self, "gemini-3.8-flash-tts", client)
+            ):
                 return
             tts_key, live_model, live_cfg = self._build_gemini_live_tts_config(
                 voice_name,
@@ -8929,12 +9141,18 @@ class SolenethEngine:
             or self.is_game_economy_mode_active()
         )
 
-        if use_economy_rest_tts:
-            rest_tts_model = (
-                "gemini-3.8-flash-lite-tts"
-                if "flash-lite-tts" in tts_eng_low
-                else "gemini-3.8-flash-tts"
+        rest_tts_model = (
+            "gemini-3.8-flash-lite-tts"
+            if "flash-lite-tts" in tts_eng_low
+            else "gemini-3.8-flash-tts"
+        )
+        if use_economy_rest_tts and _is_rest_tts_on_quota_cooldown(self, rest_tts_model, client):
+            logger.debug(
+                f"[ECONOMY TTS QUOTA FALLBACK] {rest_tts_model} on 429 cooldown; routing directly to Gemini 4 Live TTS."
             )
+            use_economy_rest_tts = False
+
+        if use_economy_rest_tts:
             chosen_voice, clean_acc, tts_lang_code = _resolve_tts_voice_and_language(voice_name, voice_accent)
             speech_kwargs: Dict[str, Any] = {
                 "voice_config": types.VoiceConfig(
@@ -8962,10 +9180,16 @@ class SolenethEngine:
                 style_cues.append(clean_style)
             style_str = ", ".join(style_cues)
             feat_tag = self._resolve_active_feature_tag(feature_tag)
+            fallback_to_live_after_429 = False
+            got_audio = False
+            current_chunk_idx = 0
+            rest_chunks: List[str] = []
 
             try:
                 from core.api_telemetry import api_feature_context
                 rest_chunks = self._split_economy_tts_chunks(text)
+                if not isinstance(rest_chunks, (list, tuple)):
+                    rest_chunks = SolenethEngine._split_economy_tts_chunks(text)
 
                 async def _fetch_rest_tts_pcm(chunk_txt: str) -> bytes:
                     part_kwargs: Dict[str, Any] = {"text": chunk_txt}
@@ -8985,6 +9209,8 @@ class SolenethEngine:
                             break
                         except Exception as rest_err:
                             last_err = rest_err
+                            if _is_tts_quota_429_error(rest_err):
+                                raise
                             if attempt == 0:
                                 await asyncio.sleep(0.25)
                             else:
@@ -9010,12 +9236,12 @@ class SolenethEngine:
                         return True
                     return False
 
-                got_audio = False
                 next_task: Optional[asyncio.Task] = None
                 try:
                     if rest_chunks and not _should_abort_tts():
                         next_task = asyncio.create_task(_fetch_rest_tts_pcm(rest_chunks[0]))
                     for idx in range(len(rest_chunks)):
+                        current_chunk_idx = idx
                         if _should_abort_tts() or next_task is None:
                             break
                         pcm_bytes = await next_task
@@ -9040,8 +9266,48 @@ class SolenethEngine:
                 if not got_audio and active_ok and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                     self._handle_tts_failure(text, None, emit_chat_fallback=emit_chat_fallback)
             except Exception as rest_tts_err:
-                self._handle_tts_failure(text, rest_tts_err, emit_chat_fallback=emit_chat_fallback)
-            return
+                if _is_tts_quota_429_error(rest_tts_err):
+                    cooldown_s, is_daily, first_notice = _mark_rest_tts_quota_cooldown(
+                        self, rest_tts_model, client, rest_tts_err
+                    )
+                    logger.warning(
+                        f"[ECONOMY TTS QUOTA FALLBACK] {rest_tts_model} hit 429 RESOURCE_EXHAUSTED "
+                        f"({'daily RPD quota' if is_daily else 'rate limit'}; cooldown {int(cooldown_s)}s). "
+                        f"Falling back to Gemini 4 Live TTS."
+                    )
+                    if first_notice:
+                        try:
+                            if hasattr(self, "notify") and callable(self.notify):
+                                if is_daily:
+                                    hrs = cooldown_s / 3600.0
+                                    dur_label = f"~{hrs:.1f}h" if hrs >= 1.0 else f"~{int(cooldown_s // 60)}m"
+                                    notice_msg = (
+                                        f"⚡ {rest_tts_model} daily quota reached (429) — automatically switched voice synthesis "
+                                        f"to Gemini 4 Live ({dur_label} cooldown)."
+                                    )
+                                else:
+                                    notice_msg = (
+                                        f"⚡ {rest_tts_model} rate-limited (429) — temporarily routing voice synthesis "
+                                        f"to Gemini 4 Live."
+                                    )
+                                self.notify("chat_event", {
+                                    "type": "system",
+                                    "content": notice_msg,
+                                    "source": "system",
+                                })
+                        except Exception:
+                            pass
+                    if got_audio and current_chunk_idx > 0:
+                        remaining_txt = " ".join(rest_chunks[current_chunk_idx:]).strip()
+                        if remaining_txt:
+                            tts_chunks = _split_tts_chunks(remaining_txt, max_chars=750)
+                        else:
+                            return
+                    fallback_to_live_after_429 = True
+                else:
+                    self._handle_tts_failure(text, rest_tts_err, emit_chat_fallback=emit_chat_fallback)
+            if not fallback_to_live_after_429:
+                return
 
         # Gemini 4 Live WebSocket Streaming (One-Shot Clean Pre-Warmed Socket per Turn -> Zero Accent Drift)
         try:
@@ -9167,7 +9433,10 @@ class SolenethEngine:
                         raise
             finally:
                 # Replenish a clean, unused TTS WebSocket in the background ready for the next turn
-                if self.is_running and not self.is_game_economy_mode_active():
+                if self.is_running and (
+                    not self.is_game_economy_mode_active()
+                    or _is_rest_tts_on_quota_cooldown(self, "gemini-3.8-flash-tts", client)
+                ):
                     try:
                         asyncio.create_task(self._prewarm_tts_live_session(client, voice_name, voice_accent, voice_pace=effective_pace))
                     except Exception:
@@ -10472,6 +10741,10 @@ class SolenethEngine:
                     asyncio.run_coroutine_threadsafe(self._close_tts_live_session(), loop)
                 except Exception:
                     pass
+        if isinstance(getattr(self, "_rest_tts_quota_cooldown_until", None), dict):
+            self._rest_tts_quota_cooldown_until.clear()
+        if isinstance(getattr(self, "_rest_tts_quota_notified", None), set):
+            self._rest_tts_quota_notified.clear()
 
         if hasattr(self, "startup_runner") and self.startup_runner:
             try:
@@ -10611,6 +10884,14 @@ class SolenethEngine:
 
     def shutdown(self):
         """Standard shutdown lifecycle method; stops engine and background jobs."""
+        if hasattr(self, "audio_ducking_service") and self.audio_ducking_service:
+            try:
+                if hasattr(self.audio_ducking_service, "shutdown"):
+                    self.audio_ducking_service.shutdown()
+                else:
+                    self.audio_ducking_service.restore_all()
+            except Exception as e:
+                logger.warning(f"[SHUTDOWN] Audio ducking shutdown warning: {e}")
         if hasattr(self, "reflexion_engine") and self.reflexion_engine:
             try:
                 self.reflexion_engine.stop()

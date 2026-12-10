@@ -126,6 +126,7 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
         self._last_threshold_values: Dict[str, float] = {}
         self._last_ratio_denominators: Dict[str, Tuple[float, float]] = {}
         self._last_route_destination: Optional[str] = None
+        self._nav_route_systems: List[str] = []
 
         display_name = (
             self.profile.get("display_name")
@@ -830,6 +831,26 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
         """Public on-demand refresh of companion JSON files (e.g., cargo/inventory/route) from disk."""
         self._poll_companion_files()
 
+    def _recompute_nav_route_remaining(self) -> None:
+        """Recomputes live `route_jumps` and `route_destination` from current `star_system` + NavRoute list."""
+        systems = self._nav_route_systems or []
+        if len(systems) < 2:
+            self.state["route_jumps"] = 0
+            self.state["route_destination"] = None
+            return
+        dest = systems[-1]
+        cur_sys_low = str(self.state.get("star_system") or "").strip().lower()
+        if cur_sys_low:
+            lowered = [s.lower() for s in systems]
+            if cur_sys_low in lowered:
+                idx = lowered.index(cur_sys_low)
+                rem = max(0, (len(systems) - 1) - idx)
+                self.state["route_jumps"] = rem
+                self.state["route_destination"] = None if rem == 0 else dest
+                return
+        self.state["route_jumps"] = max(0, len(systems) - 1)
+        self.state["route_destination"] = dest
+
     def _poll_companion_files(self) -> None:
         if not self.telemetry_dir:
             return
@@ -867,7 +888,14 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                         elif isinstance(fspec, dict):
                             if "list_len_minus_1" in fspec:
                                 arr = _extract_path(cdata, fspec["list_len_minus_1"])
-                                if isinstance(arr, list) and arr:
+                                if state_key == "route_jumps" and isinstance(arr, list):
+                                    self._nav_route_systems = [
+                                        str(r.get("StarSystem") or "").strip()
+                                        for r in arr
+                                        if isinstance(r, dict) and str(r.get("StarSystem") or "").strip()
+                                    ]
+                                    self._recompute_nav_route_remaining()
+                                elif isinstance(arr, list) and arr:
                                     self.state[state_key] = max(0, len(arr) - 1)
                             elif "list_map" in fspec:
                                 arr = _extract_path(cdata, fspec["list_map"])
@@ -907,6 +935,10 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                                     elif cast == "str":
                                         val = str(val)
                                     self.state[state_key] = val
+                                elif state_key == "route_destination" and isinstance(cdata.get("Route"), list) and len(cdata["Route"]) == 0:
+                                    self._nav_route_systems = []
+                                    self.state["route_destination"] = None
+                                    self.state["route_jumps"] = 0
 
                     # Build live cargo-hold lookup & compute `project_still_to_buy` (project remaining minus on-board cargo)
                     cargo_by_name: Dict[str, int] = {}
@@ -1250,6 +1282,9 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                         if val is not None:
                             self.state[state_key] = val
 
+                if self._nav_route_systems and "star_system" in (handler.get("set_state") or {}):
+                    self._recompute_nav_route_remaining()
+
                 # 4. Extract fields into boolean flags
                 for flag_key, fspec in (handler.get("set_flags") or {}).items():
                     if isinstance(fspec, bool):
@@ -1500,8 +1535,8 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                 if extra_parts:
                     lines.append("- " + " | ".join(extra_parts))
 
-            if st.get("route_destination"):
-                lines.append(f"- Plotted Route: {st['route_destination']} ({st.get('route_jumps', 0)} jumps)")
+            if st.get("route_destination") and int(st.get("route_jumps") or 0) > 0:
+                lines.append(f"- Plotted Route: {st['route_destination']} ({int(st['route_jumps'])} jumps remaining)")
 
             tracked_pois = st.get("tracked_pois")
             if isinstance(tracked_pois, dict) and tracked_pois:

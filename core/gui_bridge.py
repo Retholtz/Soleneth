@@ -583,7 +583,7 @@ class GuiBridge:
                 # Restore any attenuated background app volumes before swapping output devices
                 # so switching Speakers <-> Headphones never orphans a ducked game volume in Windows Mixer.
                 try:
-                    ducker = getattr(self._engine, "audio_ducker", None) if self._engine else None
+                    ducker = getattr(self._engine, "audio_ducking_service", None) if self._engine else None
                     if ducker is not None and hasattr(ducker, "restore_all"):
                         ducker.restore_all()
                 except Exception:
@@ -10184,13 +10184,21 @@ class GuiBridge:
 
             "duck_percentage": cfg.get("duck_percentage", 60),
 
-            "duck_on_listening": bool(cfg.get("duck_on_listening", False))
+            "duck_on_listening": bool(cfg.get("duck_on_listening", False)),
+
+            "app_defaults": dict(cfg.get("app_defaults", {}) or {}),
 
         }
 
 
 
-    def update_audio_ducking_settings(self, enabled: bool, duck_percentage: int, duck_on_listening: Optional[bool] = None) -> dict:
+    def update_audio_ducking_settings(
+        self,
+        enabled: bool,
+        duck_percentage: int,
+        duck_on_listening: Optional[bool] = None,
+        app_defaults: Optional[dict] = None,
+    ) -> dict:
 
         """Persists and updates audio ducking parameters in engine settings and runtime service."""
 
@@ -10216,6 +10224,12 @@ class GuiBridge:
 
             self.engine.settings["audio_ducking"]["duck_on_listening"] = bool(duck_on_listening)
 
+        normalized_defaults = None
+        if app_defaults is not None:
+            from core.audio_ducking_service import AudioDuckingService
+            normalized_defaults = AudioDuckingService._normalize_app_defaults(app_defaults)
+            self.engine.settings["audio_ducking"]["app_defaults"] = normalized_defaults
+
 
 
         if hasattr(self.engine, "save_settings") and callable(self.engine.save_settings):
@@ -10232,17 +10246,91 @@ class GuiBridge:
 
         if hasattr(self.engine, "audio_ducking_service") and self.engine.audio_ducking_service:
 
-            self.engine.audio_ducking_service.update_settings(
-
-                enabled=bool(enabled),
-
-                duck_percentage=int(duck_percentage)
-
-            )
+            if normalized_defaults is not None:
+                self.engine.audio_ducking_service.update_settings(
+                    enabled=bool(enabled),
+                    duck_percentage=int(duck_percentage),
+                    app_defaults=normalized_defaults,
+                )
+            else:
+                self.engine.audio_ducking_service.update_settings(
+                    enabled=bool(enabled),
+                    duck_percentage=int(duck_percentage)
+                )
 
 
 
         return {"status": "success", "settings": self.engine.settings["audio_ducking"]}
+
+    def get_active_audio_sessions(self) -> dict:
+        """Lists active non-system audio apps across all active render devices with current and pinned volumes."""
+        duck_svc = getattr(self.engine, "audio_ducking_service", None)
+        if not duck_svc or not hasattr(duck_svc, "list_active_audio_apps"):
+            return {"status": "success", "apps": []}
+        try:
+            apps = duck_svc.list_active_audio_apps()
+            return {"status": "success", "apps": apps}
+        except Exception as e:
+            return {"status": "error", "error": str(e), "apps": []}
+
+    def set_audio_ducking_app_default(self, proc_name: str, volume_pct: int) -> dict:
+        """Pins an explicit baseline restore volume percentage (0-100) for a process name."""
+        key = str(proc_name or "").strip().lower()
+        if not key:
+            return {"status": "error", "error": "Process name is required."}
+        try:
+            pct = max(0, min(100, int(round(float(volume_pct)))))
+        except Exception:
+            return {"status": "error", "error": "Invalid volume percentage."}
+
+        cfg = self.get_audio_ducking_settings()
+        defaults = dict(cfg.get("app_defaults") or {})
+        defaults[key] = pct
+        res = self.update_audio_ducking_settings(
+            enabled=bool(cfg.get("enabled", True)),
+            duck_percentage=int(cfg.get("duck_percentage", 60)),
+            duck_on_listening=bool(cfg.get("duck_on_listening", False)),
+            app_defaults=defaults,
+        )
+        return {
+            "status": "success",
+            "proc_name": key,
+            "volume_pct": pct,
+            "app_defaults": dict((res.get("settings") or {}).get("app_defaults") or {}),
+        }
+
+    def remove_audio_ducking_app_default(self, proc_name: str) -> dict:
+        """Removes a pinned per-app baseline volume override."""
+        key = str(proc_name or "").strip().lower()
+        cfg = self.get_audio_ducking_settings()
+        defaults = dict(cfg.get("app_defaults") or {})
+        defaults.pop(key, None)
+        res = self.update_audio_ducking_settings(
+            enabled=bool(cfg.get("enabled", True)),
+            duck_percentage=int(cfg.get("duck_percentage", 60)),
+            duck_on_listening=bool(cfg.get("duck_on_listening", False)),
+            app_defaults=defaults,
+        )
+        return {
+            "status": "success",
+            "removed": key,
+            "app_defaults": dict((res.get("settings") or {}).get("app_defaults") or {}),
+        }
+
+    def restore_audio_ducking_defaults(self) -> dict:
+        """Immediately restores all ducked/orphaned sessions and applies pinned per-app defaults."""
+        duck_svc = getattr(self.engine, "audio_ducking_service", None)
+        if not duck_svc:
+            return {"status": "error", "error": "Audio ducking service unavailable.", "updated": 0}
+        try:
+            if hasattr(duck_svc, "restore_to_defaults"):
+                updated = int(duck_svc.restore_to_defaults() or 0)
+            else:
+                duck_svc.restore_all()
+                updated = 0
+            return {"status": "success", "updated": updated}
+        except Exception as e:
+            return {"status": "error", "error": str(e), "updated": 0}
 
     def save_hardware_telemetry_settings(
         self,
@@ -12911,7 +12999,11 @@ class GuiBridge:
                 time.sleep(0.45)
                 if getattr(self, "_engine", None) and getattr(self._engine, "audio_ducking_service", None):
                     try:
-                        self._engine.audio_ducking_service.restore_all()
+                        duck_svc = self._engine.audio_ducking_service
+                        if hasattr(duck_svc, "shutdown"):
+                            duck_svc.shutdown()
+                        else:
+                            duck_svc.restore_all()
                     except Exception:
                         pass
                 if getattr(self, "_hud_window", None) and hasattr(self._hud_window, "close_all"):

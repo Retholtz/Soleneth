@@ -17,7 +17,11 @@ from typing import Any, Dict, List, Optional
 from core.game_extensions import GameExtension
 from core.logger import get_logger
 
-from .ambient_radio import AmbientRadioEngine
+from .ambient_radio import (
+    AmbientRadioEngine,
+    sanitize_mail_slot_references,
+    station_has_mail_slot,
+)
 from .bgs_powerplay import BgsPowerplayTracker
 from .callouts import CALLOUT_TOGGLES, EliteCalloutsEngine
 from .cargo_classifier import analyze_cargo_manifest
@@ -377,6 +381,61 @@ class EliteDangerousExtension(GameExtension):
         if c_items is None and c_count is None:
             return None
         return analyze_cargo_manifest(c_items, cargo_count=c_count)
+
+    def _resolve_live_station_context(
+        self,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> tuple[str, str]:
+        st = state_snapshot if isinstance(state_snapshot, dict) else {}
+        st_name = str(st.get("station") or st.get("station_name") or "").strip()
+        st_type = str(st.get("station_type") or "").strip()
+        radio = getattr(self, "ambient_radio", None)
+        if radio is not None:
+            try:
+                with radio._lock:
+                    ctx = dict(getattr(radio, "_ctx", None) or {})
+                if not st_name:
+                    st_name = str(ctx.get("station_name") or "").strip()
+                if not st_type:
+                    st_type = str(ctx.get("station_type") or "").strip()
+            except Exception:
+                pass
+        return st_name, st_type
+
+    def describe_chitchat_grounding(
+        self,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        event_type: str = "",
+    ) -> str:
+        st_name, st_type = self._resolve_live_station_context(state_snapshot)
+        if str(event_type or "").strip().lower() == "approachsettlement" and not st_type:
+            st_type = "OnFootSettlement"
+        if station_has_mail_slot(st_type, st_name):
+            return (
+                f" DOCKING FACILITY: {st_name or 'Station'} ({st_type}) is an enclosed starport/asteroid base "
+                "(mail slot present)."
+            )
+        if st_name or st_type:
+            return (
+                f" DOCKING FACILITY RULE: Current/approached facility '{st_name or 'landing site'}' "
+                f"({st_type or 'open-pad facility'}) has EXPOSED OPEN EXTERIOR LANDING PADS — it has "
+                "NO mail slot, NO orbital slot, and NO enclosed access corridor. NEVER mention a mail slot, "
+                "mailslot, orbital slot, toast rack, or docking corridor here."
+            )
+        return (
+            " DOCKING TERMINOLOGY RULE: NEVER mention a mail slot, mailslot, orbital slot, or toast rack "
+            "unless actively at a Large Starport (Coriolis/Orbis/Ocellus) or Asteroid Base. "
+            "Settlements, Planetary Ports, Outposts, Fleet Carriers, Squadron Carriers, and Megaships have "
+            "open exterior pads with NO mail slot."
+        )
+
+    def sanitize_proactive_callout(
+        self,
+        text: str,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        st_name, st_type = self._resolve_live_station_context(state_snapshot)
+        return sanitize_mail_slot_references(text, station_type=st_type, station_name=st_name)
 
     def get_poi_extra_section(self, game_id: str) -> Optional[Dict[str, Any]]:
         prof = self.game_manager.get_profile(game_id) if self.game_manager is not None else None
@@ -1147,7 +1206,10 @@ class EliteDangerousExtension(GameExtension):
             "   - For active Massacre mission stack counts, lowest-faction Grab Next hints, or stack payout/Cr-per-hour, call `get_massacre_stack_status`.\n"
             "   - For Horizons Material Trader swaps/downgrades needed to cover Engineering Shopping List shortfalls, call `get_material_trader_plan`.\n"
             "   - For Frontier Codex lifetime totals, Pilot's Federation/Navy ranks, monthly session summaries, visited systems, docked stations, encountered/destroyed NPCs, ships, or exobiology scans, call "
-            "`query_commander_history`."
+            "`query_commander_history`.\n"
+            "   - Docking accuracy rule: ONLY mention a 'mail slot' / enclosed docking corridor for Large Starports "
+            "(Coriolis, Orbis, Ocellus, Bernal, Dodecahedron) and Asteroid Bases — NEVER for Settlements, Planetary Ports, "
+            "Outposts, Fleet Carriers, Squadron Carriers, or Megaships."
         )
 
     def register_tools(self, dispatcher: Any, game_manager: Any, engine: Any = None) -> List[str]:

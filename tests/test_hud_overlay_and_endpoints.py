@@ -5,7 +5,7 @@ and frontend JavaScript asset integrity.
 
 import os
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from ui.hud_window import get_monitor_work_areas, clamp_window_position, HUDBridge, HudWindow
 
 
@@ -196,6 +196,41 @@ class TestHUDOverlayAndEndpoints(unittest.TestCase):
             self.assertEqual(app_state["recentDestinations"][0]["origin"], "local")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_overlay_html_removes_pywebview_drag_region_and_guards_stuck_mouse(self):
+        """Regression test: overlay.html must not use pywebview-drag-region and must guard against stuck drags/resizes."""
+        path = "ui/static/overlay.html"
+        with open(path, "r", encoding="utf-8") as f:
+            content = f.read()
+
+        self.assertNotIn("pywebview-drag-region", content)
+        self.assertIn("window.pywebview.api.start_drag()", content)
+        self.assertIn("setPointerCapture", content)
+        self.assertIn("(e.buttons & 1) === 0", content)
+        self.assertIn("__onNativeDragEnded", content)
+        self.assertIn("lostpointercapture", content)
+        self.assertIn("Escape", content)
+
+    def test_hud_bridge_start_drag_rejects_released_button_and_stop_drag(self):
+        """Regression test: start_drag rejects stale calls when primary mouse is up, and stop_drag cancels active drag."""
+        from ui import hud_window
+
+        mock_win = MagicMock()
+        mock_bridge = MagicMock()
+        hud = HUDBridge(mock_win, mock_bridge)
+
+        with patch.object(hud_window.sys, "platform", "win32"), \
+             patch.object(hud_window, "_get_overlay_hwnd", return_value=123456), \
+             patch("ctypes.windll.user32.GetSystemMetrics", return_value=0), \
+             patch("ctypes.windll.user32.GetAsyncKeyState", return_value=0):
+            res = hud.start_drag()
+            self.assertFalse(res.get("success"))
+            self.assertEqual(res.get("reason"), "button_released")
+            self.assertFalse(hud._is_native_dragging)
+
+        stop_res = hud.stop_drag()
+        self.assertTrue(stop_res.get("success"))
+        self.assertTrue(hud._cancel_drag_event.is_set())
 
 
 if __name__ == "__main__":

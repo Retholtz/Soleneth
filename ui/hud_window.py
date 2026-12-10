@@ -456,6 +456,7 @@ class HUDBridge:
         self._mode_lock = threading.Lock()
         self._drag_lock = threading.Lock()
         self._is_native_dragging = False
+        self._cancel_drag_event = threading.Event()
         self._suppress_move_save_until = 0.0
         ui_cfg = (bridge.get_raw_config().get("ui", {}) if (bridge and hasattr(bridge, "get_raw_config")) else {}) or {}
         norm_raw = ui_cfg.get("hud_normal_size")
@@ -1421,10 +1422,29 @@ class HUDBridge:
         apply_hud_window_shape(self._window, cur_mode)
         return {"success": True}
 
+    @staticmethod
+    def _is_primary_mouse_down(user32) -> bool:
+        """Checks physical primary mouse button state (respecting swapped left/right mouse buttons)."""
+        try:
+            SM_SWAPBUTTON = 23
+            VK_LBUTTON = 0x01
+            VK_RBUTTON = 0x02
+            primary_vk = VK_RBUTTON if user32.GetSystemMetrics(SM_SWAPBUTTON) else VK_LBUTTON
+            return bool(user32.GetAsyncKeyState(primary_vk) & 0x8000)
+        except Exception:
+            return False
+
+    def stop_drag(self) -> dict:
+        """Signals any active native Win32 drag loop to terminate immediately."""
+        cancel_ev = getattr(self, "_cancel_drag_event", None)
+        if cancel_ev is not None:
+            cancel_ev.set()
+        return {"success": True}
+
     def start_drag(self) -> dict:
         """
         Starts a smooth, 120Hz native Win32 physical-coordinate drag loop using
-        GetCursorPos + SetWindowPos while the left mouse button is held.
+        GetCursorPos + SetWindowPos while the primary mouse button is held.
         Eliminates WebView2 IPC choppiness, DPI double-scaling, and mouse-capture loss
         on frameless WS_EX_NOACTIVATE windows across multi-monitor HiDPI setups.
         """
@@ -1435,18 +1455,31 @@ class HUDBridge:
         if not hwnd:
             return {"success": False, "error": "Overlay HWND not found"}
 
-        with self._drag_lock:
-            if self._is_native_dragging:
+        import ctypes
+        from ctypes import wintypes
+        import win32gui
+
+        user32 = ctypes.windll.user32
+        if not self._is_primary_mouse_down(user32):
+            return {"success": False, "reason": "button_released"}
+
+        drag_lock = getattr(self, "_drag_lock", None)
+        if drag_lock is None:
+            drag_lock = threading.Lock()
+            self._drag_lock = drag_lock
+        cancel_ev = getattr(self, "_cancel_drag_event", None)
+        if cancel_ev is None:
+            cancel_ev = threading.Event()
+            self._cancel_drag_event = cancel_ev
+
+        with drag_lock:
+            if getattr(self, "_is_native_dragging", False):
                 return {"success": True, "native": True}
+            cancel_ev.clear()
             self._is_native_dragging = True
 
         def _drag_loop():
-            import ctypes
-            from ctypes import wintypes
-            import win32gui
-
-            user32 = ctypes.windll.user32
-            VK_LBUTTON = 0x01
+            VK_ESCAPE = 0x1B
             SWP_NOSIZE = 0x0001
             SWP_NOZORDER = 0x0004
             SWP_NOACTIVATE = 0x0010
@@ -1463,8 +1496,12 @@ class HUDBridge:
                 win_h = max(1, int(bottom - top))
                 last_x, last_y = int(left), int(top)
 
-                # Follow physical cursor at ~120Hz while left mouse button remains pressed
-                while user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000:
+                # Follow physical cursor at ~120Hz while primary mouse button remains pressed
+                while not cancel_ev.is_set() and self._is_primary_mouse_down(user32):
+                    if user32.GetAsyncKeyState(VK_ESCAPE) & 0x8000:
+                        break
+                    if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd):
+                        break
                     if user32.GetCursorPos(ctypes.byref(pt)):
                         nx = int(pt.x) - offset_x
                         ny = int(pt.y) - offset_y
@@ -1491,8 +1528,13 @@ class HUDBridge:
             except Exception as e:
                 print(f"[HUD DRAG ERROR] {e}")
             finally:
-                with self._drag_lock:
+                with drag_lock:
                     self._is_native_dragging = False
+                try:
+                    if self._window:
+                        self._window.evaluate_js("window.__onNativeDragEnded && window.__onNativeDragEnded()")
+                except Exception:
+                    pass
 
         t = threading.Thread(target=_drag_loop, daemon=True, name="HudNativeDrag")
         t.start()
@@ -1975,6 +2017,19 @@ class HudWindow:
         self._is_closing_permanently = True
         if hasattr(self.bridge, "_is_shutting_down"):
             self.bridge._is_shutting_down = True
+
+        # Latch and restore any ducked audio sessions BEFORE arming the 2.5s os._exit(0) watchdog
+        # so WebView2 teardown stalls can never leave background apps stuck ducked.
+        try:
+            eng = getattr(self.bridge, "_engine", None)
+            duck_svc = getattr(eng, "audio_ducking_service", None) if eng is not None else None
+            if duck_svc is not None:
+                if hasattr(duck_svc, "shutdown"):
+                    duck_svc.shutdown()
+                elif hasattr(duck_svc, "restore_all"):
+                    duck_svc.restore_all()
+        except Exception:
+            pass
 
         # Guarantee process termination if a live WinForms/WebView2 loop blocks Application.Exit
         # (only arm when a real native WinForms handle exists so test mocks don't terminate the runner)

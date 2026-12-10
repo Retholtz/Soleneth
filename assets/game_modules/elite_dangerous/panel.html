@@ -880,6 +880,12 @@
       color: var(--text-main);
     }
 
+    .sys-mini-tag.sec-warn {
+      border-color: rgba(244, 63, 94, 0.55);
+      background: rgba(244, 63, 94, 0.16);
+      color: var(--tone-crimson-text, #fda4af);
+    }
+
     .sys-inspector-box {
       max-height: 410px;
       overflow-y: auto;
@@ -2512,7 +2518,7 @@
         <!-- Right Column: System BGS & Conflicts -->
         <div class="panel-card" style="min-height:0;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <h3 class="card-title" style="border:none;padding:0;">System BGS &amp; Conflicts — <span id="bgsSystemName" style="color:var(--amber);">—</span></h3>
+            <h3 class="card-title" style="border:none;padding:0;">System BGS &amp; Conflicts — <span id="bgsSystemName" style="color:var(--amber);">—</span> <span id="bgsSecurityBadge" class="sys-mini-tag sec-warn hidden"></span></h3>
             <span id="bgsTickPill" class="bgs-tick-pill">BGS Tick: —</span>
           </div>
           <div id="bgsConflictsWrap" class="hidden"></div>
@@ -2713,7 +2719,7 @@
         federation_dropship_mkii: 'Federal Assault Ship', federation_gunship: 'Federal Gunship',
         ferdelance: 'Fer-de-Lance', hauler: 'Hauler', independant_trader: 'Keelback',
         krait_light: 'Krait Phantom', krait_mkii: 'Krait Mark II', lakonminer: 'Type-11 Prospector',
-        mamba: 'Mamba', mandalay: 'Mandalay', mediumtransport01: 'Lynx Highliner',
+        mamba: 'Mamba', mandalay: 'Mandalay', mediumsmuggler01: 'Copperhead', medsmuggler1: 'Copperhead', mediumtransport01: 'Lynx Highliner',
         orca: 'Orca', panther_clipper: 'Panther Clipper',
         pantherlx: 'Panther Clipper', panthermkii: 'Panther Clipper', python: 'Python',
         python_nx: 'Python Mark II', sidewinder: 'Sidewinder', smallcombat01_nx: 'Kestrel Mark II',
@@ -2734,6 +2740,10 @@
           .replace(/>/g, '&gt;')
           .replace(/"/g, '&quot;')
           .replace(/'/g, '&#39;');
+      }
+
+      function isCriminalOrUnpolicedSecurity(sec) {
+        return /criminal|unpoliced/i.test(String(sec || ''));
       }
 
       function formatShipType(rawType, displayType) {
@@ -2867,6 +2877,7 @@
         int_fighterbay: 'Fighter Hangar',
         int_buggybay: 'Planetary Vehicle Hangar',
         int_cargorack: 'Cargo Rack',
+        int_largecargorack: 'Large Cargo Rack (Mk II)',
         int_corrosionproofcargorack: 'Corrosion Resistant Cargo Rack',
         int_dronecontrol_collection: 'Collector Limpet Controller',
         int_dronecontrol_prospector: 'Prospector Limpet Controller',
@@ -2889,13 +2900,15 @@
         hpt_chafflauncher: 'Chaff Launcher',
         hpt_pointdefence: 'Point Defence',
         hpt_electroniccountermeasure: 'Electronic Countermeasure',
-        hpt_killwarrantscanner: 'Kill Warrant Scanner',
         hpt_cargoscanner: 'Cargo Scanner',
         hpt_manifestscanner: 'Manifest Scanner',
         hpt_fsdwakescanner: 'Frame Shift Wake Scanner',
         hpt_causticsinklauncher: 'Caustic Sink Launcher',
         hpt_xenoscanner: 'Xeno Scanner',
-        hpt_shutdownfieldneutraliser: 'Shutdown Field Neutraliser'
+        hpt_shutdownfieldneutraliser: 'Shutdown Field Neutraliser',
+        hpt_manifestscanneutraliser: 'Manifest Scan Neutraliser',
+        hpt_scanjammer: 'Scanner Scrambler',
+        int_silentrunning_mkii: 'Emissions Sink Stabiliser'
       };
       const ARMOUR_GRADE_MAP = {
         lightweight: 'Lightweight Alloy',
@@ -3079,6 +3092,31 @@
           const trd = c.Trading || {};
           const min = c.Mining || {};
           const trdMinCr = Number(trd.Market_Profits || 0) + Number(min.Mining_Profits || 0);
+          const crime = c.Crime || {};
+          const pfbTotal = Number(crime.pfb_total || 0);
+          const payoffTotal = Number(crime.Payoff_shipscan_Total || 0)
+            + Number(crime.Payoff_contact_Total || 0)
+            + Number(crime.Payoff_underworld_Total || 0);
+          const clearedBounties = Number(crime.Total_Cleared_Unclaimed_Bounties || 0);
+          const piracyDemands = Number(crime.Piracy_Demands_Total || 0);
+          const hasCrimeStats = (
+            pfbTotal > 0
+            || payoffTotal > 0
+            || clearedBounties > 0
+            || piracyDemands > 0
+            || Number(crime.pfb_received || 0) > 0
+            || Number(crime.Total_Cleared_Unclaimed_Crimes || 0) > 0
+          );
+          const crimeStripHtml = hasCrimeStats ? `
+            <div style="margin-top:6px;border-top:1px solid rgba(148,163,184,0.12);padding-top:6px;">
+              <div style="font-size:0.68rem;font-weight:700;color:var(--text-dim);letter-spacing:0.04em;text-transform:uppercase;margin-bottom:4px;">Crime &amp; Smuggling</div>
+              <div class="stat-mini-grid">
+                <div class="stat-box"><span class="cell-label">Pilots' Fed Bounties</span><span class="cell-value">${formatCreditsShort(pfbTotal)}</span></div>
+                <div class="stat-box"><span class="cell-label">Total Payoffs</span><span class="cell-value">${formatCreditsShort(payoffTotal)}</span></div>
+                <div class="stat-box"><span class="cell-label">Cleared Unclaimed Bounties</span><span class="cell-value">${clearedBounties.toLocaleString()}</span></div>
+                <div class="stat-box"><span class="cell-label">Piracy Demands</span><span class="cell-value">${piracyDemands.toLocaleString()}</span></div>
+              </div>
+            </div>` : '';
           codexRowHtml = `
             <div class="stat-mini-grid" style="margin-top:4px;border-top:1px solid rgba(148,163,184,0.16);padding-top:8px;">
               <div class="stat-box"><span class="cell-label">Current Wealth</span><span class="cell-value" style="color:var(--tone-emerald-text);">${formatCreditsShort(bank.Current_Wealth || 0)}</span></div>
@@ -3086,7 +3124,7 @@
               <div class="stat-box"><span class="cell-label">Exobiology Profit</span><span class="cell-value">${formatCreditsShort(exo.Organic_Data_Profits || 0)}</span></div>
               <div class="stat-box"><span class="cell-label">Trade &amp; Mining Profit</span><span class="cell-value">${formatCreditsShort(trdMinCr)}</span></div>
               <div class="stat-box"><span class="cell-label">Max Dist From Start</span><span class="cell-value">${Math.round(Number(exp.Greatest_Distance_From_Start || 0)).toLocaleString()} ly</span></div>
-            </div>`;
+            </div>${crimeStripHtml}`;
         }
         const html = `
           <div class="stat-mini-grid">
@@ -3644,11 +3682,16 @@
             ['Controlling Faction', info.controlling_faction || '—'],
             ['Powerplay', powerTxt],
           ];
-          setHtmlIfChanged(metaEl, metaPairs.map(([k, v]) => `
+          setHtmlIfChanged(metaEl, metaPairs.map(([k, v]) => {
+            const valHtml = (k === 'Security' && isCriminalOrUnpolicedSecurity(v))
+              ? `<span class="sys-mini-tag sec-warn">⚠ ${esc(v)}</span>`
+              : esc(v);
+            return `
             <div>
               <span class="cell-label">${esc(k)}</span>
-              <div style="font-size:0.78rem;font-weight:600;color:var(--text-main);">${esc(v)}</div>
-            </div>`).join(''));
+              <div style="font-size:0.78rem;font-weight:600;color:var(--text-main);">${valHtml}</div>
+            </div>`;
+          }).join(''));
         }
 
         const q = sysSearchText.trim().toLowerCase();
@@ -4323,7 +4366,7 @@
             { module: 'Mine Launcher', mod: 'High Capacity / Rapid Fire / Lightweight', maxGrade: 5 },
             { module: 'Sensors', mod: 'Lightweight / Long Range / Wide Angle', maxGrade: 5 },
             { module: 'Detailed Surface Scanner', mod: 'Expanded Probe Radius', maxGrade: 5 },
-            { module: 'Kill Warrant / Manifest / Wake Scanners', mod: 'Fast / Long Range / Wide Angle', maxGrade: 5 },
+            { module: 'Manifest / Wake Scanners', mod: 'Fast / Long Range / Wide Angle', maxGrade: 5 },
             { module: 'Missile Rack & Torpedo Pylon', mod: 'High Capacity / Lightweight', maxGrade: 3 }
           ]
         },
@@ -5357,6 +5400,17 @@
 
         const bgsSysEl = document.getElementById('bgsSystemName');
         if (bgsSysEl) bgsSysEl.textContent = bgs.star_system || t.star_system || '—';
+        const bgsSecBadge = document.getElementById('bgsSecurityBadge');
+        if (bgsSecBadge) {
+          const bgsSec = (t && (t.system_security || (t.system_intel && t.system_intel.system_info && t.system_intel.system_info.security))) || '';
+          if (isCriminalOrUnpolicedSecurity(bgsSec)) {
+            bgsSecBadge.textContent = `⚠ ${bgsSec}`;
+            bgsSecBadge.classList.remove('hidden');
+          } else {
+            bgsSecBadge.textContent = '';
+            bgsSecBadge.classList.add('hidden');
+          }
+        }
 
         const tickPill = document.getElementById('bgsTickPill');
         if (tickPill) {

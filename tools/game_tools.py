@@ -2177,6 +2177,62 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             ),
         }
 
+    @dispatcher.register(
+        name="clear_plotter_route",
+        description=(
+            "Removes/clears an active or specific Elite Dangerous Plotter route "
+            "(neutron, cargo, xeno, carrier, riches, or 'all')."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "route_type": {
+                    "type": "string",
+                    "description": "Optional route to clear: 'neutron', 'cargo', 'xeno', 'carrier', 'riches', 'all', or empty for the active route.",
+                },
+            },
+            "required": [],
+        },
+    )
+    def clear_plotter_route(route_type: str = "") -> dict:
+        plotter, err = _sync_ed_plotter_telemetry()
+        if err:
+            return {"status": "error", "message": err}
+        rt = str(route_type or "").strip().lower()
+        if rt == "all":
+            for k in ("neutron", "cargo", "xeno", "carrier", "riches"):
+                plotter.clear_route(k)
+            snap = plotter.get_snapshot()
+            ge = getattr(game_manager, "_game_engine", None)
+            if ge and callable(getattr(ge, "on_notify", None)):
+                try:
+                    ge.on_notify("ed_plotter_update", {"success": True, **snap})
+                except Exception:
+                    pass
+            return {"status": "success", "cleared": "all", "message": "Removed all plotted routes."}
+
+        snap_before = plotter.get_snapshot() if hasattr(plotter, "get_snapshot") else {}
+        target_rt = rt or str(snap_before.get("active_route_type") or "").strip().lower()
+        routes_map = snap_before.get("routes") if isinstance(snap_before.get("routes"), dict) else {}
+        target_route = routes_map.get(target_rt) if target_rt else None
+        if not target_rt or not (isinstance(target_route, dict) and target_route.get("hops")):
+            return {"status": "error", "message": "No active route is currently loaded in the plotter."}
+
+        res = plotter.clear_route(target_rt)
+        if not res.get("success"):
+            return {"status": "error", "message": res.get("error") or "Failed to clear route."}
+        ge = getattr(game_manager, "_game_engine", None)
+        if ge and callable(getattr(ge, "on_notify", None)):
+            try:
+                ge.on_notify("ed_plotter_update", res)
+            except Exception:
+                pass
+        return {
+            "status": "success",
+            "cleared": target_rt,
+            "message": f"Removed the {target_rt} route from the plotter.",
+        }
+
     return {
         "get_current_game_telemetry": get_current_game_telemetry,
         "get_current_game_status": get_current_game_status,
@@ -2210,4 +2266,5 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         "plot_neutron_route": plot_neutron_route,
         "plot_cargo_vector": plot_cargo_vector,
         "plot_xeno_survey": plot_xeno_survey,
+        "clear_plotter_route": clear_plotter_route,
     }

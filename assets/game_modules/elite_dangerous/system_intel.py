@@ -572,7 +572,7 @@ def _default_spansh_traders_fetch(reference_system: str, timeout_sec: float = 6.
     payload = json.dumps(
         {
             "filters": {
-                "services": {"value": ["Material Trader"]},
+                "services": [{"name": "Material Trader"}],
                 "type": {
                     "value": [
                         "Coriolis Starport",
@@ -1060,6 +1060,14 @@ class EDSystemIntelManager:
             name = str(st.get("name") or "").strip()
             if not name:
                 continue
+            raw_svcs = st.get("services")
+            if isinstance(raw_svcs, list):
+                svc_names = {
+                    str(s.get("name") if isinstance(s, dict) else s or "").strip().lower()
+                    for s in raw_svcs
+                }
+                if "material trader" not in svc_names:
+                    continue
             prim_econ = str(st.get("primary_economy") or "").strip()
             sec_econ = str(st.get("secondary_economy") or "").strip()
             trader_type = _classify_trader_type(prim_econ) or _classify_trader_type(sec_econ)

@@ -73,6 +73,7 @@ class GameEngine:
         "plot_neutron_route",
         "plot_cargo_vector",
         "plot_xeno_survey",
+        "clear_plotter_route",
     }
 
     def __init__(
@@ -319,6 +320,28 @@ class GameEngine:
 
         return False
 
+    def _match_clear_route_voice_command(self, clean_voice_cmd: str) -> Tuple[bool, str]:
+        """Matches direct voice commands to remove/clear an active or named plotter route."""
+        cmd = str(clean_voice_cmd or "").strip()
+        if not cmd:
+            return False, ""
+        m = re.match(
+            r"^(?:please\s+)?(?:remove|clear|cancel|delete|drop|reset|wipe)\s+"
+            r"(?:the\s+|my\s+|our\s+|current\s+|active\s+)?"
+            r"(?:(all)\s+routes?|(?:(neutron|cargo|xeno|carrier|riches)\s+)?"
+            r"(?:plotter\s+|superhighway\s+|trade\s+|exobiology\s+|spansh\s+)?route|plotter)"
+            r"(?:\s+(?:please|now))?[.!?\s]*$",
+            cmd,
+            re.IGNORECASE,
+        )
+        if not m:
+            return False, ""
+        if m.group(1):
+            return True, "all"
+        if m.group(2):
+            return True, m.group(2).lower()
+        return True, ""
+
     def plot_next_route_hop(self, route_type: str = "", async_run: bool = True) -> Dict[str, Any]:
         """
         Syncs live telemetry into the active plotter, resolves the next uncompleted waypoint,
@@ -436,6 +459,69 @@ class GameEngine:
             "system": sys_name,
             "ack": f"Plotted next hop to {sys_name}.",
             "message": (plot_res.get("message") if isinstance(plot_res, dict) else None) or f"Plotting next hop to {sys_name}.",
+        }
+
+    def clear_plotter_route(self, route_type: str = "") -> Dict[str, Any]:
+        """Clears the active or named Elite Dangerous Plotter route and updates listeners."""
+        if not self.manager or not getattr(self.manager, "ed_plotter", None):
+            return {"ok": False, "success": False, "status": "error", "message": "Elite Plotter unavailable."}
+
+        plotter = self.manager.ed_plotter
+        rt = str(route_type or "").strip().lower()
+        route_labels = {
+            "neutron": "Neutron Superhighway",
+            "cargo": "Cargo Vector",
+            "xeno": "Xeno-Survey",
+            "carrier": "Fleet Carrier",
+            "riches": "Road to Riches",
+        }
+
+        if rt == "all":
+            for k in ("neutron", "cargo", "xeno", "carrier", "riches"):
+                plotter.clear_route(k)
+            snap = plotter.get_snapshot()
+            if callable(self.on_notify):
+                try:
+                    self.on_notify("ed_plotter_update", {"success": True, **snap})
+                except Exception:
+                    pass
+            return {
+                "ok": True,
+                "success": True,
+                "status": "cleared",
+                "cleared": "all",
+                "ack": "Removed all plotted routes.",
+                "message": "Removed all plotted routes.",
+                **snap,
+            }
+
+        snap_before = plotter.get_snapshot() if hasattr(plotter, "get_snapshot") else {}
+        target_rt = rt or str(snap_before.get("active_route_type") or "").strip().lower()
+        routes_map = snap_before.get("routes") if isinstance(snap_before.get("routes"), dict) else {}
+        target_route = routes_map.get(target_rt) if target_rt else None
+        if not target_rt or not (isinstance(target_route, dict) and target_route.get("hops")):
+            return {
+                "ok": False,
+                "success": False,
+                "status": "no_route",
+                "message": "No active route is currently loaded in the plotter.",
+            }
+
+        res = plotter.clear_route(target_rt)
+        label = route_labels.get(target_rt, target_rt.title())
+        if callable(self.on_notify):
+            try:
+                self.on_notify("ed_plotter_update", res)
+            except Exception:
+                pass
+        return {
+            "ok": bool(res.get("success", True)),
+            "success": bool(res.get("success", True)),
+            "status": "cleared",
+            "cleared": target_rt,
+            "ack": f"Removed the {label} route.",
+            "message": f"Removed the {label} route.",
+            **(res if isinstance(res, dict) else {}),
         }
 
     def intercept_voice_turn(self, raw_prompt: str, agent_name: str = "Soleneth") -> GameInterceptionResult:
@@ -940,6 +1026,32 @@ class GameEngine:
                 skip_llm=True,
                 details=plot_res,
             )
+
+        # 4.7. Fast-Path Voice "Remove Route" / "Clear Route"
+        if (
+            active_game_for_hop
+            and self.is_game_mode_active()
+            and getattr(self.manager, "ed_plotter", None) is not None
+        ):
+            matched_clr, clr_type = self._match_clear_route_voice_command(clean_voice_cmd)
+            if matched_clr:
+                clr_res = self.clear_plotter_route(route_type=clr_type)
+                conf_level = (
+                    self.manager.get_confirmation_level()
+                    if hasattr(self.manager, "get_confirmation_level")
+                    else "verbose"
+                )
+                msg = str(clr_res.get("ack") or clr_res.get("message") or "Route removed.")
+                tts_out = None if conf_level == "silent" else msg
+                return GameInterceptionResult(
+                    handled=True,
+                    action_type="clear_plotter_route",
+                    user_message=f"🗺️ [Route Plotter] {msg}",
+                    tts_message=tts_out,
+                    requires_context_reset=False,
+                    skip_llm=True,
+                    details=clr_res,
+                )
 
         # 5. Fast-Path DirectInput Macro & Sequence Dispatch
         active_game = self.manager.data.get("active_profile")
@@ -1502,7 +1614,8 @@ class GameEngine:
             immersion_banner += (
                 "5. ELITE DANGEROUS ROUTE PLOTTER: Use `plot_neutron_route`, `plot_cargo_vector`, or `plot_xeno_survey` "
                 "for Neutron Superhighway, Cargo Vector trade routes, and Xeno-Survey exobiology routes — they automatically "
-                "use current ship/system telemetry and populate the Plotter tab & next-hop clipboard.\n"
+                "use current ship/system telemetry and populate the Plotter tab & next-hop clipboard. "
+                "Use `clear_plotter_route` to remove/clear an active or named plotter route.\n"
             )
         if active_id:
             for ext in getattr(self, "active_extensions", {}).values():

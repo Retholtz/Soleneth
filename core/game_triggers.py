@@ -1238,6 +1238,58 @@ class CompanionChitChatManager:
                 self._fact_theme_idx += 1
         return angle, theme_seed
 
+    def _format_live_route_grounding(self, state_snapshot: Optional[Dict[str, Any]] = None) -> str:
+        """Builds a strict ground-truth route hop summary for crew banter from active Plotter + live NavRoute."""
+        st = dict(state_snapshot or {})
+        parts: List[str] = []
+
+        plotter = getattr(self.game_manager, "ed_plotter", None) if self.game_manager else None
+        if plotter is not None and hasattr(plotter, "get_snapshot"):
+            try:
+                snap = plotter.get_snapshot() or {}
+                active_rt = snap.get("active_route_type")
+                route = (snap.get("routes") or {}).get(active_rt) if active_rt else None
+                hops = route.get("hops") if isinstance(route, dict) else None
+                if isinstance(hops, list) and hops:
+                    cur_idx = next((i for i, h in enumerate(hops) if isinstance(h, dict) and h.get("status") == "current"), None)
+                    if cur_idx is None:
+                        cur_idx = next(
+                            (i for i, h in enumerate(hops) if isinstance(h, dict) and h.get("status") not in ("completed", "passed")),
+                            len(hops),
+                        )
+                    rem_hops = hops[cur_idx:]
+                    is_multi = any(isinstance(h, dict) and int(h.get("jumps_to_next") or 0) > 0 for h in hops)
+                    rem_jumps = (
+                        sum(max(0, int(h.get("jumps_to_next") or 0)) for h in rem_hops if isinstance(h, dict))
+                        if is_multi
+                        else len(rem_hops)
+                    )
+                    dest = str(route.get("destination_system") or hops[-1].get("system") or "").strip()
+                    next_sys = str(rem_hops[0].get("system") or "").strip() if rem_hops else ""
+                    lbl = str(snap.get("active_route_label") or active_rt or "Plotter").strip()
+                    if dest and rem_jumps > 0:
+                        nxt_note = f", next waypoint {next_sys}" if next_sys and next_sys.lower() != dest.lower() else ""
+                        parts.append(f"{lbl} to {dest} ({rem_jumps} jumps remaining{nxt_note})")
+            except Exception:
+                pass
+
+        nav_dest = str(st.get("route_destination") or "").strip()
+        try:
+            nav_jumps = int(st.get("route_jumps") or 0)
+        except (TypeError, ValueError):
+            nav_jumps = 0
+        if nav_dest and nav_jumps > 0:
+            unit = "jump" if nav_jumps == 1 else "jumps"
+            parts.append(f"In-game nav course to {nav_dest} ({nav_jumps} {unit} remaining)")
+
+        if not parts:
+            return ""
+        return (
+            " LIVE ROUTE PLOTTER (ground truth — if mentioning hops/jumps remaining, ONLY cite these exact numbers): "
+            + "; ".join(parts)
+            + "."
+        )
+
     def _build_chitchat_prompt(
         self,
         game_id: str,
@@ -1357,6 +1409,8 @@ class CompanionChitChatManager:
                 st_chk = self.game_manager.active_telemetry_adapter.get_state() or {}
             except Exception:
                 st_chk = {}
+        route_grounding = self._format_live_route_grounding(st_chk)
+        ext_grounding = self._get_extension_chitchat_grounding(game_id, st_chk, event_type=event_type)
         loading_guard = (
             " GAME IS CURRENTLY LOADING / AT MAIN MENU: Keep banter fun and general, "
             "and DO NOT comment on ship status, shields, hull, fuel, or cockpit systems until the player is loaded in-game."
@@ -1367,7 +1421,7 @@ class CompanionChitChatManager:
             f"[COMPANION CHIT-CHAT] Game: {game_scope_lbl} (stay strictly in-universe). "
             f"Make a spontaneous, natural 1-2 sentence in-character co-pilot remark{addr} "
             f"fitting the moment. Context: {context_note}.{screen_part}{emotive_part}{angle_part}"
-            f"{profanity_rule}{recent_avoid}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant.{roster_banter_part}"
+            f"{profanity_rule}{recent_avoid}{route_grounding}{ext_grounding}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant.{roster_banter_part}"
         )
 
     @staticmethod
@@ -1391,6 +1445,38 @@ class CompanionChitChatManager:
             "ship scan",
         )
         return any(p in msg_low for p in scan_phrases)
+
+    def _get_extension_chitchat_grounding(
+        self,
+        game_id: str,
+        state_snapshot: Dict[str, Any],
+        event_type: str = "",
+    ) -> str:
+        """Queries the matching active GameExtension for live facility/setting grounding rules (game-agnostic)."""
+        prof = None
+        if self.game_manager and hasattr(self.game_manager, "get_profile"):
+            try:
+                prof = self.game_manager.get_profile(game_id)
+            except Exception:
+                prof = None
+        ext_maps = []
+        gm_exts = getattr(self.game_manager, "active_extensions", None) if self.game_manager else None
+        if isinstance(gm_exts, dict):
+            ext_maps.append(gm_exts)
+        ge = getattr(self.engine, "game_engine", None) if self.engine else None
+        ge_exts = getattr(ge, "active_extensions", None) if ge else None
+        if isinstance(ge_exts, dict) and ge_exts is not gm_exts:
+            ext_maps.append(ge_exts)
+        for emap in ext_maps:
+            for ext in emap.values():
+                try:
+                    if hasattr(ext, "matches_game") and ext.matches_game(game_id, prof) and hasattr(ext, "describe_chitchat_grounding"):
+                        out = str(ext.describe_chitchat_grounding(state_snapshot, event_type=event_type) or "")
+                        if out:
+                            return out
+                except Exception:
+                    continue
+        return ""
 
     def _resolve_cargo_context(self, game_id: str, state_snapshot: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Queries the matching active GameExtension for cargo/inventory value & risk guidance (100% game-agnostic)."""

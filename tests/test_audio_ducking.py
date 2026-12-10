@@ -392,6 +392,289 @@ class TestAudioDuckingService(unittest.TestCase):
             self.assertFalse(svc._is_ducked)
             self.assertAlmostEqual(state["vol"], 0.8, places=2)
 
+    @staticmethod
+    def _make_stateful_session(pid: int, proc_name: str, initial_vol: float, identifier: str = "", inst_id: str = ""):
+        state = {"vol": float(initial_vol)}
+        vol_ctl = MagicMock()
+        vol_ctl.GetMasterVolume.side_effect = lambda: state["vol"]
+        vol_ctl.SetMasterVolume.side_effect = lambda v, _ctx: state.__setitem__("vol", float(v))
+        vol_ctl.GetMute.return_value = 0
+
+        sess = MagicMock()
+        sess.Process = MagicMock()
+        sess.Process.pid = pid
+        sess.Process.name.return_value = proc_name
+        sess.Identifier = identifier or f"sess-{proc_name}-{pid}"
+        sess.InstanceIdentifier = inst_id or f"inst-{proc_name}-{pid}"
+        sess._ctl = MagicMock()
+        sess._ctl.QueryInterface.return_value = vol_ctl
+        return sess, state
+
+    @patch("core.audio_ducking_service.PYCAW_AVAILABLE", True)
+    @patch("core.audio_ducking_service.comtypes")
+    @patch("core.audio_ducking_service.AudioUtilities")
+    def test_mixed_dynamic_baselines_game_100_youtube_25(self, mock_audio_utils, mock_comtypes):
+        """Game at 100% and YouTube/Chrome at 25% must duck proportionally and restore to 100% and 25%."""
+        import tempfile
+        game_sess, game_state = self._make_stateful_session(1111, "EliteDangerous64.exe", 1.00)
+        yt_sess, yt_state = self._make_stateful_session(2222, "chrome.exe", 0.25)
+        mock_audio_utils.GetAllSessions.return_value = [game_sess, yt_sess]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = AudioDuckingService(
+                enabled=True,
+                duck_percentage=60,
+                restore_delay_ms=0,
+                recovery_file=os.path.join(tmp, "ducking_recovery.json"),
+            )
+            svc.duck_all()
+            self.assertAlmostEqual(game_state["vol"], 0.40, places=2)
+            self.assertAlmostEqual(yt_state["vol"], 0.10, places=2)
+
+            svc.restore_all()
+            self.assertAlmostEqual(game_state["vol"], 1.00, places=2)
+            self.assertAlmostEqual(yt_state["vol"], 0.25, places=2)
+
+    @patch("core.audio_ducking_service.PYCAW_AVAILABLE", True)
+    @patch("core.audio_ducking_service.comtypes")
+    @patch("core.audio_ducking_service.AudioUtilities")
+    def test_pinned_app_defaults_override_and_preserve_low_volumes(self, mock_audio_utils, mock_comtypes):
+        """Option #2: Pinned per-app defaults override live levels and preserve low pinned volumes like 5%."""
+        import tempfile
+        game_sess, game_state = self._make_stateful_session(3101, "EliteDangerous64.exe", 0.40)
+        yt_sess, yt_state = self._make_stateful_session(3102, "chrome.exe", 0.50)
+        mock_audio_utils.GetAllSessions.return_value = [game_sess, yt_sess]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = AudioDuckingService(
+                enabled=True,
+                duck_percentage=60,
+                restore_delay_ms=0,
+                recovery_file=os.path.join(tmp, "ducking_recovery.json"),
+                app_defaults={"elitedangerous64.exe": 100, "chrome.exe": 5},
+            )
+            svc.duck_all()
+            self.assertAlmostEqual(game_state["vol"], 0.40, places=2)
+            self.assertAlmostEqual(yt_state["vol"], 0.02, places=2)
+
+            svc.restore_all()
+            self.assertAlmostEqual(game_state["vol"], 1.00, places=2)
+            self.assertAlmostEqual(yt_state["vol"], 0.05, places=2)
+
+            # Manual drift + restore_to_defaults() reapplies pinned defaults
+            game_state["vol"] = 0.70
+            updated = svc.restore_to_defaults()
+            self.assertGreaterEqual(updated, 1)
+            self.assertAlmostEqual(game_state["vol"], 1.00, places=2)
+
+    @patch("core.audio_ducking_service.PYCAW_AVAILABLE", True)
+    @patch("core.audio_ducking_service.comtypes")
+    @patch("core.audio_ducking_service.AudioUtilities")
+    def test_closed_game_while_ducked_preserves_pending_debt_and_restores_on_relaunch(self, mock_audio_utils, mock_comtypes):
+        """If a game closes while ducked, surviving apps restore, debt stays on disk, and relaunch restores 100%."""
+        import tempfile
+        game_sess, game_state = self._make_stateful_session(
+            4101, "EliteDangerous64.exe", 1.00, identifier="device-guid|ed64"
+        )
+        yt_sess, yt_state = self._make_stateful_session(
+            4102, "chrome.exe", 0.25, identifier="device-guid|chrome"
+        )
+        mock_audio_utils.GetAllSessions.return_value = [game_sess, yt_sess]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_path = os.path.join(tmp, "ducking_recovery.json")
+            svc = AudioDuckingService(
+                enabled=True,
+                duck_percentage=60,
+                restore_delay_ms=0,
+                recovery_file=rec_path,
+            )
+            try:
+                svc.duck_all()
+                self.assertAlmostEqual(game_state["vol"], 0.40, places=2)
+                self.assertAlmostEqual(yt_state["vol"], 0.10, places=2)
+
+                # Game closes before restore_all runs -> only chrome.exe is active
+                mock_audio_utils.GetAllSessions.return_value = [yt_sess]
+                svc.restore_all()
+                self.assertFalse(svc._is_ducked)
+                self.assertAlmostEqual(yt_state["vol"], 0.25, places=2)
+                # Game debt MUST still exist on disk and in _pending_restores
+                self.assertTrue(os.path.exists(rec_path))
+                self.assertEqual(len(svc._pending_restores), 1)
+
+                # Game relaunches with a new PID while Windows still has its mixer at 0.40
+                game_relaunch, game_relaunch_state = self._make_stateful_session(
+                    9901, "EliteDangerous64.exe", 0.40, identifier="device-guid|ed64"
+                )
+                mock_audio_utils.GetAllSessions.return_value = [game_relaunch, yt_sess]
+
+                # Even if duck_all fires before watcher ticks, it must NOT double-duck 0.40 -> 0.16!
+                svc.duck_all()
+                self.assertAlmostEqual(game_relaunch_state["vol"], 0.40, places=2)
+                svc.restore_all()
+                self.assertAlmostEqual(game_relaunch_state["vol"], 1.00, places=2)
+                self.assertAlmostEqual(yt_state["vol"], 0.25, places=2)
+                self.assertFalse(os.path.exists(rec_path))
+            finally:
+                svc.shutdown()
+
+    @patch("core.audio_ducking_service.PYCAW_AVAILABLE", True)
+    @patch("core.audio_ducking_service.comtypes")
+    @patch("core.audio_ducking_service.AudioUtilities")
+    def test_multi_device_render_enumeration_restores_across_devices(self, mock_audio_utils, mock_comtypes):
+        """Ducking and restoration must span all active render endpoints (e.g. Headphones + Speakers)."""
+        import tempfile
+
+        hp_sess, hp_state = self._make_stateful_session(5101, "EliteDangerous64.exe", 1.00)
+        spk_sess, spk_state = self._make_stateful_session(5102, "spotify.exe", 0.50)
+
+        ctl_to_sess = {}
+
+        def _make_device(dev_id, friendly_name, sess_obj):
+            raw_ctl = MagicMock(name=f"raw_ctl_{dev_id}")
+            ctl2 = MagicMock(name=f"ctl2_{dev_id}")
+            raw_ctl.QueryInterface.return_value = ctl2
+            ctl_to_sess[ctl2] = sess_obj
+
+            dev = MagicMock()
+            dev.id = dev_id
+            dev.FriendlyName = friendly_name
+            enum = MagicMock()
+            enum.GetCount.return_value = 1
+            enum.GetSession.return_value = raw_ctl
+            mgr = MagicMock()
+            mgr.GetSessionEnumerator.return_value = enum
+            dev.AudioSessionManager = mgr
+            return dev
+
+        dev_hp = _make_device("dev-headphones", "Headphones", hp_sess)
+        dev_spk = _make_device("dev-speakers", "Speakers", spk_sess)
+        mock_audio_utils.GetAllDevices.return_value = [dev_hp, dev_spk]
+
+        def _fake_audio_session(ctl2):
+            return ctl_to_sess[ctl2]
+
+        mock_edf = MagicMock()
+        mock_edf.eRender.value = 0
+        mock_ds = MagicMock()
+        mock_ds.ACTIVE.value = 1
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("core.audio_ducking_service.EDataFlow", mock_edf), \
+             patch("core.audio_ducking_service.DEVICE_STATE", mock_ds), \
+             patch("core.audio_ducking_service.IAudioSessionControl2", object()), \
+             patch("core.audio_ducking_service.AudioSession", side_effect=_fake_audio_session):
+            svc = AudioDuckingService(
+                enabled=True,
+                duck_percentage=60,
+                restore_delay_ms=0,
+                recovery_file=os.path.join(tmp, "ducking_recovery.json"),
+            )
+            svc.duck_all()
+            self.assertAlmostEqual(hp_state["vol"], 0.40, places=2)
+            self.assertAlmostEqual(spk_state["vol"], 0.20, places=2)
+
+            svc.restore_all()
+            self.assertAlmostEqual(hp_state["vol"], 1.00, places=2)
+            self.assertAlmostEqual(spk_state["vol"], 0.50, places=2)
+
+    @patch("core.audio_ducking_service.PYCAW_AVAILABLE", True)
+    @patch("core.audio_ducking_service.comtypes")
+    @patch("core.audio_ducking_service.AudioUtilities")
+    def test_shutdown_latch_restores_and_blocks_late_duck(self, mock_audio_utils, mock_comtypes):
+        """Once shutdown() is latched, volumes restore and subsequent duck()/duck_all() calls are no-ops."""
+        sess, state = self._make_stateful_session(6101, "EliteDangerous64.exe", 1.00)
+        mock_audio_utils.GetAllSessions.return_value = [sess]
+
+        svc = AudioDuckingService(enabled=True, duck_percentage=60, restore_delay_ms=0, recovery_file=None)
+        svc.duck_all()
+        self.assertAlmostEqual(state["vol"], 0.40, places=2)
+
+        svc.shutdown()
+        self.assertTrue(svc._shutting_down)
+        self.assertFalse(svc._is_ducked)
+        self.assertAlmostEqual(state["vol"], 1.00, places=2)
+
+        # Late async or sync duck must be ignored
+        asyncio.run(svc.duck())
+        svc.duck_all()
+        self.assertFalse(svc._is_ducked)
+        self.assertAlmostEqual(state["vol"], 1.00, places=2)
+
+    @patch("core.audio_ducking_service.PYCAW_AVAILABLE", True)
+    @patch("core.audio_ducking_service.comtypes")
+    @patch("core.audio_ducking_service.AudioUtilities")
+    def test_disabling_ducking_while_ducked_restores_immediately(self, mock_audio_utils, mock_comtypes):
+        """Disabling ducking via update_settings(enabled=False) while ducked restores audio immediately."""
+        sess, state = self._make_stateful_session(6201, "chrome.exe", 0.25)
+        mock_audio_utils.GetAllSessions.return_value = [sess]
+
+        svc = AudioDuckingService(enabled=True, duck_percentage=60, restore_delay_ms=0, recovery_file=None)
+        svc.duck_all()
+        self.assertAlmostEqual(state["vol"], 0.10, places=2)
+
+        svc.update_settings(enabled=False)
+        self.assertFalse(svc._is_ducked)
+        self.assertAlmostEqual(state["vol"], 0.25, places=2)
+
+    def test_engine_state_error_reconnecting_connecting_unduck(self):
+        """Engine error/reconnecting/connecting states must call unduck() and never duck()."""
+        from core.engine import SolenethEngine
+        engine = MagicMock(spec=SolenethEngine)
+        engine.settings = {"audio_ducking": {"duck_on_listening": False}}
+        engine.is_speaking = False
+        engine.audio_ducking_service = MagicMock()
+        engine.audio_ducking_service.duck = AsyncMock()
+        engine.audio_ducking_service.unduck = AsyncMock()
+        engine._on_engine_state_changed = SolenethEngine._on_engine_state_changed.__get__(engine, SolenethEngine)
+
+        for state in ("error", "reconnecting", "connecting"):
+            engine.audio_ducking_service.duck.reset_mock()
+            engine.audio_ducking_service.unduck.reset_mock()
+            asyncio.run(engine._on_engine_state_changed(state))
+            engine.audio_ducking_service.duck.assert_not_called()
+            engine.audio_ducking_service.unduck.assert_called_once()
+
+    def test_gui_bridge_pinned_app_defaults_and_session_endpoints(self):
+        """GuiBridge endpoints support listing active apps, pinning/removing defaults, and restoring defaults."""
+        from core.gui_bridge import GUIBridge
+        mock_engine = MagicMock()
+        mock_engine.settings = {
+            "audio_ducking": {
+                "enabled": True,
+                "duck_percentage": 60,
+                "duck_on_listening": False,
+                "app_defaults": {"elitedangerous64.exe": 100},
+            }
+        }
+        mock_duck_svc = MagicMock()
+        mock_duck_svc.list_active_audio_apps.return_value = [
+            {"proc_name": "chrome.exe", "current_volume_pct": 25, "pinned_default_pct": None, "device_name": "Speakers"}
+        ]
+        mock_duck_svc.restore_to_defaults.return_value = 2
+        mock_engine.audio_ducking_service = mock_duck_svc
+
+        bridge = GUIBridge(engine=mock_engine)
+        cfg = bridge.get_audio_ducking_settings()
+        self.assertEqual(cfg["app_defaults"], {"elitedangerous64.exe": 100})
+
+        pin_res = bridge.set_audio_ducking_app_default("Chrome.exe", 25)
+        self.assertEqual(pin_res["status"], "success")
+        self.assertEqual(pin_res["app_defaults"], {"elitedangerous64.exe": 100, "chrome.exe": 25})
+
+        rem_res = bridge.remove_audio_ducking_app_default("elitedangerous64.exe")
+        self.assertEqual(rem_res["status"], "success")
+        self.assertEqual(rem_res["app_defaults"], {"chrome.exe": 25})
+
+        apps_res = bridge.get_active_audio_sessions()
+        self.assertEqual(apps_res["status"], "success")
+        self.assertEqual(len(apps_res["apps"]), 1)
+
+        rest_res = bridge.restore_audio_ducking_defaults()
+        self.assertEqual(rest_res["status"], "success")
+        self.assertEqual(rest_res["updated"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

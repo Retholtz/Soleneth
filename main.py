@@ -6,10 +6,13 @@ attaches GUI bridge, and launches PyWebView HUD overlay.
 
 import asyncio
 import os
+import signal
 import sys
 import threading
 from pathlib import Path
 from typing import Any, Optional
+
+_WIN_CTRL_HANDLER_REF = None
 
 
 def strip_mark_of_the_web(target_dir: Path) -> int:
@@ -354,6 +357,60 @@ def main():
     if hasattr(bridge._engine, "hotkey_manager") and bridge._engine.hotkey_manager:
         bridge._engine.hotkey_manager.start()
 
+    def _emergency_ducking_shutdown() -> None:
+        try:
+            eng = getattr(bridge, "_engine", None)
+            duck_svc = getattr(eng, "audio_ducking_service", None) if eng is not None else None
+            if duck_svc is not None:
+                if hasattr(duck_svc, "shutdown"):
+                    duck_svc.shutdown()
+                elif hasattr(duck_svc, "restore_all"):
+                    duck_svc.restore_all()
+        except Exception:
+            pass
+
+    for _sig in (getattr(signal, "SIGINT", None), getattr(signal, "SIGTERM", None)):
+        if _sig is None:
+            continue
+        try:
+            _prev_handler = signal.getsignal(_sig)
+
+            def _make_sig_handler(sig_num, prev_h):
+                def _sig_handler(signum, frame):
+                    _emergency_ducking_shutdown()
+                    if sig_num == signal.SIGINT:
+                        if callable(prev_h):
+                            prev_h(signum, frame)
+                        else:
+                            raise KeyboardInterrupt()
+                    else:
+                        if callable(prev_h):
+                            prev_h(signum, frame)
+                        else:
+                            sys.exit(0)
+                return _sig_handler
+
+            signal.signal(_sig, _make_sig_handler(_sig, _prev_handler))
+        except Exception:
+            pass
+
+    if sys.platform == "win32":
+        try:
+            import ctypes as _ctypes
+            from ctypes import wintypes as _wintypes
+            global _WIN_CTRL_HANDLER_REF
+            _PHANDLER_ROUTINE = _ctypes.WINFUNCTYPE(_wintypes.BOOL, _wintypes.DWORD)
+
+            @_PHANDLER_ROUTINE
+            def _win_console_ctrl_handler(_ctrl_type: int) -> bool:
+                _emergency_ducking_shutdown()
+                return False  # Allow default Windows termination/logoff handling to proceed
+
+            _WIN_CTRL_HANDLER_REF = _win_console_ctrl_handler
+            _ctypes.windll.kernel32.SetConsoleCtrlHandler(_WIN_CTRL_HANDLER_REF, True)
+        except Exception:
+            pass
+
     if os.environ.get("SOLENETH_TESTING") != "1":
         try:
             sync_cfg = (bridge.get_raw_config() or {}).get("sync", {}) or {}
@@ -388,13 +445,9 @@ def main():
         shutdown_watchdog = threading.Timer(4.0, os._exit, args=(0,))
         shutdown_watchdog.daemon = True
         shutdown_watchdog.start()
-        # Immediately restore any ducked audio sessions synchronously before any async cleanup
-        # that could time out and hit os._exit(0) (which bypasses atexit).
-        if hasattr(bridge, "_engine") and bridge._engine and hasattr(bridge._engine, "audio_ducking_service") and bridge._engine.audio_ducking_service:
-            try:
-                bridge._engine.audio_ducking_service.restore_all()
-            except Exception:
-                pass
+        # Immediately latch shutdown and restore any ducked audio sessions synchronously before any
+        # async cleanup that could time out and hit os._exit(0) (which bypasses atexit).
+        _emergency_ducking_shutdown()
         try:
             bridge.stop_audio_watcher()
         except Exception:
@@ -464,6 +517,9 @@ def main():
             except Exception:
                 pass
             loop.call_soon_threadsafe(loop.stop)
+
+        # Final safety restore pass after the asyncio loop stops (just before os._exit)
+        _emergency_ducking_shutdown()
 
         if _single_instance_mutex and sys.platform == "win32":
             try:

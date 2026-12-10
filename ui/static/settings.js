@@ -675,12 +675,114 @@ async function loadAudioDuckingUI() {
   const numInput = document.getElementById('ducking-input');
   const valDisplay = document.getElementById('ducking-val-display');
   const hintDisplay = document.getElementById('ducking-hint');
+  const appNameInput = document.getElementById('ducking-app-name-input');
+  const appVolInput = document.getElementById('ducking-app-vol-input');
+  const addAppBtn = document.getElementById('ducking-add-app-btn');
+  const scanAppsBtn = document.getElementById('ducking-scan-apps-btn');
+  const restoreNowBtn = document.getElementById('ducking-restore-now-btn');
+  const activeAppsBar = document.getElementById('ducking-active-apps-bar');
+  const defaultsList = document.getElementById('ducking-app-defaults-list');
+  const defaultsStatus = document.getElementById('ducking-defaults-status');
+
+  let currentAppDefaults = {};
+
+  function setDefaultsStatus(msg) {
+    if (defaultsStatus) defaultsStatus.textContent = msg || '';
+  }
 
   function syncDuckingUI(val) {
     if (slider) slider.value = val;
     if (numInput) numInput.value = val;
     if (valDisplay) valDisplay.textContent = `-${val}%`;
     if (hintDisplay) hintDisplay.textContent = `-${val}% background volume during speech. Dynamically lowers game and media audio while keeping Soleneth speech at 100%.`;
+  }
+
+  function renderAppDefaultsList(appDefaultsMap) {
+    currentAppDefaults = { ...(appDefaultsMap || {}) };
+    if (!defaultsList) return;
+    const entries = Object.entries(currentAppDefaults).sort((a, b) => a[0].localeCompare(b[0]));
+    if (entries.length === 0) {
+      defaultsList.innerHTML = '<small class="description input-hint">No pinned app defaults configured (using automatic live pre-duck baselines).</small>';
+      return;
+    }
+    defaultsList.innerHTML = '';
+    for (const [procName, pct] of entries) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 6px; background: rgba(255,255,255,0.04);';
+
+      const label = document.createElement('span');
+      label.style.cssText = 'flex: 1; font-size: 0.84rem; font-family: monospace;';
+      label.textContent = procName;
+
+      const pctInput = document.createElement('input');
+      pctInput.type = 'number';
+      pctInput.min = '0';
+      pctInput.max = '100';
+      pctInput.step = '5';
+      pctInput.value = String(pct);
+      pctInput.className = 'hud-input';
+      pctInput.style.cssText = 'width: 68px; text-align: center;';
+      pctInput.title = `Default volume % for ${procName}`;
+      pctInput.addEventListener('change', async () => {
+        const clamped = Math.max(0, Math.min(100, parseInt(pctInput.value, 10) || 0));
+        pctInput.value = String(clamped);
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.set_audio_ducking_app_default) {
+          const res = await window.pywebview.api.set_audio_ducking_app_default(procName, clamped);
+          if (res && res.app_defaults) {
+            renderAppDefaultsList(res.app_defaults);
+            setDefaultsStatus(`Pinned ${procName} default to ${clamped}%.`);
+          }
+        }
+      });
+
+      const pctSuffix = document.createElement('span');
+      pctSuffix.style.cssText = 'font-size: 0.8rem; opacity: 0.75;';
+      pctSuffix.textContent = '%';
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'btn-secondary-sm';
+      removeBtn.textContent = '×';
+      removeBtn.title = `Remove pinned default for ${procName}`;
+      removeBtn.addEventListener('click', async () => {
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.remove_audio_ducking_app_default) {
+          const res = await window.pywebview.api.remove_audio_ducking_app_default(procName);
+          if (res && res.app_defaults) {
+            renderAppDefaultsList(res.app_defaults);
+            setDefaultsStatus(`Removed pinned default for ${procName}.`);
+          }
+        }
+      });
+
+      row.appendChild(label);
+      row.appendChild(pctInput);
+      row.appendChild(pctSuffix);
+      row.appendChild(removeBtn);
+      defaultsList.appendChild(row);
+    }
+  }
+
+  async function pinAppDefault(procName, volPct) {
+    const cleanName = String(procName || '').trim().toLowerCase();
+    if (!cleanName) {
+      setDefaultsStatus('Enter an app process name (e.g. chrome.exe).');
+      return;
+    }
+    const clamped = Math.max(0, Math.min(100, Number.isFinite(volPct) ? Math.round(volPct) : 100));
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.set_audio_ducking_app_default) {
+      try {
+        const res = await window.pywebview.api.set_audio_ducking_app_default(cleanName, clamped);
+        if (res && res.status === 'success') {
+          renderAppDefaultsList(res.app_defaults || {});
+          setDefaultsStatus(`Pinned ${cleanName} default to ${clamped}%.`);
+          if (appNameInput) appNameInput.value = '';
+        } else if (res && res.error) {
+          setDefaultsStatus(res.error);
+        }
+      } catch (err) {
+        setDefaultsStatus(`Could not pin app default: ${err}`);
+      }
+    }
   }
 
   function saveDuckingSettings() {
@@ -717,6 +819,65 @@ async function loadAudioDuckingUI() {
     listenToggle.addEventListener('change', saveDuckingSettings);
   }
 
+  if (addAppBtn && !addAppBtn.dataset.wiredDucking) {
+    addAppBtn.dataset.wiredDucking = "1";
+    addAppBtn.addEventListener('click', () => {
+      const nameVal = appNameInput ? appNameInput.value : '';
+      const volVal = appVolInput ? parseInt(appVolInput.value, 10) : 100;
+      pinAppDefault(nameVal, volVal);
+    });
+  }
+
+  if (scanAppsBtn && !scanAppsBtn.dataset.wiredDucking) {
+    scanAppsBtn.dataset.wiredDucking = "1";
+    scanAppsBtn.addEventListener('click', async () => {
+      if (!(window.pywebview && window.pywebview.api && window.pywebview.api.get_active_audio_sessions)) return;
+      try {
+        setDefaultsStatus('Scanning active Windows audio sessions...');
+        const res = await window.pywebview.api.get_active_audio_sessions();
+        const apps = (res && Array.isArray(res.apps)) ? res.apps : [];
+        if (activeAppsBar) {
+          activeAppsBar.innerHTML = '';
+          if (apps.length === 0) {
+            activeAppsBar.style.display = 'none';
+            setDefaultsStatus('No other active audio sessions detected right now.');
+            return;
+          }
+          activeAppsBar.style.display = 'flex';
+          for (const app of apps) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'btn-secondary-sm';
+            chip.title = `Click to pin ${app.proc_name} at its current ${app.current_volume_pct}% volume (${app.device_name || 'Audio Device'})`;
+            chip.textContent = `+ ${app.proc_name} (${app.current_volume_pct}%)`;
+            chip.addEventListener('click', () => pinAppDefault(app.proc_name, app.current_volume_pct));
+            activeAppsBar.appendChild(chip);
+          }
+          setDefaultsStatus(`Found ${apps.length} active audio app(s). Click any app to pin its current volume as default.`);
+        }
+      } catch (err) {
+        setDefaultsStatus(`Scan failed: ${err}`);
+      }
+    });
+  }
+
+  if (restoreNowBtn && !restoreNowBtn.dataset.wiredDucking) {
+    restoreNowBtn.dataset.wiredDucking = "1";
+    restoreNowBtn.addEventListener('click', async () => {
+      if (!(window.pywebview && window.pywebview.api && window.pywebview.api.restore_audio_ducking_defaults)) return;
+      try {
+        const res = await window.pywebview.api.restore_audio_ducking_defaults();
+        if (res && res.status === 'success') {
+          setDefaultsStatus(`Restored audio sessions (${res.updated || 0} updated).`);
+        } else {
+          setDefaultsStatus((res && res.error) || 'Restore failed.');
+        }
+      } catch (err) {
+        setDefaultsStatus(`Restore failed: ${err}`);
+      }
+    });
+  }
+
   if (typeof window !== "undefined" && window.pywebview && window.pywebview.api && window.pywebview.api.get_audio_ducking_settings) {
     try {
       const cfg = await window.pywebview.api.get_audio_ducking_settings();
@@ -730,6 +891,7 @@ async function loadAudioDuckingUI() {
         if (cfg.duck_percentage !== undefined) {
           syncDuckingUI(cfg.duck_percentage);
         }
+        renderAppDefaultsList(cfg.app_defaults || {});
       }
     } catch (e) {
       console.warn("Could not load audio ducking settings:", e);

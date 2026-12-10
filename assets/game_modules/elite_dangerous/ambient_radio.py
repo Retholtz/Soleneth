@@ -62,6 +62,68 @@ _GENERIC_DOCKING_RE = re.compile(
     re.IGNORECASE,
 )
 
+_MAIL_SLOT_STATION_TOKENS: Tuple[str, ...] = (
+    "coriolis",
+    "orbis",
+    "ocellus",
+    "bernal",
+    "dodecahedron",
+    "asteroidbase",
+    "asteroid base",
+)
+_OPEN_PAD_STATION_TOKENS: Tuple[str, ...] = (
+    "onfootsettlement",
+    "settlement",
+    "crateroutpost",
+    "craterport",
+    "surfacestation",
+    "planetaryport",
+    "planetaryoutpost",
+    "outpost",
+    "fleetcarrier",
+    "squadroncarrier",
+    "carrier",
+    "megaship",
+    "installation",
+    "colonisation",
+    "construction",
+)
+
+_RE_MAIL_SLOT_PHRASE_THROUGH = re.compile(
+    r"\b(?:through|into)\s+the\s+(?:mail[\s-]*slot|orbital\s+slot|docking\s+slot|station\s+slot|access\s+corridor|toast[\s-]*rack)\b",
+    re.IGNORECASE,
+)
+_RE_MAIL_SLOT_NOUN = re.compile(
+    r"\b(?:mail[\s-]*slot|orbital\s+slot|docking\s+slot|station\s+slot|toast[\s-]*rack)\b",
+    re.IGNORECASE,
+)
+_RE_ACCESS_CORRIDOR = re.compile(r"\baccess\s+corridor\b", re.IGNORECASE)
+
+
+def station_has_mail_slot(station_type: Any, station_name: Any = "") -> bool:
+    """Returns True ONLY for enclosed Large Starports (Coriolis/Orbis/Ocellus/Bernal/Dodecahedron) and Asteroid Bases."""
+    st = str(station_type or "").strip().lower()
+    if not st:
+        return False
+    if any(tok in st for tok in _OPEN_PAD_STATION_TOKENS):
+        return False
+    return any(tok in st for tok in _MAIL_SLOT_STATION_TOKENS)
+
+
+def sanitize_mail_slot_references(
+    text: str,
+    station_type: Any = "",
+    station_name: Any = "",
+) -> str:
+    """Rewrites mail-slot / docking-slot phrasing when not at a Large Starport or Asteroid Base."""
+    raw = str(text or "")
+    if not raw or station_has_mail_slot(station_type, station_name):
+        return raw
+    out = _RE_MAIL_SLOT_PHRASE_THROUGH.sub("onto the landing pad", raw)
+    out = _RE_MAIL_SLOT_NOUN.sub("landing pad", out)
+    out = _RE_ACCESS_CORRIDOR.sub("approach lane", out)
+    return out
+
 _SYNTH_CALLSIGN_PREFIXES: Tuple[str, ...] = (
     "ALP", "VKT", "KIL", "NVX", "SOL", "LKN", "ZPG", "GTM",
     "FDL", "BRV", "CRV", "DLT", "ECH", "FLC", "GLD", "HZN",
@@ -80,7 +142,7 @@ _WANTED_ROLES = frozenset({
 # Each entry: (ship_type, role_label, topic_hint)
 _SYNTH_NPC_POOLS: Dict[str, List[Tuple[str, str, str]]] = {
     "extraction_refinery": [
-        ("Panther Clipper", "Bulk Ore Super-Freighter", "heavy ore tonnage, thruster trim under max payload, or clearing the mail slot"),
+        ("Panther Clipper", "Bulk Ore Super-Freighter", "heavy ore tonnage, thruster trim under max payload, or clearing the approach lane"),
         ("Type-11 Prospector", "Deep-Core Miner", "seismic charge placement, abrasion blasters, or cracking a motherlode core"),
         ("Type-9 Heavy", "Mining Rig Hauler", "collector limpet swarm status, refinery hopper capacity, or hauling refined metals"),
         ("Type-8 Transporter", "Medium-Pad Ore Runner", "outpost ore delivery run, cargo rack balance, or brisk supercruise transit"),
@@ -128,7 +190,8 @@ _SYNTH_NPC_POOLS: Dict[str, List[Tuple[str, str, str]]] = {
         ("Kestrel Mark II", "Raider Scout", "fast interdiction scouting, wake-sniping targets, or spotting unescorted freighters"),
         ("Krait MkII", "Freebooter", "salvage hunting, shady black-market fence runs, or dodging system bounties"),
         ("Cobra Mark V", "Blockade Smuggler", "running silent with heat sinks, cold-running past patrols, or hot cargo drop"),
-        ("Python Mark II", "Bounty Hunter", "hunting wanted targets, KWS warrant checks, or plasma accelerator heat levels"),
+        ("Copperhead", "Blockade Runner", "manifest scan neutraliser timing, running cold past station patrols, or slipping sensitive cargo through high-sec checkpoints"),
+        ("Python Mark II", "Bounty Hunter", "hunting wanted targets, unconfirmed bounty scans, or plasma accelerator heat levels"),
         ("Mamba", "Syndicate Enforcer", "high-speed intercept pass, settling syndicate debts, or reckless boost runs"),
         ("Vulture", "Mercenary", "conflict zone contract work, rearming multicannons, or lone-wolf patrol"),
     ],
@@ -150,6 +213,7 @@ _SYNTH_NPC_POOLS: Dict[str, List[Tuple[str, str, str]]] = {
         ("Dolphin", "Charter Craft", "passenger transfer, local system tour, or thermal-cool flight check"),
         ("Mandalay", "Independent Courier", "SCO cruise leg, data courier delivery, or clean jump vector"),
         ("Cobra Mark V", "Freelance Runner", "multi-role mission run, courier packet delivery, or quick turnaround"),
+        ("Copperhead", "Blockade Runner", "manifest scan neutraliser timing, running cold past station patrols, or slipping sensitive cargo through high-sec checkpoints"),
     ],
 }
 
@@ -711,6 +775,8 @@ class AmbientRadioEngine:
             bucket = "tourism_service"
         elif "agri" in economy or "colony" in economy or "terraforming" in economy:
             bucket = "agriculture_colony"
+        elif "criminal" in security or "unpoliced" in security:
+            bucket = "anarchy_low_sec"
         elif "military" in economy or "high" in security:
             bucket = "military_high_sec"
         elif "anarchy" in security or "low" in security:
@@ -737,7 +803,7 @@ class AmbientRadioEngine:
         callsign = f"{random.choice(_SYNTH_CALLSIGN_PREFIXES)}-{random.randint(10, 99)}"
         if role in _WANTED_ROLES:
             is_wanted = random.random() < 0.50
-        elif "anarchy" in security:
+        elif "anarchy" in security or "criminal" in security or "unpoliced" in security:
             is_wanted = random.random() < 0.35
         else:
             is_wanted = False
@@ -956,11 +1022,16 @@ class AmbientRadioEngine:
             "cargo manifest or customs inspection check",
             "local security advisory or traffic departure notice",
         ])
+        slot_rule = (
+            ""
+            if AmbientRadioEngine and station_has_mail_slot(st_type, station)
+            else " This facility has exposed open exterior landing pads — NEVER mention a mail slot, mailslot, or enclosed docking corridor."
+        )
         return (
             f"Write ONE crisp, immersive 1-2 sentence ambient station radio broadcast from {station} "
             f"({st_type}, {allegiance} allegiance in {system_name}) covering a {angle}. "
             f"Valid landing pads at this facility are Pads {lo}-{hi} "
-            f"(if mentioning a pad, use Pad {pad_num} or another pad strictly within {lo}-{hi}; NEVER mention a pad outside {lo}-{hi}). "
+            f"(if mentioning a pad, use Pad {pad_num} or another pad strictly within {lo}-{hi}; NEVER mention a pad outside {lo}-{hi}).{slot_rule} "
             f"Sound like authentic flight deck / ATC chatter. Output ONLY the spoken radio line."
         )
 
@@ -1063,6 +1134,7 @@ class AmbientRadioEngine:
         return (
             f"You are {speaker_name} ({speaker_role}) aboard the Commander's own {carrier_label} '{carrier_name}'.{persona_note} "
             f"{lead_action}, inventing a light, varied slice-of-life carrier update fitting your role about {slice_topic}.{telem_clause} "
+            f"Carriers have exposed open flight-deck pads — NEVER mention a mail slot or enclosed docking corridor. "
             f"Do NOT use canned boilerplate; sound warm and in-character. Output ONLY the spoken radio transmission."
         )
 
@@ -1558,6 +1630,8 @@ class AmbientRadioEngine:
             scope_fn = getattr(self.tts_manager, "ambient_generation_scope", None)
             with (scope_fn() if callable(scope_fn) else contextlib.nullcontext()):
                 line = self._generate_radio_line(prompt, max_tokens=300)
+                if line:
+                    line = sanitize_mail_slot_references(line, station_type="FleetCarrier", station_name=carrier_name)
                 if not line:
                     return {"action": "carrier_welcome_skipped", "reason": "no_line"}
                 spoken = self._speak_ambient(
@@ -1696,6 +1770,17 @@ class AmbientRadioEngine:
             tok_cap = 300 if emit_channel in ("fleet_carrier", "squadron_carrier") else 220
             with (scope_fn() if callable(scope_fn) else contextlib.nullcontext()):
                 line = self._generate_radio_line(prompt, max_tokens=tok_cap)
+                if line:
+                    st_type_for_line = (
+                        "FleetCarrier"
+                        if emit_channel in ("fleet_carrier", "squadron_carrier")
+                        else (station_type_hint or ctx.get("station_type") or "")
+                    )
+                    line = sanitize_mail_slot_references(
+                        line,
+                        station_type=st_type_for_line,
+                        station_name=ctx.get("station_name") or "",
+                    )
                 if mode == "npc" and line:
                     line = self._filter_hallucinated_facilities(
                         line,

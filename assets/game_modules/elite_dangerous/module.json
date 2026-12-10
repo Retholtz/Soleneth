@@ -1068,7 +1068,7 @@
       "action_type": "speak",
       "action_label": "Report Next Star Scoopable Status",
       "description": "On FSD spin-up for a hyperspace jump, tells you the destination star class and whether it is fuel-scoopable (KGBFOAM) — only fires if a Fuel Scoop is installed on your ship.",
-      "speak_text": "Jumping to {next_star_system} — Class {next_star_class} star ({next_star_scoopable}).",
+      "speak_text": "Frame Shift Drive charging for {next_star_system} — Class {next_star_class} star ({next_star_scoopable}).",
       "delay_ms": 0,
       "cooldown_sec": 10,
       "enabled": false
@@ -1905,6 +1905,24 @@
           "form up",
           "order follow"
         ]
+      },
+      "TriggerScanNeutraliser": {
+        "phrase": "fire scan neutraliser",
+        "description": "Fire Manifest Scan Neutraliser",
+        "aliases": [
+          "scan neutraliser",
+          "neutralise scan",
+          "manifest scan neutraliser",
+          "mask cargo scan"
+        ]
+      },
+      "TriggerFieldNeutraliser": {
+        "phrase": "fire shutdown field neutraliser",
+        "description": "Fire Shutdown Field Neutraliser",
+        "aliases": [
+          "field neutraliser",
+          "shutdown field neutraliser"
+        ]
       }
     }
   },
@@ -2544,6 +2562,7 @@
       "star_system": "Unknown",
       "body": "Unknown",
       "station": null,
+      "station_type": null,
       "docked": false,
       "supercruise": false,
       "ship_type": "Unknown",
@@ -2762,6 +2781,34 @@
               "dronecontrol_collection",
               "multilimpetcontroller"
             ]
+          },
+          "has_manifest_scan_neutraliser": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "manifestscanneutraliser"
+            ]
+          },
+          "has_scan_neutraliser": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "hpt_manifestscanneutraliser"
+            ]
+          },
+          "has_scan_jammer": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "scanjammer"
+            ]
+          },
+          "has_emissions_sink_stabiliser": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "int_silentrunning_mkii"
+            ]
           }
         }
       },
@@ -2949,6 +2996,8 @@
               "typex_3": "Alliance Challenger",
               "explorer_nx": "Caspian Explorer",
               "lakonminer": "Type-11 Prospector",
+              "mediumsmuggler01": "Copperhead",
+              "medsmuggler1": "Copperhead",
               "mediumtransport01": "Lynx Highliner",
               "smallcombat01_nx": "Kestrel Mark II",
               "viper": "Viper Mark III",
@@ -2987,6 +3036,11 @@
           },
           "station": {
             "path": "StationName",
+            "default": null,
+            "allow_none": true
+          },
+          "station_type": {
+            "path": "StationType",
             "default": null,
             "allow_none": true
           },
@@ -3040,6 +3094,11 @@
         },
         "set_state": {
           "station": "StationName",
+          "station_type": {
+            "path": "StationType",
+            "default": null,
+            "allow_none": true
+          },
           "star_system": "StarSystem"
         }
       },
@@ -3051,8 +3110,42 @@
           "docked": false
         },
         "clear_state": [
-          "station"
+          "station",
+          "station_type"
         ]
+      },
+      {
+        "events": [
+          "DockingRequested",
+          "DockingGranted"
+        ],
+        "set_state": {
+          "station": "StationName",
+          "station_type": {
+            "path": "StationType",
+            "default": null,
+            "allow_none": true
+          }
+        }
+      },
+      {
+        "events": [
+          "ApproachSettlement"
+        ],
+        "constants": {
+          "station_type": "OnFootSettlement"
+        },
+        "set_state": {
+          "station": {
+            "path": [
+              "Name_Localised",
+              "Name",
+              "StationName"
+            ],
+            "default": null,
+            "allow_none": true
+          }
+        }
       },
       {
         "events": [
@@ -3060,7 +3153,10 @@
         ],
         "constants": {
           "supercruise": true
-        }
+        },
+        "clear_state": [
+          "station_type"
+        ]
       },
       {
         "events": [
@@ -3250,6 +3346,8 @@
               "typex_3": "Alliance Challenger",
               "explorer_nx": "Caspian Explorer",
               "lakonminer": "Type-11 Prospector",
+              "mediumsmuggler01": "Copperhead",
+              "medsmuggler1": "Copperhead",
               "mediumtransport01": "Lynx Highliner",
               "smallcombat01_nx": "Kestrel Mark II",
               "viper": "Viper Mark III",
@@ -3554,6 +3652,10 @@
         "has_chaff": "Chaff",
         "has_ecm": "ECM",
         "has_point_defence": "Point Defence",
+        "has_manifest_scan_neutraliser": "Manifest Scan Neutraliser",
+        "has_scan_neutraliser": "Manifest Scan Neutraliser",
+        "has_scan_jammer": "Scanner Scrambler",
+        "has_emissions_sink_stabiliser": "Emissions Sink Stabiliser",
         "has_dss": "Surface Scanner",
         "has_collector_limpets": "Collector Limpets",
         "has_weapons": "Weapons"

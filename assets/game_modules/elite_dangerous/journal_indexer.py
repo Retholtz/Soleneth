@@ -98,6 +98,21 @@ _STATS_EXTRACTION_SCHEMA: Dict[str, Tuple[str, ...]] = {
         "Quantity_Mined",
         "Mining_Profits",
     ),
+    "Crime": (
+        "pfb_received",
+        "pfb_total",
+        "pfb_highest",
+        "Total_Cleared_Unclaimed_Bounties",
+        "Total_Cleared_Unclaimed_Crimes",
+        "Payoff_shipscan_Count",
+        "Payoff_shipscan_Total",
+        "Payoff_contact_Count",
+        "Payoff_contact_Total",
+        "Payoff_underworld_Count",
+        "Payoff_underworld_Total",
+        "Piracy_Demands_Total",
+        "Piracy_Demands_Trustworthy",
+    ),
 }
 
 _ELITE_SUFFIX_RANKS = ("Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V")

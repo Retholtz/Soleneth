@@ -1684,6 +1684,163 @@ class TestSystemIntelAndAmbientFilter(unittest.TestCase):
                     f"Mirror hash mismatch for {fname}",
                 )
 
+    def test_copperhead_manifest_neutraliser_remove_route_and_live_route_jumps(self):
+        """Verifies FSD callout sanitizer, Remove Route command, Copperhead/Neutraliser mapping, and live NavRoute jump tracking."""
+        import hashlib
+        import json
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from core.engine import _sanitize_proactive_callout_text
+        from core.game_engine import GameEngine
+        from core.game_triggers import CompanionChitChatManager
+        from core.telemetry.declarative import DeclarativeFileTelemetryAdapter
+
+        # 1. Fenrir callout sanitizer fixes 'Framing shift drive' -> 'Frame Shift Drive'
+        self.assertEqual(
+            _sanitize_proactive_callout_text("Framing shift drive engaged for Noatir."),
+            "Frame Shift Drive engaged for Noatir.",
+        )
+        self.assertEqual(
+            _sanitize_proactive_callout_text("Multiple framing shift drives detected."),
+            "Multiple Frame Shift Drives detected.",
+        )
+
+        # 2. Voice 'Remove route' / 'Clear neutron route' / 'Clear all routes' matcher & execution
+        class _ClearPlotter:
+            def __init__(self):
+                self.cleared = []
+                self.routes = {
+                    "neutron": {"hops": [{"system": "PSR J1752-2806"}]},
+                    "cargo": None,
+                    "xeno": None,
+                    "carrier": None,
+                    "riches": None,
+                }
+                self.active_route_type = "neutron"
+
+            def get_snapshot(self):
+                return {"active_route_type": self.active_route_type, "routes": dict(self.routes)}
+
+            def clear_route(self, rt=None):
+                target = rt or self.active_route_type
+                self.cleared.append(target)
+                if target in self.routes:
+                    self.routes[target] = None
+                if self.active_route_type == target:
+                    self.active_route_type = None
+                return {"success": True, **self.get_snapshot()}
+
+            def copy_next_hop(self, rt=None):
+                return {"success": bool(self.active_route_type), "system": "PSR J1752-2806" if self.active_route_type else ""}
+
+        ge = GameEngine.__new__(GameEngine)
+        ge.engine = None
+        ge.dispatcher = None
+        ge.on_notify = None
+        ge._extension_tool_names = set()
+        ge.active_extensions = {}
+        clr_plotter = _ClearPlotter()
+        ge.manager = SimpleNamespace(
+            data={"active_profile": "elite_dangerous_64"},
+            ed_plotter=clr_plotter,
+            is_game_mode_active=lambda: True,
+            get_input_mode=lambda gid: "full_control",
+            get_confirmation_level=lambda: "verbose",
+            get_profile=lambda gid: {"display_name": "Elite Dangerous", "process_name": "EliteDangerous64.exe", "keybinds": {}},
+            get_voice_command_overrides=lambda gid: {},
+            trigger_action=lambda *a, **kw: {"status": "not_found"},
+        )
+
+        self.assertEqual(ge._match_clear_route_voice_command("Remove route"), (True, ""))
+        self.assertEqual(ge._match_clear_route_voice_command("Clear neutron route"), (True, "neutron"))
+        self.assertEqual(ge._match_clear_route_voice_command("Cancel my route please"), (True, ""))
+        self.assertEqual(ge._match_clear_route_voice_command("Clear all routes"), (True, "all"))
+        self.assertEqual(ge._match_clear_route_voice_command("What is my route to Colonia"), (False, ""))
+
+        res_clr = ge.intercept_voice_turn("Remove route")
+        self.assertTrue(res_clr.handled)
+        self.assertEqual(res_clr.action_type, "clear_plotter_route")
+        self.assertEqual(clr_plotter.cleared, ["neutron"])
+        self.assertIsNone(clr_plotter.active_route_type)
+
+        # 3. Copperhead (mediumsmuggler01 -> Copperhead, M pad), Manifest Scan Neutraliser, and live NavRoute jump decrement
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mod_path = Path(__file__).resolve().parent.parent / "assets" / "game_modules" / "elite_dangerous" / "module.json"
+            mod_cfg = json.loads(mod_path.read_text(encoding="utf-8"))
+            tel_cfg = dict(mod_cfg["telemetry"])
+            tel_cfg["dir"] = tmpdir
+            prof = {"module_id": "elite_dangerous", "display_name": "Elite Dangerous", "telemetry": tel_cfg}
+
+            # Pre-seed ModulesInfo.json and a 3-jump NavRoute.json
+            (Path(tmpdir) / "ModulesInfo.json").write_text(
+                json.dumps({
+                    "event": "ModulesInfo",
+                    "Modules": [
+                        {"Slot": "TinyHardpoint3", "Item": "hpt_scanjammer", "Power": 0.2},
+                        {"Slot": "TinyHardpoint4", "Item": "hpt_manifestscanneutraliser", "Power": 0.2},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            (Path(tmpdir) / "NavRoute.json").write_text(
+                json.dumps({
+                    "event": "NavRoute",
+                    "Route": [
+                        {"StarSystem": "Deciat"},
+                        {"StarSystem": "Morommo"},
+                        {"StarSystem": "Puppis Sector ON-T b3-5"},
+                        {"StarSystem": "Shinrarta Dezhra"},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+            adapter = DeclarativeFileTelemetryAdapter("elite_dangerous_64", profile=prof, journal_dir=tmpdir)
+            adapter._poll_companion_files()
+            adapter._parse_event_line(json.dumps({"event": "LoadGame", "Ship": "mediumsmuggler01", "StarSystem": "Deciat"}))
+            self.assertEqual(adapter.state.get("ship_display_name"), "Copperhead")
+            self.assertEqual(adapter.state.get("ship_pad_size"), "M")
+            self.assertTrue(adapter.state.get("has_manifest_scan_neutraliser"))
+            self.assertTrue(adapter.state.get("has_scan_jammer"))
+            self.assertEqual(adapter.state.get("route_jumps"), 3)
+            self.assertEqual(adapter.state.get("route_destination"), "Shinrarta Dezhra")
+
+            adapter._parse_event_line(json.dumps({"event": "FSDJump", "StarSystem": "Morommo"}))
+            self.assertEqual(adapter.state.get("route_jumps"), 2)
+            adapter._parse_event_line(json.dumps({"event": "FSDJump", "StarSystem": "Puppis Sector ON-T b3-5"}))
+            self.assertEqual(adapter.state.get("route_jumps"), 1)
+            self.assertIn("Shinrarta Dezhra (1 jumps remaining)", adapter.get_summary_prompt_context())
+
+            # Chit-chat route grounding sees exact 1 jump remaining
+            cc_mgr = CompanionChitChatManager.__new__(CompanionChitChatManager)
+            cc_mgr.game_manager = SimpleNamespace(ed_plotter=None)
+            ground = cc_mgr._format_live_route_grounding(adapter.state)
+            self.assertIn("Shinrarta Dezhra (1 jump remaining)", ground)
+
+            adapter._parse_event_line(json.dumps({"event": "FSDJump", "StarSystem": "Shinrarta Dezhra"}))
+            self.assertEqual(adapter.state.get("route_jumps"), 0)
+            self.assertIsNone(adapter.state.get("route_destination"))
+            self.assertNotIn("Plotted Route:", adapter.get_summary_prompt_context())
+
+        # 4. Verify UI maps & Soleneth-Modules mirror hashes
+        repo_root = Path(__file__).resolve().parent.parent
+        assets_dir = repo_root / "assets" / "game_modules" / "elite_dangerous"
+        panel_html = (assets_dir / "panel.html").read_text(encoding="utf-8")
+        self.assertIn("mediumsmuggler01: 'Copperhead'", panel_html)
+        self.assertIn("hpt_manifestscanneutraliser: 'Manifest Scan Neutraliser'", panel_html)
+        comp_html = (assets_dir / "companion.html").read_text(encoding="utf-8")
+        self.assertIn("mediumsmuggler01: 'Copperhead'", comp_html)
+
+        sibling_dir = repo_root.parent / "Soleneth-Modules" / "modules" / "elite_dangerous"
+        if sibling_dir.is_dir():
+            for fname in ("module.json", "panel.html", "companion.html"):
+                self.assertEqual(
+                    hashlib.sha256((assets_dir / fname).read_bytes()).hexdigest(),
+                    hashlib.sha256((sibling_dir / fname).read_bytes()).hexdigest(),
+                    f"Mirror hash mismatch for {fname}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
