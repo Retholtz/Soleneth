@@ -382,5 +382,224 @@ class TestEliteDangerousParityAndSandboxConfig(unittest.TestCase):
             self.assertTrue(rt_fn(action="skip_hop")["success"])
 
 
+class TestGameDataManifestAndCapabilityGate(unittest.TestCase):
+    def test_manifest_summary_injection_isolation_and_mid_session_hot_refresh(self):
+        from core.engine import SolenethEngine
+        from core.game_engine import GAME_DATA_SCRIPTS_END_MARKER, GAME_DATA_SCRIPTS_START_MARKER
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store_dir = os.path.join(tmpdir, "scripts", "game_data")
+            store = GameDataScriptStore(base_dir=store_dir)
+            self.assertEqual(store.get_manifest_summary("sim_alpha"), "")
+
+            for idx in range(14):
+                res = store.save_script(
+                    "sim_alpha",
+                    name=f"query_{idx:02d}",
+                    description=f"Fetches dataset #{idx:02d}",
+                    script_code="import json\nprint(json.dumps({'ok': True}))\n",
+                )
+                self.assertEqual(res["status"], "success")
+            store.save_script(
+                "sim_beta",
+                name="beta_only_query",
+                description="Other game query",
+                script_code="import json\nprint(json.dumps({'ok': True}))\n",
+            )
+
+            summary = store.get_manifest_summary("sim_alpha", max_items=12)
+            self.assertIn("- query_00: Fetches dataset #00", summary)
+            self.assertIn("(+2 more; call list_game_data_scripts)", summary)
+            self.assertNotIn("beta_only_query", summary)
+
+            prof_path = os.path.join(tmpdir, "games.json")
+            disp = ToolDispatcher()
+            disp.game_data_store = store
+            ge = GameEngine(dispatcher=disp, profiles_path=prof_path)
+            try:
+                ge.manager.data["profiles"] = {
+                    "sim_alpha": {"display_name": "Sim Alpha", "process_name": "alpha.exe"},
+                    "sim_beta": {"display_name": "Sim Beta", "process_name": "beta.exe"},
+                }
+                ge.manager.data["active_profile"] = "sim_alpha"
+                ge.manager.game_mode_enabled = True
+                ge.manager.user_override_game_mode = True
+
+                inst_alpha = ge.build_system_instruction(include_live_telemetry=False)
+                self.assertIn(GAME_DATA_SCRIPTS_START_MARKER, inst_alpha)
+                self.assertIn(GAME_DATA_SCRIPTS_END_MARKER, inst_alpha)
+                self.assertIn("- query_00: Fetches dataset #00", inst_alpha)
+                self.assertNotIn("beta_only_query", inst_alpha)
+
+                ge.manager.data["active_profile"] = "sim_beta"
+                inst_beta = ge.build_system_instruction(include_live_telemetry=False)
+                self.assertIn("- beta_only_query: Other game query", inst_beta)
+                self.assertNotIn("query_00", inst_beta)
+
+                # Test mid-session hot-refresh triggered by save_game_data_script
+                ge.manager.data["active_profile"] = "sim_alpha"
+                fake_eng = MagicMock()
+                fake_eng.game_engine = ge
+                fake_eng.dispatcher = disp
+                fake_eng.active_system_prompt = inst_alpha
+                fake_eng._frozen_economy_sys_inst = inst_alpha
+                fake_eng._session_resumption_handle = "resume_tok"
+                fake_eng.refresh_game_data_scripts_context = (
+                    lambda gid=None: SolenethEngine.refresh_game_data_scripts_context(fake_eng, gid)
+                )
+
+                tools = register_game_tools(disp, ge.manager, engine=fake_eng)
+                save_res = tools["save_game_data_script"](
+                    name="alpha_hot_query",
+                    description="Added live mid-session",
+                    script_code="import json\nprint(json.dumps({'fresh': 1}))\n",
+                )
+                self.assertEqual(save_res["status"], "success")
+                self.assertIn("- alpha_hot_query: Added live mid-session", fake_eng.active_system_prompt)
+                self.assertIn("- alpha_hot_query: Added live mid-session", fake_eng._frozen_economy_sys_inst)
+                self.assertIsNone(fake_eng._session_resumption_handle)
+            finally:
+                ge.stop()
+
+    def test_visual_map_navigation_capability_gate_and_elite_count(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prof_path = os.path.join(tmpdir, "games.json")
+            disp = ToolDispatcher()
+            ge = GameEngine(dispatcher=disp, profiles_path=prof_path)
+            try:
+                ge.register_tools(disp)
+                ge.manager.data["profiles"] = {
+                    "default_sim": {"display_name": "Default Sim", "process_name": "default.exe"},
+                    "gated_sim": {
+                        "display_name": "Gated Sim",
+                        "process_name": "gated.exe",
+                        "capabilities": {"visual_map_navigation": False},
+                    },
+                    "elite_dangerous_64": {
+                        "display_name": "Elite Dangerous",
+                        "module_id": "elite_dangerous",
+                        "process_name": "EliteDangerous64.exe",
+                    },
+                }
+
+                # Default profile (capability omitted) retains all 5 visual map nav tools and excludes Elite extension tools
+                ge.manager.data["active_profile"] = "default_sim"
+                default_allowed = ge.get_allowed_tool_names()
+                self.assertTrue(GameEngine.VISUAL_MAP_NAV_TOOL_NAMES <= default_allowed)
+                self.assertNotIn("plot_neutron_route", default_allowed)
+                self.assertNotIn("plot_cargo_vector", default_allowed)
+                self.assertNotIn("plot_xeno_survey", default_allowed)
+                self.assertNotIn("clear_plotter_route", default_allowed)
+                self.assertNotIn("query_underworld", default_allowed)
+
+                # Explicit capabilities.visual_map_navigation = False excludes all 5 tools
+                ge.manager.data["active_profile"] = "gated_sim"
+                gated_allowed = ge.get_allowed_tool_names()
+                self.assertEqual(GameEngine.VISUAL_MAP_NAV_TOOL_NAMES & gated_allowed, set())
+
+                # Elite Dangerous module.json configures visual_map_navigation = False
+                ge.manager.data["active_profile"] = "elite_dangerous_64"
+                elite_allowed = ge.get_allowed_tool_names()
+                self.assertEqual(GameEngine.VISUAL_MAP_NAV_TOOL_NAMES & elite_allowed, set())
+                self.assertIn("search_and_route_destination", elite_allowed)
+                self.assertIn("route_to_map_bookmark", elite_allowed)
+                self.assertIn("query_underworld", elite_allowed)
+                self.assertIn("plot_neutron_route", elite_allowed)
+                self.assertIn("plot_cargo_vector", elite_allowed)
+                self.assertIn("plot_xeno_survey", elite_allowed)
+                self.assertIn("clear_plotter_route", elite_allowed)
+                self.assertFalse(hasattr(GameEngine, "ELITE_DANGEROUS_TOOL_NAMES"))
+                ed_ext_tools = ge._extension_tools_by_module.get("elite_dangerous", set())
+                self.assertEqual(len(ed_ext_tools), 16)
+                # Verify CORE_GAME_TOOL_NAMES (minus 5 gated) + 16 Elite extension tools == 60
+                expected_elite_tools = (
+                    (GameEngine.CORE_GAME_TOOL_NAMES - GameEngine.VISUAL_MAP_NAV_TOOL_NAMES)
+                    | ed_ext_tools
+                )
+                self.assertEqual(elite_allowed, expected_elite_tools)
+                self.assertEqual(len(elite_allowed), 60)
+                print(f"[VERIFIED] Elite Dangerous active Game Mode tool count = {len(elite_allowed)}")
+            finally:
+                ge.stop()
+
+    def test_relocated_plotter_tools_parameter_parity_and_normalize_intel_hook(self):
+        from core.game_extensions import GameExtension, load_bundled_submodule
+        from core.game_engine import GameEngine
+        from tools.dispatcher import ToolDispatcher
+
+        ext_mod = load_bundled_submodule("elite_dangerous", "extension")
+        ext = ext_mod.EliteDangerousExtension()
+        base_ext = GameExtension()
+
+        # Generic base hook is a no-op; Elite extension upgrades multi-item/project market queries
+        self.assertEqual(base_ext.normalize_intel_query("Gold, Silver", "market", {"shopping_list": {}}), ("Gold, Silver", "market"))
+        self.assertEqual(ext.normalize_intel_query("Gold, Silver", "market", {"shopping_list": {"url": "x"}}), ("Gold, Silver", "shopping_list"))
+        self.assertEqual(ext.normalize_intel_query("project", "market", {"shopping_list": {"url": "x"}}), ("project", "shopping_list"))
+        self.assertEqual(ext.normalize_intel_query("Gold", "market", {"shopping_list": {"url": "x"}}), ("Gold", "market"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prof_path = os.path.join(tmpdir, "games.json")
+            disp = ToolDispatcher()
+            ge = GameEngine(dispatcher=disp, profiles_path=prof_path)
+            try:
+                ge.manager.data["profiles"] = {
+                    "elite_dangerous_64": {
+                        "display_name": "Elite Dangerous",
+                        "module_id": "elite_dangerous",
+                        "process_name": "EliteDangerous64.exe",
+                    }
+                }
+                ge.manager.data["active_profile"] = "elite_dangerous_64"
+                ge.manager.active_telemetry_adapter = None
+                ge.manager.ed_watcher = None
+
+                mock_plotter = MagicMock()
+                mock_plotter.plot_cargo_vector.return_value = {
+                    "success": True,
+                    "start_system": "Sol",
+                    "start_station": "Abraham Lincoln",
+                    "destination_system": "Lave",
+                    "destination_station": "Lave Station",
+                    "total_hops": 3,
+                    "est_total_profit": 1500000,
+                    "facility_filter": "ports_only",
+                    "next_hop": "Lave",
+                    "clipboard_copied": True,
+                }
+                mock_plotter.plot_xeno_survey.return_value = {
+                    "success": True,
+                    "start_system": "Sol",
+                    "destination_system": "",
+                    "total_hops": 4,
+                    "est_survey_value": 40000000,
+                    "high_payout_only": True,
+                    "next_hop": "Alpha Centauri",
+                    "clipboard_copied": True,
+                }
+                mock_plotter.get_snapshot.return_value = {"active_route_type": "cargo", "routes": {}}
+                ge.manager.ed_plotter = mock_plotter
+
+                cargo_res = disp._custom_handlers["plot_cargo_vector"](
+                    max_hops=4,
+                    jump_range=55.5,
+                    cargo_capacity=320,
+                )
+                self.assertEqual(cargo_res["status"], "success")
+                ckw = mock_plotter.plot_cargo_vector.call_args.kwargs
+                self.assertEqual(ckw["jump_range"], 55.5)
+                self.assertEqual(ckw["cargo_capacity"], 320)
+                self.assertTrue(ckw["allow_loop"])
+
+                xeno_res = disp._custom_handlers["plot_xeno_survey"](
+                    radius=80.0,
+                    jump_range=62.5,
+                )
+                self.assertEqual(xeno_res["status"], "success")
+                xkw = mock_plotter.plot_xeno_survey.call_args.kwargs
+                self.assertEqual(xkw["jump_range"], 62.5)
+            finally:
+                ge.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

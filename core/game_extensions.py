@@ -66,6 +66,17 @@ class GameExtension:
         """Optional custom intel provider. Return result dict with 'status'/'intel', or None to fall back."""
         return None
 
+    def normalize_intel_query(
+        self,
+        query: str,
+        category: str,
+        intel_endpoints: Optional[Dict[str, Any]] = None,
+        telemetry: Optional[Dict[str, Any]] = None,
+        profile: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[str, str]:
+        """Optional hook to normalize or remap `(query, category)` before declarative REST intel dispatch."""
+        return query, category
+
     def create_telemetry_adapter(
         self,
         game_id: str,

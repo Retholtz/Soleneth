@@ -17,6 +17,9 @@ from tools.game_tools import register_game_tools
 
 logger = get_logger("GameEngine")
 
+GAME_DATA_SCRIPTS_START_MARKER = "<!-- GAME DATA SCRIPTS START -->"
+GAME_DATA_SCRIPTS_END_MARKER = "<!-- GAME DATA SCRIPTS END -->"
+
 
 @dataclass
 class GameInterceptionResult:
@@ -88,11 +91,12 @@ class GameEngine:
         "get_hardware_telemetry",
     }
 
-    ELITE_DANGEROUS_TOOL_NAMES: Set[str] = {
-        "plot_neutron_route",
-        "plot_cargo_vector",
-        "plot_xeno_survey",
-        "clear_plotter_route",
+    VISUAL_MAP_NAV_TOOL_NAMES: Set[str] = {
+        "pan_and_mark_map_location",
+        "pan_game_map",
+        "place_map_marker",
+        "center_map_on_player",
+        "spot_and_guide_map_landmark",
     }
 
     def __init__(
@@ -117,6 +121,8 @@ class GameEngine:
         self.chitchat_manager = CompanionChitChatManager(self.manager, engine=self.engine)
 
         self.active_extensions = load_all_active_extensions()
+        self._extension_tool_names: Set[str] = set()
+        self._extension_tools_by_module: Dict[str, Set[str]] = {}
         self.manager.active_extensions = self.active_extensions
         for ext in self.active_extensions.values():
             try:
@@ -526,8 +532,8 @@ class GameEngine:
             "message": (plot_res.get("message") if isinstance(plot_res, dict) else None) or f"Plotting next hop to {sys_name}.",
         }
 
-    def clear_plotter_route(self, route_type: str = "") -> Dict[str, Any]:
-        """Clears the active or named Elite Dangerous Plotter route and updates listeners."""
+    def clear_active_route(self, route_type: str = "") -> Dict[str, Any]:
+        """Clears the active or named route in the game plotter and updates listeners."""
         if not self.manager or not getattr(self.manager, "ed_plotter", None):
             return {"ok": False, "success": False, "status": "error", "message": "Elite Plotter unavailable."}
 
@@ -1161,7 +1167,7 @@ class GameEngine:
         ):
             matched_clr, clr_type = self._match_clear_route_voice_command(clean_voice_cmd)
             if matched_clr:
-                clr_res = self.clear_plotter_route(route_type=clr_type)
+                clr_res = self.clear_active_route(route_type=clr_type)
                 conf_level = (
                     self.manager.get_confirmation_level()
                     if hasattr(self.manager, "get_confirmation_level")
@@ -1171,7 +1177,7 @@ class GameEngine:
                 tts_out = None if conf_level == "silent" else msg
                 return GameInterceptionResult(
                     handled=True,
-                    action_type="clear_plotter_route",
+                    action_type="clear_active_route",
                     user_message=f"🗺️ [Route Plotter] {msg}",
                     tts_message=tts_out,
                     requires_context_reset=False,
@@ -1686,6 +1692,43 @@ class GameEngine:
 
     # --- Immersion Prompt Generation ---
 
+    def build_game_data_scripts_block(self, game_id: Optional[str] = None) -> str:
+        """Builds a fenced manifest block listing saved per-game read-only data scripts if any exist."""
+        gid = str(game_id if game_id is not None else self.manager.data.get("active_profile") or "").strip()
+        if not gid:
+            return ""
+        disp = getattr(self, "dispatcher", None)
+        store = getattr(disp, "game_data_store", None) if disp is not None else None
+        if store is None:
+            from tools.game_data_scripts import GameDataScriptStore
+            store = GameDataScriptStore()
+        try:
+            summary = store.get_manifest_summary(gid)
+        except Exception:
+            return ""
+        if not summary:
+            return ""
+        return (
+            f"{GAME_DATA_SCRIPTS_START_MARKER}\n"
+            "SAVED READ-ONLY GAME DATA SCRIPTS (prefer `run_game_data_script(name)` over rewriting):\n"
+            f"{summary}\n"
+            f"{GAME_DATA_SCRIPTS_END_MARKER}"
+        )
+
+    def _resolve_game_capabilities(self, game_id: str, profile: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Merges declarative module `capabilities` with profile `capabilities` overrides."""
+        caps: Dict[str, Any] = {}
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile)
+            if isinstance(mod, dict) and isinstance(mod.get("capabilities"), dict):
+                caps.update(mod["capabilities"])
+        except Exception:
+            pass
+        if isinstance(profile, dict) and isinstance(profile.get("capabilities"), dict):
+            caps.update(profile["capabilities"])
+        return caps
+
     def build_system_instruction(self, include_live_telemetry: bool = True) -> Optional[str]:
         """
         If Game Mode is active, returns the complete immersion system instruction
@@ -1742,15 +1785,6 @@ class GameEngine:
             f"   - STT Self-Learning: Whenever a player's voice transcript clearly contains a speech-to-text mishearing of a game command or term, execute the intended action AND call `learn_stt_alias(heard_phrase, corrected_phrase)` with the misheard phrase and canonical command phrase so future utterances trigger immediately on the fast path.\n"
             f"4. AUXILIARY CONSOLES: Open/move companion tools or databases to secondary monitors with `launch_application`, `navigate_browser`, `move_window_to_monitor`, `focus_window`, `close_window` (never close the game).\n"
         )
-        from core.game_extensions import load_bundled_submodule
-        _ed_plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
-        if active_id and _ed_plotter_mod and _ed_plotter_mod.is_elite_dangerous_game(active_id, prof):
-            immersion_banner += (
-                "5. ELITE DANGEROUS ROUTE PLOTTER: Use `plot_neutron_route`, `plot_cargo_vector`, or `plot_xeno_survey` "
-                "for Neutron Superhighway, Cargo Vector trade routes, and Xeno-Survey exobiology routes — they automatically "
-                "use current ship/system telemetry and populate the Plotter tab & next-hop clipboard. "
-                "Use `clear_plotter_route` to remove/clear an active or named plotter route.\n"
-            )
         if active_id:
             for ext in getattr(self, "active_extensions", {}).values():
                 try:
@@ -1760,6 +1794,9 @@ class GameEngine:
                             immersion_banner += f"{hint.strip()}\n"
                 except Exception as exc:
                     logger.debug("[GAME_ENGINE] Extension prompt hint skipped: %s", exc)
+        scripts_block = self.build_game_data_scripts_block(active_id)
+        if scripts_block:
+            immersion_banner += f"{scripts_block}\n"
         game_context = self.manager.get_active_game_context(include_personality=False, include_live_telemetry=include_live_telemetry)
         return f"{immersion_banner}\n\n{game_context}"
 
@@ -1768,7 +1805,6 @@ class GameEngine:
     def get_extra_game_only_tool_names(self) -> Set[str]:
         """Returns extension and profile-specific tool names that must stay gated to Game Mode."""
         extra = set(getattr(self, "_extension_tool_names", set()))
-        extra.update(getattr(self, "ELITE_DANGEROUS_TOOL_NAMES", set()))
         for prof in self.manager.data.get("profiles", {}).values():
             if isinstance(prof, dict):
                 et = prof.get("extra_tools")
@@ -1777,20 +1813,28 @@ class GameEngine:
         return extra
 
     def get_allowed_tool_names(self) -> Set[str]:
-        """Returns allowed tool names for active game mode, including profile-specific and trusted extension tools."""
-        from core.game_extensions import load_bundled_submodule
-        _ed_plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
-
+        """Returns allowed tool names for active game mode, including profile-specific and matching extension tools."""
         tools = set(self.CORE_GAME_TOOL_NAMES)
-        tools.update(getattr(self, "_extension_tool_names", set()))
         active_id = self.manager.data.get("active_profile", "")
+        ext_tools_map = getattr(self, "_extension_tools_by_module", None)
+        active_exts = getattr(self, "active_extensions", {}) or {}
         if active_id:
             prof = self.manager.get_profile(active_id) or {}
-            if _ed_plotter_mod and _ed_plotter_mod.is_elite_dangerous_game(active_id, prof):
-                tools.update(self.ELITE_DANGEROUS_TOOL_NAMES)
+            if isinstance(ext_tools_map, dict) and ext_tools_map:
+                for mod_id, mod_tools in ext_tools_map.items():
+                    ext = active_exts.get(mod_id)
+                    if ext is None or not hasattr(ext, "matches_game") or ext.matches_game(active_id, prof):
+                        tools.update(mod_tools)
+            else:
+                tools.update(getattr(self, "_extension_tool_names", set()))
             extra_tools = prof.get("extra_tools", [])
             if isinstance(extra_tools, (list, set, tuple)):
                 tools.update(extra_tools)
+            caps = self._resolve_game_capabilities(active_id, prof)
+            if caps.get("visual_map_navigation") is False:
+                tools -= self.VISUAL_MAP_NAV_TOOL_NAMES
+        else:
+            tools.update(getattr(self, "_extension_tool_names", set()))
         return tools
 
     @staticmethod
@@ -1842,11 +1886,14 @@ class GameEngine:
         """Registers all gaming tools (and any bundled or explicitly trusted Tier 2 game extension tools)."""
         register_game_tools(dispatcher, self.manager, engine=self.engine)
         self._extension_tool_names = set()
+        self._extension_tools_by_module = {}
         try:
-            for ext in getattr(self, "active_extensions", {}).values():
+            for mod_id, ext in getattr(self, "active_extensions", {}).items():
                 added = ext.register_tools(dispatcher, self.manager, engine=self.engine)
                 if isinstance(added, (list, set, tuple)):
-                    self._extension_tool_names.update(str(t) for t in added if t)
+                    tool_set = {str(t) for t in added if t}
+                    self._extension_tool_names.update(tool_set)
+                    self._extension_tools_by_module[str(mod_id)] = tool_set
             if dispatcher is not None and hasattr(dispatcher, "register_game_only_tools"):
                 dispatcher.register_game_only_tools(self.get_extra_game_only_tool_names())
         except Exception as e:

@@ -37,6 +37,9 @@
       "edastro.com"
     ]
   },
+  "capabilities": {
+    "visual_map_navigation": false
+  },
   "default_vr_presets": {
     "Combat": {
       "name": "Combat",

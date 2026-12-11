@@ -13,7 +13,7 @@ import os
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.game_extensions import GameExtension
 from core.logger import get_logger
@@ -1403,6 +1403,24 @@ class EliteDangerousExtension(GameExtension):
             "read_roots": read_roots,
         }
 
+    def normalize_intel_query(
+        self,
+        query: str,
+        category: str,
+        intel_endpoints: Optional[Dict[str, Any]] = None,
+        telemetry: Optional[Dict[str, Any]] = None,
+        profile: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[str, str]:
+        q_clean = str(query or "").strip()
+        cat_norm = str(category or "market").strip().lower()
+        eps = intel_endpoints if isinstance(intel_endpoints, dict) else {}
+        if cat_norm == "market" and "shopping_list" in eps and (
+            "," in q_clean
+            or q_clean.lower() in ("", "project", "projects", "construction", "remaining", "shopping list", "project resources")
+        ):
+            return q_clean, "shopping_list"
+        return q_clean, cat_norm
+
     def get_system_prompt_hint(
         self,
         game_id: str,
@@ -1420,6 +1438,7 @@ class EliteDangerousExtension(GameExtension):
             "   - For live Powerplay 2.0 pledge/rank/merits/system stance, BGS faction influences, active conflicts, or BGS "
             "tick countdown, call `get_bgs_powerplay_status`.\n"
             "   - For planetary Lat/Long waypoints, call `manage_surface_waypoint`.\n"
+            "   - For Neutron Superhighway, Cargo Vector trade routes, or Xeno-Survey exobiology routes, call `plot_neutron_route`, `plot_cargo_vector`, or `plot_xeno_survey` (they automatically use live ship/system telemetry and populate the Plotter tab & next-hop clipboard). Use `clear_plotter_route` to remove/clear an active or named plotter route.\n"
             "   - For Fleet Carrier Tritium routing or Road to Riches exploration plotting (with optional `max_results` stops 1–100 and `max_ls`), call `plot_carrier_route` or `plot_road_to_riches`.\n"
             "   - For active plotter status, copying the next hop, or skipping/advancing a hop on the active route, call `manage_active_route`.\n"
             "   - For star system bodies/stations/biomes or nearest Horizons Material Traders, call `query_system_intel`.\n"
@@ -2278,6 +2297,355 @@ class EliteDangerousExtension(GameExtension):
                 "last_copied_hop": snap.get("last_copied_hop"),
             }
 
+        def _get_synced_plotter():
+            if not game_manager:
+                return None, "Game manager unavailable."
+            active_id = game_manager.data.get("active_profile", "")
+            prof = game_manager.get_profile(active_id) if active_id else None
+            if not active_id or not ext.matches_game(active_id, prof):
+                return None, "Spansh plotter tools are only available when Elite Dangerous is the active game."
+            plotter = getattr(game_manager, "ed_plotter", None) or ext.plotter
+            if plotter is None:
+                return None, "Elite Dangerous plotter is not initialized."
+            adapter = getattr(game_manager, "active_telemetry_adapter", None) or getattr(game_manager, "ed_watcher", None)
+            if adapter and hasattr(adapter, "get_state"):
+                try:
+                    live_tel = adapter.get_state()
+                    plotter.sync_telemetry_from_state(live_tel)
+                    if isinstance(live_tel, dict):
+                        jr_info = ext._compute_live_jump_ranges(active_id, live_tel, game_manager=game_manager)
+                        if jr_info.get("max_jump_range", 0.0) > 0:
+                            plotter.sync_telemetry_from_state(jr_info)
+                except Exception:
+                    pass
+            return plotter, ""
+
+        @dispatcher.register(
+            name="plot_neutron_route",
+            description=(
+                "Plots an Elite Dangerous Neutron Superhighway route via Spansh using your ship's live "
+                "StarSystem (or StarPos Nearest fallback) and MaxJumpRange, populating the Plotter tab."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "destination": {
+                        "type": "string",
+                        "description": "Destination star system name (e.g. 'Colonia', 'Sagittarius A*').",
+                    },
+                    "source": {
+                        "type": "string",
+                        "description": "Optional starting star system (auto-filled from live telemetry if omitted).",
+                    },
+                    "jump_range": {
+                        "type": "number",
+                        "description": "Optional ship jump range in LY (auto-filled from Loadout telemetry if omitted).",
+                    },
+                    "efficiency": {
+                        "type": "integer",
+                        "description": "Routing efficiency percentage 1-100 (default 60).",
+                    },
+                },
+                "required": ["destination"],
+            },
+        )
+        def plot_neutron_route(
+            destination: str,
+            source: str = "",
+            jump_range: float = 0.0,
+            efficiency: int = 60,
+        ) -> Dict[str, Any]:
+            plotter, err = _get_synced_plotter()
+            if err:
+                return {"status": "error", "message": err}
+            res = plotter.plot_neutron_route(
+                destination=destination,
+                source=source or None,
+                jump_range=(float(jump_range) if jump_range and float(jump_range) > 0 else None),
+                efficiency=int(efficiency or 60),
+                set_active=True,
+            )
+            if not res.get("success"):
+                return {"status": "error", "message": res.get("error") or "Neutron route plotting failed."}
+            ge = getattr(game_manager, "_game_engine", None)
+            if ge and callable(getattr(ge, "on_notify", None)) and hasattr(plotter, "get_snapshot"):
+                try:
+                    ge.on_notify("ed_plotter_update", {"success": True, **plotter.get_snapshot()})
+                except Exception:
+                    pass
+            return {
+                "status": "success",
+                "route_type": "neutron",
+                "start_system": res.get("start_system"),
+                "destination_system": res.get("destination_system"),
+                "total_hops": res.get("total_hops"),
+                "total_jumps": res.get("total_jumps"),
+                "remaining_ly": res.get("remaining_ly"),
+                "next_hop": res.get("next_hop"),
+                "clipboard_copied": res.get("clipboard_copied"),
+                "message": (
+                    f"Plotted Neutron Superhighway from {res.get('start_system')} to {res.get('destination_system')} "
+                    f"({res.get('total_jumps')} jumps, {res.get('remaining_ly')} LY). "
+                    f"Next hop '{res.get('next_hop')}' copied to clipboard."
+                ),
+            }
+
+        @dispatcher.register(
+            name="plot_cargo_vector",
+            description=(
+                "Plots an Elite Dangerous multi-hop Cargo Vector trade route via Spansh using your ship's live "
+                "location, jump range, cargo capacity, and landing pad size, populating the Plotter tab."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "max_hops": {
+                        "type": "integer",
+                        "description": "Maximum trade hops to plan (default 5).",
+                    },
+                    "source_system": {
+                        "type": "string",
+                        "description": "Optional starting star system (auto-filled from live telemetry if omitted).",
+                    },
+                    "source_station": {
+                        "type": "string",
+                        "description": "Optional starting station name.",
+                    },
+                    "facility_filter": {
+                        "type": "string",
+                        "description": "Optional filter: 'ports_only', 'ports_and_settlements', or 'settlements_only'.",
+                    },
+                    "max_ls": {
+                        "type": "integer",
+                        "description": "Maximum supercruise distance in Ls from star (default 5000).",
+                    },
+                    "starting_capital": {
+                        "type": "integer",
+                        "description": "Optional trading capital in Credits (auto-filled from telemetry if omitted).",
+                    },
+                    "jump_range": {
+                        "type": "number",
+                        "description": "Optional ship jump range in LY (auto-filled from Loadout telemetry if omitted).",
+                    },
+                    "cargo_capacity": {
+                        "type": "integer",
+                        "description": "Optional cargo capacity in tonnes (auto-filled from telemetry if omitted).",
+                    },
+                    "allow_loop": {
+                        "type": "boolean",
+                        "description": "Whether to loop back to the starting system (default true).",
+                    },
+                },
+                "required": [],
+            },
+        )
+        def plot_cargo_vector(
+            max_hops: int = 5,
+            source_system: str = "",
+            source_station: str = "",
+            facility_filter: str = "",
+            max_ls: int = 5000,
+            starting_capital: int = 0,
+            jump_range: float = 0.0,
+            cargo_capacity: int = 0,
+            allow_loop: bool = True,
+        ) -> Dict[str, Any]:
+            plotter, err = _get_synced_plotter()
+            if err:
+                return {"status": "error", "message": err}
+            res = plotter.plot_cargo_vector(
+                source_system=source_system or None,
+                source_station=source_station or None,
+                max_hops=int(max_hops or 5),
+                jump_range=(float(jump_range) if jump_range and float(jump_range) > 0 else None),
+                cargo_capacity=(int(cargo_capacity) if cargo_capacity and int(cargo_capacity) > 0 else None),
+                facility_filter=facility_filter or None,
+                max_ls=int(max_ls or 5000),
+                starting_capital=(int(starting_capital) if starting_capital and int(starting_capital) > 0 else None),
+                allow_loop=bool(allow_loop),
+                set_active=True,
+            )
+            if not res.get("success"):
+                return {"status": "error", "message": res.get("error") or "Cargo Vector plotting failed."}
+            ge = getattr(game_manager, "_game_engine", None)
+            if ge and callable(getattr(ge, "on_notify", None)) and hasattr(plotter, "get_snapshot"):
+                try:
+                    ge.on_notify("ed_plotter_update", {"success": True, **plotter.get_snapshot()})
+                except Exception:
+                    pass
+            return {
+                "status": "success",
+                "route_type": "cargo",
+                "start_system": res.get("start_system"),
+                "start_station": res.get("start_station"),
+                "destination_system": res.get("destination_system"),
+                "destination_station": res.get("destination_station"),
+                "total_hops": res.get("total_hops"),
+                "est_total_profit": res.get("est_total_profit"),
+                "facility_filter": res.get("facility_filter"),
+                "next_hop": res.get("next_hop"),
+                "clipboard_copied": res.get("clipboard_copied"),
+                "message": (
+                    f"Plotted Cargo Vector ({res.get('total_hops')} stops, est. profit {int(res.get('est_total_profit') or 0):,} Cr). "
+                    f"Next hop '{res.get('next_hop')}' copied to clipboard."
+                ),
+            }
+
+        @dispatcher.register(
+            name="plot_xeno_survey",
+            description=(
+                "Plots an Elite Dangerous Xeno-Survey (Spansh Expressway to Exomastery) biological survey route "
+                "using live ship jump range and location, populating the Plotter tab."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "destination": {
+                        "type": "string",
+                        "description": "Optional ending star system (leave empty for an open-ended survey).",
+                    },
+                    "source": {
+                        "type": "string",
+                        "description": "Optional starting star system (auto-filled from live telemetry if omitted).",
+                    },
+                    "radius": {
+                        "type": "number",
+                        "description": "Search corridor radius in LY (default 50).",
+                    },
+                    "max_systems": {
+                        "type": "integer",
+                        "description": "Maximum number of systems to include (default 25).",
+                    },
+                    "jump_range": {
+                        "type": "number",
+                        "description": "Optional ship jump range in LY (auto-filled from Loadout telemetry if omitted).",
+                    },
+                    "high_payout_only": {
+                        "type": "boolean",
+                        "description": "Filter out low-value biologicals below threshold (default true).",
+                    },
+                    "min_payout_cr": {
+                        "type": "integer",
+                        "description": "Minimum payout threshold in Credits when high_payout_only is true (default 7000000).",
+                    },
+                    "max_ls": {
+                        "type": "integer",
+                        "description": "Maximum supercruise distance in Ls from star (default 5000).",
+                    },
+                    "allow_loop": {
+                        "type": "boolean",
+                        "description": "Whether to loop back to the starting system (default false).",
+                    },
+                },
+                "required": [],
+            },
+        )
+        def plot_xeno_survey(
+            destination: str = "",
+            source: str = "",
+            radius: float = 50.0,
+            max_systems: int = 25,
+            jump_range: float = 0.0,
+            high_payout_only: bool = True,
+            min_payout_cr: int = 7000000,
+            max_ls: int = 5000,
+            allow_loop: bool = False,
+        ) -> Dict[str, Any]:
+            plotter, err = _get_synced_plotter()
+            if err:
+                return {"status": "error", "message": err}
+            res = plotter.plot_xeno_survey(
+                source_system=source or None,
+                destination_system=destination,
+                jump_range=(float(jump_range) if jump_range and float(jump_range) > 0 else None),
+                radius=float(radius or 50.0),
+                max_systems=int(max_systems or 25),
+                max_ls=int(max_ls or 5000),
+                high_payout_only=bool(high_payout_only),
+                min_payout_cr=int(min_payout_cr or 7000000),
+                allow_loop=bool(allow_loop),
+                set_active=True,
+            )
+            if not res.get("success"):
+                return {"status": "error", "message": res.get("error") or "Xeno-Survey plotting failed."}
+            ge = getattr(game_manager, "_game_engine", None)
+            if ge and callable(getattr(ge, "on_notify", None)) and hasattr(plotter, "get_snapshot"):
+                try:
+                    ge.on_notify("ed_plotter_update", {"success": True, **plotter.get_snapshot()})
+                except Exception:
+                    pass
+            return {
+                "status": "success",
+                "route_type": "xeno",
+                "start_system": res.get("start_system"),
+                "destination_system": res.get("destination_system"),
+                "total_hops": res.get("total_hops"),
+                "est_survey_value": res.get("est_survey_value"),
+                "high_payout_only": res.get("high_payout_only"),
+                "next_hop": res.get("next_hop"),
+                "clipboard_copied": res.get("clipboard_copied"),
+                "message": (
+                    f"Plotted Xeno-Survey ({res.get('total_hops')} bio stops, est. value {int(res.get('est_survey_value') or 0):,} Cr). "
+                    f"Next hop '{res.get('next_hop')}' copied to clipboard."
+                ),
+            }
+
+        @dispatcher.register(
+            name="clear_plotter_route",
+            description=(
+                "Removes/clears an active or specific Elite Dangerous Plotter route "
+                "(neutron, cargo, xeno, carrier, riches, or 'all')."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "route_type": {
+                        "type": "string",
+                        "description": "Optional route to clear: 'neutron', 'cargo', 'xeno', 'carrier', 'riches', 'all', or empty for the active route.",
+                    },
+                },
+                "required": [],
+            },
+        )
+        def clear_plotter_route(route_type: str = "") -> Dict[str, Any]:
+            plotter, err = _get_synced_plotter()
+            if err:
+                return {"status": "error", "message": err}
+            rt = str(route_type or "").strip().lower()
+            if rt == "all":
+                for k in ("neutron", "cargo", "xeno", "carrier", "riches"):
+                    plotter.clear_route(k)
+                snap = plotter.get_snapshot()
+                ge = getattr(game_manager, "_game_engine", None)
+                if ge and callable(getattr(ge, "on_notify", None)):
+                    try:
+                        ge.on_notify("ed_plotter_update", {"success": True, **snap})
+                    except Exception:
+                        pass
+                return {"status": "success", "cleared": "all", "message": "Removed all plotted routes."}
+
+            snap_before = plotter.get_snapshot() if hasattr(plotter, "get_snapshot") else {}
+            target_rt = rt or str(snap_before.get("active_route_type") or "").strip().lower()
+            routes_map = snap_before.get("routes") if isinstance(snap_before.get("routes"), dict) else {}
+            target_route = routes_map.get(target_rt) if target_rt else None
+            if not target_rt or not (isinstance(target_route, dict) and target_route.get("hops")):
+                return {"status": "error", "message": "No active route is currently loaded in the plotter."}
+
+            res = plotter.clear_route(target_rt)
+            if not res.get("success"):
+                return {"status": "error", "message": res.get("error") or "Failed to clear route."}
+            ge = getattr(game_manager, "_game_engine", None)
+            if ge and callable(getattr(ge, "on_notify", None)):
+                try:
+                    ge.on_notify("ed_plotter_update", res)
+                except Exception:
+                    pass
+            return {
+                "status": "success",
+                "cleared": target_rt,
+                "message": f"Removed the {target_rt} route from the plotter.",
+            }
+
         return [
             "query_commander_history",
             "manage_commander_bookmarks",
@@ -2291,6 +2659,10 @@ class EliteDangerousExtension(GameExtension):
             "query_underworld",
             "query_system_intel",
             "manage_active_route",
+            "plot_neutron_route",
+            "plot_cargo_vector",
+            "plot_xeno_survey",
+            "clear_plotter_route",
         ]
 
     def _copy_system_to_clipboard(self, sys_name: str, game_manager: Any = None) -> bool:

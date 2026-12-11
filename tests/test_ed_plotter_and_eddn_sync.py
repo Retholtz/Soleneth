@@ -63,6 +63,8 @@ class TestElitePlotterIsolation(unittest.TestCase):
 
             dispatcher = ToolDispatcher()
             ge = GameEngine(dispatcher=dispatcher, profiles_path=prof_path)
+            ge.manager.active_telemetry_adapter = None
+            ge.manager.ed_watcher = None
             ge.manager.data["active_profile"] = "crimson_desert"
             try:
                 cd_tools = ge.get_allowed_tool_names()
@@ -524,6 +526,8 @@ class TestToolsAndGameManagerIntegration(unittest.TestCase):
 
             dispatcher = ToolDispatcher()
             ge = GameEngine(dispatcher=dispatcher, profiles_path=prof_path)
+            ge.manager.active_telemetry_adapter = None
+            ge.manager.ed_watcher = None
             ge.manager.data["active_profile"] = "crimson_desert"
             try:
                 ge.manager.ed_plotter = ElitePlotterManager(

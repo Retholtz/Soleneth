@@ -1760,7 +1760,7 @@ class TestSystemIntelAndAmbientFilter(unittest.TestCase):
 
         res_clr = ge.intercept_voice_turn("Remove route")
         self.assertTrue(res_clr.handled)
-        self.assertEqual(res_clr.action_type, "clear_plotter_route")
+        self.assertEqual(res_clr.action_type, "clear_active_route")
         self.assertEqual(clr_plotter.cleared, ["neutron"])
         self.assertIsNone(clr_plotter.active_route_type)
 

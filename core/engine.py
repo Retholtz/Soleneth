@@ -3276,6 +3276,51 @@ class SolenethEngine:
         logger.info("[ENGINE] Hot-refreshed Skill Library manifest in base system instruction.")
         return True
 
+    def refresh_game_data_scripts_context(self, game_id: Optional[str] = None) -> bool:
+        """Hot-refreshes the fenced saved per-game data scripts block in active Game Mode prompts."""
+        from core.game_engine import GAME_DATA_SCRIPTS_END_MARKER, GAME_DATA_SCRIPTS_START_MARKER
+
+        ge = getattr(self, "game_engine", None)
+        if ge is not None and hasattr(ge, "build_game_data_scripts_block"):
+            new_block = ge.build_game_data_scripts_block(game_id)
+        else:
+            gid = str(game_id or "").strip()
+            if not gid:
+                return False
+            from tools.game_data_scripts import GameDataScriptStore
+            summary = GameDataScriptStore().get_manifest_summary(gid)
+            new_block = (
+                f"{GAME_DATA_SCRIPTS_START_MARKER}\n"
+                "SAVED READ-ONLY GAME DATA SCRIPTS (prefer `run_game_data_script(name)` over rewriting):\n"
+                f"{summary}\n"
+                f"{GAME_DATA_SCRIPTS_END_MARKER}"
+            ) if summary else ""
+
+        def _swap(text: str) -> str:
+            if GAME_DATA_SCRIPTS_START_MARKER in text and GAME_DATA_SCRIPTS_END_MARKER in text:
+                prefix = text.split(GAME_DATA_SCRIPTS_START_MARKER, 1)[0]
+                suffix = text.split(GAME_DATA_SCRIPTS_END_MARKER, 1)[1]
+                if new_block:
+                    return f"{prefix}{new_block}{suffix}"
+                return f"{prefix.rstrip()}{suffix}"
+            if new_block:
+                return f"{text.rstrip()}\n\n{new_block}"
+            return text
+
+        updated = False
+        for attr in ("active_system_prompt", "_frozen_economy_sys_inst"):
+            cur = getattr(self, attr, None)
+            if isinstance(cur, str) and cur.strip():
+                nxt = _swap(cur)
+                if nxt != cur:
+                    setattr(self, attr, nxt)
+                    updated = True
+
+        self._session_resumption_handle = None
+        if updated:
+            logger.info("[ENGINE] Hot-refreshed saved game-data scripts manifest in Game Mode prompt.")
+        return updated
+
     def update_user_identity_directive(self):
         """Updates the active session prompt context with the latest user identity directive."""
         new_directive = self.user_memory.build_user_identity_directive()

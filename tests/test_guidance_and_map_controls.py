@@ -257,13 +257,14 @@ class TestGuidanceAndMapControls(unittest.TestCase):
         system_instruction = engine_instance._build_system_instruction()
         self.assertIn("SPOKEN VOICE ACCENT & DIALECT DIRECTIVE:", system_instruction)
         self.assertIn("British accent", system_instruction)
-        self.assertIn("MAXIMUM OVERRIDE: IN-CHARACTER GAME MODE ENGAGED", system_instruction)
+        self.assertIn("IN-CHARACTER GAME MODE — CRIMSON DESERT (Pywel)", system_instruction)
 
     # --- 7. Map Navigation Mode Tests ---
 
     def test_navigation_mode_get_and_set(self):
-        # Default should fall back to controller
-        self.assertEqual(self.manager.get_navigation_mode("crimson_desert"), "controller")
+        # Crimson Desert bundled module configures co_pilot_spotter; unknown profiles fall back to controller
+        self.assertEqual(self.manager.get_navigation_mode("crimson_desert"), "co_pilot_spotter")
+        self.assertEqual(self.manager.get_navigation_mode("unlisted_test_game"), "controller")
 
         # Set to co_pilot_spotter
         res = self.manager.set_navigation_mode("crimson_desert", "co_pilot_spotter")

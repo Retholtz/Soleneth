@@ -159,3 +159,32 @@ class GameDataScriptStore:
             return None, meta
         with open(candidate, "r", encoding="utf-8") as f:
             return f.read(), meta
+
+    def get_manifest_summary(self, game_id: str, max_items: int = 12) -> str:
+        """Returns a compact list of saved read-only scripts for `game_id`, or empty string if none exist."""
+        if not game_id or not str(game_id).strip():
+            return ""
+        try:
+            listing = self.list_scripts(str(game_id).strip())
+        except Exception:
+            return ""
+        items = listing.get("scripts") if isinstance(listing, dict) else None
+        if not items:
+            return ""
+
+        limit = max(1, int(max_items or 12))
+        shown = items[:limit]
+        lines: List[str] = []
+        for entry in shown:
+            name = str(entry.get("name") or "").strip()
+            if not name:
+                continue
+            desc = " ".join(str(entry.get("description") or "").split())
+            if len(desc) > 110:
+                desc = desc[:107].rstrip(" ,;:-") + "..."
+            lines.append(f"- {name}: {desc}" if desc else f"- {name}")
+
+        extra = len(items) - len(shown)
+        if extra > 0:
+            lines.append(f"(+{extra} more; call list_game_data_scripts)")
+        return "\n".join(lines)

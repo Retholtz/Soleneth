@@ -215,6 +215,7 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
             eng.is_user_speaking = False
             eng._user_speaking = False
             eng.is_tool_executing = False
+            eng.tts_manager = None
             eng._get_tts_playback_lock.return_value.locked.return_value = False
 
             mgr = CompanionChitChatManager(gm, engine=eng, scan_log_dir=tmpdir)
@@ -455,6 +456,7 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
             eng.is_user_speaking = False
             eng._user_speaking = False
             eng.is_tool_executing = False
+            eng.tts_manager = None
             eng._get_tts_playback_lock.return_value.locked.return_value = False
 
             mgr = CompanionChitChatManager(gm, engine=eng, scan_log_dir=tmpdir)
@@ -492,9 +494,9 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
         self.assertFalse(res_empty["ok"])
         self.assertIn("No active route", res_empty["result"]["message"])
 
-        # 2. Active hop -> focuses ED and calls UniversalGameNavigator.search_and_route_destination
+        # 2. Active hop -> focuses ED and calls GameNavigator.search_and_route_destination
         bridge.game_mgr.ed_plotter.copy_next_hop.return_value = {"success": True, "system": "Jackson's Lighthouse"}
-        with patch("core.game_nav.UniversalGameNavigator") as mock_nav_cls:
+        with patch("core.game_nav.GameNavigator") as mock_nav_cls:
             mock_nav = mock_nav_cls.return_value
             mock_nav.search_and_route_destination.return_value = {"status": "verified_done", "message": "Plotted."}
             res_ok = bridge.ed_plotter_plot_next_hop(async_run=False)
