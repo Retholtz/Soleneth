@@ -138,6 +138,72 @@ ALLOWED_INTERNAL_MODULES: Set[str] = {
     "tools.screen_vision",
 }
 
+# Read-only Game Data Sandbox AST profile allowlists / write-blocks
+GAME_DATA_ALLOWED_STDLIB: Set[str] = {
+    "base64",
+    "bisect",
+    "calendar",
+    "collections",
+    "configparser",
+    "contextlib",
+    "copy",
+    "csv",
+    "dataclasses",
+    "datetime",
+    "decimal",
+    "difflib",
+    "enum",
+    "fnmatch",
+    "fractions",
+    "functools",
+    "gzip",
+    "hashlib",
+    "heapq",
+    "html",
+    "io",
+    "itertools",
+    "json",
+    "logging",
+    "math",
+    "os",
+    "pathlib",
+    "pprint",
+    "re",
+    "sqlite3",
+    "statistics",
+    "string",
+    "struct",
+    "textwrap",
+    "time",
+    "tomllib",
+    "typing",
+    "unicodedata",
+    "urllib",
+    "uuid",
+    "xml",
+    "zoneinfo",
+}
+GAME_DATA_ALLOWED_THIRD_PARTY: Set[str] = {
+    "httpx",
+    "numpy",
+    "requests",
+}
+GAME_DATA_ALLOWED_MODULES: Set[str] = GAME_DATA_ALLOWED_STDLIB | GAME_DATA_ALLOWED_THIRD_PARTY
+GAME_DATA_BLOCKED_OS_ATTRS: Set[str] = {
+    "ftruncate",
+    "makedirs",
+    "mkdir",
+    "truncate",
+    "utime",
+    "write",
+}
+GAME_DATA_BLOCKED_PATH_WRITE_METHODS: Set[str] = {
+    "write_text",
+    "write_bytes",
+    "mkdir",
+    "touch",
+}
+
 
 def format_bundled_runtime_prompt_guardrail() -> str:
     """
@@ -403,7 +469,7 @@ COM_DISPATCH_METHODS: Set[str] = {
 }
 
 
-def _is_module_allowed(full_name: str) -> bool:
+def _is_module_allowed(full_name: str, profile: str = "desktop") -> bool:
     """Strict allowlist check for an imported module or dotted submodule name."""
     norm = (full_name or "").strip()
     if not norm:
@@ -415,14 +481,19 @@ def _is_module_allowed(full_name: str) -> bool:
     if base_lower in BLOCKED_MODULES or lower in BLOCKED_SUBMODULES:
         return False
 
+    # Keep urllib.request blocked across both profiles so file:// and uncontrolled URL openers cannot run.
+    if lower == "urllib.request" or lower.startswith("urllib.request."):
+        return False
+
+    if profile == "game_data":
+        # Strictly deny all desktop GUI/Win32/COM/process/vision/doc/internal modules in game_data mode.
+        if base_lower in ("core", "tools", "security"):
+            return False
+        return base in GAME_DATA_ALLOWED_MODULES or base_lower in GAME_DATA_ALLOWED_MODULES
+
     # Check exact internal module allowlist (core.*, tools.*)
     if base_lower in ("core", "tools"):
         return any(lower == m or lower.startswith(m + ".") for m in ALLOWED_INTERNAL_MODULES)
-
-    # Disallow urllib.request.urlopen? Allow urllib.parse only, block urllib.request/ftp/file URL openers if needed?
-    # Keep urllib.parse allowed; block urllib.request so arbitrary file:// reads aren't possible.
-    if lower == "urllib.request" or lower.startswith("urllib.request."):
-        return False
 
     return base in ALLOWED_MODULES or base_lower in ALLOWED_MODULES
 
@@ -430,7 +501,8 @@ def _is_module_allowed(full_name: str) -> bool:
 class ASTSecurityGatekeeper(ast.NodeVisitor):
     """Walks the Abstract Syntax Tree of a Python script to enforce strict allowlist safety constraints."""
 
-    def __init__(self):
+    def __init__(self, profile: str = "desktop"):
+        self.profile: str = profile if profile in ("desktop", "game_data") else "desktop"
         self.violations: List[str] = []
         # Maps alias identifier -> canonical module or dotted module name (e.g. {"o": "os"})
         self.module_aliases: Dict[str, str] = {}
@@ -519,7 +591,7 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
             self.module_aliases[local_name] = base_module
             if base_module == "pathlib":
                 self.pathlib_imported = True
-            if not _is_module_allowed(full_name):
+            if not _is_module_allowed(full_name, profile=self.profile):
                 self.violations.append(f"Import of non-allowlisted module '{alias.name}' is prohibited.")
         self.generic_visit(node)
 
@@ -540,7 +612,7 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
         if base_module == "pathlib":
             self.pathlib_imported = True
 
-        if not _is_module_allowed(full_mod):
+        if not _is_module_allowed(full_mod, profile=self.profile):
             self.violations.append(f"Import from non-allowlisted module '{node.module}' is prohibited.")
 
         for alias in node.names:
@@ -555,7 +627,12 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
             if sub_full in BLOCKED_SUBMODULES:
                 self.violations.append(f"Import of blocked submodule '{sub_full}' is prohibited.")
 
-            if base_module in BLOCKED_ATTRIBUTE_ACCESS and alias.name in BLOCKED_ATTRIBUTE_ACCESS[base_module]:
+            is_game_os_write = (
+                self.profile == "game_data"
+                and base_module == "os"
+                and alias.name in GAME_DATA_BLOCKED_OS_ATTRS
+            )
+            if is_game_os_write or (base_module in BLOCKED_ATTRIBUTE_ACCESS and alias.name in BLOCKED_ATTRIBUTE_ACCESS[base_module]):
                 self.violations.append(f"Importing '{base_module}.{alias.name}' is prohibited by safety policy.")
                 bound_name = alias.asname or alias.name
                 self.module_aliases[bound_name] = f"{base_module}.{alias.name}"
@@ -583,9 +660,16 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
         self.generic_visit(node)
 
     def _is_blocked_module_attribute(self, receiver: ast.AST, attr: str) -> Optional[str]:
+        def _is_mod_attr_blocked(mod_name: str, attr_name: str) -> bool:
+            if mod_name in BLOCKED_ATTRIBUTE_ACCESS and attr_name in BLOCKED_ATTRIBUTE_ACCESS[mod_name]:
+                return True
+            if self.profile == "game_data" and mod_name == "os" and attr_name in GAME_DATA_BLOCKED_OS_ATTRS:
+                return True
+            return False
+
         if isinstance(receiver, ast.Name):
             resolved_mod = self.module_aliases.get(receiver.id, receiver.id).split(".")[0]
-            if resolved_mod in BLOCKED_ATTRIBUTE_ACCESS and attr in BLOCKED_ATTRIBUTE_ACCESS[resolved_mod]:
+            if _is_mod_attr_blocked(resolved_mod, attr):
                 return f"{resolved_mod}.{attr}"
             return None
 
@@ -593,9 +677,9 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
             root_mod = self._resolve_attr_root_module(receiver)
             # Catch chained module attribute bypasses like `os.path.os.system(...)` or `path.os.system(...)`
             if root_mod in BLOCKED_ATTRIBUTE_ACCESS or root_mod == "pathlib":
-                if receiver.attr in BLOCKED_ATTRIBUTE_ACCESS and attr in BLOCKED_ATTRIBUTE_ACCESS[receiver.attr]:
+                if _is_mod_attr_blocked(receiver.attr, attr):
                     return f"{receiver.attr}.{attr}"
-                if root_mod in BLOCKED_ATTRIBUTE_ACCESS and attr in BLOCKED_ATTRIBUTE_ACCESS[root_mod]:
+                if root_mod and _is_mod_attr_blocked(root_mod, attr):
                     return f"{root_mod}.{attr}"
         return None
 
@@ -626,6 +710,11 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
         ):
             self.violations.append(f"Destructive Path method '.{attr}' is prohibited by safety policy.")
 
+        if self.profile == "game_data" and attr in GAME_DATA_BLOCKED_PATH_WRITE_METHODS and (
+            self.pathlib_imported or self._is_path_expr(node.value)
+        ):
+            self.violations.append(f"Write/directory mutation method '.{attr}' is prohibited in read-only game_data scripts.")
+
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call):
@@ -641,7 +730,9 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
             resolved = self.module_aliases.get(fn_name, "")
             if "." in resolved:
                 mod_part, attr_part = resolved.split(".", 1)
-                if mod_part in BLOCKED_ATTRIBUTE_ACCESS and attr_part in BLOCKED_ATTRIBUTE_ACCESS[mod_part]:
+                if (mod_part in BLOCKED_ATTRIBUTE_ACCESS and attr_part in BLOCKED_ATTRIBUTE_ACCESS[mod_part]) or (
+                    self.profile == "game_data" and mod_part == "os" and attr_part in GAME_DATA_BLOCKED_OS_ATTRS
+                ):
                     self.violations.append(f"Call to prohibited function '{resolved}()'.")
             if fn_name in COM_DISPATCH_METHODS:
                 self._validate_com_call(fn_name, node)
@@ -657,13 +748,42 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
                 self.violations.append(f"Call to prohibited method '{blocked_mod_attr}()'.")
             if root_mod == "pathlib" and attr_name in _PATH_CLASS_NAMES:
                 self._validate_path_constructor_call(node)
+            if attr_name == "open" and root_mod == "io":
+                self._validate_open_call(node)
             if attr_name == "open" and self._is_path_expr(node.func.value):
                 self._validate_static_path_literal(node.func.value)
+                if self.profile == "game_data":
+                    self._validate_game_data_open_mode(node, node.func.value, mode_arg_index=0)
 
             if attr_name in COM_DISPATCH_METHODS:
                 self._validate_com_call(attr_name, node)
 
         self.generic_visit(node)
+
+    def _validate_game_data_open_mode(
+        self,
+        node: ast.Call,
+        target_expr: Optional[ast.AST],
+        mode_arg_index: int = 1,
+    ) -> None:
+        """Under profile='game_data', blocks static write modes unless explicitly scoped to SOLENETH_GAME_SCRATCH_DIR."""
+        mode_node = node.args[mode_arg_index] if len(node.args) > mode_arg_index else None
+        if mode_node is None:
+            for kw in node.keywords:
+                if kw.arg == "mode":
+                    mode_node = kw.value
+                    break
+        if isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str):
+            if any(ch in mode_node.value for ch in ("w", "a", "x", "+")):
+                target_src = ""
+                try:
+                    target_src = ast.unparse(target_expr) if target_expr is not None else ""
+                except Exception:
+                    target_src = ""
+                if "SOLENETH_GAME_SCRATCH_DIR" not in target_src:
+                    self.violations.append(
+                        f"Write mode '{mode_node.value}' is prohibited in read-only game_data scripts (outside SOLENETH_GAME_SCRATCH_DIR)."
+                    )
 
     def _validate_path_constructor_call(self, node: ast.Call):
         """Checks static Path('...') literals against blocked filenames/directories."""
@@ -690,6 +810,8 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
                 if kw.arg == "file":
                     target_arg = kw.value
                     break
+        if self.profile == "game_data":
+            self._validate_game_data_open_mode(node, target_arg, mode_arg_index=1)
         if isinstance(target_arg, ast.Constant) and isinstance(target_arg.value, str):
             raw_lower = target_arg.value.strip().lower()
             base_name = raw_lower.replace("\\", "/").rsplit("/", 1)[-1]
@@ -727,8 +849,8 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
 SecurityASTVisitor = ASTSecurityGatekeeper
 
 
-def validate_python_code(code_str: str) -> Tuple[bool, List[str]]:
-    """Inspects code syntax tree for security violations."""
+def validate_python_code(code_str: str, profile: str = "desktop") -> Tuple[bool, List[str]]:
+    """Inspects code syntax tree for security violations under the requested sandbox profile."""
     cleaned = (code_str or "").strip()
     if not cleaned:
         return False, ["Script code cannot be empty."]
@@ -739,19 +861,19 @@ def validate_python_code(code_str: str) -> Tuple[bool, List[str]]:
     except Exception as err:
         return False, [f"Failed to parse script AST: {err}"]
 
-    checker = ASTSecurityGatekeeper()
+    checker = ASTSecurityGatekeeper(profile=profile)
     checker.visit(tree)
     if checker.violations:
         return False, checker.violations
     return True, []
 
 
-def validate_python_script(script_code: str) -> Tuple[bool, Optional[str]]:
+def validate_python_script(script_code: str, profile: str = "desktop") -> Tuple[bool, Optional[str]]:
     """
     Parses Python source code and validates it against security constraints.
     Returns (True, None) if safe, or (False, error_message) if unsafe.
     """
-    valid, violations = validate_python_code(script_code)
+    valid, violations = validate_python_code(script_code, profile=profile)
     if not valid:
         return False, "; ".join(violations) if isinstance(violations, list) else str(violations)
     return True, None

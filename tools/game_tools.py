@@ -2309,7 +2309,187 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             "message": f"Learned STT alias: '{res.get('heard') or heard_phrase}' -> '{res.get('corrected') or corrected_phrase}'.",
         }
 
-    return {
+    @dispatcher.register(
+        name="execute_game_data_script",
+        description=(
+            "Runs a read-only Python script inside the anti-cheat-safe Game Data Sandbox to inspect "
+            "declared game telemetry/database files or query declared public game APIs over HTTPS. "
+            "All Win32, GUI, SendInput, and external writes are strictly blocked."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "script_code": {
+                    "type": "string",
+                    "description": "Standalone Python code using read-only data/HTTP libraries (json, csv, sqlite3, math, requests, httpx).",
+                },
+                "description": {
+                    "type": "string",
+                    "description": "Brief summary of the in-game data lookup.",
+                },
+                "timeout": {
+                    "type": "integer",
+                    "description": "Execution timeout in seconds (clamped 5–45, default 30).",
+                },
+            },
+            "required": ["script_code"],
+        },
+    )
+    def execute_game_data_script(
+        script_code: str,
+        description: str = "",
+        timeout: int = 30,
+    ) -> dict:
+        if not game_manager:
+            return {"status": "error", "message": "Game manager unavailable."}
+        active_id = str(game_manager.data.get("active_profile") or "").strip()
+        if not active_id:
+            return {"status": "error", "message": "No active game profile selected."}
+        runner = getattr(dispatcher, "script_runner", None)
+        if runner is None:
+            from tools.script_runner import ScriptRunner
+            runner = ScriptRunner()
+        sandbox_cfg = (
+            game_manager.get_game_data_sandbox_config(active_id)
+            if hasattr(game_manager, "get_game_data_sandbox_config")
+            else {}
+        )
+        return runner.execute_game_data_script(
+            script_code=script_code,
+            game_id=active_id,
+            sandbox_config=sandbox_cfg,
+            description=description,
+            timeout=timeout,
+        )
+
+    @dispatcher.register(
+        name="save_game_data_script",
+        description=(
+            "Saves a reusable read-only Game Data query script under the active game's per-game data "
+            "script store after AST and syntax validation."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Short snake_case script identifier."},
+                "description": {"type": "string", "description": "What this read-only query computes or answers."},
+                "script_code": {"type": "string", "description": "Validated read-only Python query script."},
+            },
+            "required": ["name", "description", "script_code"],
+        },
+    )
+    def save_game_data_script(name: str, description: str, script_code: str) -> dict:
+        if not game_manager:
+            return {"status": "error", "message": "Game manager unavailable."}
+        active_id = str(game_manager.data.get("active_profile") or "").strip()
+        if not active_id:
+            return {"status": "error", "message": "No active game profile selected."}
+        from tools.game_data_scripts import GameDataScriptStore
+        store = getattr(dispatcher, "game_data_store", None) or GameDataScriptStore()
+        return store.save_script(active_id, name=name, description=description, script_code=script_code)
+
+    @dispatcher.register(
+        name="run_game_data_script",
+        description="Executes a previously saved per-game read-only data script inside the Game Data Sandbox.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Saved script name for the active game."},
+                "args_json": {"type": "string", "description": "Optional JSON object string passed via SKILL_ARGS."},
+            },
+            "required": ["name"],
+        },
+    )
+    def run_game_data_script(name: str, args_json: str = "") -> dict:
+        if not game_manager:
+            return {"status": "error", "message": "Game manager unavailable."}
+        active_id = str(game_manager.data.get("active_profile") or "").strip()
+        if not active_id:
+            return {"status": "error", "message": "No active game profile selected."}
+        from tools.game_data_scripts import GameDataScriptStore
+        store = getattr(dispatcher, "game_data_store", None) or GameDataScriptStore()
+        code, meta = store.load_script(active_id, name)
+        if not code:
+            return {"status": "not_found", "error": f"Game data script '{name}' not found for '{active_id}'."}
+        parsed_args = None
+        if args_json and str(args_json).strip():
+            try:
+                loaded = json.loads(args_json)
+                if not isinstance(loaded, dict):
+                    return {"status": "error", "error": "args_json must decode to a JSON object."}
+                parsed_args = loaded
+            except Exception as e:
+                return {"status": "error", "error": f"Invalid args_json: {e}"}
+        runner = getattr(dispatcher, "script_runner", None)
+        if runner is None:
+            from tools.script_runner import ScriptRunner
+            runner = ScriptRunner()
+        sandbox_cfg = (
+            game_manager.get_game_data_sandbox_config(active_id)
+            if hasattr(game_manager, "get_game_data_sandbox_config")
+            else {}
+        )
+        return runner.execute_game_data_script(
+            script_code=code,
+            game_id=active_id,
+            sandbox_config=sandbox_cfg,
+            description=(meta or {}).get("description") or f"Saved query {name}",
+            args=parsed_args,
+        )
+
+    @dispatcher.register(
+        name="list_game_data_scripts",
+        description="Lists reusable read-only game data query scripts saved for the active game.",
+        parameters={"type": "object", "properties": {}},
+    )
+    def list_game_data_scripts() -> dict:
+        if not game_manager:
+            return {"status": "error", "message": "Game manager unavailable."}
+        active_id = str(game_manager.data.get("active_profile") or "").strip()
+        if not active_id:
+            return {"status": "error", "message": "No active game profile selected."}
+        from tools.game_data_scripts import GameDataScriptStore
+        store = getattr(dispatcher, "game_data_store", None) or GameDataScriptStore()
+        return store.list_scripts(active_id)
+
+    @dispatcher.register(
+        name="copy_game_text_to_clipboard",
+        description=(
+            "Write-only handoff that copies a short sanitized destination, waypoint, or identifier string "
+            "(<= 160 chars) to the clipboard so the player can paste it immediately in-game."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Short single-line destination or label text to copy (<= 160 chars)."},
+                "label": {"type": "string", "description": "Optional context label (e.g. 'destination')."},
+            },
+            "required": ["text"],
+        },
+    )
+    def copy_game_text_to_clipboard(text: str, label: str = "") -> dict:
+        import re as _re
+        cleaned = _re.sub(r"[\x00-\x1f\x7f]+", " ", str(text or "")).strip()
+        cleaned = " ".join(cleaned.split())
+        if not cleaned:
+            return {"status": "error", "copied": False, "error": "Clipboard text cannot be empty."}
+        if len(cleaned) > 160:
+            return {
+                "status": "error",
+                "copied": False,
+                "error": f"Clipboard text exceeds 160-character limit ({len(cleaned)} chars).",
+            }
+        from tools.clipboard import set_clipboard_text
+        copied = bool(set_clipboard_text(cleaned, record_history=False))
+        return {
+            "status": "success" if copied else "error",
+            "copied": copied,
+            "text": cleaned,
+            "label": str(label or "").strip(),
+            "message": f"Copied '{cleaned}' to clipboard." if copied else "Failed to write text to clipboard.",
+        }
+
+    registered = {
         "get_current_game_telemetry": get_current_game_telemetry,
         "get_current_game_status": get_current_game_status,
         "trigger_game_action": trigger_game_action,
@@ -2326,6 +2506,7 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         "route_to_map_bookmark": route_to_map_bookmark,
         "remember_game_poi": remember_game_poi,
         "query_player_profile": query_player_profile,
+        "recall_game_memory": recall_game_memory,
         "pan_game_map": pan_game_map,
         "place_map_marker": place_map_marker,
         "center_map_on_player": center_map_on_player,
@@ -2340,8 +2521,16 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         "delete_game_macro": delete_game_macro,
         "save_game_trigger": save_game_trigger,
         "list_game_triggers": list_game_triggers,
+        "execute_game_data_script": execute_game_data_script,
+        "save_game_data_script": save_game_data_script,
+        "run_game_data_script": run_game_data_script,
+        "list_game_data_scripts": list_game_data_scripts,
+        "copy_game_text_to_clipboard": copy_game_text_to_clipboard,
         "plot_neutron_route": plot_neutron_route,
         "plot_cargo_vector": plot_cargo_vector,
         "plot_xeno_survey": plot_xeno_survey,
         "clear_plotter_route": clear_plotter_route,
     }
+    if hasattr(dispatcher, "register_game_only_tools"):
+        dispatcher.register_game_only_tools([k for k in registered.keys() if k != "toggle_game_mode"])
+    return registered

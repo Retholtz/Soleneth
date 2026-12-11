@@ -38,10 +38,12 @@ class GameEngine:
 
     CORE_GAME_TOOL_NAMES: Set[str] = {
         "get_current_game_telemetry",
+        "get_current_game_status",
         "trigger_game_action",
         "toggle_game_mode",
         "query_game_intel",
         "query_player_profile",
+        "recall_game_memory",
         "record_copilot_observation",
         "update_game_scratchpad",
         "get_game_scratchpad",
@@ -50,12 +52,28 @@ class GameEngine:
         "search_and_route_destination",
         "route_to_map_bookmark",
         "remember_game_poi",
+        "pan_and_mark_map_location",
+        "pan_game_map",
+        "place_map_marker",
+        "center_map_on_player",
+        "spot_and_guide_map_landmark",
         "inspect_screen_context",
+        "calibrate_hud_bars",
+        "adjust_vr_hud",
         "click_game_ui_element",
         "complete_game_ui_task",
         "run_game_key_sequence",
         "save_game_macro",
+        "list_game_macros",
+        "delete_game_macro",
+        "save_game_trigger",
+        "list_game_triggers",
         "learn_stt_alias",
+        "execute_game_data_script",
+        "save_game_data_script",
+        "run_game_data_script",
+        "list_game_data_scripts",
+        "copy_game_text_to_clipboard",
         "launch_game_companion_app",
         "launch_application",
         "navigate_browser",
@@ -1717,6 +1735,7 @@ class GameEngine:
             f"3. ACTIONS, LIVE INTEL & MEMORY:\n"
             f"   - Call `get_current_game_telemetry` BEFORE answering cargo, vessel, location, or project-remaining questions (includes `station_project_matches` from local Market.json).\n"
             f"   - Use `query_game_intel(query, category)` for live market (`market`), multi-item/project one-stop stations (`shopping_list`, `query='project'`), station-to-station profit runs (`trade`), outfitting, services, and news (`news`). NEVER loop `category='market'` for multiple items — use `station_project_matches` or one `shopping_list` call. Never tell the player to check a website.\n"
+            f"   - Tiered In-Game Data Agency: Always prefer built-in game tools first for fast, deterministic actions, and ALWAYS execute cockpit/gameplay inputs via `trigger_game_action`, `run_game_key_sequence`, or macros (NEVER via scripts). When the player asks a novel in-game data, market, history, or planning question not covered by built-in tools, silently run `execute_game_data_script` (reading from `SOLENETH_GAME_TELEMETRY_DIR` / `SOLENETH_GAME_DATA_DIR` or querying allowed public APIs) and answer concisely in-character without reciting raw Python code aloud. Save reusable queries via `save_game_data_script` and reuse them via `list_game_data_scripts` / `run_game_data_script`. When asked to plot or target a discovered destination, use the game's route tool or `copy_game_text_to_clipboard`.\n"
             f"   - Navigation: use `route_to_map_bookmark` for numbered bookmarks, `remember_game_poi` to save POIs, and resolve named NPCs/bases/POIs to their parent routable system before calling `search_and_route_destination`.\n"
             f"   - UI, In-Game Chat & Macros: NEVER call `close_window` for in-game menus (use `trigger_game_action`). Use `complete_game_ui_task(goal=...)` for stateful menus/panels/services (Refuel, Repair, Request Docking). You CAN send in-game text chat messages via `run_game_key_sequence` (open the chat/comms panel, type any channel prefix + message, press Enter, then close the panel) — NEVER claim you lack access to in-game chat/comms. You CAN run ad-hoc sequences (`run_game_key_sequence`) and save reusable macros (`save_game_macro`). Never claim an action succeeded unless a tool confirmed it.\n"
             f"   - Use `get_game_scratchpad`, `update_game_scratchpad`, `record_copilot_observation`, and `search_copilot_log` for notes/intel. NEVER write vague placeholders like 'requirements logged' — when asked to note an on-screen manifest or start a new build/base, inspect the screen for actual item quantities (or tell the player if it's unreadable) and save the site via `remember_game_poi`.\n"
@@ -1745,6 +1764,17 @@ class GameEngine:
         return f"{immersion_banner}\n\n{game_context}"
 
     # --- Tool Fencing & Registration ---
+
+    def get_extra_game_only_tool_names(self) -> Set[str]:
+        """Returns extension and profile-specific tool names that must stay gated to Game Mode."""
+        extra = set(getattr(self, "_extension_tool_names", set()))
+        extra.update(getattr(self, "ELITE_DANGEROUS_TOOL_NAMES", set()))
+        for prof in self.manager.data.get("profiles", {}).values():
+            if isinstance(prof, dict):
+                et = prof.get("extra_tools")
+                if isinstance(et, (list, set, tuple)):
+                    extra.update(str(t) for t in et if t)
+        return extra
 
     def get_allowed_tool_names(self) -> Set[str]:
         """Returns allowed tool names for active game mode, including profile-specific and trusted extension tools."""
@@ -1817,6 +1847,8 @@ class GameEngine:
                 added = ext.register_tools(dispatcher, self.manager, engine=self.engine)
                 if isinstance(added, (list, set, tuple)):
                     self._extension_tool_names.update(str(t) for t in added if t)
+            if dispatcher is not None and hasattr(dispatcher, "register_game_only_tools"):
+                dispatcher.register_game_only_tools(self.get_extra_game_only_tool_names())
         except Exception as e:
             logger.debug("[GAME_ENGINE] Extension tool registration skipped: %s", e)
 

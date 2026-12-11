@@ -10,8 +10,10 @@ import datetime
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -183,6 +185,46 @@ class ScriptRunner:
         if args is not None:
             cmd.append(json.dumps(args))
         return cmd
+
+    def _build_game_data_cmd(self, script_file: str, args: Optional[dict] = None) -> List[str]:
+        if getattr(self, "_use_frozen_script_flag", False):
+            cmd = [self.python_exe, "--run-script", "--read-only-game-data", script_file]
+        else:
+            cmd = [self.python_exe, "-m", "core.script_bootstrap", "--read-only-game-data", script_file]
+        if args is not None:
+            cmd.append(json.dumps(args))
+        return cmd
+
+    def _get_game_data_execution_env(
+        self,
+        game_id: str,
+        sandbox_config: Optional[Dict[str, Any]],
+        scratch_dir: str,
+        args: Optional[dict] = None,
+    ) -> dict:
+        allowed_keys = set(SAFE_SUBPROCESS_ENV_KEYS) | _EXTRA_SAFE_ENV_KEYS
+        env: Dict[str, str] = {}
+        for key, val in os.environ.items():
+            if key.upper() in allowed_keys:
+                env[key] = val
+
+        # Strip arbitrary PYTHONPATH entries; expose repo root only for core.script_bootstrap.
+        env["PYTHONPATH"] = _REPO_ROOT
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        if args is not None:
+            env["SKILL_ARGS"] = json.dumps(args)
+
+        cfg = sandbox_config if isinstance(sandbox_config, dict) else {}
+        read_roots = [str(p) for p in (cfg.get("read_roots") or []) if str(p).strip()]
+        allowed_hosts = [str(h).strip().lower() for h in (cfg.get("allowed_hosts") or []) if str(h).strip()]
+        env["SOLENETH_GAME_ID"] = str(game_id or "")
+        env["SOLENETH_GAME_READ_ROOTS"] = os.pathsep.join(read_roots)
+        env["SOLENETH_GAME_TELEMETRY_DIR"] = str(cfg.get("telemetry_dir") or "")
+        env["SOLENETH_GAME_DATA_DIR"] = str(cfg.get("data_dir") or "")
+        env["SOLENETH_GAME_SCRATCH_DIR"] = str(scratch_dir or "")
+        env["SOLENETH_GAME_ALLOWED_HOSTS"] = ",".join(allowed_hosts)
+        return env
 
     def _get_execution_env(self, args: Optional[dict] = None) -> dict:
         allowed_keys = set(SAFE_SUBPROCESS_ENV_KEYS) | _EXTRA_SAFE_ENV_KEYS
@@ -786,6 +828,119 @@ class ScriptRunner:
                 "traceback": str(e),
                 "message": f"Skill failed to run: {e}"
             }
+
+    def execute_game_data_script(
+        self,
+        script_code: str,
+        game_id: str = "",
+        sandbox_config: Optional[Dict[str, Any]] = None,
+        description: str = "",
+        args: Optional[dict] = None,
+        timeout: int = 30,
+    ) -> Dict[str, Any]:
+        """
+        Validates and executes a read-only Game Data Python script inside an ephemeral
+        scratch directory with `profile="game_data"` AST checks and `--read-only-game-data`
+        runtime filesystem, SQLite, and HTTPS domain enforcement.
+        """
+        script_clean = (script_code or "").strip()
+        if not script_clean:
+            return {"status": "error", "exit_code": 1, "error": "Script code cannot be empty."}
+
+        is_safe, error_msg = validate_python_script(script_clean, profile="game_data")
+        if not is_safe:
+            return {
+                "status": "blocked",
+                "block_reason": "ast_gatekeeper",
+                "exit_code": 1,
+                "description": description,
+                "error": f"AST Gatekeeper Rejected: {error_msg}",
+                "message": f"Game data script blocked by safety policy: {error_msg}",
+            }
+
+        clamped_timeout = max(5, min(45, int(timeout or 30)))
+        safe_gid = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(game_id or "game")).strip("_") or "game"
+        scratch_dir = tempfile.mkdtemp(prefix=f"soleneth_gd_{safe_gid}_")
+        script_file = os.path.join(scratch_dir, "query_script.py")
+        t0 = time.perf_counter()
+
+        try:
+            with open(script_file, "w", encoding="utf-8") as f:
+                f.write(script_clean + "\n")
+
+            cmd = self._build_game_data_cmd(script_file, args)
+            env = self._get_game_data_execution_env(game_id, sandbox_config, scratch_dir, args=args)
+
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                cwd=scratch_dir,
+                env=env,
+            )
+            try:
+                stdout_raw, stderr_raw = proc.communicate(timeout=clamped_timeout)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                exit_code = int(proc.returncode or 0)
+            except subprocess.TimeoutExpired:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+                return {
+                    "status": "timeout",
+                    "exit_code": 1,
+                    "duration_ms": round(elapsed_ms, 1),
+                    "description": description,
+                    "error": f"Game data query timed out after {clamped_timeout}s.",
+                    "message": f"Game data query timed out after {clamped_timeout}s.",
+                }
+
+            stdout = (stdout_raw or "").strip()
+            stderr = (stderr_raw or "").strip()
+            if len(stdout) > 2500:
+                stdout = stdout[:2500] + "\n... [truncated]"
+            if len(stderr) > 1500:
+                stderr = stderr[:1500] + "\n... [truncated]"
+
+            success = (exit_code == 0)
+            msg = (
+                f"Game data query succeeded." + (f" ({description})" if description else "")
+                if success
+                else f"Game data query failed (exit code {exit_code})."
+            )
+            if success and stdout:
+                msg += f" Output: {stdout}"
+            elif not success and stderr:
+                msg += f" Error: {stderr}"
+
+            return {
+                "status": "success" if success else "error",
+                "exit_code": exit_code,
+                "duration_ms": round(elapsed_ms, 1),
+                "description": description,
+                "stdout": stdout,
+                "stderr": stderr,
+                "error": stderr if not success else "",
+                "message": msg,
+            }
+        except Exception as e:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            return {
+                "status": "error",
+                "exit_code": 1,
+                "duration_ms": round(elapsed_ms, 1),
+                "description": description,
+                "error": str(e),
+                "message": f"Game data query failed to execute: {e}",
+            }
+        finally:
+            shutil.rmtree(scratch_dir, ignore_errors=True)
 
 
 def execute_cached_script(script_path: str, intent_label: str = "adhoc_task", timeout_seconds: int = 30) -> tuple:

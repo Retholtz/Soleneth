@@ -28,6 +28,15 @@
   ],
   "universe_name": "Milky Way",
   "default_callsign": "Commander",
+  "game_data_sandbox": {
+    "allowed_hosts": [
+      "spansh.co.uk",
+      "www.edsm.net",
+      "edsm.net",
+      "inara.cz",
+      "edastro.com"
+    ]
+  },
   "default_vr_presets": {
     "Combat": {
       "name": "Combat",

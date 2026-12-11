@@ -1377,6 +1377,32 @@ class EliteDangerousExtension(GameExtension):
                     out[ck] = bool(cv)
         return out
 
+    def get_data_sandbox_config(
+        self,
+        game_id: str,
+        profile: Optional[Dict[str, Any]] = None,
+        game_manager: Any = None,
+    ) -> Optional[Dict[str, Any]]:
+        if not self.matches_game(game_id, profile):
+            return None
+        gm = game_manager or self.game_manager
+        telemetry_dir = self._resolve_journal_dir(gm) or ""
+        indexer = self.journal_indexer or (getattr(gm, "ed_journal_indexer", None) if gm is not None else None)
+        db_path = getattr(indexer, "db_path", None) if indexer is not None else None
+        data_dir = os.path.dirname(os.path.abspath(db_path)) if isinstance(db_path, str) and db_path.strip() else ""
+        if not data_dir:
+            from core.paths import user_data_path
+            cand = user_data_path("data", "elite_dangerous")
+            if os.path.isdir(cand):
+                data_dir = os.path.abspath(cand)
+        read_roots = [p for p in (telemetry_dir, data_dir) if p]
+        return {
+            "allowed_hosts": ["spansh.co.uk", "www.edsm.net", "edsm.net", "inara.cz", "edastro.com"],
+            "telemetry_dir": telemetry_dir,
+            "data_dir": data_dir,
+            "read_roots": read_roots,
+        }
+
     def get_system_prompt_hint(
         self,
         game_id: str,
@@ -1394,8 +1420,10 @@ class EliteDangerousExtension(GameExtension):
             "   - For live Powerplay 2.0 pledge/rank/merits/system stance, BGS faction influences, active conflicts, or BGS "
             "tick countdown, call `get_bgs_powerplay_status`.\n"
             "   - For planetary Lat/Long waypoints, call `manage_surface_waypoint`.\n"
-            "   - For Fleet Carrier Tritium routing or Road to Riches exploration plotting (with optional `max_results` stops 1–100), call `plot_carrier_route` or `plot_road_to_riches`.\n"
-            "   - For Criminal systems, Lawful Black Markets, Record Cleaners, Smuggling Runs (A -> B), or multi-hop Shadow Runs (`shadow_run` / `start_shadow_run`), call `query_underworld`.\n"
+            "   - For Fleet Carrier Tritium routing or Road to Riches exploration plotting (with optional `max_results` stops 1–100 and `max_ls`), call `plot_carrier_route` or `plot_road_to_riches`.\n"
+            "   - For active plotter status, copying the next hop, or skipping/advancing a hop on the active route, call `manage_active_route`.\n"
+            "   - For star system bodies/stations/biomes or nearest Horizons Material Traders, call `query_system_intel`.\n"
+            "   - For Piracy/Underworld overview, Criminal systems (`criminal_systems`), Lawful Black Markets (`black_markets`), Record Cleaners (`record_cleaners`), Smuggling Runs (`corridors` / `start_corridor`), Shadow Runs (`shadow_run` / `start_shadow_run`), and active run control (`run_status` / `advance_run` / `continue_shadow_run` / `clear_run`), call `query_underworld`.\n"
             "   - For active Massacre mission stack counts, lowest-faction Grab Next hints, or stack payout/Cr-per-hour, call `get_massacre_stack_status`.\n"
             "   - For Horizons Material Trader swaps/downgrades needed to cover Engineering Shopping List shortfalls, call `get_material_trader_plan`.\n"
             "   - For Frontier Codex lifetime totals, Pilot's Federation/Navy ranks, monthly session summaries, visited systems, docked stations, encountered/destroyed NPCs, ships, or exobiology scans, call "
@@ -1460,6 +1488,11 @@ class EliteDangerousExtension(GameExtension):
             indexer = ext.journal_indexer or getattr(game_manager, "ed_journal_indexer", None)
             if indexer is None:
                 return {"success": False, "error": "Commander history indexer is not initialized."}
+            if str(query_type or "").strip().lower() == "summary" and hasattr(indexer, "catch_up"):
+                try:
+                    indexer.catch_up()
+                except Exception as exc:
+                    logger.debug("[ED_EXT] History summary catch_up error: %s", exc)
             return indexer.query_history(query_type=query_type, target=target, limit=limit)
 
         @dispatcher.register(
@@ -1778,6 +1811,7 @@ class EliteDangerousExtension(GameExtension):
                     "max_results": {"type": "integer", "description": "Number of stops/systems to include (1–100, default 25)."},
                     "min_value": {"type": "integer", "description": "Minimum body scan/map value in Cr (default 500000)."},
                     "use_mapping_value": {"type": "boolean", "description": "Use DSS mapping values (default true)."},
+                    "max_ls": {"type": "integer", "description": "Max arrival distance in LS (default 5000)."},
                 },
             },
         )
@@ -1789,6 +1823,7 @@ class EliteDangerousExtension(GameExtension):
             max_results: int = 25,
             min_value: int = 500000,
             use_mapping_value: bool = True,
+            max_ls: int = 5000,
         ) -> Dict[str, Any]:
             return ext.handle_bridge_action(
                 "plot_spansh_route",
@@ -1801,6 +1836,7 @@ class EliteDangerousExtension(GameExtension):
                     "max_results": max_results,
                     "min_value": min_value,
                     "use_mapping_value": use_mapping_value,
+                    "max_ls": max_ls,
                 },
                 game_manager=game_manager,
                 engine=engine,
@@ -1869,9 +1905,10 @@ class EliteDangerousExtension(GameExtension):
         @dispatcher.register(
             name="query_underworld",
             description=(
-                "Finds nearby Elite Dangerous 4.5.0.0 Criminal systems, Lawful Black Markets, "
-                "Record Cleaners (including High Criminal PFB cleaners), 2-leg Smuggling Runs (A -> B), "
-                "or multi-hop Shadow Run smuggling circuits (`shadow_run` / `start_shadow_run`)."
+                "Full Elite Dangerous 4.5.0.0 Piracy & Underworld suite: live contraband/stock overview (`overview`), "
+                "Criminal systems (`criminal_systems`), Lawful Black Markets (`black_markets`), Record Cleaners (`record_cleaners`), "
+                "Smuggling Runs (`corridors`, `start_corridor`), multi-hop Shadow Runs (`shadow_run`, `start_shadow_run`), "
+                "and active run controls (`run_status`, `advance_run`, `continue_shadow_run`, `clear_run`)."
             ),
             parameters={
                 "type": "object",
@@ -1879,26 +1916,38 @@ class EliteDangerousExtension(GameExtension):
                     "mode": {
                         "type": "string",
                         "enum": [
-                            "record_cleaners",
-                            "black_markets",
+                            "overview",
                             "criminal_systems",
+                            "black_markets",
+                            "record_cleaners",
                             "corridors",
+                            "start_corridor",
                             "shadow_run",
                             "start_shadow_run",
+                            "run_status",
+                            "advance_run",
+                            "continue_shadow_run",
+                            "clear_run",
                         ],
-                        "description": "Underworld query mode.",
+                        "description": "Underworld query or run-control mode.",
+                    },
+                    "reference_system": {
+                        "type": "string",
+                        "description": "Optional anchor star system (defaults to live system).",
                     },
                     "radius_ly": {
                         "type": "number",
-                        "description": "Search radius in LY (default 60).",
+                        "description": "Search radius in LY (default 60; 80 for record_cleaners).",
                     },
-                    "hops": {
-                        "type": "integer",
-                        "description": "For shadow_run / start_shadow_run: number of Buy->Sell hops (2–20, default 5).",
+                    "min_pad": {
+                        "type": "string",
+                        "enum": ["S", "M", "L"],
+                        "description": "Minimum landing pad size override (defaults to active ship pad).",
                     },
-                    "max_leg_ly": {
-                        "type": "number",
-                        "description": "For shadow_run / start_shadow_run: max leg distance in LY (default 45).",
+                    "security_filter": {
+                        "type": "string",
+                        "enum": ["all", "high", "medium", "low"],
+                        "description": "For criminal_systems: security tier filter (default 'all').",
                     },
                     "high_criminal_only": {
                         "type": "boolean",
@@ -1908,79 +1957,326 @@ class EliteDangerousExtension(GameExtension):
                         "type": "boolean",
                         "description": "For black_markets: only return stations updated since 4.5.0.0.",
                     },
+                    "copy_top_target": {
+                        "type": "boolean",
+                        "description": "If true on criminal_systems/black_markets/record_cleaners, copy the top matching system to clipboard.",
+                    },
+                    "max_source_ly": {
+                        "type": "number",
+                        "description": "For corridors/start_corridor: max buy-station radius in LY (default 40).",
+                    },
+                    "max_drop_ly": {
+                        "type": "number",
+                        "description": "For corridors/start_corridor: max sell-station leg distance in LY (default 45).",
+                    },
+                    "jump_range_ly": {
+                        "type": "number",
+                        "description": "Ship jump range override in LY.",
+                    },
+                    "cargo_capacity": {
+                        "type": "integer",
+                        "description": "Ship cargo capacity override in tons.",
+                    },
+                    "corridor_index": {
+                        "type": "integer",
+                        "description": "For start_corridor: 0-based index of planned corridor to start (default 0).",
+                    },
+                    "hops": {
+                        "type": "integer",
+                        "description": "For shadow_run / start_shadow_run: number of Buy->Sell hops (2–20, default 5).",
+                    },
+                    "max_leg_ly": {
+                        "type": "number",
+                        "description": "For shadow_run / start_shadow_run: max leg distance in LY (default 45).",
+                    },
+                    "delta": {
+                        "type": "integer",
+                        "description": "For advance_run: leg step increment (+1 next stop, -1 previous stop; default 1).",
+                    },
+                    "extra_hops": {
+                        "type": "integer",
+                        "description": "For continue_shadow_run: number of fresh non-repeating hops to append (2–20, default 5).",
+                    },
                 },
                 "required": ["mode"],
             },
         )
         def query_underworld(
             mode: str,
-            radius_ly: float = 60.0,
-            hops: int = 5,
-            max_leg_ly: float = 45.0,
+            reference_system: str = "",
+            radius_ly: Optional[float] = None,
+            min_pad: str = "",
+            security_filter: str = "all",
             high_criminal_only: bool = False,
             verified_only: bool = False,
+            copy_top_target: bool = False,
+            max_source_ly: Optional[float] = None,
+            max_drop_ly: Optional[float] = None,
+            jump_range_ly: Optional[float] = None,
+            cargo_capacity: Optional[int] = None,
+            corridor_index: int = 0,
+            hops: int = 5,
+            max_leg_ly: float = 45.0,
+            delta: int = 1,
+            extra_hops: int = 5,
         ) -> Dict[str, Any]:
-            ctx = ext._get_live_underworld_context(game_manager)
-            uw = ext._ensure_underworld(game_manager)
             m = str(mode or "record_cleaners").strip().lower()
+            ref_arg = str(reference_system or "").strip()
+
+            def _maybe_copy_top(res_dict: Dict[str, Any], list_key: str, sys_keys: tuple) -> Dict[str, Any]:
+                if not copy_top_target or not isinstance(res_dict, dict):
+                    return res_dict
+                items = res_dict.get(list_key) or []
+                top_sys = ""
+                if isinstance(items, list) and items and isinstance(items[0], dict):
+                    for k in sys_keys:
+                        cand = str(items[0].get(k) or "").strip()
+                        if cand:
+                            top_sys = cand
+                            break
+                copied = ext._copy_system_to_clipboard(top_sys, game_manager) if top_sys else False
+                return {**res_dict, "copied_system": top_sys, "clipboard_copied": copied}
+
+            if m == "overview":
+                return ext.handle_bridge_action(
+                    "piracy_get_overview",
+                    {"reference_system": ref_arg},
+                    game_manager=game_manager,
+                    engine=engine,
+                ) or {"success": False, "error": "Underworld overview unavailable."}
+
             if m == "criminal_systems":
-                return uw.find_criminal_systems(
-                    ctx["system_name"],
-                    radius_ly=radius_ly,
-                    reference_pos=ctx["star_pos"],
-                )
+                res = ext.handle_bridge_action(
+                    "piracy_find_criminal_systems",
+                    {
+                        "reference_system": ref_arg,
+                        "radius_ly": float(radius_ly or 60.0),
+                        "security_filter": str(security_filter or "all").strip().lower(),
+                    },
+                    game_manager=game_manager,
+                    engine=engine,
+                ) or {"success": False, "error": "Criminal systems lookup unavailable."}
+                return _maybe_copy_top(res, "systems", ("name", "system", "system_name"))
+
             if m == "black_markets":
-                return uw.find_lawful_black_markets(
-                    ctx["system_name"],
-                    radius_ly=radius_ly,
-                    min_pad=ctx["min_pad"],
-                    verified_only=verified_only,
-                    reference_pos=ctx["star_pos"],
-                )
-            if m == "corridors":
-                return uw.plan_smuggling_corridor(
-                    ctx["system_name"],
-                    jump_range_ly=ctx["jump_range_ly"],
-                    cargo_capacity=ctx["cargo_capacity"],
-                    min_pad=ctx["min_pad"],
-                    current_station=ctx["station_name"],
-                    current_station_is_criminal=ctx["station_is_criminal"],
-                    reference_pos=ctx["star_pos"],
-                )
+                res = ext.handle_bridge_action(
+                    "piracy_find_black_markets",
+                    {
+                        "reference_system": ref_arg,
+                        "radius_ly": float(radius_ly or 60.0),
+                        "min_pad": str(min_pad or "").strip().upper(),
+                        "verified_only": bool(verified_only),
+                    },
+                    game_manager=game_manager,
+                    engine=engine,
+                ) or {"success": False, "error": "Black market lookup unavailable."}
+                return _maybe_copy_top(res, "stations", ("system", "system_name", "name"))
+
+            if m == "record_cleaners":
+                res = ext.handle_bridge_action(
+                    "piracy_find_record_cleaners",
+                    {
+                        "reference_system": ref_arg,
+                        "radius_ly": max(60.0, float(radius_ly or 80.0)),
+                        "min_pad": str(min_pad or "").strip().upper(),
+                        "high_criminal_only": bool(high_criminal_only),
+                    },
+                    game_manager=game_manager,
+                    engine=engine,
+                ) or {"success": False, "error": "Record cleaner lookup unavailable."}
+                return _maybe_copy_top(res, "stations", ("system", "system_name", "name"))
+
+            if m in ("corridors", "start_corridor"):
+                plan_res = ext.handle_bridge_action(
+                    "piracy_plan_smuggling_corridor",
+                    {
+                        "reference_system": ref_arg,
+                        "min_pad": str(min_pad or "").strip().upper(),
+                        "max_source_ly": float(max_source_ly or 40.0),
+                        "max_drop_ly": float(max_drop_ly or 45.0),
+                        "jump_range_ly": jump_range_ly,
+                        "cargo_capacity": cargo_capacity,
+                    },
+                    game_manager=game_manager,
+                    engine=engine,
+                ) or {"success": False, "error": "Smuggling corridor planner unavailable."}
+                if m == "corridors":
+                    return plan_res
+                corridors = plan_res.get("corridors") or []
+                if not corridors:
+                    return {**plan_res, "started": False, "error": plan_res.get("error") or "No smuggling corridors found to start."}
+                idx = max(0, min(len(corridors) - 1, int(corridor_index or 0)))
+                selected = corridors[idx]
+                start_res = ext.handle_bridge_action(
+                    "piracy_start_run",
+                    {"reference_system": ref_arg, "run": selected},
+                    game_manager=game_manager,
+                    engine=engine,
+                ) or {}
+                return {
+                    **plan_res,
+                    "selected_corridor": selected,
+                    "started": bool(start_res.get("success")),
+                    "active_smuggling_run": start_res.get("active_smuggling_run"),
+                    "target_system": start_res.get("target_system") or start_res.get("copied_system") or "",
+                    "clipboard_copied": bool(start_res.get("clipboard_copied")),
+                }
+
             if m in ("shadow_run", "start_shadow_run"):
-                plan_res = uw.plan_shadow_run(
-                    ctx["system_name"],
-                    hops=max(2, min(20, int(hops or 5))),
-                    jump_range_ly=ctx["jump_range_ly"],
-                    cargo_capacity=ctx["cargo_capacity"],
-                    min_pad=ctx["min_pad"],
-                    max_leg_ly=float(max_leg_ly or 45.0),
-                    reference_pos=ctx["star_pos"],
-                )
+                plan_res = ext.handle_bridge_action(
+                    "piracy_plan_shadow_run",
+                    {
+                        "reference_system": ref_arg,
+                        "hops": max(2, min(20, int(hops or 5))),
+                        "max_leg_ly": float(max_leg_ly or 45.0),
+                        "min_pad": str(min_pad or "").strip().upper(),
+                        "jump_range_ly": jump_range_ly,
+                        "cargo_capacity": cargo_capacity,
+                    },
+                    game_manager=game_manager,
+                    engine=engine,
+                ) or {"success": False, "error": "Shadow Run planner unavailable."}
                 if m == "start_shadow_run" and plan_res.get("success"):
-                    start_res = uw.start_run(
-                        plan_res,
-                        current_system=ctx["system_name"],
-                        current_station=ctx["station_name"],
-                        docked=ctx["docked"],
-                    )
-                    target_sys = start_res.get("target_system") or ""
-                    copied = ext._copy_system_to_clipboard(target_sys, game_manager) if target_sys else False
+                    start_res = ext.handle_bridge_action(
+                        "piracy_start_run",
+                        {"reference_system": ref_arg, "run": plan_res},
+                        game_manager=game_manager,
+                        engine=engine,
+                    ) or {}
                     return {
                         **plan_res,
                         "started": bool(start_res.get("success")),
                         "active_smuggling_run": start_res.get("active_smuggling_run"),
-                        "target_system": target_sys,
-                        "clipboard_copied": copied,
+                        "target_system": start_res.get("target_system") or start_res.get("copied_system") or "",
+                        "clipboard_copied": bool(start_res.get("clipboard_copied")),
                     }
                 return plan_res
-            return uw.find_record_cleaners(
-                ctx["system_name"],
-                radius_ly=max(60.0, float(radius_ly or 80.0)),
-                min_pad=ctx["min_pad"],
-                high_criminal_only=high_criminal_only,
-                reference_pos=ctx["star_pos"],
-            )
+
+            if m == "run_status":
+                uw = ext._ensure_underworld(game_manager)
+                active = uw.get_active_run()
+                if not active:
+                    return {"success": True, "active": False, "active_smuggling_run": None, "message": "No active smuggling or Shadow Run."}
+                cur_leg = active.get("current_leg") or {}
+                return {
+                    "success": True,
+                    "active": True,
+                    "run_id": active.get("run_id"),
+                    "mode": active.get("mode"),
+                    "current_stop_index": active.get("current_leg_index"),
+                    "total_stops": active.get("total_legs"),
+                    "current_stop": cur_leg,
+                    "estimated_profit": active.get("estimated_profit"),
+                    "active_smuggling_run": active,
+                }
+
+            if m == "advance_run":
+                return ext.handle_bridge_action(
+                    "piracy_advance_run",
+                    {"delta": int(delta if delta is not None else 1)},
+                    game_manager=game_manager,
+                    engine=engine,
+                ) or {"success": False, "error": "Failed to advance active run."}
+
+            if m == "continue_shadow_run":
+                return ext.handle_bridge_action(
+                    "piracy_continue_shadow_run",
+                    {"reference_system": ref_arg, "extra_hops": max(2, min(20, int(extra_hops or 5)))},
+                    game_manager=game_manager,
+                    engine=engine,
+                ) or {"success": False, "error": "Failed to extend active Shadow Run."}
+
+            if m == "clear_run":
+                return ext.handle_bridge_action(
+                    "piracy_clear_run",
+                    {},
+                    game_manager=game_manager,
+                    engine=engine,
+                ) or {"success": False, "error": "Failed to clear active run."}
+
+            return {"success": False, "error": f"Unknown query_underworld mode '{mode}'."}
+
+        @dispatcher.register(
+            name="query_system_intel",
+            description=(
+                "Queries Elite Dangerous star system intel (bodies, exobiology/geo signals, orbital stations) "
+                "or nearest Horizons Material Traders (Raw, Manufactured, Encoded) for a system."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query_type": {
+                        "type": "string",
+                        "enum": ["system_summary", "material_traders"],
+                        "description": "Type of system intel query (default 'system_summary').",
+                    },
+                    "system_name": {
+                        "type": "string",
+                        "description": "Star system name (defaults to live current system).",
+                    },
+                },
+            },
+        )
+        def query_system_intel(
+            query_type: str = "system_summary",
+            system_name: str = "",
+        ) -> Dict[str, Any]:
+            from .system_intel import get_ed_system_intel_manager
+            target_sys = str(system_name or "").strip()
+            if not target_sys:
+                loc = ext._get_live_location_fields(game_manager)
+                target_sys = str(loc.get("system_name") or "").strip()
+            if not target_sys:
+                return {"success": False, "error": "No target or current star system available."}
+            intel_mgr = get_ed_system_intel_manager()
+            qt = str(query_type or "system_summary").strip().lower()
+            if qt == "material_traders":
+                res = intel_mgr.build_material_traders_sync(target_sys)
+                return {"success": bool(res.get("traders") is not None), "query_type": "material_traders", "system": target_sys, **(res if isinstance(res, dict) else {"result": res})}
+            cached = intel_mgr.get_cached_system_intel(target_sys)
+            snap = cached if isinstance(cached, dict) and cached.get("bodies") is not None else intel_mgr.build_system_intel_sync(target_sys)
+            return {"success": True, "query_type": "system_summary", "system": target_sys, **(snap if isinstance(snap, dict) else {"intel": snap})}
+
+        @dispatcher.register(
+            name="manage_active_route",
+            description=(
+                "Inspects the active Elite Dangerous plotter route status, copies the current next hop to "
+                "the clipboard (`copy_next_hop`), or advances/skips to the next hop (`skip_hop`)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["status", "copy_next_hop", "skip_hop"],
+                        "description": "Active route action (default 'status').",
+                    },
+                    "route_type": {
+                        "type": "string",
+                        "description": "Optional route type override ('neutron', 'cargo', 'xeno', 'carrier', 'riches').",
+                    },
+                },
+            },
+        )
+        def manage_active_route(action: str = "status", route_type: str = "") -> Dict[str, Any]:
+            plotter = ext.plotter or (getattr(game_manager, "ed_plotter", None) if game_manager is not None else None)
+            if plotter is None:
+                return {"success": False, "error": "Plotter is not initialized."}
+            act = str(action or "status").strip().lower()
+            rt = str(route_type or "").strip().lower() or None
+            if act == "copy_next_hop":
+                return plotter.copy_next_hop(rt)
+            if act == "skip_hop":
+                return plotter.skip_hop(rt)
+            snap = plotter.get_snapshot()
+            active_rt = rt or snap.get("active_route_type")
+            active_route = (snap.get("routes") or {}).get(active_rt) if active_rt else None
+            return {
+                "success": True,
+                "active_route_type": active_rt,
+                "route": active_route,
+                "last_copied_hop": snap.get("last_copied_hop"),
+            }
 
         return [
             "query_commander_history",
@@ -1993,6 +2289,8 @@ class EliteDangerousExtension(GameExtension):
             "get_massacre_stack_status",
             "get_material_trader_plan",
             "query_underworld",
+            "query_system_intel",
+            "manage_active_route",
         ]
 
     def _copy_system_to_clipboard(self, sys_name: str, game_manager: Any = None) -> bool:

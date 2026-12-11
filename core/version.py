@@ -3,7 +3,7 @@ Soleneth - Application Version & Release Metadata
 Single source of truth for the current application version and GitHub repository.
 """
 
-APP_VERSION = "0.86.8.3"
+APP_VERSION = "0.86.8.4"
 APP_CHANNEL = "Alpha"
 GITHUB_OWNER = "Retholtz"
 GITHUB_REPO = "Soleneth"

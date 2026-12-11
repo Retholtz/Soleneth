@@ -155,6 +155,18 @@ class GameExtension:
         """Optional extra in-character tool/workflow guidance appended to the Game Mode system prompt."""
         return ""
 
+    def get_data_sandbox_config(
+        self,
+        game_id: str,
+        profile: Optional[Dict[str, Any]] = None,
+        game_manager: Any = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Optional declarative read-only Game Data Sandbox config for `game_id`:
+        return dict with `allowed_hosts`, `read_roots`, `telemetry_dir`, and/or `data_dir`.
+        """
+        return None
+
 
 def get_extensions_dir(base_dir: Optional[str] = None) -> str:
     path = base_dir or user_data_path("data", "game_extensions")

@@ -1964,10 +1964,20 @@ class ToolDispatcher:
         self.last_target_app = ""
         self._custom_declarations: Dict[str, dict] = dict(_CUSTOM_TOOL_DECLARATIONS)
         self._custom_handlers: Dict[str, Callable] = dict(_CUSTOM_TOOL_HANDLERS)
+        self._game_only_tool_names: set = set()
         self._active_scopes: List[str] = []
         self.skill_router = BM25CatalogRouter()
         self._catalog_mtime = 0.0
         self._refresh_skill_index()
+
+    def register_game_only_tools(self, names: Any) -> None:
+        """Marks registered tool names as Game-Mode-only so they never leak into Desktop Mode."""
+        if not names:
+            return
+        for name in names:
+            n = str(name or "").strip()
+            if n and n != "toggle_game_mode":
+                self._game_only_tool_names.add(n)
 
     def _get_game_manager(self):
         ge = getattr(self, "game_engine", None)
@@ -2125,30 +2135,49 @@ class ToolDispatcher:
 
         game_only_tools = {
             "get_current_game_telemetry",
+            "get_current_game_status",
             "trigger_game_action",
             "query_game_intel",
+            "query_player_profile",
+            "recall_game_memory",
             "record_copilot_observation",
             "get_copilot_observations",
             "set_copilot_guidance_level",
+            "update_game_scratchpad",
+            "get_game_scratchpad",
+            "search_copilot_log",
             "open_game_map",
             "pan_and_mark_map_location",
             "pan_game_map",
             "place_map_marker",
             "zoom_game_map",
             "center_game_map",
+            "center_map_on_player",
             "spot_and_guide_map_landmark",
             "search_and_route_destination",
             "route_to_map_bookmark",
             "remember_game_poi",
             "assist_game_navigation",
+            "launch_game_companion_app",
+            "calibrate_hud_bars",
             "click_game_ui_element",
             "complete_game_ui_task",
             "save_game_macro",
-            "learn_stt_alias",
             "list_game_macros",
             "delete_game_macro",
+            "save_game_trigger",
+            "list_game_triggers",
+            "learn_stt_alias",
             "run_game_key_sequence",
+            "execute_game_data_script",
+            "save_game_data_script",
+            "run_game_data_script",
+            "list_game_data_scripts",
+            "copy_game_text_to_clipboard",
         }
+        game_only_tools.update(self._game_only_tool_names)
+        if ge and hasattr(ge, "get_extra_game_only_tool_names"):
+            game_only_tools.update(ge.get_extra_game_only_tool_names())
         for name_key, d in self._custom_declarations.items():
             if not is_gm and name_key in game_only_tools:
                 continue

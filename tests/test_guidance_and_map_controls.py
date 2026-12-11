@@ -134,11 +134,15 @@ class TestGuidanceAndMapControls(unittest.TestCase):
         self.assertEqual(res.action_type, "guidance_level_change")
         self.assertEqual(self.engine.manager.get_guidance_level("crimson_desert"), "companion")
 
-        # 3. "guidance level tactical"
-        res = self.engine.intercept_voice_turn("guidance level tactical")
+        # 3. "set guidance level tactical"
+        res = self.engine.intercept_voice_turn("set guidance level tactical")
         self.assertTrue(res.handled)
         self.assertEqual(res.action_type, "guidance_level_change")
         self.assertEqual(self.engine.manager.get_guidance_level("crimson_desert"), "tactical")
+
+        # Interrogatives must pass through to the LLM (not hijacked by deterministic guidance regex)
+        q_res = self.engine.intercept_voice_turn("What guidance level should I use?")
+        self.assertFalse(q_res.handled)
 
     # --- 3. Core Tool Names and Registration ---
 
@@ -333,10 +337,14 @@ class TestGuidanceAndMapControls(unittest.TestCase):
         self.assertEqual(res.details["navigation_mode"], "mouse_keyboard")
 
         # 4. Controller
-        res = self.engine.intercept_voice_turn("map navigation mode controller")
+        res = self.engine.intercept_voice_turn("set map navigation mode controller")
         self.assertTrue(res.handled)
         self.assertEqual(res.action_type, "navigation_mode_change")
         self.assertEqual(res.details["navigation_mode"], "controller")
+
+        # Interrogatives must pass through to the LLM (not hijacked by deterministic map mode regex)
+        q_res = self.engine.intercept_voice_turn("What is the best map navigation mode for a controller?")
+        self.assertFalse(q_res.handled)
 
     def test_spot_and_guide_map_landmark_tool(self):
         dispatcher = ToolDispatcher()

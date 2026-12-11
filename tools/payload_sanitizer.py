@@ -22,6 +22,8 @@ SUMMARY_CHAR_LIMIT = 500
 SCRIPT_EXECUTION_TOOLS = {
     "execute_automation_script",
     "run_saved_script",
+    "execute_game_data_script",
+    "run_game_data_script",
 }
 SCRIPT_STDERR_CHAR_CAP = 800
 SCRIPT_STDOUT_CHAR_CAP = 1000

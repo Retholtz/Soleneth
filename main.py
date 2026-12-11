@@ -36,8 +36,8 @@ def strip_mark_of_the_web(target_dir: Path) -> int:
 # Placed BEFORE strip_mark_of_the_web() and GUI imports so child script runs start
 # immediately without walking _internal/ or launching WebView2/audio.
 if len(sys.argv) >= 3 and sys.argv[1] == "--run-script":
-    from core.script_bootstrap import run_sandboxed_script
-    sys.exit(run_sandboxed_script(sys.argv[2], sys.argv[3:]))
+    from core.script_bootstrap import main as _bootstrap_main
+    sys.exit(_bootstrap_main(sys.argv[2:]))
 
 # Fast-path API cost breakdown CLI mode (--cost-report): prints feature-level USD spend
 # from SQLite api_usage_log and exits without launching WebView2 or audio.

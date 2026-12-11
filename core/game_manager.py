@@ -6093,3 +6093,94 @@ Format strictly as valid JSON.
                 )
 
         return tabs
+
+    def get_game_data_sandbox_config(self, game_id: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Resolves the read-only Game Data Sandbox config (`allowed_hosts`, `read_roots`,
+        `telemetry_dir`, `data_dir`) declaratively from the active GameModule and any matching
+        GameExtension. Returns empty lists if none are configured.
+        """
+        from core.game_modules import get_module_for_game
+        from core.paths import user_data_path
+
+        gid = str(game_id if game_id is not None else self.data.get("active_profile") or "").strip()
+        prof = self.get_profile(gid) if gid else {}
+        if not isinstance(prof, dict):
+            prof = {}
+
+        hosts: List[str] = []
+        read_roots: List[str] = []
+        telemetry_dir = ""
+        data_dir = ""
+
+        def _add_host(raw: Any) -> None:
+            h = str(raw or "").strip().lower().strip(".")
+            if h and h not in hosts:
+                hosts.append(h)
+
+        def _add_root(raw: Any) -> None:
+            p = str(raw or "").strip()
+            if p:
+                abs_p = os.path.abspath(p)
+                if abs_p not in read_roots:
+                    read_roots.append(abs_p)
+
+        # 1. Declarative module.json `game_data_sandbox`
+        try:
+            mod = get_module_for_game(gid, profile=prof) if gid else None
+            if isinstance(mod, dict):
+                sb = mod.get("game_data_sandbox")
+                if isinstance(sb, dict):
+                    for h in sb.get("allowed_hosts") or []:
+                        _add_host(h)
+                    for r in sb.get("read_roots") or []:
+                        _add_root(r)
+        except Exception:
+            pass
+
+        # 2. Matching GameExtension hook
+        if gid:
+            for ext in getattr(self, "active_extensions", {}).values():
+                try:
+                    if hasattr(ext, "matches_game") and ext.matches_game(gid, prof) and hasattr(ext, "get_data_sandbox_config"):
+                        cfg = ext.get_data_sandbox_config(gid, profile=prof, game_manager=self)
+                        if isinstance(cfg, dict):
+                            for h in cfg.get("allowed_hosts") or []:
+                                _add_host(h)
+                            if cfg.get("telemetry_dir") and not telemetry_dir:
+                                telemetry_dir = os.path.abspath(str(cfg["telemetry_dir"]))
+                            if cfg.get("data_dir") and not data_dir:
+                                data_dir = os.path.abspath(str(cfg["data_dir"]))
+                            for r in cfg.get("read_roots") or []:
+                                _add_root(r)
+                except Exception:
+                    pass
+
+        # 3. Telemetry adapter & per-game data dir fallbacks
+        if not telemetry_dir:
+            adapter = getattr(self, "active_telemetry_adapter", None)
+            cand_tel = (
+                getattr(adapter, "journal_dir", None)
+                or getattr(adapter, "telemetry_dir", None)
+                or prof.get("telemetry_dir")
+                or ""
+            )
+            if cand_tel:
+                telemetry_dir = os.path.abspath(str(cand_tel))
+        if telemetry_dir:
+            _add_root(telemetry_dir)
+
+        if not data_dir and gid:
+            cand_data = user_data_path("data", gid)
+            if os.path.isdir(cand_data):
+                data_dir = os.path.abspath(cand_data)
+        if data_dir:
+            _add_root(data_dir)
+
+        return {
+            "game_id": gid,
+            "allowed_hosts": hosts,
+            "read_roots": read_roots,
+            "telemetry_dir": telemetry_dir,
+            "data_dir": data_dir,
+        }
