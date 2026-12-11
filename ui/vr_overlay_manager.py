@@ -2813,13 +2813,28 @@ def parse_vr_hud_voice_command(text: str, agent_name: str = "Soleneth") -> Optio
             low,
         )
     if not m_preset:
-        # Built-in quick mode phrases: "Combat preset", "Docked mode", "Exploration preset", "On Foot mode"
+        # Built-in quick mode phrases: "Docked mode", "Exploration preset", "On Foot mode";
+        # require explicit HUD/VR/overlay context for "combat mode" so bound game toggles are not shadowed.
         m_preset = re.match(
-            r"^(combat|exploration|docked|on\s+foot)\s+(?:vr\s+)?(?:hud\s+)?(?:preset|mode)$",
+            r"^(exploration|docked|on\s+foot)\s+(?:vr\s+)?(?:hud\s+)?(?:preset|mode)$",
+            low,
+        )
+    if not m_preset:
+        m_preset = re.match(
+            r"^(combat)\s+(?:vr\s+)?(?:hud\s+)?preset$",
+            low,
+        )
+    if not m_preset:
+        m_preset = re.match(
+            r"^(?:(?:vr|hud|overlay)\s+(combat)\s+mode|(combat)\s+(?:vr|hud|overlay)\s+mode)$",
             low,
         )
     if m_preset:
-        preset_name = m_preset.group(1).strip()
+        preset_name = (
+            next((g for g in m_preset.groups() if g), "")
+            if len(m_preset.groups()) > 1
+            else (m_preset.group(1) or "")
+        ).strip()
         if preset_name:
             return {
                 "action": "preset",
@@ -2848,6 +2863,14 @@ def parse_vr_hud_voice_command(text: str, agent_name: str = "Soleneth") -> Optio
     if not re.search(r"\b(?:hud|overlay)\b", low):
         return None
 
+    # Reject interrogatives/questions (e.g. "Why is my HUD so dim?", "Is my HUD too dim?")
+    raw_trimmed = str(text or "").strip()
+    if raw_trimmed.endswith("?") or re.match(
+        r"^(?:why|what|how|where|when|who|is|are|was|were|do|does|did|should|could|would|can\s+you\s+tell)\b",
+        low,
+    ):
+        return None
+
     # Determine magnitude bucket
     pos_step = 0.10
     scale_step = 0.10
@@ -2866,15 +2889,22 @@ def parse_vr_hud_voice_command(text: str, agent_name: str = "Soleneth") -> Optio
                 mag_label = "farther "
                 break
 
-    # 4. Opacity: "make the HUD [slightly] more transparent / dimmer / brighter / more opaque"
-    if re.search(r"\b(?:more\s+transparent|less\s+opaque|dimmer|dim|fainter|transparent)\b", low):
+    # 4. Opacity: imperative phrases only ("make the HUD [slightly] more transparent / dimmer / brighter / more opaque")
+    _opacity_imp = re.match(
+        r"^(?:make|set|turn|adjust|dim|brighten|fade|darken|lighten|increase|decrease|lower|raise|more|less)\b",
+        low,
+    ) or re.match(
+        r"^(?:the\s+)?(?:vr\s+)?(?:hud|overlay)\s+(?:more\s+|less\s+|slightly\s+|a\s+lot\s+)?(?:transparent|dimmer|dim|fainter|brighter|opaque|clearer)\b",
+        low,
+    )
+    if _opacity_imp and re.search(r"\b(?:more\s+transparent|less\s+opaque|dimmer|dim|fainter|transparent)\b", low):
         return {
             "action": "nudge",
             "deltas": {"d_opacity": round(-opacity_step, 3)},
             "spoken_ack": "HUD dimmed.",
             "ui_message": f"VR HUD opacity {int(round(-opacity_step * 100)):+d}%",
         }
-    if re.search(r"\b(?:brighter|more\s+opaque|less\s+transparent|clearer|opaque)\b", low):
+    if _opacity_imp and re.search(r"\b(?:brighter|more\s+opaque|less\s+transparent|clearer|opaque)\b", low):
         return {
             "action": "nudge",
             "deltas": {"d_opacity": round(opacity_step, 3)},

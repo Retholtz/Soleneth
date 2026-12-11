@@ -517,8 +517,8 @@ class TestEliteWorkOrderC(unittest.TestCase):
         panel_html = (REPO_ROOT / "assets/game_modules/elite_dangerous/panel.html").read_text(encoding="utf-8")
         companion_html = (REPO_ROOT / "assets/game_modules/elite_dangerous/companion.html").read_text(encoding="utf-8")
 
-        self.assertEqual(len(re.findall(r'class="icarus-tab-btn[^"]*"\s+data-tab="([^"]+)"', panel_html)), 9)
-        self.assertEqual(len(re.findall(r'class="subtab-btn[^"]*"\s+data-subtab="([^"]+)"', companion_html)), 9)
+        self.assertEqual(len(re.findall(r'class="icarus-tab-btn[^"]*"\s+data-tab="([^"]+)"', panel_html)), 10)
+        self.assertEqual(len(re.findall(r'class="subtab-btn[^"]*"\s+data-subtab="([^"]+)"', companion_html)), 11)
 
         for fence in (
             "/* === MASSACRE STACK TRACKER === */",

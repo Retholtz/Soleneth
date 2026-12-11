@@ -532,9 +532,10 @@ def resolve_ui_task_telemetry_hooks(
 class MacroRunner:
     """Manages state-aware keybind triggering and composite visual/keystroke sequence execution."""
 
-    def __init__(self):
+    def __init__(self, game_manager: Any = None):
         self._abort_event = threading.Event()
         self._active_sequence_thread: Optional[threading.Thread] = None
+        self._game_manager = game_manager
 
     def abort_running_sequence(self) -> None:
         """Signals any running macro sequence to abort immediately."""
@@ -870,8 +871,19 @@ class MacroRunner:
                 ):
                     try:
                         profile.setdefault("learned_ui_recipes", {})[goal.lower()] = ui_res["learned_recipe"]
-                    except Exception:
-                        pass
+                        gm = getattr(self, "_game_manager", None)
+                        if gm is not None and hasattr(gm, "_save_profiles") and isinstance(getattr(gm, "data", None), dict):
+                            profiles = gm.data.get("profiles") or {}
+                            target_gid = None
+                            for gid, p_obj in profiles.items():
+                                if p_obj is profile:
+                                    target_gid = gid
+                                    break
+                            if not target_gid:
+                                target_gid = gm.data.get("active_profile")
+                            gm._save_profiles(gm.data, target_game_id=target_gid)
+                    except Exception as exc:
+                        logger.warning("[MACRO] Failed persisting learned UI recipe for '%s': %s", goal, exc)
                 if not isinstance(ui_res, dict) or ui_res.get("status") != "verified_done":
                     if abort_failed or (isinstance(ui_res, dict) and ui_res.get("status") == "denied"):
                         err_out = {

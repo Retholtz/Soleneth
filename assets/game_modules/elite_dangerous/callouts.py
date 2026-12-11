@@ -1718,7 +1718,8 @@ class EliteCalloutsEngine:
     def _handle_ship_targeted(self, game_id: str, ev: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """
         Parses 4.5.0.0 `ShipTargeted` global & unconfirmed bounty fields (`GlobalBounty`,
-        `LocalUnconfirmedFactionBounty`) and emits one deduplicated Tactical Officer callout per target.
+        `LocalUnconfirmedFactionBounty`, `LocalUnconfirmedPowerBounty`) and emits one
+        deduplicated Tactical Officer callout per target.
         """
         if not bool(ev.get("TargetLocked")):
             return None
@@ -1737,11 +1738,13 @@ class EliteCalloutsEngine:
 
         global_bounty = _parse_int_credit(ev.get("GlobalBounty"))
         local_ucb = _parse_int_credit(ev.get("LocalUnconfirmedFactionBounty"))
+        local_power_ucb = _parse_int_credit(ev.get("LocalUnconfirmedPowerBounty"))
         _global_fine = _parse_int_credit(ev.get("GlobalFine"))
         _local_ufine = _parse_int_credit(ev.get("LocalUnconfirmedFactionFine"))
+        _local_power_ufine = _parse_int_credit(ev.get("LocalUnconfirmedPowerFine"))
         legal_status = str(ev.get("LegalStatus") or "").strip()
 
-        if global_bounty <= 0 and local_ucb <= 0:
+        if global_bounty <= 0 and local_ucb <= 0 and local_power_ucb <= 0:
             return None
 
         pilot = str(ev.get("PilotName_Localised") or ev.get("PilotName") or "").strip()
@@ -1749,7 +1752,7 @@ class EliteCalloutsEngine:
         faction = str(ev.get("Faction") or "").strip()
         target_key = "|".join([_normalize_key(pilot), _normalize_key(ship), _normalize_key(faction)])
         if target_key == "||":
-            target_key = f"bounty:{global_bounty}:{local_ucb}"
+            target_key = f"bounty:{global_bounty}:{local_ucb}:{local_power_ucb}"
 
         with self._lock:
             if target_key in self._announced_target_bounties:
@@ -1758,15 +1761,20 @@ class EliteCalloutsEngine:
                 self._announced_target_bounties.clear()
             self._announced_target_bounties.add(target_key)
 
-        if global_bounty > 0 and local_ucb > 0:
-            msg = (
-                f"Target scanned — {format_credits(global_bounty)} global bounty, "
-                f"plus {format_credits(local_ucb)} unconfirmed local bounty."
-            )
-        elif global_bounty > 0:
-            msg = f"Target scanned — {format_credits(global_bounty)} global bounty."
+        parts: List[str] = []
+        if global_bounty > 0:
+            parts.append(f"{format_credits(global_bounty)} global bounty")
+        if local_ucb > 0:
+            parts.append(f"{format_credits(local_ucb)} unconfirmed local bounty")
+        if local_power_ucb > 0:
+            parts.append(f"{format_credits(local_power_ucb)} unconfirmed power bounty")
+
+        if len(parts) == 1:
+            msg = f"Target scanned — {parts[0]}."
+        elif len(parts) == 2:
+            msg = f"Target scanned — {parts[0]}, plus {parts[1]}."
         else:
-            msg = f"Target scanned — {format_credits(local_ucb)} unconfirmed local bounty."
+            msg = f"Target scanned — {parts[0]}, {parts[1]}, plus {parts[2]}."
 
         return self._emit_callout(
             game_id=game_id,

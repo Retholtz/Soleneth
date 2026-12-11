@@ -3253,7 +3253,7 @@
           sendWsJson({ type: 'select_campaign', campaign_id: cid });
           closeNavDrawer();
           showCompanionViewPane('pane-hud');
-          showToast(`🎲 Resuming ${btn.textContent.replace('🎲', '').trim()}…`);
+          showToast(`🎲 Viewing ${btn.textContent.replace('🎲', '').trim()}…`);
         });
       });
     } catch (_) {

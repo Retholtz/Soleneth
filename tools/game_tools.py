@@ -4,6 +4,7 @@ Provides game status/telemetry inspection, macro triggering, market lookup,
 co-pilot observations, scratchpad management, and visual map navigation/waypoint setting.
 """
 
+import os
 import re
 import time
 from typing import Optional, Dict, Any
@@ -160,8 +161,8 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         ):
             try:
                 game_manager.maybe_auto_learn_from_last_utterance(active_id, resolved_target=phrase)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("[STT LEXICON] Auto-learn failed on trigger_game_action: %s", exc)
         return res
 
     @dispatcher.register(
@@ -319,6 +320,15 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         if isinstance(profile, dict) and not telemetry_state.get("active_projects") and isinstance(profile.get("tracked_projects"), dict):
             telemetry_state["active_projects"] = dict(profile["tracked_projects"])
 
+        # Pass local Market.json path on this ephemeral copy for 0ms docked-origin market reads
+        if game_manager is not None and not telemetry_state.get("_local_market_path"):
+            adapter = getattr(game_manager, "active_telemetry_adapter", None)
+            tdir = getattr(adapter, "telemetry_dir", None) if adapter is not None else None
+            if tdir:
+                mpath = os.path.join(str(tdir), "Market.json")
+                if os.path.isfile(mpath):
+                    telemetry_state["_local_market_path"] = mpath
+
         # 3. Tier 1 Declarative REST Intel Engine (from profile override or .solenethmodule.json `intel_endpoints`)
         intel_endpoints: Dict[str, Any] = {}
         if isinstance(mod, dict) and isinstance(mod.get("intel_endpoints"), dict):
@@ -375,13 +385,16 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                     "intel": live_res.get("intel", ""),
                 }
             if cat_norm == "trade":
-                return {
+                err_out = {
                     "status": "error",
                     "game": game_title,
                     "category": cat_norm,
                     "source": live_res.get("source"),
                     "error": live_res.get("error") or "Could not verify live EDDN market prices for both stations. Do not guess trade prices.",
                 }
+                if live_res.get("error_type"):
+                    err_out["error_type"] = live_res.get("error_type")
+                return err_out
 
         if not ref_location:
             ref_location = "Current Location"
@@ -1557,8 +1570,8 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         ):
             try:
                 game_manager.maybe_auto_learn_from_last_utterance(active_id, resolved_target=goal)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("[STT LEXICON] Auto-learn failed on complete_game_ui_task: %s", exc)
         return res
 
     MACRO_STEP_ITEMS_SCHEMA: Dict[str, Any] = {
@@ -1640,7 +1653,7 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         )
         model_endpoint = _resolve_tier2_game_model(engine)
         seq_name = str(description or "ad_hoc_sequence").strip() or "ad_hoc_sequence"
-        return game_manager.macro_runner._run_sequence(
+        res = game_manager.macro_runner._run_sequence(
             name=seq_name,
             seq_def={"steps": norm_steps, "sync": True, "ack": description or f"Executed {len(norm_steps)}-step sequence."},
             profile=profile,
@@ -1648,6 +1661,25 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             vision_client=vision_client,
             model_endpoint=model_endpoint,
         )
+        if (
+            isinstance(res, dict)
+            and res.get("status") == "executed"
+            and active_id
+            and hasattr(game_manager, "maybe_auto_learn_from_last_utterance")
+        ):
+            resolved_for_learn = ""
+            seq_low = seq_name.lower()
+            prof_seqs = profile.get("sequences") or {}
+            if isinstance(prof_seqs, dict) and any(str(k).strip().lower() == seq_low for k in prof_seqs):
+                resolved_for_learn = seq_name
+            elif len(norm_steps) == 1 and norm_steps[0].get("action") == "trigger_bind":
+                resolved_for_learn = str(norm_steps[0].get("phrase") or norm_steps[0].get("bind") or "").strip()
+            if resolved_for_learn:
+                try:
+                    game_manager.maybe_auto_learn_from_last_utterance(active_id, resolved_target=resolved_for_learn)
+                except Exception as exc:
+                    logger.warning("[STT LEXICON] Auto-learn failed on run_game_key_sequence: %s", exc)
+        return res
 
     @dispatcher.register(
         name="save_game_macro",
@@ -2233,6 +2265,50 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             "message": f"Removed the {target_rt} route from the plotter.",
         }
 
+    @dispatcher.register(
+        name="learn_stt_alias",
+        description=(
+            "Saves a speech-to-text mishearing correction for the active game so future utterances "
+            "automatically rewrite the misheard phrase to the canonical game command or term and hit "
+            "the zero-latency fast path."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "heard_phrase": {
+                    "type": "string",
+                    "description": "The exact misheard phrase from the player's voice transcript (1 to 6 words)."
+                },
+                "corrected_phrase": {
+                    "type": "string",
+                    "description": "The canonical game command, keybind phrase, or term it should rewrite to."
+                },
+            },
+            "required": ["heard_phrase", "corrected_phrase"],
+        },
+    )
+    def learn_stt_alias(heard_phrase: str, corrected_phrase: str) -> dict:
+        if not game_manager:
+            return {"status": "error", "message": "Game manager unavailable."}
+        active_id = game_manager.data.get("active_profile", "")
+        if not active_id:
+            return {"status": "error", "message": "No active game profile selected."}
+        res = game_manager.add_stt_lexicon_entry(
+            active_id,
+            heard_phrase,
+            corrected_phrase,
+            source="auto",
+        )
+        if not res.get("success"):
+            return {"status": "error", "message": res.get("error") or "Failed to save STT alias."}
+        return {
+            "status": "success",
+            "game_id": active_id,
+            "heard": res.get("heard") or heard_phrase,
+            "corrected": res.get("corrected") or corrected_phrase,
+            "message": f"Learned STT alias: '{res.get('heard') or heard_phrase}' -> '{res.get('corrected') or corrected_phrase}'.",
+        }
+
     return {
         "get_current_game_telemetry": get_current_game_telemetry,
         "get_current_game_status": get_current_game_status,
@@ -2259,6 +2335,7 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         "complete_game_ui_task": complete_game_ui_task,
         "run_game_key_sequence": run_game_key_sequence,
         "save_game_macro": save_game_macro,
+        "learn_stt_alias": learn_stt_alias,
         "list_game_macros": list_game_macros,
         "delete_game_macro": delete_game_macro,
         "save_game_trigger": save_game_trigger,

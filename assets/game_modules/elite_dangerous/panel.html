@@ -203,23 +203,28 @@
     .icarus-tab-bar {
       display: flex;
       align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
+      gap: 4px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
       padding: 4px;
       border-radius: 9px;
       background: var(--bg-card);
       border: 1px solid var(--border-cyan);
     }
+    .icarus-tab-bar::-webkit-scrollbar { display: none; }
 
     .icarus-tab-btn {
-      padding: 6px 14px;
+      flex: 0 0 auto;
+      white-space: nowrap;
+      padding: 6px 11px;
       border-radius: 6px;
       border: 1px solid transparent;
       background: transparent;
       color: var(--text-dim);
-      font-size: 0.76rem;
+      font-size: 0.74rem;
       font-weight: 700;
-      letter-spacing: 0.06em;
+      letter-spacing: 0.05em;
       text-transform: uppercase;
       cursor: pointer;
       transition: all 0.14s ease;
@@ -508,6 +513,132 @@
       margin-top: 2px;
       margin-bottom: 1px;
     }
+
+    /* === CONTROLS REWORK === */
+    .ctrl-acc-section {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin-bottom: 6px;
+    }
+    .ctrl-acc-section.is-collapsed .deck-controls {
+      display: none;
+    }
+    .ctrl-acc-header {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: transparent;
+      border: none;
+      border-bottom: 1px solid rgba(245, 158, 11, 0.22);
+      padding: 2px 0 3px 0;
+      cursor: pointer;
+    }
+    .ctrl-acc-chevron {
+      font-size: 0.72rem;
+      color: var(--text-dim);
+    }
+    .deck-btn.is-unfitted {
+      opacity: 0.56;
+      border-style: dashed;
+    }
+    .deck-btn.is-fitted .deck-state-pill {
+      background: rgba(16, 185, 129, 0.22);
+      border-color: rgba(52, 211, 153, 0.68);
+      color: var(--tone-emerald-text);
+    }
+    /* === END CONTROLS REWORK === */
+
+    /* === PIRACY TAB === */
+    .pir-tier-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 0.62rem;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .pir-tier-high { background: rgba(245, 158, 11, 0.22); border: 1px solid rgba(245, 158, 11, 0.6); color: var(--tone-amber-text); }
+    .pir-tier-medium { background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.5); color: var(--cyan); }
+    .pir-tier-low { background: rgba(148, 163, 184, 0.14); border: 1px solid rgba(148, 163, 184, 0.35); color: var(--text-dim); }
+    .pir-verified-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 0.62rem;
+      font-weight: 800;
+      background: rgba(16, 185, 129, 0.18);
+      border: 1px solid rgba(52, 211, 153, 0.55);
+      color: var(--tone-emerald-text);
+    }
+    .pir-pfb-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 0.62rem;
+      font-weight: 800;
+      background: rgba(244, 63, 94, 0.18);
+      border: 1px solid rgba(251, 113, 133, 0.55);
+      color: var(--tone-crimson-text);
+    }
+    .pir-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.35);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .pir-filter-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .pir-pill-btn {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: transparent;
+      color: var(--text-dim);
+      font-size: 0.68rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .pir-pill-btn.active {
+      border-color: rgba(245, 158, 11, 0.72);
+      background: rgba(245, 158, 11, 0.18);
+      color: var(--amber-bright);
+    }
+    .pir-active-run-bar {
+      padding: 10px 12px;
+      border-radius: 10px;
+      margin-bottom: 10px;
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.15), rgba(15, 23, 42, 0.75));
+      border: 1px solid rgba(245, 158, 11, 0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .pir-risk-high { background: rgba(244, 63, 94, 0.18); border: 1px solid rgba(251, 113, 133, 0.55); color: var(--tone-crimson-text); }
+    .pir-risk-medium { background: rgba(245, 158, 11, 0.18); border: 1px solid rgba(245, 158, 11, 0.55); color: var(--tone-amber-text); }
+    .pir-risk-low { background: rgba(16, 185, 129, 0.18); border: 1px solid rgba(52, 211, 153, 0.55); color: var(--tone-emerald-text); }
+    .pir-confirmed-badge { background: rgba(16, 185, 129, 0.18); border: 1px solid rgba(52, 211, 153, 0.55); color: var(--tone-emerald-text); }
+    .pir-candidate-badge { background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.52); color: var(--tone-amber-text); }
+    .deck-btn.is-holding {
+      border-color: rgba(56, 189, 248, 0.9);
+      background: rgba(14, 165, 233, 0.28);
+      color: var(--tone-cyan-bright);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.45);
+    }
+    /* === END PIRACY TAB === */
 
     .deck-btn {
       position: relative;
@@ -1878,6 +2009,7 @@
       <button type="button" class="icarus-tab-btn" data-tab="materials">Materials</button>
       <button type="button" class="icarus-tab-btn" data-tab="construction">Construction</button>
       <button type="button" class="icarus-tab-btn" data-tab="bgs_pp">BGS / PP</button>
+      <button type="button" class="icarus-tab-btn" data-tab="piracy">Piracy</button>
       <button type="button" class="icarus-tab-btn" data-tab="career">Career</button>
       <label class="auto-tab-toggle" title="Automatically switch Bridge tabs on Docked, Jump, Supercruise, Combat, Touchdown, or Disembark (pauses 45s after manual clicks)">
         <input type="checkbox" id="chkAutoSwitchTabs" />
@@ -1983,74 +2115,127 @@
         <div class="panel-card">
           <h3 class="card-title">Quick Bridge Controls</h3>
 
-          <div class="deck-section-label">Ship State</div>
-          <div class="deck-controls">
-            <button type="button" class="deck-btn" id="btnNightVision" data-phrase="toggle night vision">
-              <span class="deck-btn-label">Night Vision</span>
-              <span class="deck-state-pill">○ OFF</span>
+          <!-- === CONTROLS REWORK === -->
+          <div class="ctrl-acc-section" data-ctrl-sec="Ship State">
+            <button type="button" class="ctrl-acc-header" data-panel-ctrl-sec="Ship State">
+              <span class="deck-section-label" style="margin:0;">Ship State</span>
+              <span class="ctrl-acc-chevron">▾</span>
             </button>
-            <button type="button" class="deck-btn" id="btnLights" data-phrase="toggle ship lights">
-              <span class="deck-btn-label">Ship Lights</span>
-              <span class="deck-state-pill">○ OFF</span>
-            </button>
-            <button type="button" class="deck-btn" id="btnGear" data-phrase="deploy landing gear">
-              <span class="deck-btn-label">Landing Gear</span>
-              <span class="deck-state-pill">○ OFF</span>
-            </button>
-            <button type="button" class="deck-btn" id="btnScoop" data-phrase="toggle cargo scoop">
-              <span class="deck-btn-label">Cargo Scoop</span>
-              <span class="deck-state-pill">○ OFF</span>
-            </button>
+            <div class="deck-controls">
+              <button type="button" class="deck-btn" id="btnNightVision" data-phrase="toggle night vision">
+                <span class="deck-btn-label">Night Vision</span>
+                <span class="deck-state-pill">○ OFF</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnLights" data-phrase="toggle ship lights">
+                <span class="deck-btn-label">Ship Lights</span>
+                <span class="deck-state-pill">○ OFF</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnGear" data-phrase="deploy landing gear">
+                <span class="deck-btn-label">Landing Gear</span>
+                <span class="deck-state-pill">○ OFF</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnScoop" data-phrase="toggle cargo scoop">
+                <span class="deck-btn-label">Cargo Scoop</span>
+                <span class="deck-state-pill">○ OFF</span>
+              </button>
+            </div>
           </div>
 
-          <div class="deck-section-label">Navigation</div>
-          <div class="deck-controls">
-            <button type="button" class="deck-btn" id="btnFsd" data-phrase="frame shift drive">
-              <span class="deck-btn-label">Enable FSD Drive</span>
-              <span class="deck-state-pill">○ OFF</span>
+          <div class="ctrl-acc-section" data-ctrl-sec="Navigation">
+            <button type="button" class="ctrl-acc-header" data-panel-ctrl-sec="Navigation">
+              <span class="deck-section-label" style="margin:0;">Navigation</span>
+              <span class="ctrl-acc-chevron">▾</span>
             </button>
-            <button type="button" class="deck-btn" id="btnSupercruise" data-phrase="enter supercruise">
-              <span class="deck-btn-label">Supercruise</span>
-              <span class="deck-state-pill">○ OFF</span>
-            </button>
-            <button type="button" class="deck-btn" id="btnGalaxyMap" data-phrase="open galaxy map">
-              <span class="deck-btn-label">Galaxy Map</span>
-            </button>
-            <button type="button" class="deck-btn" id="btnSystemMap" data-phrase="open system map">
-              <span class="deck-btn-label">System Map</span>
-            </button>
-            <button type="button" class="deck-btn" id="btnDocking" data-phrase="request docking">
-              <span class="deck-btn-label">Request Docking</span>
-            </button>
-            <button type="button" class="deck-btn" id="btnPlotNextJump" data-phrase="plot next jump">
-              <span class="deck-btn-label">Plot Next Jump</span>
-            </button>
+            <div class="deck-controls">
+              <button type="button" class="deck-btn" id="btnFsd" data-phrase="frame shift drive">
+                <span class="deck-btn-label">Enable FSD Drive</span>
+                <span class="deck-state-pill">○ OFF</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnSupercruise" data-phrase="enter supercruise">
+                <span class="deck-btn-label">Supercruise</span>
+                <span class="deck-state-pill">○ OFF</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnGalaxyMap" data-phrase="open galaxy map">
+                <span class="deck-btn-label">Galaxy Map</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnSystemMap" data-phrase="open system map">
+                <span class="deck-btn-label">System Map</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnDocking" data-phrase="request docking">
+                <span class="deck-btn-label">Request Docking</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnPlotNextJump" data-phrase="plot next jump">
+                <span class="deck-btn-label">Plot Next Jump</span>
+              </button>
+            </div>
           </div>
 
-          <div class="deck-section-label">Combat / Heat</div>
-          <div class="deck-controls">
-            <button type="button" class="deck-btn warn" id="btnHardpoints" data-phrase="deploy hardpoints">
-              <span class="deck-btn-label">Deploy Hardpoints</span>
-              <span class="deck-state-pill">○ OFF</span>
+          <div class="ctrl-acc-section" data-ctrl-sec="Smuggling">
+            <button type="button" class="ctrl-acc-header" data-panel-ctrl-sec="Smuggling">
+              <span class="deck-section-label" style="margin:0;">Smuggling</span>
+              <span class="ctrl-acc-chevron">▾</span>
             </button>
-            <button type="button" class="deck-btn warn" id="btnFlightAssist" data-phrase="toggle flight assist">
-              <span class="deck-btn-label">Flight Assist</span>
-              <span class="deck-state-pill">○ OFF</span>
-            </button>
-            <button type="button" class="deck-btn warn" id="btnSilent" data-phrase="silent running">
-              <span class="deck-btn-label">Silent Running</span>
-              <span class="deck-state-pill">○ OFF</span>
-            </button>
-            <button type="button" class="deck-btn" id="btnShieldCell" data-phrase="use shield cell">
-              <span class="deck-btn-label">Use Shield Cell</span>
-            </button>
-            <button type="button" class="deck-btn" id="btnHeatsink" data-phrase="deploy heat sink">
-              <span class="deck-btn-label">Deploy Heatsink</span>
-            </button>
-            <button type="button" class="deck-btn" id="btnChaff" data-phrase="fire chaff">
-              <span class="deck-btn-label">Deploy Chaff</span>
-            </button>
+            <div class="deck-controls">
+              <button type="button" class="deck-btn warn" id="btnSilent" data-phrase="silent running">
+                <span class="deck-btn-label">Silent Running</span>
+                <span class="deck-state-pill">○ OFF</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnBlockScan" data-phrase="block scan">
+                <span class="deck-btn-label">Block Scan</span>
+                <span class="deck-state-pill" id="pillBlockScan">—</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnSmugHeatsink" data-phrase="deploy heat sink">
+                <span class="deck-btn-label">Heat Sink</span>
+                <span class="deck-state-pill" id="pillSmugHeatsink">—</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnSmugDocking" data-phrase="request docking">
+                <span class="deck-btn-label">Request Docking</span>
+              </button>
+            </div>
           </div>
+
+          <div class="ctrl-acc-section" data-ctrl-sec="Combat / Heat">
+            <button type="button" class="ctrl-acc-header" data-panel-ctrl-sec="Combat / Heat">
+              <span class="deck-section-label" style="margin:0;">Combat / Heat</span>
+              <span class="ctrl-acc-chevron">▾</span>
+            </button>
+            <div class="deck-controls">
+              <button type="button" class="deck-btn warn" id="btnHardpoints" data-phrase="deploy hardpoints">
+                <span class="deck-btn-label">Deploy Hardpoints</span>
+                <span class="deck-state-pill">○ OFF</span>
+              </button>
+              <button type="button" class="deck-btn warn" id="btnFlightAssist" data-phrase="toggle flight assist">
+                <span class="deck-btn-label">Flight Assist</span>
+                <span class="deck-state-pill">○ OFF</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnShieldCell" data-phrase="use shield cell">
+                <span class="deck-btn-label">Use Shield Cell</span>
+                <span class="deck-state-pill" id="pillShieldCell">—</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnHeatsink" data-phrase="deploy heat sink">
+                <span class="deck-btn-label">Deploy Heatsink</span>
+                <span class="deck-state-pill" id="pillHeatsink">—</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnChaff" data-phrase="fire chaff">
+                <span class="deck-btn-label">Deploy Chaff</span>
+                <span class="deck-state-pill" id="pillChaff">—</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnHighestThreat" data-phrase="target highest threat">
+                <span class="deck-btn-label">Highest Threat</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnNextHostile" data-phrase="next hostile">
+                <span class="deck-btn-label">Next Hostile</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnNextSubsystem" data-phrase="next subsystem">
+                <span class="deck-btn-label">Next Subsystem</span>
+              </button>
+              <button type="button" class="deck-btn" id="btnDeployFighter" data-phrase="deploy fighter">
+                <span class="deck-btn-label">Deploy Fighter</span>
+                <span class="deck-state-pill" id="pillDeployFighter">—</span>
+              </button>
+            </div>
+          </div>
+          <!-- === END CONTROLS REWORK === -->
         </div>
       </div>
     </div>
@@ -2234,6 +2419,16 @@
             <div class="plot-field" data-plot-modes="xeno,riches">
               <label for="plotFormRadius">Search Radius (LY)</label>
               <input id="plotFormRadius" type="number" step="1" min="5" max="200" value="25" />
+            </div>
+            <div class="plot-field" data-plot-modes="riches">
+              <label for="plotFormRichesStops">Stops (1–100)</label>
+              <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+                <input id="plotFormRichesStops" type="number" step="1" min="1" max="100" value="25" style="width:62px;" />
+                <button type="button" class="pir-pill-btn" data-riches-stops="10">10</button>
+                <button type="button" class="pir-pill-btn active" data-riches-stops="25">25</button>
+                <button type="button" class="pir-pill-btn" data-riches-stops="50">50</button>
+                <button type="button" class="pir-pill-btn" data-riches-stops="100">100</button>
+              </div>
             </div>
             <div class="plot-field" data-plot-modes="riches">
               <label for="plotFormMinVal">Min Body Value (Cr)</label>
@@ -2602,6 +2797,151 @@
       </div>
     </div>
     <!-- === END CAREER TAB === -->
+
+    <!-- === PIRACY TAB === -->
+    <!-- TAB 9: PIRACY, SMUGGLING RUNS, SHADOW RUN & UNDERWORLD -->
+    <div id="pane-piracy" class="tab-view hidden">
+      <div id="piracyActiveRunBar" class="pir-active-run-bar hidden"></div>
+
+      <details id="piracyHoldDetails" class="panel-card" open style="margin-bottom:10px;">
+        <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;list-style:none;">
+          <span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="card-title" style="border:none;padding:0;margin:0;">🏴‍☠️ Live Hold &amp; Docked Contraband</span>
+            <span id="piracyShipStrip" class="sys-source-pill">STANDBY</span>
+            <span id="piracyRefSysBadge" class="sys-source-pill">Ref: —</span>
+          </span>
+          <button type="button" id="btnPiracyRefresh" class="plotter-btn">Refresh Underworld</button>
+        </summary>
+        <div class="two-col-grid" style="margin-top:8px;">
+          <div>
+            <div style="font-size:0.72rem;font-weight:700;color:var(--amber);margin-bottom:4px;">Hold &amp; Stolen Cargo</div>
+            <div id="piracyHoldBody" class="scroll-list" style="max-height:220px;">
+              <div class="empty-msg">Click Refresh Underworld to scan Cargo.json…</div>
+            </div>
+          </div>
+          <div>
+            <div style="font-size:0.72rem;font-weight:700;color:var(--amber);margin-bottom:4px;">Contraband Sold Here (IllegalElsewhere)</div>
+            <div id="piracyMarketBody" class="scroll-list" style="max-height:220px;">
+              <div class="empty-msg">Dock at a Criminal port market to inspect IllegalElsewhere stock.</div>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details id="piracyCorridorDetails" class="panel-card" open style="margin-bottom:10px;">
+        <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;list-style:none;">
+          <span class="card-title" style="border:none;padding:0;margin:0;">🗺️ Smuggling Run (A → B)</span>
+          <span class="sys-source-pill">CRIMINAL → BLACK MARKET</span>
+        </summary>
+        <div style="margin-top:8px;">
+          <div class="pir-filter-row">
+            <label style="font-size:0.72rem;color:var(--text-dim);">Source ≤ <input type="number" id="inpPirSrcRad" class="bm-input" value="40" min="5" max="200" style="width:64px;" /> LY</label>
+            <label style="font-size:0.72rem;color:var(--text-dim);">Drop ≤ <input type="number" id="inpPirDropRad" class="bm-input" value="45" min="5" max="200" style="width:64px;" /> LY</label>
+            <label style="font-size:0.72rem;color:var(--text-dim);">Range <input type="number" id="inpPirRange" class="bm-input" value="50" min="5" max="120" step="0.5" style="width:64px;" /> LY</label>
+            <label style="font-size:0.72rem;color:var(--text-dim);">Pad
+              <select id="inpPirPad" class="bm-select" style="width:64px;">
+                <option value="S">S</option>
+                <option value="M" selected>M</option>
+                <option value="L">L</option>
+              </select>
+            </label>
+            <button type="button" id="btnPirPlanCorridors" class="plotter-btn amber">Plan Corridors</button>
+          </div>
+          <div id="piracyCorridorBody" class="scroll-list" style="max-height:280px;">
+            <div class="empty-msg">Click Plan Corridors to rank 2-leg smuggling runs with contraband &amp; profit estimates.</div>
+          </div>
+        </div>
+      </details>
+
+      <details id="piracyShadowDetails" class="panel-card" open style="margin-bottom:10px;">
+        <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;list-style:none;">
+          <span class="card-title" style="border:none;padding:0;margin:0;">🕶️ Shadow Run (Multi-Hop Smuggling Circuit)</span>
+          <span class="sys-source-pill">NON-REPEATING PAIRS</span>
+        </summary>
+        <div style="margin-top:8px;">
+          <div class="pir-filter-row" id="piracyShadowControls">
+            <span style="font-size:0.72rem;color:var(--text-dim);">Hops:</span>
+            <button type="button" class="pir-pill-btn" data-pir-shadow-hops="3">3</button>
+            <button type="button" class="pir-pill-btn active" data-pir-shadow-hops="5">5</button>
+            <button type="button" class="pir-pill-btn" data-pir-shadow-hops="10">10</button>
+            <button type="button" class="pir-pill-btn" data-pir-shadow-hops="20">20</button>
+            <input type="number" id="inpPirShadowHops" class="bm-input" value="5" min="2" max="20" style="width:56px;" title="Hops (2–20)" />
+            <label style="font-size:0.72rem;color:var(--text-dim);">Max Leg <input type="number" id="inpPirShadowLegLy" class="bm-input" value="45" min="10" max="180" style="width:58px;" /> LY</label>
+            <button type="button" id="btnPirPlanShadow" class="plotter-btn amber">Plan Shadow Run</button>
+            <button type="button" id="btnPirStartShadow" class="plotter-btn hidden">Start Shadow Run</button>
+          </div>
+          <div id="piracyShadowSummary" class="empty-msg" style="padding:4px 0;text-align:left;">Plan a chain of fresh Criminal Market → Lawful Black Market pairs.</div>
+          <div id="piracyShadowBody" class="scroll-list" style="max-height:260px;"></div>
+        </div>
+      </details>
+
+      <details id="piracyFindersDetails" class="panel-card" open style="margin-bottom:10px;">
+        <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;list-style:none;">
+          <span class="card-title" style="border:none;padding:0;margin:0;">🔎 Underworld Finders (Spansh + Local history.db)</span>
+          <span id="piracyFindersRefPill" class="sys-source-pill">Ref: —</span>
+        </summary>
+        <div style="margin-top:8px;display:flex;flex-direction:column;gap:10px;">
+          <div class="pir-row">
+            <div class="pir-filter-row" style="margin-bottom:4px;">
+              <strong style="font-size:0.76rem;color:var(--amber);">Nearby Record Cleaners</strong>
+              <label style="font-size:0.7rem;display:inline-flex;align-items:center;gap:4px;" title="Only High Criminal systems clear Pilots' Fed Bounties (PFBs)">
+                <input type="checkbox" id="chkPirHighCrimOnly" />
+                <span>High Criminal Only (Clears Pilots' Fed Bounties (PFBs))</span>
+              </label>
+              <button type="button" id="btnPirFindCleaners" class="plotter-btn">Find Record Cleaners</button>
+            </div>
+            <div id="piracyCleanerBody" class="scroll-list" style="max-height:220px;">
+              <div class="empty-msg">Shows confirmed UnderworldContact cleaners + candidate Medium/High Criminal NPC starports.</div>
+            </div>
+          </div>
+
+          <div class="pir-row">
+            <div class="pir-filter-row" style="margin-bottom:4px;">
+              <strong style="font-size:0.76rem;color:var(--amber);">Nearby Lawful Black Markets</strong>
+              <label style="font-size:0.7rem;display:inline-flex;align-items:center;gap:4px;">
+                <input type="checkbox" id="chkPirVerifiedOnly" />
+                <span>4.5 Verified Only</span>
+              </label>
+              <button type="button" id="btnPirFindBlackMarkets" class="plotter-btn">Find Black Markets</button>
+            </div>
+            <div id="piracyBlackMktBody" class="scroll-list" style="max-height:220px;">
+              <div class="empty-msg">Click Find Black Markets to query permanent non-Criminal NPC stations.</div>
+            </div>
+          </div>
+
+          <div class="pir-row">
+            <div class="pir-filter-row" style="margin-bottom:4px;" id="piracyCrimSecFilters">
+              <strong style="font-size:0.76rem;color:var(--amber);">Nearby Criminal Systems</strong>
+              <button type="button" class="pir-pill-btn active" data-pir-sec="all">All</button>
+              <button type="button" class="pir-pill-btn" data-pir-sec="high">High</button>
+              <button type="button" class="pir-pill-btn" data-pir-sec="medium">Medium</button>
+              <button type="button" class="pir-pill-btn" data-pir-sec="low">Low</button>
+              <button type="button" id="btnPirFindCrimSys" class="plotter-btn">Find Criminal Systems</button>
+            </div>
+            <div id="piracyCrimSysBody" class="scroll-list" style="max-height:200px;">
+              <div class="empty-msg">Click Find Criminal Systems to scan nearby Criminal/Anarchy jurisdictions.</div>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details id="piracyCatalogDetails" class="panel-card">
+        <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;list-style:none;">
+          <span class="card-title" style="border:none;padding:0;margin:0;">📦 Contraband &amp; Piracy Cargo Reference</span>
+          <span class="sys-source-pill">CATALOG</span>
+        </summary>
+        <div style="margin-top:8px;">
+          <div class="pir-filter-row" id="piracyCatalogFilters">
+            <button type="button" class="pir-pill-btn active" data-pir-tier="all">All</button>
+            <button type="button" class="pir-pill-btn" data-pir-tier="high">High Return</button>
+            <button type="button" class="pir-pill-btn" data-pir-tier="medium">Medium Return</button>
+            <button type="button" class="pir-pill-btn" data-pir-tier="low">Low Return</button>
+          </div>
+          <div id="piracyCatalogBody" class="scroll-list" style="max-height:240px;"></div>
+        </div>
+      </details>
+    </div>
+    <!-- === END PIRACY TAB === -->
   </div>
 
   <script>
@@ -2704,7 +3044,16 @@
         massacre: 'career',
         reputation: 'career',
         ranks: 'career',
-        codex: 'career'
+        codex: 'career',
+        piracy: 'piracy',
+        smuggling: 'piracy',
+        underworld: 'piracy',
+        contraband: 'piracy',
+        'black market': 'piracy',
+        'black markets': 'piracy',
+        'record cleaner': 'piracy',
+        'record cleaners': 'piracy',
+        criminal: 'piracy'
       };
 
       const SHIP_TITLE_MAP = {
@@ -2769,7 +3118,7 @@
         document.querySelectorAll('.icarus-tab-btn').forEach((btn) => {
           btn.classList.toggle('active', btn.getAttribute('data-tab') === key);
         });
-        ['bridge', 'ship', 'system', 'route', 'engineering', 'materials', 'construction', 'bgs_pp', 'career'].forEach((id) => {
+        ['bridge', 'ship', 'system', 'route', 'engineering', 'materials', 'construction', 'bgs_pp', 'piracy', 'career'].forEach((id) => {
           const el = document.getElementById(`pane-${id}`);
           if (el) el.classList.toggle('hidden', id !== key);
         });
@@ -2778,6 +3127,12 @@
         }
         if (key === 'route' && !bookmarksLoaded) {
           requestBookmarksList();
+        }
+        if (key === 'piracy' && !piracyOverviewRequested) {
+          requestPiracyOverview();
+        }
+        if ('active_smuggling_run' in t) {
+          renderPiracyActiveRun(t.active_smuggling_run);
         }
         renderActiveSecondaryTab();
       }
@@ -5500,7 +5855,304 @@
         else if (activeTab === 'construction') renderConstructionTab(t);
         else if (activeTab === 'bgs_pp') renderBgsPowerplayTab(t);
         else if (activeTab === 'career') renderCareerTab(t);
+        else if (activeTab === 'piracy') renderPiracyTab(t);
       }
+
+      /* === PIRACY TAB === */
+      let piracyOverviewRequested = false;
+      let piracyOverviewCache = null;
+      let piracyTierFilter = 'all';
+      let piracyCrimSecFilter = 'all';
+      let piracyPlannedCorridors = [];
+      let piracyPlannedShadowRun = null;
+      let piracyActiveRun = null;
+
+      function requestPiracyOverview() {
+        piracyOverviewRequested = true;
+        postAction('extension_action', { ext_action: 'piracy_get_overview', data: {} });
+      }
+
+      function updatePiracyRefBadge(refSys) {
+        const clean = String(refSys || '').trim();
+        if (!clean || clean === 'Unknown') return;
+        const b1 = document.getElementById('piracyRefSysBadge');
+        if (b1) b1.textContent = `Ref: ${clean}`;
+        const b2 = document.getElementById('piracyFindersRefPill');
+        if (b2) b2.textContent = `Ref: ${clean}`;
+      }
+
+      function renderPiracyActiveRun(runState) {
+        if (runState !== undefined) piracyActiveRun = runState || null;
+        const bar = document.getElementById('piracyActiveRunBar');
+        if (!bar) return;
+        const run = piracyActiveRun;
+        if (!run || !run.active) {
+          bar.classList.add('hidden');
+          setHtmlIfChanged(bar, '');
+          return;
+        }
+        bar.classList.remove('hidden');
+        const leg = run.current_leg || null;
+        const runTitle = run.run_type === 'shadow_run' ? 'Shadow Run' : 'Smuggling Run';
+        const isDone = Boolean(run.completed || !leg);
+        const hopNum = leg ? Number(leg.hop_index || 1) : Number(run.total_hops || 1);
+        const stopNum = leg ? Number(leg.stop_index || 1) : Number(run.total_stops || 1);
+        const targetSys = leg ? String(leg.system || '') : '';
+        const actionHtml = isDone
+          ? `<strong>Circuit Complete (${Number(run.total_hops || 0)} Hops)</strong> <span style="color:var(--text-dim);">— Continue (+5 Hops) or Clear.</span>`
+          : `<span class="pir-tier-pill ${leg.action === 'buy' ? 'pir-tier-high' : 'pir-verified-badge'}">${esc(String(leg.action || '').toUpperCase())}</span>
+             <strong>${esc(leg.station || '')} • ${esc(leg.system || '')}</strong>
+             <span style="font-size:0.72rem;color:var(--text-dim);">(${esc(leg.cargo_hint || '')}${leg.drop_security ? ` • ${esc(leg.drop_security)}` : ''})</span>`;
+
+        setHtmlIfChanged(bar, `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="pir-tier-pill pir-tier-high">${esc(runTitle)}</span>
+              <span class="sys-source-pill">Hop ${hopNum}/${Number(run.total_hops || 1)} • Leg ${stopNum}/${Number(run.total_stops || 1)}</span>
+              ${run.total_est_profit_label ? `<span style="font-size:0.71rem;color:var(--tone-emerald-text);font-weight:700;">${esc(run.total_est_profit_label)}</span>` : ''}
+            </span>
+            <span style="display:inline-flex;gap:5px;flex-wrap:wrap;">
+              ${targetSys ? `<button type="button" class="plotter-btn" data-pir-copy="${esc(targetSys)}">Copy System</button>` : ''}
+              ${!isDone ? `<button type="button" class="plotter-btn" id="btnPirActiveNext">Next</button>` : ''}
+              <button type="button" class="plotter-btn amber" id="btnPirActiveContinue">Continue (+5 Hops)</button>
+              <button type="button" class="plotter-btn danger" id="btnPirActiveClear">Clear</button>
+            </span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:0.76rem;">
+            ${actionHtml}
+          </div>
+        `);
+      }
+
+      function renderPiracyCatalog(tierFilter) {
+        const body = document.getElementById('piracyCatalogBody');
+        if (!body) return;
+        const cat = Array.isArray(piracyOverviewCache && piracyOverviewCache.catalog) ? piracyOverviewCache.catalog : [];
+        const tf = String(tierFilter || piracyTierFilter || 'all').toLowerCase();
+        const rows = cat.filter((c) => tf === 'all' || String(c.return_tier || '').toLowerCase() === tf);
+        if (!rows.length) {
+          setHtmlIfChanged(body, '<div class="empty-msg">Click Refresh Underworld to load contraband reference.</div>');
+          return;
+        }
+        setHtmlIfChanged(body, rows.map((c) => {
+          const tier = String(c.return_tier || 'low').toLowerCase();
+          return `
+            <div class="pir-row" style="margin-bottom:5px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <strong>${esc(c.name || '')} <span style="font-weight:400;color:var(--text-dim);font-size:0.68rem;">(${esc(c.category || '')})</span></strong>
+                <span class="pir-tier-pill pir-tier-${esc(tier)}">${esc(tier)}</span>
+              </div>
+              <div style="font-size:0.7rem;color:var(--text-dim);">${esc(c.notes || '')}</div>
+            </div>`;
+        }).join(''));
+      }
+
+      function renderPiracyTab(t) {
+        if (t && t.active_smuggling_run) {
+          renderPiracyActiveRun(t.active_smuggling_run);
+        }
+        const ov = piracyOverviewCache;
+        if (!ov) {
+          if (!piracyOverviewRequested) requestPiracyOverview();
+          return;
+        }
+        if (ov.active_smuggling_run !== undefined && !(t && t.active_smuggling_run)) {
+          renderPiracyActiveRun(ov.active_smuggling_run);
+        }
+        const ctx = ov.context || {};
+        const cb = ov.contraband || {};
+        updatePiracyRefBadge(ctx.system_name || '');
+        const shipStrip = document.getElementById('piracyShipStrip');
+        if (shipStrip) {
+          shipStrip.textContent = `PAD ${ctx.min_pad || 'M'} • ${Number(ctx.jump_range_ly || 0).toFixed(1)} LY • ${Number(ctx.cargo_count || 0)}/${Number(ctx.cargo_capacity || 0)}t`;
+        }
+        const padSel = document.getElementById('inpPirPad');
+        if (padSel && !padSel.dataset.userEdited && ctx.min_pad) padSel.value = ctx.min_pad;
+        const rngInp = document.getElementById('inpPirRange');
+        if (rngInp && !rngInp.dataset.userEdited && ctx.jump_range_ly > 0) rngInp.value = Number(ctx.jump_range_ly).toFixed(1);
+
+        const holdEl = document.getElementById('piracyHoldBody');
+        if (holdEl) {
+          const held = Array.isArray(cb.hold_flagged) ? cb.hold_flagged : [];
+          if (!held.length) {
+            setHtmlIfChanged(holdEl, `<div class="empty-msg">No stolen or contraband cargo flagged in hold (${Number(cb.total_hold_tons || 0)}t aboard).</div>`);
+          } else {
+            setHtmlIfChanged(holdEl, held.map((h) => `
+              <div class="pir-row" style="margin-bottom:5px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <strong>${esc(h.name)} × ${h.count}t ${h.is_stolen ? '<span style="color:var(--tone-crimson-text);">(STOLEN)</span>' : ''}</strong>
+                  <span class="pir-tier-pill pir-tier-${esc(h.return_tier || 'medium')}">${esc(h.return_tier || 'medium')}</span>
+                </div>
+                <div style="font-size:0.69rem;color:var(--text-dim);">${esc(h.category || '')}</div>
+              </div>`).join(''));
+          }
+        }
+
+        const mktEl = document.getElementById('piracyMarketBody');
+        if (mktEl) {
+          const soldHere = Array.isArray(cb.contraband_sold_here) ? cb.contraband_sold_here : [];
+          const meta = cb.market_meta || {};
+          if (!soldHere.length) {
+            setHtmlIfChanged(mktEl, `<div class="empty-msg">No IllegalElsewhere stock in active Market.json (${esc(meta.station_name || 'Not Docked')}).</div>`);
+          } else {
+            setHtmlIfChanged(mktEl, soldHere.map((m) => `
+              <div class="pir-row" style="margin-bottom:5px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <strong>${esc(m.name)}</strong>
+                  <span class="pir-tier-pill pir-tier-${esc(m.return_tier || 'low')}">${esc(m.return_tier || 'low')}</span>
+                </div>
+                <div style="font-size:0.69rem;color:var(--text-dim);">Buy ${Number(m.buy_price || 0).toLocaleString()} Cr (Mean ${Number(m.mean_price || 0).toLocaleString()} Cr) • Stock ${Number(m.stock || 0).toLocaleString()}t</div>
+              </div>`).join(''));
+          }
+        }
+
+        const lp = ov.local_places || {};
+        const cleanerEl = document.getElementById('piracyCleanerBody');
+        if (cleanerEl && !cleanerEl.dataset.spanshLoaded && Array.isArray(lp.record_cleaners) && lp.record_cleaners.length) {
+          renderPiracyFinderResult('cleaners', { stations: lp.record_cleaners }, false);
+        }
+        renderPiracyCatalog(piracyTierFilter);
+      }
+
+      function renderPiracyCorridorsResult(res) {
+        const body = document.getElementById('piracyCorridorBody');
+        if (!body) return;
+        if (res && res.reference_system) updatePiracyRefBadge(res.reference_system);
+        const rows = Array.isArray(res && res.corridors) ? res.corridors : [];
+        piracyPlannedCorridors = rows;
+        if (!rows.length) {
+          body.innerHTML = `<div class="empty-msg">${esc((res && res.message) || 'No 2-leg corridors found in range.')}</div>`;
+          return;
+        }
+        body.innerHTML = rows.map((c, idx) => {
+          const rc = c.recommended_cargo || {};
+          const cargoLine = rc.name
+            ? `Buy ${rc.name} • ${Number(rc.buy_price || 0).toLocaleString()} Cr${rc.stock ? ` • Stock ${Number(rc.stock).toLocaleString()}t` : ''} • ${c.prohibited_confirmed ? 'Prohibited Confirmed' : 'Verify prohibition'}`
+            : 'Verify market stock & prohibition';
+          const riskCls = c.risk_level === 'high' ? 'pir-risk-high' : (c.risk_level === 'low' ? 'pir-risk-low' : 'pir-risk-medium');
+          const secShort = c.drop_security || 'Unknown';
+          return `
+            <div class="pir-row" style="margin-bottom:6px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong>${esc(c.source_system)} (${esc(c.source_station)}) → ${esc(c.drop_system)} (${esc(c.drop_station)})</strong>
+                <span style="display:inline-flex;gap:5px;flex-wrap:wrap;">
+                  <span class="pir-tier-pill ${riskCls}">${esc(secShort)} • ${esc(c.drop_station_type || 'Station')}</span>
+                  ${c.verified_45 ? '<span class="pir-verified-badge">4.5 Verified</span>' : '<span class="sys-source-pill">Pre-4.5</span>'}
+                  <span class="sys-source-pill">${c.total_jumps} jump(s) • ${c.total_ly} LY</span>
+                </span>
+              </div>
+              <div style="font-size:0.72rem;color:var(--tone-amber-text);">${esc(cargoLine)}</div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:0.7rem;color:var(--text-dim);">
+                  <strong style="color:var(--tone-emerald-text);">${esc(c.est_profit_label || '')}</strong> •
+                  Drop Pad ${esc(c.drop_pad || 'M')} • ${c.drop_distance_ls !== null && c.drop_distance_ls !== undefined ? `${c.drop_distance_ls} ls` : '—'}
+                </span>
+                <span style="display:inline-flex;gap:6px;">
+                  <button type="button" class="plotter-btn" data-pir-copy="${esc(c.source_system)}">Copy Source</button>
+                  <button type="button" class="plotter-btn" data-pir-copy="${esc(c.drop_system)}">Copy Drop</button>
+                  <button type="button" class="plotter-btn amber" data-pir-start-corridor="${idx}">Start Run</button>
+                </span>
+              </div>
+            </div>`;
+        }).join('');
+      }
+
+      function renderPiracyShadowResult(res) {
+        const sumEl = document.getElementById('piracyShadowSummary');
+        const body = document.getElementById('piracyShadowBody');
+        const startBtn = document.getElementById('btnPirStartShadow');
+        if (!sumEl || !body) return;
+        if (res && res.reference_system) updatePiracyRefBadge(res.reference_system);
+        const hops = Array.isArray(res && res.hops) ? res.hops : [];
+        if (!res || !res.success || !hops.length) {
+          piracyPlannedShadowRun = null;
+          if (startBtn) startBtn.classList.add('hidden');
+          sumEl.innerHTML = `<span style="color:var(--tone-crimson-text);">${esc((res && (res.error || res.message)) || 'Unable to plan Shadow Run.')}</span>`;
+          body.innerHTML = '';
+          return;
+        }
+        piracyPlannedShadowRun = res;
+        if (startBtn) startBtn.classList.remove('hidden');
+        sumEl.innerHTML = `
+          <strong>${Number(res.total_hops || hops.length)} Hops (${Number(res.total_stops || hops.length * 2)} Stops)</strong> •
+          ${Number(res.total_ly || 0).toFixed(1)} LY Total •
+          <strong style="color:var(--tone-emerald-text);">${esc(res.total_est_profit_label || '')}</strong>`;
+        body.innerHTML = hops.map((h) => {
+          const rc = h.recommended_cargo || {};
+          const riskCls = h.risk_level === 'high' ? 'pir-risk-high' : (h.risk_level === 'low' ? 'pir-risk-low' : 'pir-risk-medium');
+          return `
+            <div class="pir-row" style="margin-bottom:5px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>Hop ${Number(h.hop_index || 1)}: ${esc(h.source_system)} (${esc(h.source_station)}) → ${esc(h.drop_system)} (${esc(h.drop_station)})</strong>
+                <span style="display:inline-flex;gap:4px;flex-wrap:wrap;">
+                  <span class="pir-tier-pill ${riskCls}">${esc(h.drop_security || 'Lawful')} • ${esc(h.risk_level || 'medium')} risk</span>
+                  <span class="sys-source-pill">${h.leg_ly} LY</span>
+                </span>
+              </div>
+              <div style="font-size:0.7rem;color:var(--text-dim);">
+                Buy ${esc(rc.name || 'Contraband')} (${h.prohibited_confirmed ? 'Prohibited Confirmed' : 'Verify prohibition'}) •
+                <span style="color:var(--tone-emerald-text);">${esc(h.est_profit_label || '')}</span>
+              </div>
+            </div>`;
+        }).join('');
+      }
+
+      function renderPiracyFinderResult(mode, res, markSpansh) {
+        if (res && res.reference_system) updatePiracyRefBadge(res.reference_system);
+        if (mode === 'criminal_systems') {
+          const body = document.getElementById('piracyCrimSysBody');
+          if (!body) return;
+          const list = Array.isArray(res && res.systems) ? res.systems : [];
+          if (!list.length) {
+            body.innerHTML = '<div class="empty-msg">No Criminal systems found in radius.</div>';
+            return;
+          }
+          body.innerHTML = list.map((s) => `
+            <div class="pir-row" style="margin-bottom:5px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong>${esc(s.name)}</strong>
+                <span style="display:inline-flex;gap:5px;">
+                  <span class="${s.security_tier === 'high' ? 'pir-pfb-badge' : 'sys-source-pill'}">${esc(s.security)}</span>
+                  <button type="button" class="plotter-btn" data-pir-copy="${esc(s.name)}">Copy</button>
+                  <button type="button" class="plotter-btn amber" data-pir-plot="${esc(s.name)}">Plot Course</button>
+                </span>
+              </div>
+              <div style="font-size:0.7rem;color:var(--text-dim);">${s.distance_ly !== null && s.distance_ly !== undefined ? `${s.distance_ly} LY • ` : ''}${esc(s.enforcer_risk || '')}</div>
+            </div>`).join('');
+          return;
+        }
+        const body = document.getElementById(mode === 'black_markets' ? 'piracyBlackMktBody' : 'piracyCleanerBody');
+        if (!body) return;
+        if (markSpansh) body.dataset.spanshLoaded = '1';
+        const stns = Array.isArray(res && res.stations) ? res.stations : [];
+        if (!stns.length) {
+          body.innerHTML = '<div class="empty-msg">No matching stations found.</div>';
+          return;
+        }
+        body.innerHTML = stns.map((st) => {
+          const statusBadge = mode === 'cleaners'
+            ? `<span class="pir-tier-pill ${st.cleaner_status === 'candidate' ? 'pir-candidate-badge' : 'pir-confirmed-badge'}">${esc(st.cleaner_status_label || (st.cleaner_status === 'candidate' ? 'Candidate Cleaner' : 'Confirmed Cleaner'))}</span>`
+            : '';
+          const pfbBadge = st.clears_pfb
+            ? `<span class="pir-pfb-badge" title="High Criminal systems clear Pilots' Federation Bounties (PFBs)">High Criminal — Clears Pilots' Fed Bounties (PFBs)</span>`
+            : '';
+          return `
+            <div class="pir-row" style="margin-bottom:5px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong>${esc(st.name)} • ${esc(st.system)} <span style="font-weight:400;color:var(--text-dim);font-size:0.68rem;">(${esc(st.type || 'Station')})</span></strong>
+                <span style="display:inline-flex;gap:5px;flex-wrap:wrap;">
+                  ${statusBadge}
+                  ${pfbBadge}
+                  ${st.verified_45 ? '<span class="pir-verified-badge">4.5 Verified</span>' : '<span class="sys-source-pill">Pre-4.5</span>'}
+                  <button type="button" class="plotter-btn" data-pir-copy="${esc(st.system)}">Copy</button>
+                  <button type="button" class="plotter-btn amber" data-pir-plot="${esc(st.system)}">Plot Course</button>
+                </span>
+              </div>
+              <div style="font-size:0.7rem;color:var(--text-dim);">${st.distance_ly !== null && st.distance_ly !== undefined ? `${st.distance_ly} LY` : 'Local Cache'} • ${st.distance_ls !== null && st.distance_ls !== undefined ? `${st.distance_ls} ls` : '—'} • Pad ${esc(st.max_pad || 'M')} • ${esc(st.security_badge || st.system_security || st.source || '')}</div>
+            </div>`;
+        }).join('');
+      }
+      /* === END PIRACY TAB === */
 
       function applyPanelTheme(rawTheme) {
         const clean = String(rawTheme || '').trim().toLowerCase();
@@ -5602,6 +6254,28 @@
         setToggleButtonState('btnHardpoints', hpOut, 'Retract Hardpoints', 'Deploy Hardpoints', 'retract hardpoints', 'deploy hardpoints');
         setToggleButtonState('btnFlightAssist', faOff, 'Flight Assist: OFF', 'Flight Assist');
         setToggleButtonState('btnSilent', silentOn, 'Silent Running', 'Silent Running');
+        const setCapBtnState = (btnId, pillId, capVal) => {
+          const b = document.getElementById(btnId);
+          const p = document.getElementById(pillId);
+          if (!b || !p) return;
+          if (typeof capVal !== 'boolean') {
+            b.classList.remove('is-unfitted', 'is-fitted');
+            p.textContent = '—';
+            return;
+          }
+          b.classList.toggle('is-unfitted', !capVal);
+          b.classList.toggle('is-fitted', capVal);
+          p.textContent = capVal ? 'FITTED' : 'NO MOD';
+        };
+        const neutCap = (typeof t.has_scan_neutraliser === 'boolean' || typeof t.has_manifest_scan_neutraliser === 'boolean')
+          ? Boolean(t.has_scan_neutraliser || t.has_manifest_scan_neutraliser)
+          : null;
+        setCapBtnState('btnBlockScan', 'pillBlockScan', neutCap);
+        setCapBtnState('btnSmugHeatsink', 'pillSmugHeatsink', typeof t.has_heatsink === 'boolean' ? t.has_heatsink : null);
+        setCapBtnState('btnHeatsink', 'pillHeatsink', typeof t.has_heatsink === 'boolean' ? t.has_heatsink : null);
+        setCapBtnState('btnShieldCell', 'pillShieldCell', typeof t.has_shield_cell === 'boolean' ? t.has_shield_cell : null);
+        setCapBtnState('btnChaff', 'pillChaff', typeof t.has_chaff === 'boolean' ? t.has_chaff : null);
+        setCapBtnState('btnDeployFighter', 'pillDeployFighter', typeof t.has_fighter_bay === 'boolean' ? t.has_fighter_bay : null);
 
         document.getElementById('valRouteDest').textContent = t.route_destination || t.destination_name || t.next_star_system || '—';
         document.getElementById('valRouteJumps').textContent = t.route_jumps !== undefined && t.route_jumps !== null ? String(t.route_jumps) : '—';
@@ -5643,6 +6317,9 @@
         if (chkAuto) chkAuto.checked = Boolean(autoSwitchEnabled);
 
         evaluateAutoTabSwitch(t, f);
+        if ('active_smuggling_run' in t) {
+          renderPiracyActiveRun(t.active_smuggling_run);
+        }
         renderActiveSecondaryTab();
       }
 
@@ -5964,6 +6641,23 @@
               }
               if (activeTab === 'materials') renderMaterialsTab(latestStateMsg.telemetry);
             }
+          } else if (extAct === 'piracy_get_overview' && res.success) {
+            piracyOverviewCache = res;
+            renderPiracyTab((latestStateMsg && latestStateMsg.telemetry) || {});
+          } else if (extAct === 'piracy_plan_smuggling_corridor') {
+            renderPiracyCorridorsResult(res);
+          } else if (extAct === 'piracy_plan_shadow_run') {
+            renderPiracyShadowResult(res);
+          } else if (extAct === 'piracy_start_run' || extAct === 'piracy_advance_run' || extAct === 'piracy_continue_shadow_run' || extAct === 'piracy_clear_run') {
+            if ('active_smuggling_run' in res) {
+              renderPiracyActiveRun(res.active_smuggling_run);
+            }
+          } else if (extAct === 'piracy_find_record_cleaners') {
+            renderPiracyFinderResult('cleaners', res, true);
+          } else if (extAct === 'piracy_find_black_markets') {
+            renderPiracyFinderResult('black_markets', res, true);
+          } else if (extAct === 'piracy_find_criminal_systems') {
+            renderPiracyFinderResult('criminal_systems', res, true);
           }
         }
       });
@@ -6030,10 +6724,30 @@
         document.getElementById(elId)?.addEventListener('input', () => plotFormDirty.add(key));
       });
 
+      document.querySelectorAll('#routePlotFormDetails [data-riches-stops]').forEach((pill) => {
+        pill.addEventListener('click', () => {
+          const val = Math.max(1, Math.min(100, Number(pill.getAttribute('data-riches-stops') || 25) || 25));
+          const inp = document.getElementById('plotFormRichesStops');
+          if (inp) inp.value = String(val);
+          document.querySelectorAll('#routePlotFormDetails [data-riches-stops]').forEach((b) => {
+            b.classList.toggle('active', b === pill);
+          });
+        });
+      });
+
+      document.getElementById('plotFormRichesStops')?.addEventListener('input', (ev) => {
+        const val = Number(ev.target && ev.target.value);
+        document.querySelectorAll('#routePlotFormDetails [data-riches-stops]').forEach((b) => {
+          b.classList.toggle('active', Number(b.getAttribute('data-riches-stops')) === val);
+        });
+      });
+
       document.getElementById('btnPlotFormSubmit')?.addEventListener('click', () => {
         const mode = document.getElementById('plotFormMode')?.value || 'neutron';
         const stEl = document.getElementById('plotFormStatus');
         if (stEl) stEl.textContent = 'Plotting via Spansh...';
+        const rawStops = parseInt(document.getElementById('plotFormRichesStops')?.value || '25', 10);
+        const maxResults = Math.max(1, Math.min(100, Number.isFinite(rawStops) ? rawStops : 25));
         postAction('extension_action', {
           ext_action: 'plot_spansh_route',
           data: {
@@ -6043,6 +6757,7 @@
             jump_range: document.getElementById('plotFormJumpRange')?.value || null,
             cargo_capacity: document.getElementById('plotFormCargoCap')?.value || null,
             max_hops: document.getElementById('plotFormMaxHops')?.value || 5,
+            max_results: mode === 'riches' ? maxResults : undefined,
             tritium_fuel: document.getElementById('plotFormCarrierFuel')?.value || 1000,
             capacity_used: document.getElementById('plotFormCarrierCapUsed')?.value || 1000,
             radius: document.getElementById('plotFormRadius')?.value || 25,
@@ -6461,15 +7176,208 @@
         renderMaterialsTab((latestStateMsg && latestStateMsg.telemetry) || {});
       });
 
+      let _blockScanHoldTimer = null;
       document.querySelectorAll('.deck-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           const phrase = btn.dataset.phrase || '';
           if (!phrase) return;
-          btn.style.opacity = '0.65';
-          setTimeout(() => { btn.style.opacity = ''; }, 180);
+          if (btn.id === 'btnBlockScan' || phrase === 'block scan') {
+            const lbl = btn.querySelector('.deck-btn-label');
+            if (_blockScanHoldTimer) clearTimeout(_blockScanHoldTimer);
+            btn.classList.add('is-holding');
+            if (lbl) lbl.textContent = 'Blocking (3s)...';
+            _blockScanHoldTimer = setTimeout(() => {
+              btn.classList.remove('is-holding');
+              if (lbl) lbl.textContent = 'Block Scan';
+              _blockScanHoldTimer = null;
+            }, 3000);
+          } else {
+            btn.style.opacity = '0.65';
+            setTimeout(() => { btn.style.opacity = ''; }, 180);
+          }
           window.parent.postMessage({ type: 'soleneth:trigger_bind', phrase: phrase }, '*');
         });
       });
+
+      /* === CONTROLS REWORK === */
+      const PANEL_CTRL_STORAGE_KEY = 'ed_panel_ctrl_sections_v1';
+      (function initPanelCtrlAccordions() {
+        let saved = {};
+        try {
+          const raw = localStorage.getItem(PANEL_CTRL_STORAGE_KEY);
+          const parsed = raw ? JSON.parse(raw) : {};
+          if (parsed && typeof parsed === 'object') saved = parsed;
+        } catch (_) {}
+        document.querySelectorAll('.ctrl-acc-section[data-ctrl-sec]').forEach((wrap) => {
+          const sec = wrap.getAttribute('data-ctrl-sec') || '';
+          const collapsed = Boolean(saved[sec]);
+          wrap.classList.toggle('is-collapsed', collapsed);
+          const chev = wrap.querySelector('.ctrl-acc-chevron');
+          if (chev) chev.textContent = collapsed ? '▸' : '▾';
+        });
+        document.querySelectorAll('.ctrl-acc-header[data-panel-ctrl-sec]').forEach((hdr) => {
+          hdr.addEventListener('click', () => {
+            const sec = hdr.getAttribute('data-panel-ctrl-sec') || '';
+            const wrap = hdr.closest('.ctrl-acc-section');
+            if (!sec || !wrap) return;
+            const nextCollapsed = !wrap.classList.contains('is-collapsed');
+            wrap.classList.toggle('is-collapsed', nextCollapsed);
+            const chev = hdr.querySelector('.ctrl-acc-chevron');
+            if (chev) chev.textContent = nextCollapsed ? '▸' : '▾';
+            try {
+              const raw = localStorage.getItem(PANEL_CTRL_STORAGE_KEY);
+              const cur = (raw ? JSON.parse(raw) : {}) || {};
+              cur[sec] = nextCollapsed;
+              localStorage.setItem(PANEL_CTRL_STORAGE_KEY, JSON.stringify(cur));
+            } catch (_) {}
+          });
+        });
+      })();
+      /* === END CONTROLS REWORK === */
+
+      /* === PIRACY TAB === */
+      document.getElementById('btnPiracyRefresh')?.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        requestPiracyOverview();
+      });
+      document.getElementById('inpPirPad')?.addEventListener('change', (ev) => {
+        if (ev.target) ev.target.dataset.userEdited = '1';
+      });
+      document.getElementById('inpPirRange')?.addEventListener('change', (ev) => {
+        if (ev.target) ev.target.dataset.userEdited = '1';
+      });
+      document.getElementById('btnPirPlanCorridors')?.addEventListener('click', () => {
+        postAction('extension_action', {
+          ext_action: 'piracy_plan_smuggling_corridor',
+          data: {
+            max_source_ly: Number(document.getElementById('inpPirSrcRad')?.value || 40),
+            max_drop_ly: Number(document.getElementById('inpPirDropRad')?.value || 45),
+            jump_range_ly: Number(document.getElementById('inpPirRange')?.value || 50),
+            min_pad: String(document.getElementById('inpPirPad')?.value || 'M'),
+          },
+        });
+      });
+      document.getElementById('btnPirFindCleaners')?.addEventListener('click', () => {
+        postAction('extension_action', {
+          ext_action: 'piracy_find_record_cleaners',
+          data: {
+            high_criminal_only: Boolean(document.getElementById('chkPirHighCrimOnly')?.checked),
+            min_pad: String(document.getElementById('inpPirPad')?.value || 'M'),
+          },
+        });
+      });
+      document.getElementById('btnPirFindBlackMarkets')?.addEventListener('click', () => {
+        postAction('extension_action', {
+          ext_action: 'piracy_find_black_markets',
+          data: {
+            verified_only: Boolean(document.getElementById('chkPirVerifiedOnly')?.checked),
+            min_pad: String(document.getElementById('inpPirPad')?.value || 'M'),
+          },
+        });
+      });
+      document.getElementById('piracyCrimSecFilters')?.addEventListener('click', (ev) => {
+        const pill = ev.target && ev.target.closest ? ev.target.closest('[data-pir-sec]') : null;
+        if (!pill) return;
+        piracyCrimSecFilter = pill.getAttribute('data-pir-sec') || 'all';
+        document.querySelectorAll('#piracyCrimSecFilters [data-pir-sec]').forEach((b) => {
+          b.classList.toggle('active', b === pill);
+        });
+      });
+      document.getElementById('btnPirFindCrimSys')?.addEventListener('click', () => {
+        postAction('extension_action', {
+          ext_action: 'piracy_find_criminal_systems',
+          data: { security_filter: piracyCrimSecFilter },
+        });
+      });
+      document.getElementById('piracyCatalogFilters')?.addEventListener('click', (ev) => {
+        const pill = ev.target && ev.target.closest ? ev.target.closest('[data-pir-tier]') : null;
+        if (!pill) return;
+        piracyTierFilter = pill.getAttribute('data-pir-tier') || 'all';
+        document.querySelectorAll('#piracyCatalogFilters [data-pir-tier]').forEach((b) => {
+          b.classList.toggle('active', b === pill);
+        });
+        renderPiracyCatalog(piracyTierFilter);
+      });
+      document.getElementById('piracyShadowControls')?.addEventListener('click', (ev) => {
+        const pill = ev.target && ev.target.closest ? ev.target.closest('[data-pir-shadow-hops]') : null;
+        if (!pill) return;
+        const val = Math.max(2, Math.min(20, Number(pill.getAttribute('data-pir-shadow-hops') || 5) || 5));
+        const inp = document.getElementById('inpPirShadowHops');
+        if (inp) inp.value = String(val);
+        document.querySelectorAll('#piracyShadowControls [data-pir-shadow-hops]').forEach((b) => {
+          b.classList.toggle('active', b === pill);
+        });
+      });
+      document.getElementById('inpPirShadowHops')?.addEventListener('input', (ev) => {
+        const val = Number(ev.target && ev.target.value);
+        document.querySelectorAll('#piracyShadowControls [data-pir-shadow-hops]').forEach((b) => {
+          b.classList.toggle('active', Number(b.getAttribute('data-pir-shadow-hops')) === val);
+        });
+      });
+      document.getElementById('btnPirPlanShadow')?.addEventListener('click', () => {
+        const hops = Math.max(2, Math.min(20, parseInt(document.getElementById('inpPirShadowHops')?.value || '5', 10) || 5));
+        const maxLeg = Number(document.getElementById('inpPirShadowLegLy')?.value || 45);
+        postAction('extension_action', {
+          ext_action: 'piracy_plan_shadow_run',
+          data: {
+            hops: hops,
+            max_leg_ly: maxLeg,
+            jump_range_ly: Number(document.getElementById('inpPirRange')?.value || 50),
+            min_pad: String(document.getElementById('inpPirPad')?.value || 'M'),
+          },
+        });
+      });
+      document.getElementById('btnPirStartShadow')?.addEventListener('click', () => {
+        if (!piracyPlannedShadowRun) return;
+        postAction('extension_action', {
+          ext_action: 'piracy_start_run',
+          data: { run: piracyPlannedShadowRun },
+        });
+      });
+      document.getElementById('pane-piracy')?.addEventListener('click', (ev) => {
+        const tgt = ev.target;
+        if (tgt && tgt.closest && tgt.closest('#btnPirActiveNext')) {
+          postAction('extension_action', { ext_action: 'piracy_advance_run', data: { delta: 1 } });
+          return;
+        }
+        if (tgt && tgt.closest && tgt.closest('#btnPirActiveContinue')) {
+          postAction('extension_action', { ext_action: 'piracy_continue_shadow_run', data: { extra_hops: 5 } });
+          return;
+        }
+        if (tgt && tgt.closest && tgt.closest('#btnPirActiveClear')) {
+          postAction('extension_action', { ext_action: 'piracy_clear_run', data: {} });
+          return;
+        }
+        const startCorrBtn = tgt && tgt.closest ? tgt.closest('[data-pir-start-corridor]') : null;
+        if (startCorrBtn) {
+          const idx = Number(startCorrBtn.getAttribute('data-pir-start-corridor'));
+          const corr = Number.isFinite(idx) ? piracyPlannedCorridors[idx] : null;
+          if (corr) {
+            postAction('extension_action', { ext_action: 'piracy_start_run', data: { run: corr } });
+          }
+          return;
+        }
+        const plotBtn = tgt && tgt.closest ? tgt.closest('[data-pir-plot]') : null;
+        if (plotBtn) {
+          const sysName = plotBtn.getAttribute('data-pir-plot') || '';
+          if (!sysName) return;
+          postAction('extension_action', { ext_action: 'piracy_plot_course', data: { system: sysName } });
+          const prev = plotBtn.textContent;
+          plotBtn.textContent = 'Plotting...';
+          setTimeout(() => { plotBtn.textContent = prev; }, 2200);
+          return;
+        }
+        const btn = tgt && tgt.closest ? tgt.closest('[data-pir-copy]') : null;
+        if (!btn) return;
+        const sysName = btn.getAttribute('data-pir-copy') || '';
+        if (!sysName) return;
+        postAction('extension_action', { ext_action: 'piracy_copy_system', data: { system: sysName } });
+        const prev = btn.textContent;
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = prev; }, 1200);
+      });
+      /* === END PIRACY TAB === */
 
       /* === MASSACRE STACK TRACKER === */
       document.getElementById('bridgeMassacrePill')?.addEventListener('click', () => {

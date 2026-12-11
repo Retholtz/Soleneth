@@ -55,6 +55,7 @@ class GameEngine:
         "complete_game_ui_task",
         "run_game_key_sequence",
         "save_game_macro",
+        "learn_stt_alias",
         "launch_game_companion_app",
         "launch_application",
         "navigate_browser",
@@ -275,23 +276,77 @@ class GameEngine:
         except Exception:
             return False
 
+    @staticmethod
+    def _is_interrogative_or_conversational(text: str) -> bool:
+        """Returns True when an utterance is a question or conversational remark rather than a direct command."""
+        raw = str(text or "").strip()
+        if not raw:
+            return False
+        if raw.endswith("?"):
+            return True
+        low = re.sub(r"\s+", " ", raw.lower()).strip()
+        return bool(re.match(
+            r"^(?:what|why|how|where|when|who|which|should|could|would|can\s+you\s+tell|do\s+i|does\s+|"
+            r"is\s+my|is\s+the|are\s+we|are\s+there|tell\s+me|i\s+prefer|i\s+wonder|i\s+think|i\s+want\s+the)\b",
+            low,
+        ))
+
+    def _has_exact_bound_action(self, game_id: str, clean_phrase: str) -> bool:
+        """Returns True if `clean_phrase` exactly matches a configured bind, alias, or sequence for `game_id`."""
+        target = re.sub(r"\s+", " ", str(clean_phrase or "").strip().lower()).strip(".,!?;:\"'")
+        if not target or not game_id or not self.manager:
+            return False
+        prof = self.manager.get_profile(game_id)
+        if not isinstance(prof, dict):
+            return False
+
+        def _bucket_has_exact(bucket: Any) -> bool:
+            if not isinstance(bucket, dict):
+                return False
+            for k, entry in bucket.items():
+                if str(k or "").strip().lower() == target:
+                    return True
+                if isinstance(entry, dict):
+                    if str(entry.get("phrase") or "").strip().lower() == target:
+                        return True
+                    if str(entry.get("action_id") or "").strip().lower() == target:
+                        return True
+                    for al in (entry.get("aliases") or []):
+                        if str(al or "").strip().lower() == target:
+                            return True
+            return False
+
+        for bname in ("sequences", "actions", "keybinds", "third_party_keybinds"):
+            if _bucket_has_exact(prof.get(bname)):
+                return True
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=prof) or {}
+            if isinstance(mod, dict) and _bucket_has_exact(mod.get("sequences")):
+                return True
+        except Exception:
+            pass
+        return False
+
     def _match_next_hop_voice_command(self, clean_voice_cmd: str) -> bool:
         """
-        Matches explicit and conversational 'Next Hop' commands (plus common Parakeet STT
+        Matches short, explicit imperative 'Next Hop' commands (plus common local STT
         phonetic near-misses like 'next half' / 'next hub' when an active plotter route exists).
-        Leaves bare 'next jump' untouched so Elite's TargetNextRouteSystem keybind keeps working.
+        Leaves bare 'next jump' untouched so bound route-target keybinds keep working.
         """
         cmd = str(clean_voice_cmd or "").strip()
-        if not cmd:
+        if not cmd or "," in cmd or len(cmd.split()) > 8:
+            return False
+        if self._is_interrogative_or_conversational(cmd):
             return False
         if re.match(
-            r'^(?:please\s+)?(?:(?:plot(?:\s+(?:to|for))?|route(?:\s+(?:to|for))?|set(?:\s+course(?:\s+(?:for|to))?)?|open\s+(?:the\s+)?(?:galaxy\s+)?map\s+(?:for|to))\s+)?'
-            r'(?:the\s+|my\s+)?next\s+(?:hop|route\s+hop|waypoint|system(?:\s+(?:on|in)\s+(?:the\s+)?route)?|neutron(?:\s+star)?)(?:\s+(?:please|now))?[.!?\s]*$',
+            r'^(?:please\s+)?(?:(?:plot(?:\s+(?:to|for))?|route(?:\s+(?:to|for))?|copy|set(?:\s+course(?:\s+(?:for|to))?)?|open\s+(?:the\s+)?(?:galaxy\s+)?map\s+(?:for|to))\s+)?'
+            r'(?:the\s+|my\s+)?next\s+(?:hop|route\s+hop|waypoint|system(?:\s+(?:on|in)\s+(?:the\s+)?route)?|route\s+stop)(?:\s+(?:please|now))?[.!\s]*$',
             cmd,
             re.IGNORECASE,
         ) or re.match(
-            r'^(?:please\s+)?(?:plot(?:\s+(?:to|for))?|route(?:\s+(?:to|for))?|set\s+course\s+(?:for|to))\s+'
-            r'(?:the\s+|my\s+)?next\s+jump(?:\s+(?:please|now))?[.!?\s]*$',
+            r'^(?:please\s+)?(?:plot(?:\s+(?:to|for))?|route(?:\s+(?:to|for))?|copy|set\s+course\s+(?:for|to))\s+'
+            r'(?:the\s+|my\s+)?next\s+jump(?:\s+(?:please|now))?[.!\s]*$',
             cmd,
             re.IGNORECASE,
         ):
@@ -301,18 +356,10 @@ class GameEngine:
             return False
 
         # Phonetic STT variants ('next half', 'next hub', 'next top', 'next op', 'next pop', 'next stop')
-        # and conversational route follow-ups when an active plotter route is loaded
+        # anchored strictly to short imperative route follow-ups when an active route is loaded.
         if re.match(
-            r'^(?:please\s+)?(?:(?:plot(?:\s+(?:to|for))?|route(?:\s+(?:to|for))?|set(?:\s+course(?:\s+(?:for|to))?)?|go\s+to|head\s+to|take\s+(?:us|me)\s+to|open\s+(?:the\s+)?(?:galaxy\s+)?map\s+(?:for|to))\s+)?'
-            r'(?:the\s+|my\s+)?next\s+(?:hop|half|hub|top|op|pop|stop|waypoint|system(?:\s+(?:on|in)\s+(?:the\s+)?route)?|neutron(?:\s+star)?)(?:\s+(?:please|now))?[.!?\s]*$',
-            cmd,
-            re.IGNORECASE,
-        ):
-            return True
-
-        if re.search(
-            r'\b(?:need|want|plot(?:\s+(?:to|for))?|route(?:\s+(?:to|for))?|go\s+to|head\s+to|take\s+(?:us|me)\s+to|set\s+course(?:\s+(?:for|to))?|open\s+(?:the\s+)?(?:galaxy\s+)?map\s+(?:for|to))\s+'
-            r'(?:the\s+|my\s+)?next\s+(?:hop|half|hub|stop|waypoint|system(?:\s+(?:on|in)\s+(?:the\s+)?route)?|neutron(?:\s+star)?)\b',
+            r'^(?:please\s+)?(?:(?:plot(?:\s+(?:to|for))?|route(?:\s+(?:to|for))?|copy|set(?:\s+course(?:\s+(?:for|to))?)?|go\s+to|head\s+to|take\s+(?:us|me)\s+to|open\s+(?:the\s+)?(?:galaxy\s+)?map\s+(?:for|to))\s+)?'
+            r'(?:the\s+|my\s+)?next\s+(?:hop|half|hub|top|op|pop|stop|waypoint|system(?:\s+(?:on|in)\s+(?:the\s+)?route)?|route\s+stop)(?:\s+(?:please|now))?[.!\s]*$',
             cmd,
             re.IGNORECASE,
         ):
@@ -617,7 +664,14 @@ class GameEngine:
             )
 
         # --- Fast-Path: Instant Replay Capture ("Soleneth, clip that") ---
-        if re.search(r'\b(clip\s+that|save\s+clip|capture\s+clip|record\s+that|save\s+replay|clip\s+this)\b', clean_voice_cmd):
+        if (
+            not self._is_interrogative_or_conversational(clean_voice_cmd)
+            and re.match(
+                r'^(?:please\s+)?(?:clip\s+(?:that|this)|save\s+(?:a\s+|the\s+|that\s+)?(?:clip|replay)|capture\s+(?:a\s+|the\s+)?(?:clip|replay)|instant\s+replay|record\s+(?:a\s+|the\s+)?(?:clip|replay))(?:\s+(?:please|now))?[.!\s]*$',
+                clean_voice_cmd,
+                re.IGNORECASE,
+            )
+        ):
             return GameInterceptionResult(
                 handled=True,
                 action_type="replay_capture",
@@ -710,12 +764,21 @@ class GameEngine:
                     details={"level": new_lvl},
                 )
 
-        # 1. Mode Toggle: Disable Game Mode (ignore questions like "why did you exit game mode" or "re-enable")
+        # 1. Mode Toggle: Disable Game Mode (imperative commands only; ignore questions like "Should I disable game mode?")
         if (
-            not re.search(r'\b(why\s+did\s+(you|it|we)|re-?enable)\b', clean_voice_cmd)
+            not self._is_interrogative_or_conversational(clean_voice_cmd)
+            and not re.search(r'\b(why\s+did\s+(you|it|we)|re-?enable)\b', clean_voice_cmd)
             and (
-                re.search(r'\b(disable|exit|turn\s+off|leave|deactivate|stop)\s+game\s+mode\b', clean_voice_cmd)
-                or re.search(r'\bgame\s+mode\s+(off|disable)\b', clean_voice_cmd)
+                re.match(
+                    r'^(?:please\s+)?(?:disable|exit|turn\s+off|leave|deactivate|stop)\s+game\s+mode(?:\s+(?:please|now))?[.!\s]*$',
+                    clean_voice_cmd,
+                    re.IGNORECASE,
+                )
+                or re.match(
+                    r'^(?:please\s+)?game\s+mode\s+(?:off|disable)(?:\s+(?:please|now))?[.!\s]*$',
+                    clean_voice_cmd,
+                    re.IGNORECASE,
+                )
             )
         ):
             self.set_game_mode(False, user_explicit=True)
@@ -733,8 +796,21 @@ class GameEngine:
             )
 
         # 2. Mode Toggle: Enable Game Mode
-        if (re.search(r'\b(enable|enter|turn\s+on|activate|start)\s+game\s+mode\b', clean_voice_cmd)
-                or re.search(r'\bgame\s+mode\s+(on|enable)\b', clean_voice_cmd)):
+        if (
+            not self._is_interrogative_or_conversational(clean_voice_cmd)
+            and (
+                re.match(
+                    r'^(?:please\s+)?(?:enable|enter|turn\s+on|activate|start)\s+game\s+mode(?:\s+(?:please|now))?[.!\s]*$',
+                    clean_voice_cmd,
+                    re.IGNORECASE,
+                )
+                or re.match(
+                    r'^(?:please\s+)?game\s+mode\s+(?:on|enable)(?:\s+(?:please|now))?[.!\s]*$',
+                    clean_voice_cmd,
+                    re.IGNORECASE,
+                )
+            )
+        ):
             self.set_game_mode(True, user_explicit=True)
             active_id = self.manager.data.get("active_profile", "")
             prof = self.manager.get_profile(active_id) if active_id else None
@@ -749,9 +825,16 @@ class GameEngine:
                 skip_llm=True
             )
 
-        # 3. Guidance Level Voice Setting Command
-        # Matches e.g. "set guidance level to walkthrough", "change guidance to companion", "guidance level tactical", "switch guidance to walkthrough"
-        guidance_match = re.search(r'\b(?:set|switch|change)?\s*(?:the\s*)?guidance(?:\s*level)?\s*(?:to\s*)?(companion|tactical|walkthrough)\b', clean_voice_cmd)
+        # 3. Guidance Level Voice Setting Command (require explicit command verb)
+        guidance_match = (
+            None
+            if self._is_interrogative_or_conversational(clean_voice_cmd)
+            else re.match(
+                r'^(?:please\s+)?(?:set|switch|change|use)\s+(?:the\s+)?guidance(?:\s+level)?\s+(?:to\s+)?(companion|tactical|walkthrough)(?:\s+(?:please|now))?[.!\s]*$',
+                clean_voice_cmd,
+                re.IGNORECASE,
+            )
+        )
         if guidance_match:
             new_level = guidance_match.group(1).lower().strip()
             active_id = self.manager.data.get("active_profile", "")
@@ -771,12 +854,16 @@ class GameEngine:
                     details={"game_id": active_id, "guidance_level": new_level}
                 )
 
-        # 4. Map Navigation Mode Voice Setting Command
-        # Matches e.g. "set map navigation to controller", "change map navigation to spotter", "switch map navigation mode to search bar", "map navigation mouse"
-        nav_match = re.search(
-            r'\b(?:set|switch|change)?\s*(?:the\s*)?(?:map\s*)?navigation(?:\s*mode)?\s*(?:to\s*)?'
-            r'(controller|gamepad|spotter|co[-_ ]?pilot(?:\s*spotter)?|search\s*bar|mouse(?:\s*(?:and|&)?\s*keyboard)?)\b',
-            clean_voice_cmd
+        # 4. Map Navigation Mode Voice Setting Command (require explicit command verb)
+        nav_match = (
+            None
+            if self._is_interrogative_or_conversational(clean_voice_cmd)
+            else re.match(
+                r'^(?:please\s+)?(?:set|switch|change|use)\s+(?:the\s+)?(?:map\s+)?navigation(?:\s+mode)?\s+(?:to\s+)?'
+                r'(controller|gamepad|spotter|co[-_ ]?pilot(?:\s*spotter)?|search\s*bar|mouse(?:\s*(?:and|&)?\s*keyboard)?)(?:\s+(?:please|now))?[.!\s]*$',
+                clean_voice_cmd,
+                re.IGNORECASE,
+            )
         )
         if nav_match:
             raw_mode = nav_match.group(1).lower().strip()
@@ -946,6 +1033,27 @@ class GameEngine:
                 clean_voice_cmd,
                 re.IGNORECASE,
             )
+            if tab_match:
+                raw_alias = re.sub(r'\s+', ' ', tab_match.group(1).strip().lower())
+                cmd_low = clean_voice_cmd.strip().lower()
+                is_explicit_ui_tab = (
+                    cmd_low.endswith(" tab")
+                    or cmd_low.endswith(" screen")
+                    or bool(re.search(r'\b(?:bridge|companion|overlay)\b', cmd_low))
+                )
+                bare_phrase = re.sub(
+                    r'^(?:(?:open|show|switch(?:\s+to)?|go\s+to|display|pull\s+up|focus|view)\s+)?(?:(?:the|my)\s+)?',
+                    '',
+                    cmd_low,
+                ).strip()
+                if (
+                    not is_explicit_ui_tab
+                    and (
+                        self._has_exact_bound_action(active_game_for_tab, cmd_low)
+                        or self._has_exact_bound_action(active_game_for_tab, bare_phrase)
+                    )
+                ):
+                    tab_match = None
             if tab_match:
                 raw_alias = re.sub(r'\s+', ' ', tab_match.group(1).strip().lower())
                 canonical_tab, display_lbl = alias_map.get(raw_alias, (raw_alias, raw_alias.title()))
@@ -1441,8 +1549,14 @@ class GameEngine:
         """
         if not clean_cmd or len(clean_cmd) > 140:
             return None
-        # Exclude multi-part conversational or external-search requests ("find a station", "trade route", "tell me about")
-        if re.search(r'\b(find\s+a\s+|where\s+can\s+(we|i)\s+(find|buy|get)|nearest\s+|closest\s+|trade\s+route|sell\s+for\s+profit|plot\s+|route\s+to|tell\s+me\s+(about|a\s+story)|explain|why\s+)\b', clean_cmd):
+        # Exclude multi-part, open-ended, or analytical requests so they reach the full tool-capable LLM
+        if re.search(
+            r'\b(where\s+to\s+sell|what\s+does\s+this\s+(?:station|market|vendor|shop|port)\s+sell|'
+            r'find|compare|plot|plan|buy|sell|smuggle|best|'
+            r'where\s+can\s+(?:we|i)|nearest|closest|trade\s+route|route\s+to|'
+            r'tell\s+me\s+(?:about|a\s+story)|explain|why)\b',
+            clean_cmd,
+        ):
             return None
         if re.search(r'\b(what\s+(can|should)\s+(we|i)\s+(buy|pick\s+up|grab|load)\s+(here|at\s+this)|what\s+does\s+this\s+(station|market|vendor|shop|port)\s+(have|stock|sell)|station\s+market|buy\s+here)\b', clean_cmd):
             return "station_market"
@@ -1606,6 +1720,7 @@ class GameEngine:
             f"   - Navigation: use `route_to_map_bookmark` for numbered bookmarks, `remember_game_poi` to save POIs, and resolve named NPCs/bases/POIs to their parent routable system before calling `search_and_route_destination`.\n"
             f"   - UI, In-Game Chat & Macros: NEVER call `close_window` for in-game menus (use `trigger_game_action`). Use `complete_game_ui_task(goal=...)` for stateful menus/panels/services (Refuel, Repair, Request Docking). You CAN send in-game text chat messages via `run_game_key_sequence` (open the chat/comms panel, type any channel prefix + message, press Enter, then close the panel) — NEVER claim you lack access to in-game chat/comms. You CAN run ad-hoc sequences (`run_game_key_sequence`) and save reusable macros (`save_game_macro`). Never claim an action succeeded unless a tool confirmed it.\n"
             f"   - Use `get_game_scratchpad`, `update_game_scratchpad`, `record_copilot_observation`, and `search_copilot_log` for notes/intel. NEVER write vague placeholders like 'requirements logged' — when asked to note an on-screen manifest or start a new build/base, inspect the screen for actual item quantities (or tell the player if it's unreadable) and save the site via `remember_game_poi`.\n"
+            f"   - STT Self-Learning: Whenever a player's voice transcript clearly contains a speech-to-text mishearing of a game command or term, execute the intended action AND call `learn_stt_alias(heard_phrase, corrected_phrase)` with the misheard phrase and canonical command phrase so future utterances trigger immediately on the fast path.\n"
             f"4. AUXILIARY CONSOLES: Open/move companion tools or databases to secondary monitors with `launch_application`, `navigate_browser`, `move_window_to_monitor`, `focus_window`, `close_window` (never close the game).\n"
         )
         from core.game_extensions import load_bundled_submodule

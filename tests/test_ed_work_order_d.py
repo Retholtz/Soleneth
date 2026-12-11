@@ -288,17 +288,17 @@ class TestEliteWorkOrderD(unittest.TestCase):
         aliases = mod.get("panel_tab_aliases", {})
         for al in ("career", "commander", "cmdr", "history", "stats", "missions", "massacre", "reputation", "ranks", "codex"):
             self.assertEqual(aliases.get(al), ["career", "Career"])
-        self.assertEqual([t["id"] for t in mod.get("companion_tabs", [])], ["controls", "inventory", "plotter", "projects"])
+        self.assertEqual([t["id"] for t in mod.get("companion_tabs", [])], ["controls", "inventory", "plotter", "projects", "piracy", "career"])
 
         panel_html = (REPO_ROOT / "assets/game_modules/elite_dangerous/panel.html").read_text(encoding="utf-8")
         companion_html = (REPO_ROOT / "assets/game_modules/elite_dangerous/companion.html").read_text(encoding="utf-8")
 
         p_tabs = re.findall(r'class="icarus-tab-btn[^"]*"\s+data-tab="([^"]+)"', panel_html)
         c_tabs = re.findall(r'class="subtab-btn[^"]*"\s+data-subtab="([^"]+)"', companion_html)
-        self.assertEqual(len(p_tabs), 9)
-        self.assertEqual(len(c_tabs), 9)
-        self.assertEqual(p_tabs[-2:], ["bgs_pp", "career"])
-        self.assertEqual(c_tabs[-2:], ["bgs_pp", "career"])
+        self.assertEqual(len(p_tabs), 10)
+        self.assertEqual(len(c_tabs), 11)
+        self.assertEqual(p_tabs[-3:], ["bgs_pp", "piracy", "career"])
+        self.assertEqual(c_tabs[-4:], ["bgs_pp", "piracy", "career", "chatter"])
 
         # Inspect isolated panes in panel.html
         p_ship = panel_html.split('id="pane-ship"', 1)[1].split('id="pane-system"', 1)[0]

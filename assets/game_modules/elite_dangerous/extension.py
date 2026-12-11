@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -41,8 +42,65 @@ from .plotter import (
     is_elite_dangerous_game,
 )
 from .surface_nav import SurfaceNavManager
+from .underworld import (
+    CONTRABAND_CATALOG,
+    UnderworldManager,
+    build_live_contraband_snapshot,
+    get_ed_underworld_manager,
+    read_live_cargo_and_market,
+)
 
 logger = get_logger("EliteDangerousExtension")
+
+_SCAN_IGNORE_PREFIXES = ("$commuter_",)
+_SCAN_IGNORE_TOKENS = (
+    "thankyoupassedstopandsearch",
+    "nofirezone",
+    "dockingchatter",
+    "comms_entered",
+)
+_SCAN_EXACT_TOKENS = (
+    "$enforcer_onstartscancargo",
+    "$police_startscan",
+    "$police_onstartscan",
+    "$pirate_onstartscancargo",
+    "$bountyhunter_startscan",
+    "$bountyhunter_onstartscan",
+)
+_SCAN_SENDER_TOKENS = (
+    "enforcer",
+    "police",
+    "authority",
+    "pirate",
+    "bountyhunter",
+    "bounty hunter",
+)
+
+
+def is_manifest_scan_hail(raw_event: Any) -> bool:
+    """
+    Returns True only when a `ReceiveText` NPC comms event represents an active
+    cargo/manifest scan initiation by Enforcers, Authority, Pirates, or Bounty Hunters.
+    Rejects commuter chatter and scan-completion/docking messages.
+    """
+    if not isinstance(raw_event, dict):
+        return False
+    if str(raw_event.get("Channel") or "").strip().lower() != "npc":
+        return False
+    msg_raw = str(raw_event.get("Message") or "").strip()
+    msg_low = msg_raw.lower()
+    if not msg_low:
+        return False
+    if any(msg_low.startswith(pref) for pref in _SCAN_IGNORE_PREFIXES):
+        return False
+    if any(tok in msg_low for tok in _SCAN_IGNORE_TOKENS):
+        return False
+    if any(tok in msg_low for tok in _SCAN_EXACT_TOKENS):
+        return True
+    sender_blob = f"{str(raw_event.get('From') or '')} {str(raw_event.get('From_Localised') or '')}".lower()
+    if any(s in sender_blob for s in _SCAN_SENDER_TOKENS) and ("onstartscan" in msg_low or "startscan" in msg_low):
+        return True
+    return False
 
 DEFAULT_BOOKMARK_FOLDERS: List[str] = [
     "Mining",
@@ -248,6 +306,7 @@ class EliteDangerousExtension(GameExtension):
         self.bgs_powerplay: BgsPowerplayTracker = BgsPowerplayTracker()
         self.surface_nav: SurfaceNavManager = SurfaceNavManager()
         self.massacre_tracker: Optional[MassacreStackTracker] = None
+        self.underworld: Optional[UnderworldManager] = None
         self._profile_extras_cache: Dict[str, Any] = {}
         self._live_carrier_stats: Optional[Dict[str, Any]] = None
         self._live_carrier_system: str = ""
@@ -556,6 +615,64 @@ class EliteDangerousExtension(GameExtension):
             except Exception as e:
                 logger.debug("[ED_EXT] Error closing massacre_tracker: %s", e)
 
+    def _read_modules_info_capabilities(
+        self,
+        journal_dir: Optional[str] = None,
+        game_manager: Any = None,
+    ) -> Dict[str, bool]:
+        """Reads module capability booleans from `ModulesInfo.json` (mtime-cached)."""
+        gm = game_manager or self.game_manager
+        base_dir = str(
+            journal_dir
+            or self._resolve_journal_dir(gm)
+            or os.path.expandvars(r"%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous")
+        ).strip()
+        if not base_dir:
+            return {}
+        mpath = os.path.join(base_dir, "ModulesInfo.json")
+        if not os.path.isfile(mpath):
+            return {}
+        try:
+            st_stat = os.stat(mpath)
+            if st_stat.st_size > 2_000_000:
+                return {}
+            cache = getattr(self, "_modules_info_cache", None)
+            if (
+                isinstance(cache, tuple)
+                and len(cache) == 3
+                and cache[0] == mpath
+                and cache[1] == st_stat.st_mtime_ns
+            ):
+                return dict(cache[2])
+            with open(mpath, "r", encoding="utf-8", errors="replace") as fh:
+                raw = json.load(fh)
+        except Exception:
+            return {}
+
+        modules = raw.get("Modules") if isinstance(raw, dict) else None
+        if not isinstance(modules, list):
+            return {}
+        items_low = [
+            str(m.get("Item") or "").strip().lower()
+            for m in modules
+            if isinstance(m, dict)
+        ]
+        has_neut = any(
+            ("hpt_manifestscanneutraliser" in it or "manifestscanneutraliser" in it)
+            for it in items_low
+        )
+        caps = {
+            "has_scan_neutraliser": has_neut,
+            "has_manifest_scan_neutraliser": has_neut,
+            "has_heatsink": any("heatsinklauncher" in it for it in items_low),
+            "has_shield_cell": any("shieldcellbank" in it for it in items_low),
+            "has_chaff": any("chafflauncher" in it for it in items_low),
+            "has_fighter_bay": any("fighterbay" in it for it in items_low),
+            "has_ecm": any("electroniccountermeasure" in it for it in items_low),
+        }
+        self._modules_info_cache = (mpath, st_stat.st_mtime_ns, dict(caps))
+        return caps
+
     def _ensure_massacre_tracker(self, game_manager: Any = None) -> MassacreStackTracker:
         gm = game_manager or self.game_manager
         indexer = self.journal_indexer or (getattr(gm, "ed_journal_indexer", None) if gm is not None else None)
@@ -565,6 +682,39 @@ class EliteDangerousExtension(GameExtension):
         elif target_db and os.path.abspath(str(target_db)) != os.path.abspath(self.massacre_tracker.db_path):
             self.massacre_tracker.rebind_db(str(target_db))
         return self.massacre_tracker
+
+    def _ensure_underworld(self, game_manager: Any = None) -> UnderworldManager:
+        gm = game_manager or self.game_manager
+        indexer = self.journal_indexer or (getattr(gm, "ed_journal_indexer", None) if gm is not None else None)
+        if self.underworld is None:
+            self.underworld = get_ed_underworld_manager(journal_indexer=indexer)
+        elif indexer is not None and self.underworld.journal_indexer is not indexer:
+            self.underworld.journal_indexer = indexer
+        return self.underworld
+
+    def _emit_synthetic_event(
+        self,
+        game_id: str,
+        event_name: str,
+        synth_event: Dict[str, Any],
+        state_snapshot: Dict[str, Any],
+    ) -> None:
+        gm = self.game_manager
+        if gm is not None:
+            cb = getattr(gm, "on_telemetry_event", None)
+            if callable(cb):
+                try:
+                    cb(game_id, event_name, synth_event, state_snapshot)
+                    return
+                except Exception as exc:
+                    logger.debug("[ED_EXT] Synthetic event callback error for %s: %s", event_name, exc)
+        eng = self.engine
+        trig_eng = getattr(eng, "trigger_engine", None) if eng is not None else None
+        if trig_eng is not None and hasattr(trig_eng, "handle_event"):
+            try:
+                trig_eng.handle_event(game_id, event_name, synth_event, state_snapshot)
+            except Exception as exc:
+                logger.debug("[ED_EXT] Synthetic trigger_engine.handle_event error for %s: %s", event_name, exc)
 
     def _inject_history_context(
         self,
@@ -691,6 +841,31 @@ class EliteDangerousExtension(GameExtension):
                     self._community_goals.pop(cgid, None)
             elif ev_name in ("FSDJump", "Location"):
                 self.prune_expired_events(prof)
+                if ev_name == "FSDJump" and self.underworld is not None:
+                    try:
+                        adv = self.underworld.handle_live_event(ev_name, raw_event)
+                        if adv and adv.get("advanced") and adv.get("next_system"):
+                            self._copy_system_to_clipboard(adv["next_system"], self.game_manager)
+                    except Exception as exc:
+                        logger.debug("[ED_EXT] underworld handle_live_event FSDJump error: %s", exc)
+            elif ev_name == "Docked":
+                if self.underworld is not None:
+                    try:
+                        adv = self.underworld.handle_live_event(ev_name, raw_event)
+                        if adv and adv.get("advanced") and adv.get("next_system"):
+                            self._copy_system_to_clipboard(adv["next_system"], self.game_manager)
+                    except Exception as exc:
+                        logger.debug("[ED_EXT] underworld handle_live_event Docked error: %s", exc)
+            elif ev_name == "ReceiveText" and is_manifest_scan_hail(raw_event):
+                synth_ev = {
+                    "event": "ManifestScanDetected",
+                    "timestamp": str(raw_event.get("timestamp") or ""),
+                    "from": str(raw_event.get("From_Localised") or raw_event.get("From") or "").strip(),
+                    "from_raw": str(raw_event.get("From") or "").strip(),
+                    "message": str(raw_event.get("Message") or "").strip(),
+                    "message_localised": str(raw_event.get("Message_Localised") or "").strip(),
+                }
+                self._emit_synthetic_event(game_id, "ManifestScanDetected", synth_ev, state_snapshot)
 
         is_hyperspace_start = (
             ev_name == "StartJump"
@@ -1174,6 +1349,7 @@ class EliteDangerousExtension(GameExtension):
             "active_events_summary": events_summary,
             "auto_tab_event": dict(self._last_auto_tab_event) if self._last_auto_tab_event else None,
             "auto_tab_prefs": auto_tab_prefs,
+            "active_smuggling_run": self.underworld.get_active_run() if self.underworld is not None else None,
             **extras,
         }
         if jr_info.get("max_jump_range", 0.0) > 0:
@@ -1183,6 +1359,22 @@ class EliteDangerousExtension(GameExtension):
                 out["max_jump_range"] = jr_info["max_jump_range"]
         if cargo_cap and (not isinstance(telemetry, dict) or not telemetry.get("cargo_capacity")):
             out["cargo_capacity"] = cargo_cap
+
+        tel_dict = telemetry if isinstance(telemetry, dict) else {}
+        cap_keys = (
+            "has_scan_neutraliser",
+            "has_manifest_scan_neutraliser",
+            "has_heatsink",
+            "has_shield_cell",
+            "has_chaff",
+            "has_fighter_bay",
+            "has_ecm",
+        )
+        if any(tel_dict.get(k) is None for k in cap_keys):
+            mod_caps = self._read_modules_info_capabilities(game_manager=gm)
+            for ck, cv in mod_caps.items():
+                if tel_dict.get(ck) is None and ck not in out:
+                    out[ck] = bool(cv)
         return out
 
     def get_system_prompt_hint(
@@ -1202,7 +1394,8 @@ class EliteDangerousExtension(GameExtension):
             "   - For live Powerplay 2.0 pledge/rank/merits/system stance, BGS faction influences, active conflicts, or BGS "
             "tick countdown, call `get_bgs_powerplay_status`.\n"
             "   - For planetary Lat/Long waypoints, call `manage_surface_waypoint`.\n"
-            "   - For Fleet Carrier Tritium routing or Road to Riches exploration plotting, call `plot_carrier_route` or `plot_road_to_riches`.\n"
+            "   - For Fleet Carrier Tritium routing or Road to Riches exploration plotting (with optional `max_results` stops 1–100), call `plot_carrier_route` or `plot_road_to_riches`.\n"
+            "   - For Criminal systems, Lawful Black Markets, Record Cleaners, Smuggling Runs (A -> B), or multi-hop Shadow Runs (`shadow_run` / `start_shadow_run`), call `query_underworld`.\n"
             "   - For active Massacre mission stack counts, lowest-faction Grab Next hints, or stack payout/Cr-per-hour, call `get_massacre_stack_status`.\n"
             "   - For Horizons Material Trader swaps/downgrades needed to cover Engineering Shopping List shortfalls, call `get_material_trader_plan`.\n"
             "   - For Frontier Codex lifetime totals, Pilot's Federation/Navy ranks, monthly session summaries, visited systems, docked stations, encountered/destroyed NPCs, ships, or exobiology scans, call "
@@ -1582,7 +1775,7 @@ class EliteDangerousExtension(GameExtension):
                     "destination": {"type": "string", "description": "Optional destination system (omit for loop mode)."},
                     "jump_range": {"type": "number", "description": "Ship jump range in LY (defaults to active ship)."},
                     "radius": {"type": "integer", "description": "Search radius in LY (default 25)."},
-                    "max_results": {"type": "integer", "description": "Maximum systems to include (default 50)."},
+                    "max_results": {"type": "integer", "description": "Number of stops/systems to include (1–100, default 25)."},
                     "min_value": {"type": "integer", "description": "Minimum body scan/map value in Cr (default 500000)."},
                     "use_mapping_value": {"type": "boolean", "description": "Use DSS mapping values (default true)."},
                 },
@@ -1593,7 +1786,7 @@ class EliteDangerousExtension(GameExtension):
             destination: Optional[str] = None,
             jump_range: Optional[float] = None,
             radius: int = 25,
-            max_results: int = 50,
+            max_results: int = 25,
             min_value: int = 500000,
             use_mapping_value: bool = True,
         ) -> Dict[str, Any]:
@@ -1673,6 +1866,122 @@ class EliteDangerousExtension(GameExtension):
                 }
             return {"success": True, "trader_type": "all", **plan}
 
+        @dispatcher.register(
+            name="query_underworld",
+            description=(
+                "Finds nearby Elite Dangerous 4.5.0.0 Criminal systems, Lawful Black Markets, "
+                "Record Cleaners (including High Criminal PFB cleaners), 2-leg Smuggling Runs (A -> B), "
+                "or multi-hop Shadow Run smuggling circuits (`shadow_run` / `start_shadow_run`)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": [
+                            "record_cleaners",
+                            "black_markets",
+                            "criminal_systems",
+                            "corridors",
+                            "shadow_run",
+                            "start_shadow_run",
+                        ],
+                        "description": "Underworld query mode.",
+                    },
+                    "radius_ly": {
+                        "type": "number",
+                        "description": "Search radius in LY (default 60).",
+                    },
+                    "hops": {
+                        "type": "integer",
+                        "description": "For shadow_run / start_shadow_run: number of Buy->Sell hops (2–20, default 5).",
+                    },
+                    "max_leg_ly": {
+                        "type": "number",
+                        "description": "For shadow_run / start_shadow_run: max leg distance in LY (default 45).",
+                    },
+                    "high_criminal_only": {
+                        "type": "boolean",
+                        "description": "For record_cleaners: only return High Criminal cleaners that clear Pilots' Fed Bounties (PFBs).",
+                    },
+                    "verified_only": {
+                        "type": "boolean",
+                        "description": "For black_markets: only return stations updated since 4.5.0.0.",
+                    },
+                },
+                "required": ["mode"],
+            },
+        )
+        def query_underworld(
+            mode: str,
+            radius_ly: float = 60.0,
+            hops: int = 5,
+            max_leg_ly: float = 45.0,
+            high_criminal_only: bool = False,
+            verified_only: bool = False,
+        ) -> Dict[str, Any]:
+            ctx = ext._get_live_underworld_context(game_manager)
+            uw = ext._ensure_underworld(game_manager)
+            m = str(mode or "record_cleaners").strip().lower()
+            if m == "criminal_systems":
+                return uw.find_criminal_systems(
+                    ctx["system_name"],
+                    radius_ly=radius_ly,
+                    reference_pos=ctx["star_pos"],
+                )
+            if m == "black_markets":
+                return uw.find_lawful_black_markets(
+                    ctx["system_name"],
+                    radius_ly=radius_ly,
+                    min_pad=ctx["min_pad"],
+                    verified_only=verified_only,
+                    reference_pos=ctx["star_pos"],
+                )
+            if m == "corridors":
+                return uw.plan_smuggling_corridor(
+                    ctx["system_name"],
+                    jump_range_ly=ctx["jump_range_ly"],
+                    cargo_capacity=ctx["cargo_capacity"],
+                    min_pad=ctx["min_pad"],
+                    current_station=ctx["station_name"],
+                    current_station_is_criminal=ctx["station_is_criminal"],
+                    reference_pos=ctx["star_pos"],
+                )
+            if m in ("shadow_run", "start_shadow_run"):
+                plan_res = uw.plan_shadow_run(
+                    ctx["system_name"],
+                    hops=max(2, min(20, int(hops or 5))),
+                    jump_range_ly=ctx["jump_range_ly"],
+                    cargo_capacity=ctx["cargo_capacity"],
+                    min_pad=ctx["min_pad"],
+                    max_leg_ly=float(max_leg_ly or 45.0),
+                    reference_pos=ctx["star_pos"],
+                )
+                if m == "start_shadow_run" and plan_res.get("success"):
+                    start_res = uw.start_run(
+                        plan_res,
+                        current_system=ctx["system_name"],
+                        current_station=ctx["station_name"],
+                        docked=ctx["docked"],
+                    )
+                    target_sys = start_res.get("target_system") or ""
+                    copied = ext._copy_system_to_clipboard(target_sys, game_manager) if target_sys else False
+                    return {
+                        **plan_res,
+                        "started": bool(start_res.get("success")),
+                        "active_smuggling_run": start_res.get("active_smuggling_run"),
+                        "target_system": target_sys,
+                        "clipboard_copied": copied,
+                    }
+                return plan_res
+            return uw.find_record_cleaners(
+                ctx["system_name"],
+                radius_ly=max(60.0, float(radius_ly or 80.0)),
+                min_pad=ctx["min_pad"],
+                high_criminal_only=high_criminal_only,
+                reference_pos=ctx["star_pos"],
+            )
+
         return [
             "query_commander_history",
             "manage_commander_bookmarks",
@@ -1683,7 +1992,232 @@ class EliteDangerousExtension(GameExtension):
             "plot_road_to_riches",
             "get_massacre_stack_status",
             "get_material_trader_plan",
+            "query_underworld",
         ]
+
+    def _copy_system_to_clipboard(self, sys_name: str, game_manager: Any = None) -> bool:
+        clean = str(sys_name or "").strip()
+        if not clean:
+            return False
+        gm = game_manager or self.game_manager
+        plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+        if plotter is not None and hasattr(plotter, "copy_system_name"):
+            try:
+                res = plotter.copy_system_name(clean)
+                if isinstance(res, dict) and res.get("success"):
+                    return True
+            except Exception:
+                pass
+        try:
+            from tools.clipboard import set_clipboard_text
+            return bool(set_clipboard_text(clean))
+        except Exception:
+            return False
+
+    def _plot_system_in_galaxy_map(
+        self,
+        sys_name: str,
+        game_manager: Any = None,
+        engine: Any = None,
+        async_run: bool = True,
+    ) -> Dict[str, Any]:
+        clean = str(sys_name or "").strip()
+        if not clean:
+            return {"success": False, "ok": False, "status": "error", "error": "System name is required."}
+
+        gm = game_manager or self.game_manager
+        eng = engine or self.engine or (getattr(gm, "engine", None) if gm is not None else None)
+        gm_data = getattr(gm, "data", None) if gm is not None else None
+        active_id = (
+            str((gm_data.get("active_profile") if isinstance(gm_data, dict) else "") or "").strip()
+            or "elite_dangerous"
+        )
+        if gm is not None and hasattr(gm, "get_input_mode"):
+            try:
+                if gm.get_input_mode(active_id) == "spotter_only":
+                    return {
+                        "success": False,
+                        "ok": False,
+                        "status": "blocked",
+                        "error": "Blocked by Spotter-Only input safety mode.",
+                    }
+            except Exception:
+                pass
+
+        copied = self._copy_system_to_clipboard(clean, gm)
+        prof = gm.get_profile(active_id) if (gm is not None and hasattr(gm, "get_profile")) else None
+        merged_map_controls: Dict[str, Any] = {}
+        module_execs: List[str] = []
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(active_id, profile=prof)
+            if isinstance(mod, dict):
+                if isinstance(mod.get("map_controls"), dict):
+                    merged_map_controls.update(mod["map_controls"])
+                for ex in (mod.get("executables") or []):
+                    sx = str(ex or "").strip()
+                    if sx and sx not in module_execs:
+                        module_execs.append(sx)
+        except Exception:
+            pass
+        if isinstance(prof, dict) and isinstance(prof.get("map_controls"), dict):
+            merged_map_controls.update(prof["map_controls"])
+
+        client = (
+            (getattr(eng, "genai_client", None) or getattr(eng, "client", None))
+            if eng is not None
+            else None
+        ) or (getattr(gm, "vision_client", None) if gm is not None else None)
+
+        model_endpoint = "gemini-3.8-flash"
+        if eng is not None and hasattr(eng, "_get_tier2_game_model"):
+            try:
+                model_endpoint = eng._get_tier2_game_model() or model_endpoint
+            except Exception:
+                pass
+
+        tel_adapter = (
+            (getattr(gm, "active_telemetry_adapter", None) or getattr(gm, "ed_watcher", None))
+            if gm is not None
+            else None
+        )
+
+        from core.game_nav import GameNavigator
+        nav = GameNavigator(
+            client=client,
+            model_endpoint=model_endpoint,
+            target_process=(prof or {}).get("process_name") or (prof or {}).get("display_name") or "EliteDangerous64.exe",
+            map_controls=merged_map_controls or None,
+            game_name=(prof or {}).get("display_name") or "Elite Dangerous",
+            keybinds=(prof or {}).get("keybinds") or {},
+            telemetry_adapter=tel_adapter,
+        )
+
+        focus_candidates: List[str] = []
+        if isinstance(prof, dict):
+            for raw_c in [
+                prof.get("process_name"),
+                prof.get("executable"),
+                *(prof.get("executables") or []),
+                prof.get("display_name"),
+            ]:
+                sx = str(raw_c or "").strip()
+                if sx and sx not in focus_candidates:
+                    focus_candidates.append(sx)
+        for sx in [*module_execs, "EliteDangerous64.exe"]:
+            if sx not in focus_candidates:
+                focus_candidates.append(sx)
+
+        def _do_plot() -> Dict[str, Any]:
+            try:
+                try:
+                    import tools.os_controls as os_controls
+                    for cand in focus_candidates:
+                        f_res = os_controls.focus_window(cand, auto_launch=False)
+                        if isinstance(f_res, dict) and f_res.get("status") in ("success", "warning"):
+                            time.sleep(0.15)
+                            break
+                except Exception:
+                    pass
+                res = nav.search_and_route_destination(destination_name=clean)
+                logger.info("[UNDERWORLD] Plot Course '%s' -> %s", clean, res.get("status") if isinstance(res, dict) else res)
+                return res if isinstance(res, dict) else {"status": "executed"}
+            except Exception as exc:
+                logger.warning("[UNDERWORLD] Plot Course '%s' failed: %s", clean, exc)
+                return {"status": "error", "message": str(exc)}
+
+        if async_run:
+            threading.Thread(target=_do_plot, daemon=True, name="PiracyPlotCourse").start()
+            return {
+                "success": True,
+                "ok": True,
+                "status": "executed",
+                "system": clean,
+                "clipboard_copied": copied,
+                "ack": f"Plotting course to {clean}.",
+                "message": f"Plotting course to {clean}...",
+            }
+
+        nav_res = _do_plot()
+        ok = nav_res.get("status") != "error"
+        return {
+            "success": ok,
+            "ok": ok,
+            "status": nav_res.get("status") or ("executed" if ok else "error"),
+            "system": clean,
+            "clipboard_copied": copied,
+            "nav_result": nav_res,
+            "message": nav_res.get("message") or (f"Plotted course to {clean}." if ok else f"Failed plotting course to {clean}."),
+        }
+
+    def _get_live_underworld_context(
+        self,
+        game_manager: Any = None,
+        explicit_reference_system: str = "",
+    ) -> Dict[str, Any]:
+        gm = game_manager or self.game_manager
+        loc = self._get_live_location_fields(gm)
+        adapter = getattr(gm, "active_telemetry_adapter", None) if gm is not None else None
+        st: Dict[str, Any] = {}
+        if adapter is not None and hasattr(adapter, "get_state"):
+            try:
+                raw_st = adapter.get_state()
+                if isinstance(raw_st, dict):
+                    st = raw_st
+            except Exception:
+                st = {}
+        jr_info = self._compute_live_jump_ranges("elite_dangerous", st, game_manager=gm)
+        pad = str(st.get("ship_pad_size") or ("L" if st.get("needs_large_pad") else "M")).strip().upper() or "M"
+        if pad not in ("S", "M", "L"):
+            pad = "M"
+        gov_blob = f"{st.get('station_government') or ''} {st.get('government') or ''}".lower()
+
+        live_sys = str(st.get("star_system") or loc["system_name"] or "").strip()
+        if live_sys.lower() in ("unknown", "—", "none"):
+            live_sys = ""
+        star_pos = st.get("star_pos") if isinstance(st.get("star_pos"), list) else None
+
+        ref_sys = ""
+        ref_source = "fallback"
+        if live_sys:
+            ref_sys = live_sys
+            ref_source = "live"
+        else:
+            indexer = self.journal_indexer or (getattr(gm, "ed_journal_indexer", None) if gm is not None else None)
+            last_vis = (
+                indexer.get_last_visited_system()
+                if (indexer is not None and hasattr(indexer, "get_last_visited_system"))
+                else None
+            )
+            if isinstance(last_vis, dict) and last_vis.get("name"):
+                ref_sys = str(last_vis["name"]).strip()
+                ref_source = "history"
+                if star_pos is None and isinstance(last_vis.get("star_pos"), list):
+                    star_pos = last_vis["star_pos"]
+
+        if not ref_sys:
+            exp_clean = str(explicit_reference_system or "").strip()
+            if exp_clean and exp_clean.lower() not in ("unknown", "—", "none"):
+                ref_sys = exp_clean
+                ref_source = "override"
+        if not ref_sys:
+            ref_sys = "Sol"
+            ref_source = "fallback"
+
+        return {
+            "system_name": ref_sys,
+            "reference_source": ref_source,
+            "station_name": str(st.get("station") or "").strip(),
+            "station_is_criminal": bool(st.get("docked")) and ("anarchy" in gov_blob or "criminal" in gov_blob),
+            "star_pos": star_pos,
+            "min_pad": pad,
+            "jump_range_ly": float(jr_info.get("laden_jump_range") or jr_info.get("max_jump_range") or 50.0),
+            "cargo_capacity": int(jr_info.get("cargo_capacity") or st.get("cargo_capacity") or 256),
+            "cargo_count": int(jr_info.get("cargo_count") or st.get("cargo_count") or 0),
+            "ship_display_name": str(st.get("ship_display_name") or st.get("ship_type") or "").strip(),
+            "has_scan_neutraliser": bool(st.get("has_scan_neutraliser") or st.get("has_manifest_scan_neutraliser")),
+            "docked": bool(st.get("docked")),
+        }
 
     def _get_live_location_fields(self, game_manager: Any = None) -> Dict[str, str]:
         gm = game_manager or self.game_manager
@@ -1962,8 +2496,8 @@ class EliteDangerousExtension(GameExtension):
                 )
             elif rt == "xeno":
                 res = plotter.plot_xeno_survey(
-                    source=data.get("source"),
-                    destination=data.get("destination"),
+                    source_system=data.get("source") or data.get("source_system"),
+                    destination_system=data.get("destination") or data.get("destination_system"),
                     jump_range=data.get("jump_range"),
                     radius=int(data.get("radius") or 50),
                     max_systems=int(data.get("max_systems") or 30),
@@ -1987,12 +2521,14 @@ class EliteDangerousExtension(GameExtension):
                     tritium_fuel=int(data.get("tritium_fuel") if data.get("tritium_fuel") not in (None, "") else default_fuel),
                 )
             elif rt == "riches":
+                raw_max_res = data.get("max_results")
+                max_res_val = max(1, min(100, int(raw_max_res) if raw_max_res not in (None, "") else 25))
                 res = plotter.plot_road_to_riches(
                     source=data.get("source"),
                     destination=data.get("destination"),
                     jump_range=data.get("jump_range"),
                     radius=int(data.get("radius") or 25),
-                    max_results=int(data.get("max_results") or 50),
+                    max_results=max_res_val,
                     min_value=int(data.get("min_value") if data.get("min_value") not in (None, "") else 500_000),
                     use_mapping_value=bool(data.get("use_mapping_value", True)),
                     max_ls=int(data.get("max_ls") or 5000),
@@ -2089,6 +2625,188 @@ class EliteDangerousExtension(GameExtension):
                 "shopping_list": shop,
                 "ed_material_trades": trades,
             }
+
+        if action == "piracy_get_overview":
+            ctx = self._get_live_underworld_context(gm, explicit_reference_system=str(data.get("reference_system") or "").strip())
+            uw = self._ensure_underworld(gm)
+            cargo_items, market_items, market_meta = read_live_cargo_and_market()
+            contraband = build_live_contraband_snapshot(cargo_items, market_items, market_meta=market_meta)
+            local_places = (
+                indexer.get_local_underworld_places(reference_pos=ctx["star_pos"], limit=25)
+                if (indexer is not None and hasattr(indexer, "get_local_underworld_places"))
+                else {"criminal_systems": [], "criminal_ports": [], "black_markets": [], "record_cleaners": []}
+            )
+            return {
+                "success": True,
+                "ext_action": action,
+                "context": ctx,
+                "contraband": contraband,
+                "catalog": CONTRABAND_CATALOG,
+                "local_places": local_places,
+                "active_smuggling_run": uw.get_active_run(),
+            }
+
+        if action == "piracy_find_criminal_systems":
+            ctx = self._get_live_underworld_context(gm, explicit_reference_system=str(data.get("reference_system") or "").strip())
+            uw = self._ensure_underworld(gm)
+            ref_sys = ctx["system_name"]
+            rad = float(data.get("radius_ly") or 60.0)
+            sec_filter = str(data.get("security_filter") or "all").strip().lower()
+            res = uw.find_criminal_systems(
+                ref_sys,
+                radius_ly=rad,
+                security_filter=sec_filter,
+                reference_pos=ctx["star_pos"],
+            )
+            return {**res, "ext_action": action, "reference_source": ctx.get("reference_source")}
+
+        if action == "piracy_find_black_markets":
+            ctx = self._get_live_underworld_context(gm, explicit_reference_system=str(data.get("reference_system") or "").strip())
+            uw = self._ensure_underworld(gm)
+            ref_sys = ctx["system_name"]
+            rad = float(data.get("radius_ly") or 60.0)
+            min_pad = str(data.get("min_pad") or ctx["min_pad"]).strip().upper()
+            verified_only = bool(data.get("verified_only", False))
+            res = uw.find_lawful_black_markets(
+                ref_sys,
+                radius_ly=rad,
+                min_pad=min_pad,
+                verified_only=verified_only,
+                reference_pos=ctx["star_pos"],
+            )
+            return {**res, "ext_action": action, "reference_source": ctx.get("reference_source")}
+
+        if action == "piracy_find_record_cleaners":
+            ctx = self._get_live_underworld_context(gm, explicit_reference_system=str(data.get("reference_system") or "").strip())
+            uw = self._ensure_underworld(gm)
+            ref_sys = ctx["system_name"]
+            rad = float(data.get("radius_ly") or 80.0)
+            min_pad = str(data.get("min_pad") or ctx["min_pad"]).strip().upper()
+            high_only = bool(data.get("high_criminal_only", False))
+            res = uw.find_record_cleaners(
+                ref_sys,
+                radius_ly=rad,
+                min_pad=min_pad,
+                high_criminal_only=high_only,
+                reference_pos=ctx["star_pos"],
+            )
+            return {**res, "ext_action": action, "reference_source": ctx.get("reference_source")}
+
+        if action == "piracy_plan_smuggling_corridor":
+            ctx = self._get_live_underworld_context(gm, explicit_reference_system=str(data.get("reference_system") or "").strip())
+            uw = self._ensure_underworld(gm)
+            ref_sys = ctx["system_name"]
+            jr = float(data.get("jump_range_ly") or ctx["jump_range_ly"] or 50.0)
+            cap = int(data.get("cargo_capacity") or ctx["cargo_capacity"] or 256)
+            min_pad = str(data.get("min_pad") or ctx["min_pad"]).strip().upper()
+            max_src = float(data.get("max_source_ly") or 40.0)
+            max_drop = float(data.get("max_drop_ly") or 45.0)
+            res = uw.plan_smuggling_corridor(
+                ref_sys,
+                jump_range_ly=jr,
+                cargo_capacity=cap,
+                min_pad=min_pad,
+                max_source_ly=max_src,
+                max_drop_ly=max_drop,
+                current_station=ctx["station_name"],
+                current_station_is_criminal=ctx["station_is_criminal"],
+                reference_pos=ctx["star_pos"],
+            )
+            return {**res, "ext_action": action, "reference_source": ctx.get("reference_source")}
+
+        if action == "piracy_plan_shadow_run":
+            ctx = self._get_live_underworld_context(gm, explicit_reference_system=str(data.get("reference_system") or "").strip())
+            uw = self._ensure_underworld(gm)
+            hops_val = max(2, min(20, int(data.get("hops") or 5)))
+            jr = float(data.get("jump_range_ly") or ctx["jump_range_ly"] or 50.0)
+            cap = int(data.get("cargo_capacity") or ctx["cargo_capacity"] or 256)
+            min_pad = str(data.get("min_pad") or ctx["min_pad"]).strip().upper()
+            max_leg = float(data.get("max_leg_ly") or 45.0)
+            res = uw.plan_shadow_run(
+                ctx["system_name"],
+                hops=hops_val,
+                jump_range_ly=jr,
+                cargo_capacity=cap,
+                min_pad=min_pad,
+                max_leg_ly=max_leg,
+                reference_pos=ctx["star_pos"],
+            )
+            return {**res, "ext_action": action, "reference_source": ctx.get("reference_source")}
+
+        if action == "piracy_start_run":
+            ctx = self._get_live_underworld_context(gm, explicit_reference_system=str(data.get("reference_system") or "").strip())
+            uw = self._ensure_underworld(gm)
+            run_payload = data.get("run") if isinstance(data.get("run"), dict) else data
+            res = uw.start_run(
+                run_payload,
+                current_system=ctx["system_name"],
+                current_station=ctx["station_name"],
+                docked=ctx["docked"],
+            )
+            target_sys = str(res.get("target_system") or "").strip()
+            copied = self._copy_system_to_clipboard(target_sys, gm) if target_sys else False
+            return {
+                **res,
+                "ext_action": action,
+                "copied_system": target_sys,
+                "clipboard_copied": copied,
+            }
+
+        if action == "piracy_advance_run":
+            uw = self._ensure_underworld(gm)
+            delta = int(data.get("delta") if data.get("delta") is not None else 1)
+            res = uw.advance_run(delta=delta)
+            target_sys = str(res.get("target_system") or "").strip()
+            copied = self._copy_system_to_clipboard(target_sys, gm) if target_sys else False
+            return {
+                **res,
+                "ext_action": action,
+                "copied_system": target_sys,
+                "clipboard_copied": copied,
+            }
+
+        if action == "piracy_continue_shadow_run":
+            ctx = self._get_live_underworld_context(gm, explicit_reference_system=str(data.get("reference_system") or "").strip())
+            uw = self._ensure_underworld(gm)
+            extra = max(2, min(20, int(data.get("extra_hops") or 5)))
+            res = uw.continue_shadow_run(extra_hops=extra, current_system=ctx["system_name"])
+            target_sys = str(res.get("target_system") or "").strip()
+            copied = self._copy_system_to_clipboard(target_sys, gm) if target_sys else False
+            return {
+                **res,
+                "ext_action": action,
+                "copied_system": target_sys,
+                "clipboard_copied": copied,
+            }
+
+        if action == "piracy_clear_run":
+            uw = self._ensure_underworld(gm)
+            res = uw.clear_run()
+            return {**res, "ext_action": action}
+
+        if action == "piracy_copy_system":
+            sys_name = str(data.get("system") or data.get("system_name") or "").strip()
+            if not sys_name:
+                return {"success": False, "ext_action": action, "error": "System name is required."}
+            copied = self._copy_system_to_clipboard(sys_name, gm)
+            return {
+                "success": True,
+                "ext_action": action,
+                "system": sys_name,
+                "clipboard_copied": copied,
+                "message": f"Copied '{sys_name}' to clipboard." if copied else f"Target system: {sys_name}",
+            }
+
+        if action == "piracy_plot_course":
+            sys_name = str(data.get("system") or data.get("system_name") or "").strip()
+            async_run = bool(data.get("async_run", True))
+            res = self._plot_system_in_galaxy_map(
+                sys_name,
+                game_manager=gm,
+                engine=engine,
+                async_run=async_run,
+            )
+            return {**res, "ext_action": action}
 
         return None
 

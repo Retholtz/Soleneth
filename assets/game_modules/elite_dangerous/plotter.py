@@ -1694,7 +1694,7 @@ class ElitePlotterManager:
         destination: Optional[str] = None,
         jump_range: Optional[float] = None,
         radius: int = 25,
-        max_results: int = 50,
+        max_results: int = 25,
         min_value: int = 500_000,
         use_mapping_value: bool = True,
         max_ls: int = 5000,
@@ -1711,7 +1711,7 @@ class ElitePlotterManager:
         dest_clean = str(destination or "").strip()
         rng = float(jump_range or tel.get("current_jump_range") or tel.get("max_jump_range") or 35.0)
         rad_ly = max(5, min(200, int(radius or 25)))
-        max_res = max(1, min(200, int(max_results or 50)))
+        max_res = max(1, min(100, int(max_results or 25)))
         min_val = max(0, int(min_value if min_value is not None else 500_000))
         max_arr_ls = max(0, int(max_ls if max_ls is not None else 5000))
 

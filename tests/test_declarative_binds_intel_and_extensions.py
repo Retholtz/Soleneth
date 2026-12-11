@@ -1822,6 +1822,256 @@ class TestProjectTrackerConstructionPOIAndCargoManifest(unittest.TestCase):
         self.assertEqual(res["results"][0]["full_cover_count"], 3)
         self.assertIn("Stocks 3/3 items", res["intel"])
 
+    def test_trade_pair_uses_local_market_json_and_profit_gated_system_buckets(self):
+        from datetime import datetime, timedelta, timezone
+        from core.game_intel import _HOST_CIRCUIT_UNTIL, query_declarative_intel
+        from core.game_modules import get_module_for_game
+
+        _HOST_CIRCUIT_UNTIL.clear()
+        mod = get_module_for_game("elite_dangerous")
+        trade_ep = mod["intel_endpoints"]["trade"]
+
+        now_utc = datetime.now(timezone.utc)
+        fresh_ts = (now_utc - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        stale_ts = (now_utc - timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        market_json_payload = {
+            "StationName": "The Witness Odysseus",
+            "StarSystem": "Alioth",
+            "StationType": "Mega ship",
+            "Items": [
+                {"Name_Localised": "Steel", "BuyPrice": 3000, "SellPrice": 2800, "Stock": 5000, "Demand": 0},
+                {"Name_Localised": "Copper", "BuyPrice": 1000, "SellPrice": 900, "Stock": 5000, "Demand": 0},
+                {"Name_Localised": "Gold", "BuyPrice": 40000, "SellPrice": 39000, "Stock": 2000, "Demand": 0},
+                {"Name_Localised": "Biowaste", "BuyPrice": 100, "SellPrice": 50, "Stock": 5000, "Demand": 0},
+            ],
+        }
+
+        spansh_calls = []
+
+        def fake_http(url, method="POST", payload=None, timeout_sec=10.0, headers=None):
+            spansh_calls.append((url, payload))
+            return {
+                "results": [
+                    {
+                        "name": "Wrong Neighbor Port",
+                        "system_name": "Col 285 Sector FH-I b11-1",
+                        "type": "Orbis Starport",
+                        "large_pads": 5,
+                        "distance_to_arrival": 50,
+                        "market": [{"commodity": "Gold", "sell_price": 99000, "demand": 10000}],
+                    },
+                    {
+                        "name": "Fermi Arsenal",
+                        "system_name": "Col 285 Sector FH-I b11-0",
+                        "type": "Outpost",
+                        "large_pads": 0,
+                        "distance_to_arrival": 2463,
+                        "market": [{"commodity": "Steel", "sell_price": 15000, "demand": 5000}],
+                    },
+                    {
+                        "name": "Orbital Alpha",
+                        "system_name": "Col 285 Sector FH-I b11-0",
+                        "type": "Coriolis Starport",
+                        "large_pads": 4,
+                        "distance_to_arrival": 400,
+                        "market": [{"commodity": "Steel", "sell_price": 5000, "demand": 5000}],
+                    },
+                    {
+                        "name": "Dusty Crater Port",
+                        "system_name": "Col 285 Sector FH-I b11-0",
+                        "type": "Planetary Port",
+                        "is_planetary": True,
+                        "large_pads": 4,
+                        "distance_to_arrival": 900,
+                        "market": [{"commodity": "Copper", "sell_price": 5000, "demand": 5000}],
+                    },
+                    {
+                        "name": "Stale Carrier X1Y-22Z",
+                        "system_name": "Col 285 Sector FH-I b11-0",
+                        "type": "Drake-Class Carrier",
+                        "large_pads": 8,
+                        "market_updated_at": stale_ts,
+                        "market": [{"commodity": "Gold", "sell_price": 60000, "demand": 5000}],
+                    },
+                    {
+                        "name": "Fresh Carrier A1B-23C",
+                        "system_name": "Col 285 Sector FH-I b11-0",
+                        "type": "Drake-Class Carrier",
+                        "large_pads": 8,
+                        "market_updated_at": fresh_ts,
+                        "market": [{"commodity": "Gold", "sell_price": 45000, "demand": 5000}],
+                    },
+                ]
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mpath = os.path.join(tmp, "Market.json")
+            with open(mpath, "w", encoding="utf-8") as f:
+                json.dump(market_json_payload, f)
+
+            tel = {
+                "station": "The Witness Odysseus",
+                "star_system": "Alioth",
+                "cargo_capacity": 256,
+                "cargo_count": 0,
+                "needs_large_pad": True,
+                "_local_market_path": mpath,
+            }
+            with patch("core.game_intel._http_json", side_effect=fake_http):
+                res = query_declarative_intel(
+                    trade_ep,
+                    query="",
+                    location="Col 285 Sector FH-I b11-0",
+                    telemetry_state=tel,
+                )
+
+            # Origin was satisfied from local Market.json -> only 1 HTTP call (destination)
+            self.assertEqual(len(spansh_calls), 1)
+            self.assertEqual(res["status"], "success")
+            # Excluded: Wrong Neighbor Port (wrong system), Fermi Arsenal (Outpost, no Large pad), Stale Carrier (>48h)
+            dest_names = [r["destination_station"] for r in res["results"]]
+            self.assertEqual(dest_names, ["Orbital Alpha", "Dusty Crater Port", "Fresh Carrier A1B-23C"])
+            self.assertEqual(res["results"][0]["profit_per_unit"], 2000)
+            self.assertEqual(res["results"][1]["profit_per_unit"], 4000)
+            self.assertEqual(res["results"][2]["profit_per_unit"], 5000)
+
+            # Now test profit-gating: when Orbital Alpha pays MORE than Planetary & FC, only Orbital Alpha is returned
+            def fake_http_orbital_wins(url, method="POST", payload=None, timeout_sec=10.0, headers=None):
+                return {
+                    "results": [
+                        {
+                            "name": "Orbital Alpha",
+                            "system_name": "Col 285 Sector FH-I b11-0",
+                            "type": "Coriolis Starport",
+                            "large_pads": 4,
+                            "market": [{"commodity": "Gold", "sell_price": 49000, "demand": 5000}],
+                        },
+                        {
+                            "name": "Dusty Crater Port",
+                            "system_name": "Col 285 Sector FH-I b11-0",
+                            "type": "Planetary Port",
+                            "is_planetary": True,
+                            "large_pads": 4,
+                            "market": [{"commodity": "Copper", "sell_price": 5000, "demand": 5000}],
+                        },
+                        {
+                            "name": "Fresh Carrier A1B-23C",
+                            "system_name": "Col 285 Sector FH-I b11-0",
+                            "type": "Drake-Class Carrier",
+                            "large_pads": 8,
+                            "market_updated_at": fresh_ts,
+                            "market": [{"commodity": "Steel", "sell_price": 5000, "demand": 5000}],
+                        },
+                    ]
+                }
+
+            with patch("core.game_intel._http_json", side_effect=fake_http_orbital_wins):
+                res_gated = query_declarative_intel(
+                    trade_ep,
+                    query="",
+                    location="Col 285 Sector FH-I b11-0",
+                    telemetry_state=tel,
+                )
+            self.assertEqual(res_gated["count"], 1)
+            self.assertEqual(res_gated["results"][0]["destination_station"], "Orbital Alpha")
+
+    def test_trade_pair_spansh_timeout_fails_over_to_edsm_without_retrying_timeout(self):
+        from core.game_intel import _HOST_CIRCUIT_UNTIL, _is_host_tripped, query_declarative_intel
+        from core.game_modules import get_module_for_game
+
+        _HOST_CIRCUIT_UNTIL.clear()
+        mod = get_module_for_game("elite_dangerous")
+        trade_ep = mod["intel_endpoints"]["trade"]
+
+        seen_urls = []
+
+        def fake_http(url, method="POST", payload=None, timeout_sec=10.0, headers=None):
+            seen_urls.append(url)
+            if "spansh.co.uk" in url:
+                raise TimeoutError("timed out")
+            if "edsm.net/api-system-v1/stations?" in url:
+                if "Alioth" in url:
+                    return {
+                        "name": "Alioth",
+                        "stations": [{
+                            "name": "The Witness Odysseus",
+                            "type": "Mega ship",
+                            "haveMarket": True,
+                            "marketId": 129008728,
+                        }],
+                    }
+                return {
+                    "name": "Col 285 Sector FH-I b11-0",
+                    "stations": [
+                        {
+                            "name": "Fermi Arsenal",
+                            "type": "Outpost",
+                            "haveMarket": True,
+                            "marketId": 4229451523,
+                            "distanceToArrival": 2463,
+                        },
+                        {
+                            "name": "Large Hub",
+                            "type": "Orbis Starport",
+                            "haveMarket": True,
+                            "marketId": 9999999999,
+                            "distanceToArrival": 800,
+                        },
+                    ],
+                }
+            if "marketId=129008728" in url:
+                return {"commodities": [{"name": "Synthetic Meat", "buyPrice": 276, "stock": 10812, "sellPrice": 0, "demand": 0}]}
+            if "marketId=4229451523" in url:
+                return {"commodities": [{"name": "Synthetic Meat", "buyPrice": 0, "stock": 0, "sellPrice": 846, "demand": 2501}]}
+            if "marketId=9999999999" in url:
+                return {"commodities": [{"name": "Synthetic Meat", "buyPrice": 0, "stock": 0, "sellPrice": 976, "demand": 3000}]}
+            return {}
+
+        # Medium ship: can land at Fermi Arsenal Outpost OR Large Hub
+        tel_med = {"station": "The Witness Odysseus", "star_system": "Alioth", "cargo_capacity": 256, "cargo_count": 0, "needs_large_pad": False}
+        with patch("core.game_intel._http_json", side_effect=fake_http):
+            res_med = query_declarative_intel(trade_ep, query="", location="Col 285 Sector FH-I b11-0", telemetry_state=tel_med)
+
+        self.assertEqual(res_med["status"], "success")
+        self.assertEqual(res_med["source"], "EDSM Failover")
+        self.assertEqual(res_med["results"][0]["commodity"], "Synthetic Meat")
+        self.assertEqual(res_med["results"][0]["profit_per_unit"], 700)
+        self.assertTrue(_is_host_tripped("https://spansh.co.uk/api/stations/search"))
+        # Spansh should NOT be retried multiple times on timeout
+        spansh_hits = [u for u in seen_urls if "spansh.co.uk" in u]
+        self.assertLessEqual(len(spansh_hits), 2)
+
+        # Large ship (Panther Clipper): Outpost Fermi Arsenal must NOT be queried or returned
+        seen_urls.clear()
+        tel_large = {"station": "The Witness Odysseus", "star_system": "Alioth", "cargo_capacity": 1200, "cargo_count": 0, "needs_large_pad": True}
+        with patch("core.game_intel._http_json", side_effect=fake_http):
+            res_large = query_declarative_intel(trade_ep, query="", location="Col 285 Sector FH-I b11-0", telemetry_state=tel_large)
+
+        self.assertEqual(res_large["status"], "success")
+        self.assertEqual(res_large["results"][0]["destination_station"], "Large Hub")
+        self.assertFalse(any("4229451523" in u for u in seen_urls))
+
+    def test_trade_pair_both_sources_timeout_returns_network_timeout_error_not_no_market(self):
+        from core.game_intel import _HOST_CIRCUIT_UNTIL, query_declarative_intel
+        from core.game_modules import get_module_for_game
+
+        _HOST_CIRCUIT_UNTIL.clear()
+        mod = get_module_for_game("elite_dangerous")
+        trade_ep = mod["intel_endpoints"]["trade"]
+
+        def fake_all_timeout(url, method="POST", payload=None, timeout_sec=10.0, headers=None):
+            raise TimeoutError("timed out")
+
+        tel = {"station": "The Witness Odysseus", "star_system": "Alioth", "cargo_capacity": 256, "cargo_count": 0}
+        with patch("core.game_intel._http_json", side_effect=fake_all_timeout):
+            res = query_declarative_intel(trade_ep, query="", location="Col 285 Sector FH-I b11-0", telemetry_state=tel)
+
+        self.assertEqual(res["status"], "error")
+        self.assertEqual(res.get("error_type"), "network_timeout")
+        self.assertIn("Col 285 Sector FH-I b11-0", res["error"])
+        self.assertIn("Do NOT claim the station has no commodities market", res["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

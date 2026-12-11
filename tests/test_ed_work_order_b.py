@@ -510,9 +510,9 @@ class TestEliteWorkOrderB(unittest.TestCase):
         panel_html = (REPO_ROOT / "assets/game_modules/elite_dangerous/panel.html").read_text(encoding="utf-8")
         companion_html = (REPO_ROOT / "assets/game_modules/elite_dangerous/companion.html").read_text(encoding="utf-8")
 
-        # 9-tab layout (Career tab added in Work Order D)
-        self.assertEqual(len(re.findall(r'class="icarus-tab-btn[^"]*"\s+data-tab="([^"]+)"', panel_html)), 9)
-        self.assertEqual(len(re.findall(r'class="subtab-btn[^"]*"\s+data-subtab="([^"]+)"', companion_html)), 9)
+        # 10-tab desktop / 11-tab companion layout (Piracy tab added after Career)
+        self.assertEqual(len(re.findall(r'class="icarus-tab-btn[^"]*"\s+data-tab="([^"]+)"', panel_html)), 10)
+        self.assertEqual(len(re.findall(r'class="subtab-btn[^"]*"\s+data-subtab="([^"]+)"', companion_html)), 11)
 
         # Fenced blocks, SVG radar, and all 5 route modes on both surfaces
         for name, html, svg_id in (

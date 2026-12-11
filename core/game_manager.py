@@ -325,8 +325,8 @@ def is_pid_elevated(pid: int) -> Optional[bool]:
         return None
 
 
-def _save_atomic(file_path: str, data: Any):
-    """Atomically writes JSON data to disk using process-specific temp file."""
+def _save_atomic(file_path: str, data: Any) -> bool:
+    """Atomically writes JSON data to disk using process-specific temp file. Returns True on success."""
     dirname = os.path.dirname(file_path)
     if dirname:
         os.makedirs(dirname, exist_ok=True)
@@ -335,13 +335,15 @@ def _save_atomic(file_path: str, data: Any):
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
         os.replace(tmp_path, file_path)
+        return True
     except Exception as e:
-        print(f"[WARN] [GAME_MGR] Failed saving {file_path}: {e}")
+        logger.warning("[GAME_MGR] Failed saving %s: %s", file_path, e)
         if os.path.exists(tmp_path):
             try:
                 os.remove(tmp_path)
             except Exception:
                 pass
+        return False
 
 
 class GameManager:
@@ -360,7 +362,10 @@ class GameManager:
 
         self.data = self._load_profiles()
         self.active_telemetry_adapter: Optional[BaseTelemetryAdapter] = None
-        self.macro_runner = MacroRunner()
+        self.macro_runner = MacroRunner(game_manager=self)
+        self._module_stt_cache: Dict[str, Tuple[str, float, Dict[str, str]]] = {}
+        self._voice_utterance_seq: int = 0
+        self._auto_learned_keys: set = set()
         from core.game_extensions import load_bundled_submodule
         _ed_plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
         _eddn_mod = load_bundled_submodule("elite_dangerous", "eddn_sync")
@@ -787,37 +792,38 @@ class GameManager:
         with self._lock:
             self._save_profiles(self.data)
 
-    def save_profile(self, game_id: str):
+    def save_profile(self, game_id: str) -> bool:
         """Persists a single game's profile to disk."""
         with self._lock:
             prof = self.get_profile(game_id)
             if not prof:
-                return
+                return False
             if self.is_dir_mode:
                 gpath = os.path.join(self.games_dir, f"{game_id}.json")
-                _save_atomic(gpath, prof)
-            else:
-                self._save_profiles(self.data)
+                return _save_atomic(gpath, prof)
+            return self._save_profiles(self.data)
 
-    def _save_profiles(self, payload: Dict[str, Any], target_game_id: Optional[str] = None):
-        """Persists profiles to disk. In dir mode, writes individual files."""
+    def _save_profiles(self, payload: Dict[str, Any], target_game_id: Optional[str] = None) -> bool:
+        """Persists profiles to disk. In dir mode, writes individual files. Returns True iff all writes succeed."""
         with self._lock:
             if not self.is_dir_mode:
-                _save_atomic(self.profiles_path, payload)
-                return
+                return _save_atomic(self.profiles_path, payload)
 
             os.makedirs(self.games_dir, exist_ok=True)
             state_path = os.path.join(self.games_dir, GAMES_STATE_FILE)
-            _save_atomic(state_path, {"active_profile": payload.get("active_profile", "")})
+            ok = _save_atomic(state_path, {"active_profile": payload.get("active_profile", "")})
 
             profiles = payload.get("profiles", {})
             if target_game_id and target_game_id in profiles:
                 gpath = os.path.join(self.games_dir, f"{target_game_id}.json")
-                _save_atomic(gpath, profiles[target_game_id])
+                if not _save_atomic(gpath, profiles[target_game_id]):
+                    ok = False
             else:
                 for gid, prof in profiles.items():
                     gpath = os.path.join(self.games_dir, f"{gid}.json")
-                    _save_atomic(gpath, prof)
+                    if not _save_atomic(gpath, prof):
+                        ok = False
+            return ok
 
     def add_game(
         self,
@@ -2737,8 +2743,16 @@ class GameManager:
         # Tier B: Telemetry-contextual recall from remaining stored memories
         tel_tokens: set = set()
         try:
-            adapter = getattr(self, "telemetry_adapter", None)
-            state = adapter.get_state() if adapter is not None and hasattr(adapter, "get_state") else {}
+            adapter = getattr(self, "active_telemetry_adapter", None) or getattr(self, "telemetry_adapter", None)
+            state = {}
+            if adapter is not None:
+                for meth_name in ("get_live_state", "get_state"):
+                    fn = getattr(adapter, meth_name, None)
+                    if callable(fn):
+                        cand = fn()
+                        if isinstance(cand, dict) and cand:
+                            state = cand
+                            break
             if isinstance(state, dict) and state:
                 tel_chunks: List[str] = []
                 for k in ("location", "system", "star_system", "station", "ship", "ship_name", "ship_type", "body"):
@@ -4274,16 +4288,184 @@ class GameManager:
 
     # --- Per-Game Self-Healing STT Lexicon (100% Game-Agnostic) ---
 
+    _STT_STOP_WORDS = frozenset({
+        "a", "an", "the", "and", "or", "but", "for", "with", "from", "that", "this",
+        "have", "has", "had", "what", "where", "when", "how", "why", "who", "yes", "no",
+        "ok", "okay", "please", "stop", "start", "open", "close", "show", "check",
+        "tell", "give", "make", "take", "turn", "set", "get", "put", "run", "go",
+        "back", "next", "last", "more", "less", "all", "my", "our", "your", "can",
+        "will", "just", "now", "here", "there", "on", "off", "up", "down", "in", "out",
+        "to", "of", "at", "by", "is", "are", "was", "were", "be", "it", "we", "you",
+    })
+
     def _get_module_stt_corrections(self, game_id: str, profile: Optional[dict] = None) -> Dict[str, str]:
         try:
             from core.game_modules import get_module_for_game
+            cache = getattr(self, "_module_stt_cache", None)
+            if not isinstance(cache, dict):
+                cache = {}
+                self._module_stt_cache = cache
+
+            cached = cache.get(game_id)
+            if cached and len(cached) == 3:
+                c_path, c_mtime, c_map = cached
+                if c_path and os.path.isfile(c_path):
+                    try:
+                        cur_mtime = os.path.getmtime(c_path)
+                        if cur_mtime == c_mtime:
+                            return dict(c_map)
+                    except OSError:
+                        pass
+
             mod = get_module_for_game(game_id, profile=profile) or {}
-            raw = mod.get("stt_corrections")
-            if isinstance(raw, dict):
-                return {str(k).strip().lower(): str(v).strip() for k, v in raw.items() if str(k).strip() and str(v).strip()}
+            mod_path = str(mod.get("_source_path") or "").strip() if isinstance(mod, dict) else ""
+            raw = mod.get("stt_corrections") if isinstance(mod, dict) else None
+            parsed = (
+                {
+                    re.sub(r"\s+", " ", str(k).strip()).lower(): str(v).strip()
+                    for k, v in raw.items()
+                    if str(k).strip() and str(v).strip()
+                }
+                if isinstance(raw, dict)
+                else {}
+            )
+            if mod_path and os.path.isfile(mod_path):
+                try:
+                    cache[game_id] = (mod_path, os.path.getmtime(mod_path), dict(parsed))
+                except OSError:
+                    pass
+            return parsed
+        except Exception as exc:
+            logger.warning("[STT LEXICON] Failed loading module defaults for '%s': %s", game_id, exc)
+        return {}
+
+    def _collect_profile_command_vocabulary(self, game_id: str, profile: Optional[dict] = None) -> Tuple[set, set]:
+        """Returns (exact_phrases, word_tokens_in_multiword_commands) for collision guarding."""
+        prof = profile if isinstance(profile, dict) else self.get_profile(game_id)
+        phrases: List[str] = []
+        if isinstance(prof, dict):
+            for bucket_name in ("keybinds", "actions", "third_party_keybinds", "sequences"):
+                bucket = prof.get(bucket_name)
+                if not isinstance(bucket, dict):
+                    continue
+                for key, entry in bucket.items():
+                    k_clean = re.sub(r"[^\w\s'-]", "", str(key or "").strip().lower()).strip()
+                    if k_clean:
+                        phrases.append(k_clean)
+                    if isinstance(entry, dict):
+                        p_val = re.sub(r"[^\w\s'-]", "", str(entry.get("phrase") or "").strip().lower()).strip()
+                        if p_val:
+                            phrases.append(p_val)
+                        for al in (entry.get("aliases") or []):
+                            a_clean = re.sub(r"[^\w\s'-]", "", str(al or "").strip().lower()).strip()
+                            if a_clean:
+                                phrases.append(a_clean)
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=prof) or {}
+            mod_seqs = mod.get("sequences") if isinstance(mod, dict) else None
+            if isinstance(mod_seqs, dict):
+                for key, entry in mod_seqs.items():
+                    k_clean = re.sub(r"[^\w\s'-]", "", str(key or "").strip().lower()).strip()
+                    if k_clean:
+                        phrases.append(k_clean)
+                    if isinstance(entry, dict):
+                        for al in (entry.get("aliases") or []):
+                            a_clean = re.sub(r"[^\w\s'-]", "", str(al or "").strip().lower()).strip()
+                            if a_clean:
+                                phrases.append(a_clean)
         except Exception:
             pass
-        return {}
+
+        exact_phrases = set(phrases)
+        multiword_tokens = set()
+        for ph in exact_phrases:
+            toks = ph.split()
+            if len(toks) > 1:
+                for tok in toks:
+                    multiword_tokens.add(tok)
+        return exact_phrases, multiword_tokens
+
+    def _validate_stt_lexicon_entry(
+        self,
+        game_id: str,
+        heard: str,
+        corrected: str,
+        profile: Optional[dict] = None,
+    ) -> Tuple[bool, str, str, str]:
+        """Validates and normalizes a proposed STT lexicon entry to prevent stop-word or substring collisions."""
+        h = re.sub(r"\s+", " ", re.sub(r"[^\w\s'-]", "", str(heard or "").strip().lower())).strip()
+        c = re.sub(r"\s+", " ", str(corrected or "").strip()).strip()
+        if not h or not c:
+            return False, "Both 'heard' and 'corrected' phrases are required.", "", ""
+        if len(h) < 2:
+            return False, "Heard phrase is too short.", "", ""
+        if h == c.lower():
+            return False, "Heard and corrected phrases are identical.", "", ""
+        h_words = h.split()
+        if len(h_words) > 6:
+            return False, "Heard phrase must be 6 words or fewer.", "", ""
+
+        c_words = re.sub(r"[^\w\s'-]", "", c.lower()).split()
+        if len(h_words) == 1:
+            if h in self._STT_STOP_WORDS:
+                return False, f"Cannot map common stop-word '{h}' as a standalone STT rewrite.", "", ""
+            if len(c_words) > 1 and h in c_words:
+                return False, f"Single word '{h}' is already part of target phrase '{c}'.", "", ""
+            _, multiword_tokens = self._collect_profile_command_vocabulary(game_id, profile=profile)
+            if h in multiword_tokens:
+                return False, f"Single word '{h}' collides with existing multi-word command vocabulary.", "", ""
+
+        return True, "", h, c
+
+    def _resolve_canonical_and_aliases(self, game_id: str, resolved_target: str) -> Tuple[str, List[str]]:
+        """Resolves an invoked phrase/alias back to its canonical command phrase and all known aliases."""
+        target_norm = re.sub(r"\s+", " ", re.sub(r"[^\w\s'-]", "", str(resolved_target or "").strip().lower())).strip()
+        if not target_norm:
+            return "", []
+        prof = self.get_profile(game_id)
+        candidates: List[str] = [target_norm]
+        canonical = target_norm
+
+        def _scan_bucket(bucket: Any) -> bool:
+            nonlocal canonical
+            if not isinstance(bucket, dict):
+                return False
+            for raw_k, entry in bucket.items():
+                k_norm = re.sub(r"\s+", " ", re.sub(r"[^\w\s'-]", "", str(raw_k or "").strip().lower())).strip()
+                if not isinstance(entry, dict):
+                    if k_norm == target_norm:
+                        canonical = k_norm
+                        return True
+                    continue
+                phrase_raw = str(entry.get("phrase") or k_norm).strip()
+                phrase_norm = re.sub(r"\s+", " ", re.sub(r"[^\w\s'-]", "", phrase_raw.lower())).strip() or k_norm
+                alias_norms = [
+                    re.sub(r"\s+", " ", re.sub(r"[^\w\s'-]", "", str(a or "").strip().lower())).strip()
+                    for a in (entry.get("aliases") or [])
+                    if str(a or "").strip()
+                ]
+                all_forms = [x for x in ([k_norm, phrase_norm] + alias_norms) if x]
+                if target_norm in all_forms:
+                    canonical = phrase_norm or k_norm
+                    for form in all_forms:
+                        if form not in candidates:
+                            candidates.append(form)
+                    return True
+            return False
+
+        if isinstance(prof, dict):
+            for bname in ("sequences", "actions", "keybinds", "third_party_keybinds"):
+                if _scan_bucket(prof.get(bname)):
+                    return canonical, candidates
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=prof) or {}
+            if isinstance(mod, dict):
+                _scan_bucket(mod.get("sequences"))
+        except Exception:
+            pass
+        return canonical, candidates
 
     def get_stt_lexicon(self, game_id: str) -> List[Dict[str, str]]:
         """Returns unified STT Lexicon entries [{heard, corrected, source}] merging module defaults + user/auto entries."""
@@ -4331,12 +4513,9 @@ class GameManager:
         prof = self.get_profile(game_id)
         if not isinstance(prof, dict):
             return {"success": False, "error": f"Game profile '{game_id}' not found."}
-        h = re.sub(r"[^\w\s'-]", "", str(heard or "").strip().lower()).strip()
-        c = str(corrected or "").strip()
-        if not h or not c:
-            return {"success": False, "error": "Both 'heard' and 'corrected' phrases are required."}
-        if h == c.lower():
-            return {"success": False, "error": "Heard and corrected phrases are identical."}
+        ok, err_msg, h, c = self._validate_stt_lexicon_entry(game_id, heard, corrected, profile=prof)
+        if not ok:
+            return {"success": False, "error": err_msg}
         src = str(source or "manual").strip().lower()
         if src not in ("manual", "auto"):
             src = "manual"
@@ -4345,12 +4524,23 @@ class GameManager:
             if not isinstance(umap, dict):
                 umap = {}
                 prof["stt_corrections"] = umap
+            had_prev = h in umap
+            prev_val = copy.deepcopy(umap.get(h)) if had_prev else None
+            prev_supp = copy.deepcopy(prof.get("stt_corrections_suppressed"))
+
             umap[h] = {"corrected": c, "source": src}
             supp = prof.get("stt_corrections_suppressed")
             if isinstance(supp, list) and h in [str(x).lower() for x in supp]:
                 prof["stt_corrections_suppressed"] = [x for x in supp if str(x).lower() != h]
-            self._save_profiles(self.data, target_game_id=game_id)
-        return {"success": True, "entries": self.get_stt_lexicon(game_id)}
+            if not self._save_profiles(self.data, target_game_id=game_id):
+                if had_prev:
+                    umap[h] = prev_val
+                else:
+                    umap.pop(h, None)
+                if prev_supp is not None:
+                    prof["stt_corrections_suppressed"] = prev_supp
+                return {"success": False, "error": f"Failed to persist STT lexicon entry for '{game_id}'."}
+        return {"success": True, "heard": h, "corrected": c, "entries": self.get_stt_lexicon(game_id)}
 
     def delete_stt_lexicon_entry(self, game_id: str, heard: str) -> Dict[str, Any]:
         """Removes a user/auto STT Lexicon entry (or suppresses a module default for this profile)."""
@@ -4363,57 +4553,92 @@ class GameManager:
         mod_map = self._get_module_stt_corrections(game_id, profile=prof)
         with self._lock:
             umap = prof.get("stt_corrections")
-            if isinstance(umap, dict) and h in umap:
+            had_prev = isinstance(umap, dict) and h in umap
+            prev_val = copy.deepcopy(umap.get(h)) if had_prev else None
+            had_supp = "stt_corrections_suppressed" in prof
+            prev_supp = copy.deepcopy(prof.get("stt_corrections_suppressed"))
+
+            if had_prev:
                 del umap[h]
             if h in mod_map:
                 supp = prof.setdefault("stt_corrections_suppressed", [])
                 if isinstance(supp, list) and h not in [str(x).lower() for x in supp]:
                     supp.append(h)
-            self._save_profiles(self.data, target_game_id=game_id)
+            if not self._save_profiles(self.data, target_game_id=game_id):
+                if had_prev and isinstance(umap, dict):
+                    umap[h] = prev_val
+                if had_supp:
+                    prof["stt_corrections_suppressed"] = prev_supp
+                else:
+                    prof.pop("stt_corrections_suppressed", None)
+                return {"success": False, "error": f"Failed to persist STT lexicon deletion for '{game_id}'."}
         return {"success": True, "entries": self.get_stt_lexicon(game_id)}
 
     def set_last_voice_utterance(self, raw_transcript: str) -> None:
         """Records the raw STT transcript of the current voice turn for self-healing lexicon learning."""
         txt = str(raw_transcript or "").strip()
         if txt:
-            self._last_voice_utterance = (txt, time.time())
+            seq = getattr(self, "_voice_utterance_seq", 0) + 1
+            self._voice_utterance_seq = seq
+            self._last_voice_utterance = (txt, time.time(), seq)
 
     def maybe_auto_learn_from_last_utterance(self, game_id: str, resolved_target: str) -> Optional[Dict[str, str]]:
         """
-        Self-healing STT hook: if the last short voice utterance (<= 5 words, within 15s)
+        Self-healing STT hook: if the last short voice utterance (<= 5 words, within 45s)
         was misheard by local STT and Gemini resolved it to a phonetically similar command
-        (SequenceMatcher >= 0.50), automatically saves it to the game's STT Lexicon so
-        future occurrences fire instantly via the $0.00 fast-path.
+        or canonical alias (SequenceMatcher >= 0.50), automatically saves it to the game's
+        STT Lexicon so future occurrences fire instantly via the $0.00 fast-path.
         """
         last = getattr(self, "_last_voice_utterance", None)
         if not last or not game_id or not resolved_target:
             return None
-        raw_heard, ts = last
-        if (time.time() - float(ts or 0.0)) > 15.0:
+        if len(last) >= 3:
+            raw_heard, ts, turn_seq = last[0], last[1], int(last[2])
+        else:
+            raw_heard, ts = last[0], last[1]
+            turn_seq = 0
+        if (time.time() - float(ts or 0.0)) > 45.0:
             return None
-        heard_clean = re.sub(r"[^\w\s'-]", "", str(raw_heard or "").strip().lower()).strip()
-        target_clean = str(resolved_target or "").strip()
-        target_low = re.sub(r"[^\w\s'-]", "", target_clean.lower()).strip()
-        if not heard_clean or not target_low or heard_clean == target_low:
+        heard_clean = re.sub(r"\s+", " ", re.sub(r"[^\w\s'-]", "", str(raw_heard or "").strip().lower())).strip()
+        if not heard_clean:
             return None
         words = heard_clean.split()
         if len(words) < 1 or len(words) > 5 or len(heard_clean) < 4:
             return None
+
+        learned_keys = getattr(self, "_auto_learned_keys", None)
+        if isinstance(learned_keys, set) and (turn_seq, heard_clean) in learned_keys:
+            return None
+
+        canonical_target, candidates = self._resolve_canonical_and_aliases(game_id, resolved_target)
+        if not canonical_target or heard_clean in candidates:
+            return None
+
         # Skip if already present in merged lexicon
         existing = self.get_merged_stt_corrections(game_id)
         if heard_clean in existing:
             return None
+
         from difflib import SequenceMatcher
-        sim = SequenceMatcher(None, heard_clean, target_low).ratio()
-        if sim < 0.50:
+        best_sim = max(
+            (SequenceMatcher(None, heard_clean, cand).ratio() for cand in candidates if cand),
+            default=0.0,
+        )
+        if best_sim < 0.50:
             return None
-        res = self.add_stt_lexicon_entry(game_id, heard_clean, target_low, source="auto")
+
+        res = self.add_stt_lexicon_entry(game_id, heard_clean, canonical_target, source="auto")
         if res.get("success"):
-            self._last_voice_utterance = None
+            if not isinstance(learned_keys, set):
+                learned_keys = set()
+                self._auto_learned_keys = learned_keys
+            if len(learned_keys) > 64:
+                learned_keys.clear()
+            learned_keys.add((turn_seq, heard_clean))
             print(
-                f"[INFO] [STT LEXICON AUTO-LEARN] '{heard_clean}' -> '{target_low}' (game={game_id}, sim={sim:.2f})"
+                f"[INFO] [STT LEXICON AUTO-LEARN] '{heard_clean}' -> '{canonical_target}' (game={game_id}, sim={best_sim:.2f})"
             )
-            return {"heard": heard_clean, "corrected": target_low, "source": "auto"}
+            return {"heard": heard_clean, "corrected": canonical_target, "source": "auto"}
         return None
 
     def build_copilot_personality_directive(self, profile: Dict[str, Any], include_vibe: bool = True) -> str:

@@ -14635,14 +14635,13 @@ class GuiBridge:
                         pass
             if eng is not None:
                 try:
+                    # Viewing/selecting a campaign from Companion loads campaign state without engaging
+                    # TTRPG DM mode (matching desktop Role-Play tab gating until Start/Resume Adventure).
                     if hasattr(eng, "set_active_workspace"):
                         eng.set_active_workspace("campaign", cid)
                     else:
                         eng.active_workspace_type = "campaign"
                         eng.active_workspace_context_id = cid
-                    if hasattr(eng, "set_ttrpg_session_active"):
-                        eng.set_ttrpg_session_active(True)
-                    eng._reset_context_flag = True
                 except Exception:
                     pass
             ctx = self._build_companion_context()

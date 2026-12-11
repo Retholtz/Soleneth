@@ -17,10 +17,11 @@ import tempfile
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from core.email_monitor import EmailMonitorService, extract_sender_display_name
 from core.engine import SolenethEngine
+from core.gui_bridge import GuiBridge
 from core.session_lifecycle import SessionLifecycleManager
 from tools.dispatcher import ToolDispatcher
 
@@ -114,6 +115,134 @@ class TestTtrpgGatingAndRotationLock(unittest.TestCase):
 
         eng._pending_tool_response_until = time.time() - 1.0
         self.assertTrue(eng._is_audio_idle_for_rotation())
+
+    def test_companion_select_campaign_does_not_activate_ttrpg_mode(self):
+        eng = self._make_stub_engine()
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge._engine = eng
+        bridge.engine = eng
+        bridge._companion_server = None
+        bridge._on_engine_event = MagicMock()
+        bridge._build_companion_active_game = MagicMock(return_value={})
+        bridge.ttrpg_service = eng.ttrpg_service
+        bridge.ttrpg_service.active_state = {"campaign_id": "elf_hunt", "characters": {}}
+
+        res = bridge._handle_companion_mode_switch("select_campaign", {"campaign_id": "elf_hunt"})
+
+        self.assertEqual(eng.active_workspace_type, "campaign")
+        self.assertEqual(eng.active_workspace_context_id, "elf_hunt")
+        self.assertFalse(eng.is_ttrpg_session_active())
+        self.assertFalse(eng._reset_context_flag)
+        eng.invalidate_live_session.assert_not_called()
+        eng.request_live_session_rotation.assert_not_called()
+        self.assertEqual(res["context"]["mode"], "ttrpg")
+        self.assertEqual(res["context"]["context_id"], "elf_hunt")
+
+        decls = [
+            {"name": "launch_application"},
+            {"name": "navigate_browser"},
+            {"name": "roll_dice"},
+        ]
+        filtered_names = {d["name"] for d in eng._filter_tools_for_workspace(decls)}
+        self.assertIn("launch_application", filtered_names)
+        self.assertIn("navigate_browser", filtered_names)
+
+
+class TestLiveRotationSendLoopFencing(unittest.IsolatedAsyncioTestCase):
+    async def test_send_loop_buffers_audio_during_explicit_rotation_and_delivers_to_new_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = SolenethEngine()
+            engine.is_running = True
+            engine._reset_context_flag = False
+            engine._rotation_scheduled = False
+            engine._rotation_swapping_session = False
+            engine._pending_tool_response_until = 0.0
+            engine._in_active_turn = False
+            engine._is_transcribing = False
+            engine._is_audio_streaming = False
+            engine._is_speaking = False
+            engine._is_tool_running = False
+            engine.is_tool_executing = False
+            engine.session_lifecycle = SessionLifecycleManager(chats_dir=tmp)
+            engine.conn_mgr = MagicMock()
+            engine._active_cm = None
+            engine._active_recv_task = None
+            engine.config_getter = lambda: {"api": {"agent_name": "Soleneth"}, "vision": {"enabled": False}}
+            engine._should_use_local_game_stt = MagicMock(return_value=False)
+
+            engine.audio = MagicMock()
+            engine.audio.input_queue = asyncio.Queue()
+            engine.audio.is_output_empty.return_value = True
+            engine.audio.is_speaking = False
+            engine.audio._is_in_speech = False
+            engine.audio.ptt_active = False
+            engine.audio_player.is_playing = False
+            engine._text_queue = asyncio.Queue()
+
+            old_session = MagicMock()
+            old_session.send_realtime_input = AsyncMock()
+            old_session.close = AsyncMock()
+            engine.session = old_session
+            engine.live_session = old_session
+
+            new_session = MagicMock()
+            new_session.send_realtime_input = AsyncMock()
+            new_cm = MagicMock()
+            new_cm.__aexit__ = AsyncMock(return_value=None)
+
+            connect_entered = asyncio.Event()
+
+            async def _slow_open(*args, **kwargs):
+                connect_entered.set()
+                await asyncio.sleep(0.08)
+                return new_cm, new_session
+
+            send_task = asyncio.create_task(engine._send_loop())
+            try:
+                with patch.object(engine, "_build_system_instruction", return_value="Base"), \
+                     patch.object(engine, "_build_live_config", return_value=MagicMock()), \
+                     patch.object(engine, "_open_live_session_with_fallback", side_effect=_slow_open), \
+                     patch.object(engine, "_receive_loop", new=AsyncMock(return_value=None)), \
+                     patch.object(engine, "_rehydrate_session_context"):
+                    rot_task = asyncio.create_task(
+                        engine.rotate_live_session(
+                            client=MagicMock(),
+                            model_id="gemini-4-live",
+                            kill_phrase="Soleneth stop",
+                            agent_name="Soleneth",
+                            reason="TTRPG Mode Inactive",
+                        )
+                    )
+                    await asyncio.wait_for(connect_entered.wait(), timeout=2.0)
+
+                    # Simulate user pressing PTT mid-rotation while the new socket is still connecting
+                    engine._in_active_turn = True
+                    engine._is_audio_streaming = True
+                    await engine.audio.input_queue.put(b"\x01\x02" * 160)
+                    await engine.audio.input_queue.put(b"__END_OF_TURN__")
+
+                    ok = await asyncio.wait_for(rot_task, timeout=2.0)
+                    self.assertTrue(ok)
+
+                # Wait for _send_loop to flush buffered audio to the newly swapped session
+                for _ in range(50):
+                    if new_session.send_realtime_input.call_count >= 2:
+                        break
+                    await asyncio.sleep(0.01)
+
+                self.assertEqual(old_session.send_realtime_input.call_count, 0)
+                self.assertEqual(new_session.send_realtime_input.call_count, 2)
+                first_call_kwargs = new_session.send_realtime_input.call_args_list[0].kwargs
+                second_call_kwargs = new_session.send_realtime_input.call_args_list[1].kwargs
+                self.assertIn("audio", first_call_kwargs)
+                self.assertTrue(second_call_kwargs.get("audio_stream_end"))
+            finally:
+                engine.is_running = False
+                send_task.cancel()
+                try:
+                    await send_task
+                except asyncio.CancelledError:
+                    pass
 
 
 class TestEmailMonitorService(unittest.IsolatedAsyncioTestCase):

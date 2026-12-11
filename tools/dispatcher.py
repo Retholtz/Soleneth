@@ -2182,6 +2182,7 @@ class ToolDispatcher:
             "click_game_ui_element",
             "complete_game_ui_task",
             "save_game_macro",
+            "learn_stt_alias",
             "list_game_macros",
             "delete_game_macro",
             "run_game_key_sequence",
@@ -3751,15 +3752,20 @@ class ToolDispatcher:
         cfg = self.config_getter() if self.config_getter else {}
 
         # Cost Guardrail 1: Hard-lock Game Mode out of Tier 3
-        if getattr(self, "game_engine", None) and hasattr(self.game_engine, "manager"):
+        ge = getattr(self, "game_engine", None) or getattr(getattr(self, "engine", None), "game_engine", None)
+        if ge is not None:
             try:
-                if self.game_engine.manager.is_game_mode_active():
+                is_gm = bool(
+                    (hasattr(ge, "is_game_mode_active") and ge.is_game_mode_active())
+                    or (hasattr(ge, "manager") and ge.manager and ge.manager.is_game_mode_active())
+                )
+                if is_gm:
                     return {
                         "status": "blocked_in_game_mode",
                         "message": "Tier 3 is disabled during Game Mode to prevent runaway costs. Use Tier 2 or exit Game Mode.",
                     }
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("[DISPATCHER] Game Mode check failed in execute_heavy_task: %s", exc)
 
         # Cost Guardrail 2: Deduplicate rapid retries (normalizing 'v2'/'retry' suffixes) & cap hourly Tier 3 calls
         now_ts = time.time()

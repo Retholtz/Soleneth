@@ -24,29 +24,39 @@ logger = get_logger("LocalSTT")
 
 def apply_game_stt_corrections(transcript: str, corrections: Optional[Dict[str, str]]) -> str:
     """
-    Applies per-game declarative phonetic STT vocabulary corrections (e.g. 'request document' -> 'request docking')
-    case-insensitively on word boundaries, longest phrase first (<0.05ms overhead).
+    Applies per-game declarative phonetic STT vocabulary corrections
+    case-insensitively on word boundaries in a single non-recursive pass (<0.05ms overhead).
     100% game-agnostic: all vocabulary mappings live in each game's module.json (`stt_corrections`).
     """
     txt = (transcript or "").strip()
     if not txt or not isinstance(corrections, dict) or not corrections:
         return txt
-    out = txt
-    # Longest patterns first so more specific phrases win over shorter substrings
-    for wrong in sorted(corrections.keys(), key=lambda s: len(str(s)), reverse=True):
-        w_clean = str(wrong or "").strip()
-        right = str(corrections.get(wrong) or "").strip()
-        if not w_clean or not right:
-            continue
-        pat = re.compile(r"\b" + re.escape(w_clean) + r"\b", flags=re.IGNORECASE)
-        if pat.search(out):
-            def _repl(m, r=right):
-                matched = m.group(0)
-                if matched and matched[0].isupper():
-                    return r[0].upper() + r[1:]
-                return r
-            out = pat.sub(_repl, out)
-    return out
+
+    lookup: Dict[str, str] = {}
+    for wrong, right in corrections.items():
+        w_clean = re.sub(r"\s+", " ", str(wrong or "").strip()).lower()
+        r_clean = str(right or "").strip()
+        if w_clean and r_clean:
+            lookup[w_clean] = r_clean
+    if not lookup:
+        return txt
+
+    # Longest patterns first inside one alternation so compound phrases win without recursive re-mutation
+    keys = sorted(lookup.keys(), key=len, reverse=True)
+    pat = re.compile(
+        r"\b(?:" + "|".join(re.escape(k) for k in keys) + r")\b",
+        flags=re.IGNORECASE,
+    )
+
+    def _repl(m: re.Match) -> str:
+        matched = m.group(0)
+        key = re.sub(r"\s+", " ", matched.lower())
+        right = lookup.get(key, matched)
+        if matched and matched[0].isupper() and right:
+            return right[0].upper() + right[1:]
+        return right
+
+    return pat.sub(_repl, txt)
 
 DEFAULT_MODEL_SUBDIR = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
 PARAKEET_DOWNLOAD_URL = (
@@ -79,14 +89,14 @@ def _resolve_stt_model_dir(custom_dir: Optional[str] = None) -> Optional[Path]:
         candidates.append(Path(custom_dir))
 
     try:
-        from core.paths import get_resource_path, get_user_data_dir
+        from core.paths import resource_path, get_user_data_dir
         for sub in PREFERRED_MODEL_SUBDIRS:
-            candidates.append(Path(get_resource_path(os.path.join("models", "stt", sub))))
-        candidates.append(Path(get_resource_path(os.path.join("models", "stt"))))
+            candidates.append(Path(resource_path(os.path.join("models", "stt", sub))))
+        candidates.append(Path(resource_path(os.path.join("models", "stt"))))
         for sub in PREFERRED_MODEL_SUBDIRS:
             candidates.append(Path(get_user_data_dir()) / "models" / "stt" / sub)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("[LOCAL STT] Failed resolving bundled/user model directories: %s", exc)
 
     repo_root = Path(__file__).resolve().parent.parent
     for sub in PREFERRED_MODEL_SUBDIRS:

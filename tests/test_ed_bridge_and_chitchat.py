@@ -991,7 +991,7 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
             'id="pane-system"',
             "renderSystemPane",
             "clamp(",
-            "rows-3",
+            "ctrl-sec-header",
             "SUBTAB_ORDER",
             "touch-action: pan-y",
             "touchstart",

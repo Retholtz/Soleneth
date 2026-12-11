@@ -926,6 +926,12 @@
       "description": "Fires when receiving an in-game message or pirate hail."
     },
     {
+      "category": "Combat & Emergencies",
+      "event": "ManifestScanDetected",
+      "label": "Incoming Cargo / Manifest Scan (ManifestScanDetected)",
+      "description": "Fires when an Enforcer, System Authority, Pirate, or Bounty Hunter NPC initiates a cargo/manifest scan."
+    },
+    {
       "category": "Fleet Carrier, SRV & On-Foot",
       "event": "CarrierJumpRequest",
       "label": "Carrier Jump Scheduled (CarrierJumpRequest)",
@@ -1243,6 +1249,21 @@
       "description": "Confirms when your FSD finishes supercharging in a neutron or white dwarf jet cone.",
       "speak_text": "FSD supercharged — jump range boosted, pull clear of the jet cone!",
       "delay_ms": 0,
+      "cooldown_sec": 15,
+      "enabled": false
+    },
+    {
+      "id": "auto_scan_neutraliser_on_scan",
+      "name": "Auto Fire Manifest Scan Neutraliser",
+      "event": "ManifestScanDetected",
+      "event_label": "Incoming Cargo / Manifest Scan (ManifestScanDetected)",
+      "condition": "state.has_scan_neutraliser and !state.docked and state.cargo_count > 0",
+      "action_type": "keybind",
+      "action_label": "Fire Manifest Scan Neutraliser",
+      "description": "Automatically fires and holds your Manifest Scan Neutraliser (3.0s) when an Enforcer, System Authority, Pirate, or Bounty Hunter NPC initiates a cargo scan while carrying cargo.",
+      "phrase": "fire scan neutraliser",
+      "hold_ms": 3000,
+      "delay_ms": 150,
       "cooldown_sec": 15,
       "enabled": false
     }
@@ -1908,11 +1929,18 @@
       },
       "TriggerScanNeutraliser": {
         "phrase": "fire scan neutraliser",
-        "description": "Fire Manifest Scan Neutraliser",
+        "description": "Fire Manifest Scan Neutraliser (3.0s hold)",
+        "hold_ms": 3000,
         "aliases": [
           "scan neutraliser",
           "neutralise scan",
           "manifest scan neutraliser",
+          "fire scan neutralizer",
+          "neutralize scan",
+          "scan neutralizer",
+          "manifest scan neutralizer",
+          "block scan",
+          "block the scan",
           "mask cargo scan"
         ]
       },
@@ -1927,6 +1955,29 @@
     }
   },
   "sequences": {
+    "block scan": {
+      "description": "Hold Manifest Scan Neutraliser for 3.0 seconds",
+      "ack": "Manifest scan neutraliser engaged.",
+      "aliases": [
+        "fire scan neutraliser",
+        "scan neutraliser",
+        "neutralise scan",
+        "manifest scan neutraliser",
+        "fire scan neutralizer",
+        "neutralize scan",
+        "scan neutralizer",
+        "manifest scan neutralizer",
+        "block the scan",
+        "mask cargo scan"
+      ],
+      "steps": [
+        {
+          "action": "trigger_bind",
+          "phrase": "fire scan neutraliser",
+          "hold_ms": 3000
+        }
+      ]
+    },
     "take us out": {
       "description": "Select and activate Auto Launch (or Launch) on the station/carrier menu using synced UI keybinds + Vision verification",
       "condition": "state.docked",
@@ -2743,6 +2794,13 @@
             "item_field": "Item",
             "contains_any": [
               "heatsinklauncher"
+            ]
+          },
+          "has_shield_cell": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "shieldcellbank"
             ]
           },
           "has_chaff": {
@@ -3649,6 +3707,7 @@
         "has_supercruise_assist": "Supercruise Assist",
         "has_autodock": "Docking Computer",
         "has_heatsink": "Heatsink",
+        "has_shield_cell": "Shield Cell Bank",
         "has_chaff": "Chaff",
         "has_ecm": "ECM",
         "has_point_defence": "Point Defence",
@@ -3863,7 +3922,9 @@
     { "id": "controls", "label": "Controls", "icon": "🎛️", "widget": "controls", "source": "quick_controls" },
     { "id": "inventory", "label": "Inventory", "icon": "📦", "widget": "inventory", "source": "cargo" },
     { "id": "plotter", "label": "Route Planner", "icon": "🗺️", "widget": "plotter", "source": "ed_plotter" },
-    { "id": "projects", "label": "Construction", "icon": "🏗️", "widget": "projects", "source": "construction_sites" }
+    { "id": "projects", "label": "Construction", "icon": "🏗️", "widget": "projects", "source": "construction_sites" },
+    { "id": "piracy", "label": "Piracy" },
+    { "id": "career", "label": "Career" }
   ],
   "panel_tab_aliases": {
     "bgs": ["bgs_pp", "BGS & Powerplay"],
@@ -3884,7 +3945,16 @@
     "massacre": ["career", "Career"],
     "reputation": ["career", "Career"],
     "ranks": ["career", "Career"],
-    "codex": ["career", "Career"]
+    "codex": ["career", "Career"],
+    "piracy": ["piracy", "Piracy"],
+    "smuggling": ["piracy", "Piracy"],
+    "underworld": ["piracy", "Piracy"],
+    "contraband": ["piracy", "Piracy"],
+    "black market": ["piracy", "Piracy"],
+    "black markets": ["piracy", "Piracy"],
+    "record cleaner": ["piracy", "Piracy"],
+    "record cleaners": ["piracy", "Piracy"],
+    "criminal": ["piracy", "Piracy"]
   },
   "companion_quick_controls": [
     {
@@ -3971,6 +4041,39 @@
       "icon": "🧭"
     },
     {
+      "id": "silent_running",
+      "section": "Smuggling",
+      "label": "Silent Running",
+      "active_label": "Silent Running: ON",
+      "phrase": "silent running",
+      "state_flag": "silent_running",
+      "icon": "🫥",
+      "warn": true
+    },
+    {
+      "id": "block_scan",
+      "section": "Smuggling",
+      "label": "Block Scan",
+      "phrase": "block scan",
+      "capability_flag": "has_scan_neutraliser",
+      "icon": "🛡️"
+    },
+    {
+      "id": "smuggling_heatsink",
+      "section": "Smuggling",
+      "label": "Heat Sink",
+      "phrase": "deploy heat sink",
+      "capability_flag": "has_heatsink",
+      "icon": "❄️"
+    },
+    {
+      "id": "smuggling_request_docking",
+      "section": "Smuggling",
+      "label": "Request Docking",
+      "phrase": "request docking",
+      "icon": "📡"
+    },
+    {
       "id": "hardpoints",
       "section": "Combat / Heat",
       "label": "Deploy Hardpoints",
@@ -3992,20 +4095,11 @@
       "warn": true
     },
     {
-      "id": "silent_running",
-      "section": "Combat / Heat",
-      "label": "Silent Running",
-      "active_label": "Silent Running: ON",
-      "phrase": "silent running",
-      "state_flag": "silent_running",
-      "icon": "🫥",
-      "warn": true
-    },
-    {
       "id": "shield_cell",
       "section": "Combat / Heat",
       "label": "Use Shield Cell",
       "phrase": "use shield cell",
+      "capability_flag": "has_shield_cell",
       "icon": "🔋"
     },
     {
@@ -4013,6 +4107,7 @@
       "section": "Combat / Heat",
       "label": "Deploy Heatsink",
       "phrase": "deploy heat sink",
+      "capability_flag": "has_heatsink",
       "icon": "❄️"
     },
     {
@@ -4020,7 +4115,37 @@
       "section": "Combat / Heat",
       "label": "Deploy Chaff",
       "phrase": "fire chaff",
+      "capability_flag": "has_chaff",
       "icon": "🎆"
+    },
+    {
+      "id": "highest_threat",
+      "section": "Combat / Heat",
+      "label": "Highest Threat",
+      "phrase": "target highest threat",
+      "icon": "🎯"
+    },
+    {
+      "id": "next_hostile",
+      "section": "Combat / Heat",
+      "label": "Next Hostile",
+      "phrase": "next hostile",
+      "icon": "⚔️"
+    },
+    {
+      "id": "next_subsystem",
+      "section": "Combat / Heat",
+      "label": "Next Subsystem",
+      "phrase": "next subsystem",
+      "icon": "🔧"
+    },
+    {
+      "id": "deploy_fighter",
+      "section": "Combat / Heat",
+      "label": "Deploy Fighter",
+      "phrase": "deploy fighter",
+      "capability_flag": "has_fighter_bay",
+      "icon": "🛸"
     }
   ]
 }

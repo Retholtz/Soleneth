@@ -605,6 +605,12 @@ class GameTriggerEngine:
         if action_type == "trade_check":
             prof = self.game_manager.get_profile(game_id) or {}
             st = dict(state_snapshot or {})
+            adapter = getattr(self.game_manager, "active_telemetry_adapter", None) if self.game_manager else None
+            tdir = getattr(adapter, "telemetry_dir", None) if adapter is not None else None
+            if tdir and not st.get("_local_market_path"):
+                mpath = os.path.join(str(tdir), "Market.json")
+                if os.path.isfile(mpath):
+                    st["_local_market_path"] = mpath
             raw_ev = dict(raw_event or {})
             dest_sys = str(raw_ev.get("destination_system") or st.get("route_destination") or "").strip()
             dest_stn = str(raw_ev.get("destination_station") or rule.get("destination_station") or "").strip()
@@ -635,7 +641,7 @@ class GameTriggerEngine:
                     logger.info("[TRIGGERS] trade_check '%s': best profit %s < min %s", rule_name, best.get("profit_per_unit"), min_profit)
                     return {"status": "skipped", "rule": rule_name, "message": "Best profit below threshold."}
                 logger.info("[TRIGGERS] trade_check '%s': suggesting %s (+%s CR/t)", rule_name, best.get("commodity"), best.get("profit_per_unit"))
-                dest_lbl = str(res.get("canonical_query") or dest_stn or dest_sys).split("->")[-1].strip()
+                dest_lbl = best.get("destination_station") or str(res.get("canonical_query") or dest_stn or dest_sys).split("->")[-1].strip()
                 trip_part = (
                     f" — about {best['est_trip_profit']:,} credits for your {best['haul_qty']:,} free tons"
                     if best.get("est_trip_profit")
@@ -1834,6 +1840,12 @@ class CompanionChitChatManager:
                             seen_map.pop(k_old, None)
 
             st = dict(state_snapshot or {})
+            adapter = getattr(self.game_manager, "active_telemetry_adapter", None) if self.game_manager else None
+            tdir = getattr(adapter, "telemetry_dir", None) if adapter is not None else None
+            if tdir and not st.get("_local_market_path"):
+                mpath = os.path.join(str(tdir), "Market.json")
+                if os.path.isfile(mpath):
+                    st["_local_market_path"] = mpath
             if not st and self.game_manager and getattr(self.game_manager, "active_telemetry_adapter", None):
                 try:
                     st = self.game_manager.active_telemetry_adapter.get_live_state() or {}

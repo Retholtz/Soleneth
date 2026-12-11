@@ -64,6 +64,8 @@ DISALLOWED_EDDN_FIELDS: Set[str] = {
     "GlobalFine",
     "LocalUnconfirmedFactionBounty",
     "LocalUnconfirmedFactionFine",
+    "LocalUnconfirmedPowerBounty",
+    "LocalUnconfirmedPowerFine",
 }
 
 DELAYED_EXOBIO_EVENTS: Set[str] = {"Scan", "FSSBodySignals", "ScanOrganic"}

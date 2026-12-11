@@ -10,9 +10,11 @@ Executes structured HTTPS GET/POST queries declared in any `.solenethmodule.json
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import html
 import ipaddress
 import json
+import os
 import re
 import socket
 import time
@@ -28,6 +30,51 @@ logger = get_logger("DeclarativeGameIntel")
 # In-memory cache for value_resolver vocabularies: url -> (fetched_ts, list_of_values)
 _VALUE_RESOLVER_CACHE: Dict[str, Tuple[float, List[str]]] = {}
 _VALUE_CACHE_TTL_SEC = 12 * 3600  # 12 hours
+
+# Per-host circuit breaker: trips briefly on network timeout so stalled hosts fail fast
+_HOST_CIRCUIT_UNTIL: Dict[str, float] = {}
+_HOST_CIRCUIT_TTL_SEC = 60.0
+_EDSM_STATIONS_URL = "https://www.edsm.net/api-system-v1/stations"
+_EDSM_MARKET_URL = "https://www.edsm.net/api-system-v1/stations/market"
+
+
+def _host_key(url: str) -> str:
+    try:
+        return (urllib.parse.urlparse(str(url or "")).hostname or "").strip().lower()
+    except Exception:
+        return ""
+
+
+def _is_host_tripped(url: str) -> bool:
+    hk = _host_key(url)
+    if not hk:
+        return False
+    until = _HOST_CIRCUIT_UNTIL.get(hk, 0.0)
+    if until > time.time():
+        return True
+    if hk in _HOST_CIRCUIT_UNTIL:
+        _HOST_CIRCUIT_UNTIL.pop(hk, None)
+    return False
+
+
+def _trip_host(url: str, ttl_sec: float = _HOST_CIRCUIT_TTL_SEC) -> None:
+    hk = _host_key(url)
+    if hk:
+        _HOST_CIRCUIT_UNTIL[hk] = time.time() + max(1.0, float(ttl_sec))
+
+
+def _clear_host(url: str) -> None:
+    hk = _host_key(url)
+    if hk:
+        _HOST_CIRCUIT_UNTIL.pop(hk, None)
+
+
+def _is_timeout_error(exc: Exception) -> bool:
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return True
+    if isinstance(exc, urllib.error.URLError) and isinstance(getattr(exc, "reason", None), (TimeoutError, socket.timeout)):
+        return True
+    return "timed out" in str(exc).lower()
 
 _PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_\.]+)\}")
 _LIST_FILTER_RE = re.compile(r"^([a-zA-Z0-9_]+)\[([a-zA-Z0-9_]+)\s*(~=|==)\s*(.+)\]$")
@@ -227,9 +274,12 @@ def _resolve_canonical_query(query: str, resolver_spec: Dict[str, Any], timeout_
     cached = _VALUE_RESOLVER_CACHE.get(url)
     if cached and (now - cached[0]) < _VALUE_CACHE_TTL_SEC:
         vocab = cached[1]
+    elif _is_host_tripped(url):
+        return query
     else:
         try:
-            data = _http_json(url, method="GET", timeout_sec=timeout_sec)
+            data = _http_json(url, method="GET", timeout_sec=min(float(timeout_sec), 6.0))
+            _clear_host(url)
             extracted = _get_nested_path(data, values_path)
             if isinstance(extracted, dict):
                 vocab = [str(k) for k in extracted.keys()]
@@ -238,6 +288,8 @@ def _resolve_canonical_query(query: str, resolver_spec: Dict[str, Any], timeout_
             if vocab:
                 _VALUE_RESOLVER_CACHE[url] = (now, vocab)
         except Exception as e:
+            if _is_timeout_error(e):
+                _trip_host(url)
             logger.debug("Value resolver fetch skipped (%s): %s", url, e)
             return query
 
@@ -335,6 +387,345 @@ def _parse_station_and_system(raw: str) -> Tuple[str, str]:
     return s, ""
 
 
+def _load_local_origin_market(
+    origin_station: str,
+    origin_system: str,
+    telemetry_state: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Reads live docked Market.json directly from disk (or injected test dict) when it matches origin."""
+    data = telemetry_state.get("_local_market_data")
+    if not isinstance(data, dict):
+        mpath = str(telemetry_state.get("_local_market_path") or "").strip()
+        if not mpath or not os.path.isfile(mpath):
+            return None
+        try:
+            with open(mpath, "r", encoding="utf-8", errors="replace") as f:
+                data = json.load(f)
+        except Exception as e:
+            logger.debug("Local Market.json read skipped (%s): %s", mpath, e)
+            return None
+    if not isinstance(data, dict):
+        return None
+    mkt_stn = str(data.get("StationName") or "").strip()
+    mkt_sys = str(data.get("StarSystem") or "").strip()
+    if origin_station and mkt_stn and mkt_stn.lower() != origin_station.lower():
+        return None
+    if origin_system and mkt_sys and mkt_sys.lower() != origin_system.lower():
+        return None
+    raw_items = data.get("Items")
+    if not isinstance(raw_items, list) or not raw_items:
+        return None
+    items: List[Dict[str, Any]] = []
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        cname = str(it.get("Name_Localised") or it.get("Name") or "").strip()
+        if not cname:
+            continue
+        try:
+            bp = int(it.get("BuyPrice") or 0)
+            sp = int(it.get("SellPrice") or 0)
+            stk = int(it.get("Stock") or 0)
+            dem = int(it.get("Demand") or 0)
+        except (TypeError, ValueError):
+            continue
+        items.append({
+            "commodity": cname,
+            "buy_price": bp,
+            "sell_price": sp,
+            "supply": stk,
+            "demand": dem,
+        })
+    if not items:
+        return None
+    return {
+        "name": mkt_stn or origin_station,
+        "system_name": mkt_sys or origin_system,
+        "type": str(data.get("StationType") or "Local Market"),
+        "market": items,
+        "_source": "local_market_json",
+    }
+
+
+def _station_supports_pad(rec: Dict[str, Any], needs_large_pad: bool) -> bool:
+    """Enforces landing-pad compatibility so Large ships (e.g. Panther Clipper) never get routed to Outposts."""
+    if not needs_large_pad:
+        return True
+    lp = rec.get("large_pads")
+    if lp is not None:
+        try:
+            return int(lp) > 0
+        except (TypeError, ValueError):
+            pass
+    stype = str(rec.get("type") or "").strip().lower()
+    if stype == "outpost" or "settlement" in stype:
+        return False
+    return any(
+        tok in stype
+        for tok in (
+            "coriolis",
+            "orbis",
+            "ocellus",
+            "mega ship",
+            "megaship",
+            "asteroid",
+            "planetary port",
+            "planetary outpost",
+            "carrier",
+        )
+    )
+
+
+def _classify_station_bucket(rec: Dict[str, Any]) -> str:
+    """Classifies a station into 'orbital_port', 'planetary', or 'fleet_carrier'."""
+    stype = str(rec.get("type") or "").strip().lower()
+    if "carrier" in stype:
+        return "fleet_carrier"
+    if rec.get("is_planetary") is True or any(tok in stype for tok in ("planetary", "settlement", "surface")):
+        return "planetary"
+    return "orbital_port"
+
+
+def _market_age_hours(rec: Dict[str, Any], now_utc: Optional[datetime] = None) -> Optional[float]:
+    """Parses market update timestamp into age in hours (UTC), or None if unavailable."""
+    raw_ts = rec.get("market_updated_at") or rec.get("updated_at")
+    if isinstance(raw_ts, dict):
+        raw_ts = raw_ts.get("market") or raw_ts.get("information")
+    ts_str = str(raw_ts or "").strip()
+    if not ts_str:
+        return None
+    dt: Optional[datetime] = None
+    try:
+        iso = ts_str[:-1] + "+00:00" if ts_str.endswith("Z") else ts_str
+        dt = datetime.fromisoformat(iso)
+    except Exception:
+        try:
+            dt = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    ref_now = now_utc or datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    return max(0.0, (ref_now - dt).total_seconds() / 3600.0)
+
+
+def _infer_edsm_large_pads(stype: str) -> Optional[int]:
+    sl = str(stype or "").strip().lower()
+    if sl == "outpost":
+        return 0
+    if "settlement" in sl:
+        return None
+    if any(
+        tok in sl
+        for tok in (
+            "coriolis",
+            "orbis",
+            "ocellus",
+            "mega ship",
+            "megaship",
+            "asteroid",
+            "planetary port",
+            "planetary outpost",
+        )
+    ):
+        return 1
+    return None
+
+
+def _fetch_edsm_trade_stations(
+    system_name: str,
+    station_name: str = "",
+    needs_large_pad: bool = False,
+    timeout_sec: float = 6.0,
+    max_stations: int = 8,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """
+    Fetches exact-system station markets from EDSM's public JSON API.
+    Returns (normalized_station_records, timed_out).
+    """
+    sys_clean = str(system_name or "").strip()
+    if not sys_clean:
+        return [], False
+    list_url = f"{_EDSM_STATIONS_URL}?systemName={urllib.parse.quote(sys_clean)}"
+    try:
+        resp = _http_json(list_url, method="GET", timeout_sec=timeout_sec)
+    except Exception as exc:
+        timed_out = _is_timeout_error(exc)
+        logger.warning("EDSM stations fetch failed (%s): %s", sys_clean, exc)
+        return [], timed_out
+
+    raw_stations = resp.get("stations") if isinstance(resp, dict) else None
+    if not isinstance(raw_stations, list) or not raw_stations:
+        return [], False
+
+    candidates: List[Dict[str, Any]] = []
+    stn_low = str(station_name or "").strip().lower()
+    for s in raw_stations:
+        if not isinstance(s, dict):
+            continue
+        if not s.get("haveMarket") or not s.get("marketId"):
+            continue
+        sname = str(s.get("name") or "").strip()
+        if not sname:
+            continue
+        stype = str(s.get("type") or "").strip()
+        if stn_low:
+            if sname.lower() == stn_low:
+                candidates.append(s)
+                break
+            continue
+        if "carrier" in stype.lower():
+            continue
+        probe_rec = {"type": stype, "large_pads": _infer_edsm_large_pads(stype)}
+        if not _station_supports_pad(probe_rec, needs_large_pad):
+            continue
+        candidates.append(s)
+
+    if not candidates:
+        return [], False
+
+    if not stn_low and len(candidates) > max_stations:
+        orbitals = []
+        planetaries = []
+        for c in candidates:
+            if _classify_station_bucket({"type": c.get("type")}) == "planetary":
+                planetaries.append(c)
+            else:
+                orbitals.append(c)
+        orbitals.sort(key=lambda c: float(c.get("distanceToArrival") if c.get("distanceToArrival") is not None else 1e9))
+        planetaries.sort(key=lambda c: float(c.get("distanceToArrival") if c.get("distanceToArrival") is not None else 1e9))
+        half = max(1, max_stations // 2)
+        picked = orbitals[:half] + planetaries[:half]
+        if len(picked) < max_stations:
+            rem = orbitals[half:] + planetaries[half:]
+            picked.extend(rem[: max_stations - len(picked)])
+        candidates = picked[:max_stations]
+
+    def _fetch_one_market(st_obj: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        mid = st_obj.get("marketId")
+        m_url = f"{_EDSM_MARKET_URL}?marketId={urllib.parse.quote(str(mid))}"
+        try:
+            mresp = _http_json(m_url, method="GET", timeout_sec=timeout_sec)
+        except Exception as exc:
+            logger.warning("EDSM market fetch failed (%s): %s", st_obj.get("name"), exc)
+            return None, _is_timeout_error(exc)
+        raw_comms = mresp.get("commodities") if isinstance(mresp, dict) else None
+        if not isinstance(raw_comms, list) or not raw_comms:
+            return None, False
+        mkt: List[Dict[str, Any]] = []
+        for c in raw_comms:
+            if not isinstance(c, dict) or not c.get("name"):
+                continue
+            try:
+                mkt.append({
+                    "commodity": str(c["name"]).strip(),
+                    "buy_price": int(c.get("buyPrice") or 0),
+                    "sell_price": int(c.get("sellPrice") or 0),
+                    "supply": int(c.get("stock") or 0),
+                    "demand": int(c.get("demand") or 0),
+                })
+            except (TypeError, ValueError):
+                continue
+        if not mkt:
+            return None, False
+        stype = str(st_obj.get("type") or "").strip()
+        upd = st_obj.get("updateTime") if isinstance(st_obj.get("updateTime"), dict) else {}
+        return {
+            "name": str(st_obj.get("name") or "").strip(),
+            "system_name": str(resp.get("name") or sys_clean),
+            "type": stype,
+            "is_planetary": _classify_station_bucket({"type": stype}) == "planetary",
+            "large_pads": _infer_edsm_large_pads(stype),
+            "distance_to_arrival": st_obj.get("distanceToArrival"),
+            "market_updated_at": upd.get("market") or upd.get("information"),
+            "market": mkt,
+            "_source": "edsm",
+        }, False
+
+    out: List[Dict[str, Any]] = []
+    any_timeout = False
+    with ThreadPoolExecutor(max_workers=min(4, len(candidates))) as pool:
+        for rec, to in pool.map(_fetch_one_market, candidates):
+            if rec is not None:
+                out.append(rec)
+            if to:
+                any_timeout = True
+    return out, (any_timeout and not out)
+
+
+def _compute_trade_overlaps(
+    orig_market: List[Dict[str, Any]],
+    dest_rec: Dict[str, Any],
+    market_path: str,
+    name_f: str,
+    buy_f: str,
+    sell_f: str,
+    supply_f: str,
+    demand_f: str,
+    free_cargo: int,
+) -> List[Dict[str, Any]]:
+    """Computes ranked profitable Buy-at-Origin / Sell-at-Destination overlaps for one destination station."""
+    dest_market = _get_nested_path(dest_rec, market_path) or []
+    if not isinstance(dest_market, list) or not dest_market:
+        return []
+    dest_by_name: Dict[str, Dict[str, Any]] = {}
+    for item in dest_market:
+        if isinstance(item, dict) and item.get(name_f):
+            dest_by_name[str(item[name_f]).strip().lower()] = item
+
+    overlaps: List[Dict[str, Any]] = []
+    for item in orig_market:
+        if not isinstance(item, dict) or not item.get(name_f):
+            continue
+        cname = str(item[name_f]).strip()
+        try:
+            buy_p = int(item.get(buy_f) or 0)
+            supply = int(item.get(supply_f) or 0)
+        except (TypeError, ValueError):
+            continue
+        if buy_p <= 0 or supply <= 0:
+            continue
+        d_item = dest_by_name.get(cname.lower())
+        if not d_item:
+            continue
+        try:
+            sell_p = int(d_item.get(sell_f) or 0)
+            demand = int(d_item.get(demand_f) or 0)
+        except (TypeError, ValueError):
+            continue
+        # Require positive destination demand so we never recommend dumping into a 0-demand trap
+        if sell_p <= 0 or demand <= 0:
+            continue
+        profit = sell_p - buy_p
+        if profit <= 0:
+            continue
+        haul_qty = min(free_cargo, supply) if free_cargo > 0 else supply
+        overlaps.append({
+            "commodity": cname,
+            "buy_price": buy_p,
+            "supply": supply,
+            "sell_price": sell_p,
+            "demand": demand,
+            "profit_per_unit": profit,
+            "high_demand": demand >= max(100, min(free_cargo, 500) if free_cargo > 0 else 100),
+            "haul_qty": haul_qty,
+            "est_trip_profit": profit * haul_qty if free_cargo > 0 else 0,
+        })
+
+    overlaps.sort(
+        key=lambda r: (
+            1 if r["high_demand"] else 0,
+            r["est_trip_profit"] if free_cargo > 0 else r["profit_per_unit"],
+            r["profit_per_unit"],
+            r["demand"],
+        ),
+        reverse=True,
+    )
+    return overlaps
+
+
 def _query_declarative_trade_pair(
     endpoint_spec: Dict[str, Any],
     query: str,
@@ -347,15 +738,20 @@ def _query_declarative_trade_pair(
     cargo_tons_arg: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
-    100% game-agnostic declarative station/vendor-to-station profit comparison engine.
-    Fetches live market tables for an Origin and Destination station in parallel and computes
-    exact Buy-at-Origin / Sell-at-Destination profit math to surface the #1 single best trade.
+    Station/system-to-station profit comparison engine (Option A):
+    1. Reads docked origin station directly from local Market.json when available (0ms).
+    2. Queries Spansh (6s timeout, no timeout retries, exact-system filtering, pad-size aware)
+       and fails over automatically to EDSM when Spansh times out or is circuit-broken.
+    3. When destination is a system (no specific station), computes Profit-Gated options across
+       Top Orbital Port, Top Planetary Port/Settlement, and Top fresh (<=48h) Fleet Carrier.
     """
-    timeout_sec = float(endpoint_spec.get("timeout_sec") or 12.0)
+    spansh_timeout = min(float(endpoint_spec.get("timeout_sec") or 6.0), 6.0)
     endpoint_name = str(endpoint_spec.get("name") or endpoint_spec.get("url"))
     method = str(endpoint_spec.get("method") or "POST").upper().strip()
     url = str(endpoint_spec["url"])
+    is_spansh = "spansh.co.uk" in url.lower()
     tel = dict(telemetry_state or {})
+    needs_large_pad = bool(tel.get("needs_large_pad")) or str(tel.get("ship_pad_size") or "").strip().upper() == "L"
 
     raw_q = str(query or "").strip()
     origin_station = str(origin_station_arg or "").strip()
@@ -426,7 +822,10 @@ def _query_declarative_trade_pair(
     demand_f = str(endpoint_spec.get("demand_field") or "demand")
     headers = endpoint_spec.get("headers")
 
-    def _fetch_station_record(stn_name: str, sys_name: str) -> Optional[Dict[str, Any]]:
+    def _fetch_spansh_stations(stn_name: str, sys_name: str) -> Tuple[List[Dict[str, Any]], bool]:
+        if _is_host_tripped(url):
+            return [], True
+
         def _build_payload(include_sys: bool) -> Any:
             tmpl = endpoint_spec.get("station_body_template")
             ctx = {
@@ -444,20 +843,20 @@ def _query_declarative_trade_pair(
                     if isinstance(nm_f, dict) and not nm_f.get("value"):
                         body["filters"].pop("name", None)
                         body["filters"]["has_market"] = {"value": True}
-                        if tel.get("needs_large_pad"):
+                        if needs_large_pad:
                             body["filters"]["has_large_pad"] = {"value": True}
-                        body["size"] = 8
+                        body["size"] = 25
                 return body
             filters: Dict[str, Any] = {}
             if stn_name:
                 filters["name"] = {"value": stn_name}
             else:
                 filters["has_market"] = {"value": True}
-                if tel.get("needs_large_pad"):
+                if needs_large_pad:
                     filters["has_large_pad"] = {"value": True}
             if include_sys and sys_name:
                 filters["system_name"] = {"value": sys_name}
-            return {"filters": filters, "size": 3 if stn_name else 8}
+            return {"filters": filters, "size": 3 if stn_name else 25}
 
         for try_sys in ([True, False] if (sys_name and stn_name) else ([True] if sys_name else [False])):
             try:
@@ -465,69 +864,110 @@ def _query_declarative_trade_pair(
                     url,
                     method=method,
                     payload=_build_payload(try_sys),
-                    timeout_sec=timeout_sec,
+                    timeout_sec=spansh_timeout,
                     headers=headers,
                 )
+                _clear_host(url)
                 rows = _get_nested_path(raw_resp, results_path) if results_path else raw_resp
                 if isinstance(rows, dict):
                     rows = [rows]
-                if isinstance(rows, list) and rows:
-                    if stn_name:
-                        for r in rows:
-                            if isinstance(r, dict) and str(r.get("name") or "").strip().lower() == stn_name.lower():
-                                return r
-                    else:
-                        # System-level lookup: prefer exact system_name match, exclude carriers, pick largest market
-                        non_carriers = [
-                            r for r in rows
-                            if isinstance(r, dict) and "carrier" not in str(r.get("type") or "").lower()
-                        ]
-                        pool_rows = non_carriers or [r for r in rows if isinstance(r, dict)]
-                        if sys_name:
-                            exact_sys = [
-                                r for r in pool_rows
-                                if str(r.get("system_name") or "").strip().lower() == sys_name.lower()
-                            ]
-                            if exact_sys:
-                                pool_rows = exact_sys
-                        pool_rows.sort(key=lambda r: len(r.get(market_path) or []), reverse=True)
-                        return pool_rows[0] if pool_rows else None
-                    return rows[0] if isinstance(rows[0], dict) else None
+                if not isinstance(rows, list) or not rows:
+                    continue
+                dict_rows = [r for r in rows if isinstance(r, dict)]
+                if stn_name:
+                    exact_stn = [
+                        r for r in dict_rows
+                        if str(r.get("name") or "").strip().lower() == stn_name.lower()
+                    ]
+                    if exact_stn:
+                        return [exact_stn[0]], False
+                    return ([dict_rows[0]] if dict_rows else []), False
+                if sys_name:
+                    exact_sys = [
+                        r for r in dict_rows
+                        if str(r.get("system_name") or "").strip().lower() == sys_name.lower()
+                    ]
+                    return exact_sys, False
+                return dict_rows, False
             except Exception as exc:
                 logger.warning("Declarative trade station fetch failed (%s): %s", stn_name or sys_name, exc)
-        return None
+                if _is_timeout_error(exc):
+                    _trip_host(url)
+                    return [], True
+        return [], False
+
+    def _resolve_origin() -> Tuple[List[Dict[str, Any]], bool, bool]:
+        local_rec = _load_local_origin_market(origin_station, origin_system, tel)
+        if local_rec is not None:
+            return [local_rec], False, False
+        recs, to = _fetch_spansh_stations(origin_station, origin_system)
+        if recs:
+            return recs, False, False
+        if is_spansh and origin_system:
+            edsm_recs, edsm_to = _fetch_edsm_trade_stations(
+                origin_system,
+                station_name=origin_station,
+                needs_large_pad=False,
+                timeout_sec=spansh_timeout,
+            )
+            if edsm_recs:
+                return edsm_recs, False, True
+            to = to or edsm_to
+        return [], to, False
+
+    def _resolve_destination() -> Tuple[List[Dict[str, Any]], bool, bool]:
+        recs, to = _fetch_spansh_stations(dest_station, dest_system)
+        if recs:
+            return recs, False, False
+        if is_spansh and dest_system:
+            edsm_recs, edsm_to = _fetch_edsm_trade_stations(
+                dest_system,
+                station_name=dest_station,
+                needs_large_pad=needs_large_pad,
+                timeout_sec=spansh_timeout,
+            )
+            if edsm_recs:
+                return edsm_recs, False, True
+            to = to or edsm_to
+        return [], to, False
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        f_orig = pool.submit(_fetch_station_record, origin_station, origin_system)
-        f_dest = pool.submit(_fetch_station_record, dest_station, dest_system)
-        orig_rec = f_orig.result()
-        dest_rec = f_dest.result()
+        f_orig = pool.submit(_resolve_origin)
+        f_dest = pool.submit(_resolve_destination)
+        orig_recs, orig_to, _orig_edsm = f_orig.result()
+        dest_recs, dest_to, dest_used_edsm = f_dest.result()
 
-    if not orig_rec or not dest_rec:
+    if not orig_recs or not dest_recs:
         missing = []
-        if not orig_rec:
+        if not orig_recs:
             missing.append(f"origin '{origin_station}'")
-        if not dest_rec:
-            missing.append(f"destination '{dest_station}'")
+        if not dest_recs:
+            missing.append(f"destination '{dest_station or dest_system}'")
+        if orig_to or dest_to:
+            return {
+                "status": "error",
+                "error_type": "network_timeout",
+                "source": endpoint_name,
+                "error": (
+                    f"Live market servers (Spansh/EDSM) timed out while checking {', '.join(missing)}. "
+                    "Tell the player live market data is temporarily unreachable. "
+                    "Do NOT claim the station has no commodities market and do NOT fall back to web search."
+                ),
+            }
         return {
             "status": "error",
             "source": endpoint_name,
             "error": f"Could not find live market data for {', '.join(missing)}.",
         }
 
+    orig_rec = orig_recs[0]
     orig_market = _get_nested_path(orig_rec, market_path) or []
-    dest_market = _get_nested_path(dest_rec, market_path) or []
-    if not isinstance(orig_market, list) or not isinstance(dest_market, list):
+    if not isinstance(orig_market, list):
         return {
             "status": "error",
             "source": endpoint_name,
-            "error": "Station market tables were empty or unavailable.",
+            "error": "Origin station market table was empty or unavailable.",
         }
-
-    dest_by_name: Dict[str, Dict[str, Any]] = {}
-    for item in dest_market:
-        if isinstance(item, dict) and item.get(name_f):
-            dest_by_name[str(item[name_f]).strip().lower()] = item
 
     # Estimate free cargo space from explicit arg or live telemetry
     free_cargo = 0
@@ -545,89 +985,176 @@ def _query_declarative_trade_pair(
         except (TypeError, ValueError):
             free_cargo = 0
 
-    overlaps: List[Dict[str, Any]] = []
-    for item in orig_market:
-        if not isinstance(item, dict) or not item.get(name_f):
-            continue
-        cname = str(item[name_f]).strip()
-        try:
-            buy_p = int(item.get(buy_f) or 0)
-            supply = int(item.get(supply_f) or 0)
-        except (TypeError, ValueError):
-            continue
-        if buy_p <= 0 or supply <= 0:
-            continue
-        d_item = dest_by_name.get(cname.lower())
-        if not d_item:
-            continue
-        try:
-            sell_p = int(d_item.get(sell_f) or 0)
-            demand = int(d_item.get(demand_f) or 0)
-        except (TypeError, ValueError):
-            continue
-        # Require positive destination demand so we never recommend dumping into a 0-demand trap
-        if sell_p <= 0 or demand <= 0:
-            continue
-        profit = sell_p - buy_p
-        if profit <= 0:
-            continue
-        haul_qty = min(free_cargo, supply) if free_cargo > 0 else supply
-        row: Dict[str, Any] = {
-            "commodity": cname,
-            "buy_price": buy_p,
-            "supply": supply,
-            "sell_price": sell_p,
-            "demand": demand,
-            "profit_per_unit": profit,
-            "high_demand": demand >= max(100, min(free_cargo, 500) if free_cargo > 0 else 100),
-            "haul_qty": haul_qty,
-            "est_trip_profit": profit * haul_qty if free_cargo > 0 else 0,
-        }
-        overlaps.append(row)
-
-    # Pure math ranking: maximize real trip profit (or profit/unit if hold unknown), preferring real demand
-    overlaps.sort(
-        key=lambda r: (
-            1 if r["high_demand"] else 0,
-            r["est_trip_profit"] if free_cargo > 0 else r["profit_per_unit"],
-            r["profit_per_unit"],
-            r["demand"],
-        ),
-        reverse=True,
-    )
-    selected: List[Dict[str, Any]] = overlaps[:3]
-
     orig_label = f"{orig_rec.get('name', origin_station)} ({orig_rec.get('system_name', origin_system)})"
-    dest_label = f"{dest_rec.get('name', dest_station)} ({dest_rec.get('system_name', dest_system)})"
-    if not selected:
+
+    # Mode 1: Explicit destination station -> exact station-to-station comparison
+    if dest_station:
+        dest_rec = dest_recs[0]
+        dest_market = _get_nested_path(dest_rec, market_path) or []
+        if not isinstance(dest_market, list):
+            return {
+                "status": "error",
+                "source": endpoint_name,
+                "error": "Station market tables were empty or unavailable.",
+            }
+        overlaps = _compute_trade_overlaps(
+            orig_market, dest_rec, market_path, name_f, buy_f, sell_f, supply_f, demand_f, free_cargo
+        )
+        selected: List[Dict[str, Any]] = overlaps[:3]
+        dest_label = f"{dest_rec.get('name', dest_station)} ({dest_rec.get('system_name', dest_system)})"
+        if not selected:
+            summary = (
+                f"Live EDDN trade math ({endpoint_name}): NO profitable commodity exists from {orig_label} to {dest_label} "
+                f"(every overlapping commodity sells at a loss or has zero supply/demand). Tell the player honestly to fly empty rather than take a loss."
+            )
+        else:
+            best = selected[0]
+            trip_part = f" (~+{best['est_trip_profit']:,} cr total for {best['haul_qty']:,}t)" if best.get("est_trip_profit") else ""
+            lines = [
+                f"BEST SINGLE TRADE (Live EDDN Math — Buy at {orig_label} -> Sell at {dest_label}):",
+                f"  #1 RECOMMENDED: {best['commodity']} | Buy: {best['buy_price']:,} cr (supply {best['supply']:,}) -> Sell: {best['sell_price']:,} cr (demand {best['demand']:,}) | Profit: +{best['profit_per_unit']:,} cr/t{trip_part}",
+                "INSTRUCTION: Recommend ONLY this #1 single best commodity directly with the exact Buy, Sell, and Profit numbers — do NOT read a list of options unless the player explicitly asks for alternatives.",
+            ]
+            for idx, r in enumerate(selected[1:], 2):
+                dem_tag = "" if r["high_demand"] else " [low demand]"
+                trip_str = f" | est_trip_profit ({r['haul_qty']}t): +{r['est_trip_profit']:,}" if r.get("est_trip_profit") else ""
+                lines.append(
+                    f"{idx}. {r['commodity']}: buy {r['buy_price']:,} (supply {r['supply']:,}) -> "
+                    f"sell {r['sell_price']:,} (demand {r['demand']:,}{dem_tag}) | profit: +{r['profit_per_unit']:,}/t{trip_str}"
+                )
+            summary = "\n".join(lines)
+
+        return {
+            "status": "success",
+            "source": "EDSM" if dest_used_edsm else endpoint_name,
+            "canonical_query": f"{orig_label} -> {dest_label}",
+            "reference_location": dest_rec.get("system_name") or dest_system or origin_system,
+            "count": len(selected),
+            "results": selected,
+            "intel": summary,
+        }
+
+    # Mode 2: System-wide destination -> pad-filtered, Profit-Gated 3-bucket ranking
+    pad_ok_recs = [r for r in dest_recs if _station_supports_pad(r, needs_large_pad)]
+    if not pad_ok_recs:
+        pad_note = " with a Large landing pad" if needs_large_pad else ""
+        return {
+            "status": "success",
+            "source": "EDSM" if dest_used_edsm else endpoint_name,
+            "canonical_query": f"{orig_label} -> {dest_system}",
+            "reference_location": dest_system,
+            "count": 0,
+            "results": [],
+            "intel": (
+                f"No eligible market stations{pad_note} were found in {dest_system}. "
+                "Fly empty or choose a destination system with compatible pads."
+            ),
+        }
+
+    def _row_rank_key(row: Dict[str, Any]) -> Tuple[int, int, int, int]:
+        return (
+            1 if row.get("high_demand") else 0,
+            row["est_trip_profit"] if free_cargo > 0 else row["profit_per_unit"],
+            row["profit_per_unit"],
+            row["demand"],
+        )
+
+    best_by_bucket: Dict[str, Optional[Dict[str, Any]]] = {
+        "orbital_port": None,
+        "planetary": None,
+        "fleet_carrier": None,
+    }
+    now_utc = datetime.now(timezone.utc)
+
+    for drec in pad_ok_recs:
+        bucket = _classify_station_bucket(drec)
+        age_h = _market_age_hours(drec, now_utc=now_utc)
+        if bucket == "fleet_carrier" and (age_h is None or age_h > 48.0):
+            continue
+        overlaps = _compute_trade_overlaps(
+            orig_market, drec, market_path, name_f, buy_f, sell_f, supply_f, demand_f, free_cargo
+        )
+        if not overlaps:
+            continue
+        top = dict(overlaps[0])
+        top["destination_station"] = str(drec.get("name") or "Unknown Station").strip()
+        top["destination_system"] = str(drec.get("system_name") or dest_system).strip()
+        top["station_type"] = str(drec.get("type") or "").strip()
+        top["bucket"] = bucket
+        d_ls = drec.get("distance_to_arrival")
+        top["distance_ls"] = round(float(d_ls), 1) if isinstance(d_ls, (int, float)) else None
+        top["market_age_hours"] = round(age_h, 1) if age_h is not None else None
+        cur_best = best_by_bucket.get(bucket)
+        if cur_best is None or _row_rank_key(top) > _row_rank_key(cur_best):
+            best_by_bucket[bucket] = top
+
+    def _beats_orbital(cand: Optional[Dict[str, Any]], orb: Optional[Dict[str, Any]]) -> bool:
+        if cand is None:
+            return False
+        if orb is None:
+            return True
+        c_val = cand["est_trip_profit"] if free_cargo > 0 else cand["profit_per_unit"]
+        o_val = orb["est_trip_profit"] if free_cargo > 0 else orb["profit_per_unit"]
+        return c_val > o_val or cand["profit_per_unit"] > orb["profit_per_unit"]
+
+    best_orb = best_by_bucket["orbital_port"]
+    best_plan = best_by_bucket["planetary"]
+    best_fc = best_by_bucket["fleet_carrier"]
+
+    chosen: List[Dict[str, Any]] = []
+    if best_orb is not None:
+        chosen.append(best_orb)
+    if _beats_orbital(best_plan, best_orb) and best_plan is not None:
+        chosen.append(best_plan)
+    if _beats_orbital(best_fc, best_orb) and best_fc is not None:
+        chosen.append(best_fc)
+
+    src_label = "EDSM Failover" if dest_used_edsm else endpoint_name
+    if not chosen:
         summary = (
-            f"Live EDDN trade math ({endpoint_name}): NO profitable commodity exists from {orig_label} to {dest_label} "
-            f"(every overlapping commodity sells at a loss or has zero supply/demand). Tell the player honestly to fly empty rather than take a loss."
+            f"Live market math ({src_label}): NO profitable commodity exists from {orig_label} to any "
+            f"pad-compatible station in {dest_system}. Tell the player honestly to fly empty rather than take a loss."
         )
     else:
-        best = selected[0]
-        trip_part = f" (~+{best['est_trip_profit']:,} cr total for {best['haul_qty']:,}t)" if best.get("est_trip_profit") else ""
+        bucket_labels = {
+            "orbital_port": "TOP ORBITAL PORT",
+            "planetary": "HIGHER-PROFIT PLANETARY PORT/SETTLEMENT",
+            "fleet_carrier": "HIGHER-PROFIT FLEET CARRIER",
+        }
+        pad_tag = " [Large-pad filtered]" if needs_large_pad else ""
         lines = [
-            f"BEST SINGLE TRADE (Live EDDN Math — Buy at {orig_label} -> Sell at {dest_label}):",
-            f"  #1 RECOMMENDED: {best['commodity']} | Buy: {best['buy_price']:,} cr (supply {best['supply']:,}) -> Sell: {best['sell_price']:,} cr (demand {best['demand']:,}) | Profit: +{best['profit_per_unit']:,} cr/t{trip_part}",
-            "INSTRUCTION: Recommend ONLY this #1 single best commodity directly with the exact Buy, Sell, and Profit numbers — do NOT read a list of options unless the player explicitly asks for alternatives.",
+            f"PROFIT-GATED TRADE OPTIONS ({src_label}{pad_tag} — Buy at {orig_label} -> Sell in {dest_system}):"
         ]
-        for idx, r in enumerate(selected[1:], 2):
-            dem_tag = "" if r["high_demand"] else " [low demand]"
-            trip_str = f" | est_trip_profit ({r['haul_qty']}t): +{r['est_trip_profit']:,}" if r.get("est_trip_profit") else ""
+        for r in chosen:
+            lbl = bucket_labels.get(r["bucket"], "OPTION")
+            ls_part = f", {r['distance_ls']:,.0f} LS" if r.get("distance_ls") is not None else ""
+            stype_part = f" ({r['station_type']}{ls_part})" if r.get("station_type") else ""
+            trip_part = f" (~+{r['est_trip_profit']:,} cr total for {r['haul_qty']:,}t)" if r.get("est_trip_profit") else ""
+            fc_note = ""
+            if r["bucket"] == "fleet_carrier":
+                age_txt = f"{r['market_age_hours']}h ago" if r.get("market_age_hours") is not None else "recently"
+                fc_note = f" [FC updated {age_txt} — verify docking access]"
             lines.append(
-                f"{idx}. {r['commodity']}: buy {r['buy_price']:,} (supply {r['supply']:,}) -> "
-                f"sell {r['sell_price']:,} (demand {r['demand']:,}{dem_tag}) | profit: +{r['profit_per_unit']:,}/t{trip_str}"
+                f"- {lbl}: {r['destination_station']}{stype_part} | {r['commodity']} | "
+                f"Buy {r['buy_price']:,} cr (supply {r['supply']:,}) -> Sell {r['sell_price']:,} cr "
+                f"(demand {r['demand']:,}) | Profit: +{r['profit_per_unit']:,} cr/t{trip_part}{fc_note}"
             )
+        if dest_used_edsm:
+            lines.append("NOTE: Served via EDSM failover (Spansh timed out); Fleet Carriers and pad-unverified Odyssey Settlements are omitted.")
+        lines.append(
+            "INSTRUCTION: Lead concisely with the Orbital Port option (if present) and present any listed "
+            "Planetary or Fleet Carrier options as higher-profit alternatives with exact port names and profit/t."
+        )
         summary = "\n".join(lines)
 
+    canon_dest = chosen[0]["destination_station"] if len(chosen) == 1 else dest_system
     return {
         "status": "success",
-        "source": endpoint_name,
-        "canonical_query": f"{orig_label} -> {dest_label}",
-        "reference_location": dest_rec.get("system_name") or dest_system or origin_system,
-        "count": len(selected),
-        "results": selected,
+        "source": src_label,
+        "canonical_query": f"{orig_label} -> {canon_dest}",
+        "reference_location": dest_system,
+        "count": len(chosen),
+        "results": chosen,
         "intel": summary,
     }
 
@@ -967,6 +1494,16 @@ def query_declarative_intel(
         if isinstance(payload, dict) and payload.get("reference_system") in ("", None):
             payload.pop("reference_system", None)
 
+    if _is_host_tripped(url):
+        return {
+            "status": "error",
+            "error_type": "network_timeout",
+            "source": endpoint_name,
+            "canonical_query": canonical_query,
+            "reference_location": effective_loc or location,
+            "error": f"Skipped query to {endpoint_name} because host recently timed out.",
+        }
+
     try:
         raw_resp = _http_json(
             url,
@@ -975,15 +1512,21 @@ def query_declarative_intel(
             timeout_sec=timeout_sec,
             headers=endpoint_spec.get("headers"),
         )
+        _clear_host(url)
     except Exception as e:
+        if _is_timeout_error(e):
+            _trip_host(url)
         logger.warning("Declarative intel query failed (%s): %s", endpoint_name, e)
-        return {
+        err_res: Dict[str, Any] = {
             "status": "error",
             "source": endpoint_name,
             "canonical_query": canonical_query,
             "reference_location": effective_loc or location,
             "error": str(e),
         }
+        if _is_timeout_error(e):
+            err_res["error_type"] = "network_timeout"
+        return err_res
 
     results_path = str(endpoint_spec.get("results_path") or "")
     raw_items = _get_nested_path(raw_resp, results_path, ctx=ctx) if results_path else raw_resp

@@ -1082,6 +1082,7 @@ class SolenethEngine:
         self._last_routable_user_prompt: Optional[str] = None
         self._pending_tier_override: Optional[str] = None
         self._rotation_scheduled: bool = False
+        self._rotation_swapping_session: bool = False
         self._pending_tool_response_until: float = 0.0
 
         # Screen capture pipeline
@@ -1119,6 +1120,7 @@ class SolenethEngine:
             dispatcher=self.dispatcher,
             on_notify=_engine_on_game_mode_changed
         )
+        self.dispatcher.game_engine = self.game_engine
         self.game_mgr = self.game_engine.manager
         self.telemetry_service = TelemetryService(on_copilot_trigger=self.inject_tactical_alert)
         from core.program_manager import ProgramManager
@@ -2246,26 +2248,42 @@ class SolenethEngine:
         except Exception:
             return f"Standby — Ready."
 
-    def _apply_active_game_stt_corrections(self, transcript: str) -> str:
-        """Applies merged per-game STT Lexicon (module defaults + user/auto-learned entries) and records raw voice utterance for self-healing."""
+    def _apply_active_game_stt_corrections(self, transcript: str, record_utterance: bool = True) -> str:
+        """
+        Applies merged per-game STT Lexicon (module defaults + user/auto-learned entries) and
+        records the raw post-wake-strip voice utterance for self-healing.
+        """
         if not transcript:
             return transcript
         try:
+            raw_for_learn = transcript
+            wd = getattr(getattr(self, "audio", None), "wake_detector", None)
+            if wd is not None and hasattr(wd, "matches_wake_phrase"):
+                try:
+                    matched, remainder = wd.matches_wake_phrase(raw_for_learn)
+                    if matched and remainder and len(remainder.strip()) >= 2:
+                        raw_for_learn = remainder.strip()
+                except Exception:
+                    pass
+
             ge = getattr(self, "game_engine", None)
             gm = getattr(ge, "manager", None) if ge else None
             gid = gm.data.get("active_profile", "") if (gm and isinstance(getattr(gm, "data", None), dict)) else ""
             if not gid:
                 return transcript
+            if record_utterance and hasattr(gm, "set_last_voice_utterance"):
+                gm.set_last_voice_utterance(raw_for_learn)
             from core.local_stt import apply_game_stt_corrections
             corr = gm.get_merged_stt_corrections(gid) if hasattr(gm, "get_merged_stt_corrections") else {}
             fixed = apply_game_stt_corrections(transcript, corr) if corr else transcript
             if fixed != transcript:
                 logger.info(f"[LOCAL STT VOCAB] Corrected '{transcript}' -> '{fixed}'")
-            if hasattr(gm, "set_last_voice_utterance"):
-                gm.set_last_voice_utterance(fixed)
             return fixed
-        except Exception:
-            pass
+        except Exception as exc:
+            now_ts = time.time()
+            if (now_ts - getattr(self, "_stt_lexicon_err_ts", 0.0)) >= 60.0:
+                self._stt_lexicon_err_ts = now_ts
+                logger.warning(f"[LOCAL STT VOCAB] Lexicon rewrite failed: {exc}")
         return transcript
 
     async def _maybe_handle_vr_hud_voice_command(
@@ -2837,8 +2855,12 @@ class SolenethEngine:
             "content": f"✨ [OPTIMIZATION] Self-refined script for '{desc}' ({dur:.0f}ms)."
         })
 
-    @staticmethod
-    def parse_tier_control_command(text: str, agent_name: str = "Soleneth") -> Optional[Dict[str, Any]]:
+    def parse_tier_control_command(
+        self,
+        text: str,
+        agent_name: str = "Soleneth",
+        in_game_mode: Optional[bool] = None,
+    ) -> Optional[Dict[str, Any]]:
         """
         Parses explicit user commands for tier routing or re-running the previous request:
         - "rerun that last request using Hydrogen/Argon" -> {"action": "rerun", "tier": "hydrogen"|"argon"}
@@ -2847,6 +2869,10 @@ class SolenethEngine:
         raw = (text or "").strip()
         if not raw:
             return None
+
+        if in_game_mode is None:
+            ge = getattr(self, "game_engine", None)
+            in_game_mode = bool(ge and hasattr(ge, "is_game_mode_active") and ge.is_game_mode_active())
 
         cleaned = re.sub(r"^[,\.\s]+|[,\.\s]+$", "", raw)
         low = cleaned.lower()
@@ -2858,6 +2884,24 @@ class SolenethEngine:
                     cleaned = rest
                     low = cleaned.lower()
                 break
+
+        if in_game_mode:
+            explicit_model_switch = bool(re.search(
+                r"\b(?:switch\s+(?:the\s+)?model\s+to\s+(?:gemini\s*4(?:\.0)?\s+)?(?:hydrogen|neon|carbon|argon)|"
+                r"use\s+(?:the\s+)?(?:gemini\s*4(?:\.0)?\s+)?(?:hydrogen|neon|carbon|argon)\s+model|"
+                r"reasoning\s+tier\s+(?:2|3|two|three|hydrogen|neon|carbon|argon))\b",
+                low,
+            ))
+            if not explicit_model_switch:
+                return None
+            # Normalize "switch [the] model to <tier>" -> "switch to <tier>" for downstream regexes
+            cleaned = re.sub(
+                r"\bswitch\s+(?:the\s+)?model\s+to\b",
+                "switch to",
+                cleaned,
+                flags=re.IGNORECASE,
+            )
+            low = cleaned.lower()
 
         tier: Optional[str] = None
         if re.search(r"\b(neon|tier\s*3|tier\s+three)\b", low):
@@ -4715,6 +4759,8 @@ class SolenethEngine:
                         config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=160),
                     )
                     transcript = (getattr(fb_resp, "text", "") or "").strip()
+                    if transcript and hasattr(self, "_apply_active_game_stt_corrections"):
+                        transcript = self._apply_active_game_stt_corrections(transcript)
             except Exception as fb_err:
                 logger.warning(f"[ENGINE] Remote voice cloud STT fallback failed: {fb_err}")
 
@@ -4822,6 +4868,12 @@ class SolenethEngine:
                             except Exception:
                                 break
                     await asyncio.sleep(0.01)
+                    continue
+
+                # While a live session rotation is fencing the outgoing session (e.g. mode/workspace switch),
+                # keep typed text and mic PCM frames buffered in their queues so they flush to the new session.
+                if getattr(self, "_rotation_swapping_session", False):
+                    await asyncio.sleep(0.02)
                     continue
 
                 # 1. Check for any queued typed text messages
@@ -4969,6 +5021,195 @@ class SolenethEngine:
                 else:
                     print(f"[ERROR] [RECEIVE_LOOP] Unexpected stream error: {e}")
                     self.conn_mgr.set_disconnected(reason=f"Exception: {e}")
+
+    async def _handle_finalized_live_user_speech(self, raw_speech: str, agent_name: str = "Soleneth") -> bool:
+        """
+        Finalizes buffered Native Live WebSocket user transcription: applies active-game STT
+        lexicon normalization, records raw utterance for self-learning, emits user chat events,
+        and runs VR HUD / Game Mode fast-path interceptors on the complete utterance only.
+        Returns True if a fast-path interceptor handled the turn and suppressed Live audio.
+        """
+        raw_clean = str(raw_speech or "").strip()
+        if not raw_clean:
+            return False
+
+        clean_user_speech = (
+            self._apply_active_game_stt_corrections(raw_clean)
+            if hasattr(self, "_apply_active_game_stt_corrections")
+            else raw_clean
+        )
+        self.notify("chat_event", {
+            "type": "user",
+            "content": clean_user_speech,
+            "source": "voice"
+        })
+        if hasattr(self, "session_lifecycle") and self.session_lifecycle:
+            self.session_lifecycle.record_turn("user", clean_user_speech)
+        self.current_user_speech = ""
+
+        handled_by_intercept = False
+        if (
+            not getattr(self, "_turn_intercept_fired", False)
+            and await self._maybe_handle_vr_hud_voice_command(clean_user_speech, agent_name=agent_name, speak_result=True)
+        ):
+            self._turn_intercept_fired = True
+            self._suppress_live_turn_audio = True
+            self.kill_audio()
+            handled_by_intercept = True
+        elif (
+            hasattr(self, "game_engine")
+            and self.game_engine
+            and not getattr(self, "_turn_intercept_fired", False)
+            and not getattr(self, "_macro_fired_in_current_turn", False)
+        ):
+            intercept = await self.game_engine.intercept_voice_turn_async(clean_user_speech, agent_name=agent_name)
+            if intercept.handled:
+                self._turn_intercept_fired = True
+                handled_by_intercept = True
+                logger.info(f"[GAME VOICE INTERCEPT] Action: {intercept.action_type} for '{clean_user_speech}'")
+                if intercept.action_type.startswith("media_") and hasattr(self, "media_service") and self.media_service:
+                    action = intercept.action_type.split("_")[1]
+                    if action == "query":
+                        info = await self.media_service.get_current_media_info()
+                        if info and info.title != "Unknown Title":
+                            intercept.tts_message = f"This is {info.title} by {info.artist}."
+                            intercept.user_message = f"🎵 {info.title} — {info.artist}"
+                        else:
+                            intercept.tts_message = "No media track is currently detected."
+                            intercept.user_message = "🎵 No active media detected."
+                    else:
+                        await self.media_service.execute_transport_command(action, fallback_to_media_key=True)
+                    if intercept.user_message:
+                        self.notify("chat_event", {
+                            "type": "system",
+                            "content": intercept.user_message,
+                            "source": "system"
+                        })
+                    if intercept.tts_message:
+                        await self._speak_feedback(intercept.tts_message)
+                elif intercept.action_type == "replay_capture" and hasattr(self, "replay_service"):
+                    res = await self.replay_service.trigger_clip()
+                    intercept.tts_message = res.get("spoken_confirmation", "Captured.")
+                    if intercept.user_message:
+                        self.notify("chat_event", {
+                            "type": "system",
+                            "content": intercept.user_message,
+                            "source": "system"
+                        })
+                    if intercept.tts_message:
+                        await self._speak_feedback(intercept.tts_message)
+                elif intercept.action_type in ("mode_toggle", "guidance_level_change"):
+                    if intercept.user_message:
+                        self.notify("chat_event", {
+                            "type": "assistant",
+                            "content": intercept.user_message,
+                            "source": "system"
+                        })
+                    if intercept.requires_context_reset:
+                        self.request_live_session_rotation(reason=f"Game Mode Voice: {clean_user_speech}")
+                elif intercept.action_type == "confirmation_level_toggle":
+                    self._macro_fired_in_current_turn = True
+                    self._macro_suppressed_turn = True
+                    self._suppress_live_turn_audio = True
+                    self.kill_audio()
+                    if intercept.user_message:
+                        self.notify("chat_event", {
+                            "type": "system",
+                            "content": intercept.user_message,
+                            "source": "system"
+                        })
+                    if intercept.tts_message:
+                        await self._speak_feedback(intercept.tts_message)
+                elif intercept.action_type in ("hud_switch_tab", "panel_switch_tab"):
+                    self._macro_fired_in_current_turn = True
+                    self._macro_suppressed_turn = True
+                    self._suppress_live_turn_audio = True
+                    self.kill_audio()
+                    if intercept.user_message:
+                        self.notify("chat_event", {
+                            "type": "system",
+                            "content": intercept.user_message,
+                            "source": "system"
+                        })
+                    if intercept.tts_message:
+                        await self._speak_feedback(intercept.tts_message)
+                elif intercept.action_type == "fast_path_macro":
+                    self._macro_fired_in_current_turn = True
+                    self._last_fast_path_macro_ts = time.time()
+                    self._macro_suppressed_turn = True
+                    self._suppress_live_turn_audio = True
+                    self.kill_audio()
+                    if hasattr(self, "telemetry_service") and self.telemetry_service:
+                        self.telemetry_service.notify_ui_macro_triggered(clean_user_speech)
+                    self.notify("chat_event", {
+                        "type": "tool",
+                        "name": "Game Macro",
+                        "content": intercept.user_message
+                    })
+                elif intercept.action_type == "game_telemetry_pop":
+                    details = intercept.details or {}
+                    pop_model = self._get_tier1_fast_model(prefer_fast=True)
+                    pop_res = await asyncio.to_thread(
+                        self.game_engine.answer_telemetry_data_pop,
+                        details.get("query") or clean_user_speech,
+                        details.get("pop_scope") or "status",
+                        getattr(self, "client", None) or getattr(self, "genai_client", None),
+                        pop_model,
+                    )
+                    if pop_res and pop_res.get("answer"):
+                        self._macro_fired_in_current_turn = True
+                        self._macro_suppressed_turn = True
+                        self._suppress_live_turn_audio = True
+                        self.kill_audio()
+                        ans = pop_res["answer"]
+                        self.notify("chat_event", {
+                            "type": "assistant",
+                            "content": ans,
+                            "source": "telemetry_pop"
+                        })
+                        await self._speak_feedback(ans)
+                elif intercept.action_type.startswith("ttrpg_") and hasattr(self, "ttrpg_service"):
+                    if intercept.action_type == "ttrpg_roll_dice":
+                        details = intercept.details or {}
+                        formula = details.get("formula", "1d20")
+                        adv_mode = details.get("roll_type", "normal")
+                        roll_res = self.ttrpg_service.parse_and_roll(formula, adv_mode)
+                        if roll_res.get("status") == "success":
+                            intercept.tts_message = f"Rolled {roll_res['total']}."
+                            intercept.user_message = f"🎲 {roll_res['summary']}"
+                            self.notify("dice_roll_event", roll_res)
+                    elif intercept.action_type == "ttrpg_advance_turn":
+                        turn_res = self.ttrpg_service.advance_turn()
+                        if turn_res.get("status") == "success":
+                            entity = turn_res["active_entity"]
+                            intercept.tts_message = f"It is now {entity}'s turn in Round {turn_res['round']}."
+                            intercept.user_message = f"⚔️ Turn: {entity} (Round {turn_res['round']})"
+                            self.notify("initiative_updated", turn_res)
+                    if intercept.user_message:
+                        self.notify("chat_event", {
+                            "type": "system",
+                            "content": intercept.user_message,
+                            "source": "system"
+                        })
+                    if intercept.tts_message:
+                        await self._speak_feedback(intercept.tts_message)
+
+        if not handled_by_intercept:
+            self._record_routable_user_prompt(clean_user_speech)
+            tier_cmd = self.parse_tier_control_command(clean_user_speech, agent_name=agent_name)
+            if tier_cmd or getattr(self, "_pending_tier_override", None):
+                self._suppress_live_turn_audio = True
+                self._deferred_tier_override_prompt = clean_user_speech
+                self.kill_audio()
+            elif getattr(self, "_macro_suppressed_turn", False):
+                self._suppress_live_turn_audio = True
+                self.kill_audio()
+            else:
+                self._suppress_live_turn_audio = False
+                self._kill_playback_flag = False
+                if hasattr(self, "audio_player") and self.audio_player:
+                    self.audio_player.reset_interrupt()
+        return handled_by_intercept
 
     async def _async_receive_loop(
         self,
@@ -5341,150 +5582,9 @@ class SolenethEngine:
                         elif self._is_kill_command(clean_user_speech, kill_phrase, agent_name):
                             logger.info(f"[KILL PHRASE DETECTED: '{clean_user_speech}'] -> Halting audio!")
                             self.kill_audio()
-                        # Check Zero-Latency VR HUD Fast-Path Voice Command
-                        elif (
-                            not getattr(self, "_turn_intercept_fired", False)
-                            and await self._maybe_handle_vr_hud_voice_command(clean_user_speech, agent_name=agent_name, speak_result=True)
-                        ):
-                            self._turn_intercept_fired = True
-                            self._suppress_live_turn_audio = True
-                        # Check Game Mode Voice Interception (Mode toggle or Fast-path macro)
-                        elif (
-                            hasattr(self, "game_engine")
-                            and self.game_engine
-                            and not getattr(self, "_turn_intercept_fired", False)
-                            and not getattr(self, "_macro_fired_in_current_turn", False)
-                        ):
-                            intercept = await self.game_engine.intercept_voice_turn_async(clean_user_speech, agent_name=agent_name)
-                            if intercept.handled:
-                                self._turn_intercept_fired = True
-                                logger.info(f"[GAME VOICE INTERCEPT] Action: {intercept.action_type} for '{clean_user_speech}'")
-                                if intercept.action_type.startswith("media_") and hasattr(self, "media_service") and self.media_service:
-                                    action = intercept.action_type.split("_")[1]
-                                    if action == "query":
-                                        info = await self.media_service.get_current_media_info()
-                                        if info and info.title != "Unknown Title":
-                                            intercept.tts_message = f"This is {info.title} by {info.artist}."
-                                            intercept.user_message = f"🎵 {info.title} — {info.artist}"
-                                        else:
-                                            intercept.tts_message = "No media track is currently detected."
-                                            intercept.user_message = "🎵 No active media detected."
-                                    else:
-                                        await self.media_service.execute_transport_command(action, fallback_to_media_key=True)
-                                    if intercept.user_message:
-                                        self.notify("chat_event", {
-                                            "type": "system",
-                                            "content": intercept.user_message,
-                                            "source": "system"
-                                        })
-                                    if intercept.tts_message:
-                                        await self._speak_feedback(intercept.tts_message)
-                                elif intercept.action_type == "replay_capture" and hasattr(self, "replay_service"):
-                                    res = await self.replay_service.trigger_clip()
-                                    intercept.tts_message = res.get("spoken_confirmation", "Captured.")
-                                    if intercept.user_message:
-                                        self.notify("chat_event", {
-                                            "type": "system",
-                                            "content": intercept.user_message,
-                                            "source": "system"
-                                        })
-                                    if intercept.tts_message:
-                                        await self._speak_feedback(intercept.tts_message)
-                                elif intercept.action_type in ("mode_toggle", "guidance_level_change"):
-                                    if intercept.user_message:
-                                        self.notify("chat_event", {
-                                            "type": "assistant",
-                                            "content": intercept.user_message,
-                                            "source": "system"
-                                        })
-                                    if intercept.requires_context_reset:
-                                        self.request_live_session_rotation(reason=f"Game Mode Voice: {clean_user_speech}")
-                                elif intercept.action_type == "confirmation_level_toggle":
-                                    self._macro_fired_in_current_turn = True
-                                    self._macro_suppressed_turn = True
-                                    self._suppress_live_turn_audio = True
-                                    self.kill_audio()
-                                    if intercept.user_message:
-                                        self.notify("chat_event", {
-                                            "type": "system",
-                                            "content": intercept.user_message,
-                                            "source": "system"
-                                        })
-                                    if intercept.tts_message:
-                                        await self._speak_feedback(intercept.tts_message)
-                                elif intercept.action_type in ("hud_switch_tab", "panel_switch_tab"):
-                                    self._macro_fired_in_current_turn = True
-                                    self._macro_suppressed_turn = True
-                                    self._suppress_live_turn_audio = True
-                                    self.kill_audio()
-                                    if intercept.user_message:
-                                        self.notify("chat_event", {
-                                            "type": "system",
-                                            "content": intercept.user_message,
-                                            "source": "system"
-                                        })
-                                    if intercept.tts_message:
-                                        await self._speak_feedback(intercept.tts_message)
-                                elif intercept.action_type == "fast_path_macro":
-                                    self._macro_fired_in_current_turn = True
-                                    self._last_fast_path_macro_ts = time.time()
-                                    self._macro_suppressed_turn = True
-                                    self._suppress_live_turn_audio = True
-                                    self.kill_audio()
-                                    if hasattr(self, "telemetry_service") and self.telemetry_service:
-                                        self.telemetry_service.notify_ui_macro_triggered(clean_user_speech)
-                                    self.notify("chat_event", {
-                                        "type": "tool",
-                                        "name": "Game Macro",
-                                        "content": intercept.user_message
-                                    })
-                                elif intercept.action_type == "game_telemetry_pop":
-                                    details = intercept.details or {}
-                                    pop_model = self._get_tier1_fast_model(prefer_fast=True)
-                                    pop_res = await asyncio.to_thread(
-                                        self.game_engine.answer_telemetry_data_pop,
-                                        details.get("query") or clean_user_speech,
-                                        details.get("pop_scope") or "status",
-                                        getattr(self, "client", None) or getattr(self, "genai_client", None),
-                                        pop_model,
-                                    )
-                                    if pop_res and pop_res.get("answer"):
-                                        self._macro_fired_in_current_turn = True
-                                        self._macro_suppressed_turn = True
-                                        self._suppress_live_turn_audio = True
-                                        self.kill_audio()
-                                        ans = pop_res["answer"]
-                                        self.notify("chat_event", {
-                                            "type": "assistant",
-                                            "content": ans,
-                                            "source": "telemetry_pop"
-                                        })
-                                        await self._speak_feedback(ans)
-                                elif intercept.action_type.startswith("ttrpg_") and hasattr(self, "ttrpg_service"):
-                                    if intercept.action_type == "ttrpg_roll_dice":
-                                        details = intercept.details or {}
-                                        formula = details.get("formula", "1d20")
-                                        adv_mode = details.get("roll_type", "normal")
-                                        roll_res = self.ttrpg_service.parse_and_roll(formula, adv_mode)
-                                        if roll_res.get("status") == "success":
-                                            intercept.tts_message = f"Rolled {roll_res['total']}."
-                                            intercept.user_message = f"🎲 {roll_res['summary']}"
-                                            self.notify("dice_roll_event", roll_res)
-                                    elif intercept.action_type == "ttrpg_advance_turn":
-                                        turn_res = self.ttrpg_service.advance_turn()
-                                        if turn_res.get("status") == "success":
-                                            entity = turn_res["active_entity"]
-                                            intercept.tts_message = f"It is now {entity}'s turn in Round {turn_res['round']}."
-                                            intercept.user_message = f"⚔️ Turn: {entity} (Round {turn_res['round']})"
-                                            self.notify("initiative_updated", turn_res)
-                                    if intercept.user_message:
-                                        self.notify("chat_event", {
-                                            "type": "system",
-                                            "content": intercept.user_message,
-                                            "source": "system"
-                                        })
-                                    if intercept.tts_message:
-                                        await self._speak_feedback(intercept.tts_message)
+                        # Buffer partial transcription chunks; run lexicon + fast-path intercepts only once finalized
+                        elif getattr(input_trans, "finished", False) and clean_user_speech:
+                            await self._handle_finalized_live_user_speech(clean_user_speech, agent_name=agent_name)
 
                     # 2. Model Audio Generation
                     model_turn = getattr(server_content, "model_turn", None)
@@ -5495,32 +5595,9 @@ class SolenethEngine:
                         self._in_active_turn = True
                         self.last_agent_turn_timestamp = now_ts
                         self._last_live_turn_completed_ts = now_ts
-                        # Finalize user speech turn when model starts responding
+                        # Finalize user speech turn when model starts responding (if not already finalized)
                         if self.current_user_speech.strip():
-                            clean_user_speech = self.current_user_speech.strip()
-                            self.notify("chat_event", {
-                                "type": "user",
-                                "content": clean_user_speech,
-                                "source": "voice"
-                            })
-                            self.session_lifecycle.record_turn("user", clean_user_speech)
-                            self._record_routable_user_prompt(clean_user_speech)
-                            self.current_user_speech = ""
-
-                            tier_cmd = self.parse_tier_control_command(clean_user_speech, agent_name=agent_name)
-                            if tier_cmd or getattr(self, "_pending_tier_override", None):
-                                self._suppress_live_turn_audio = True
-                                self._deferred_tier_override_prompt = clean_user_speech
-                                self.kill_audio()
-                            elif getattr(self, "_macro_suppressed_turn", False):
-                                self._suppress_live_turn_audio = True
-                                self.kill_audio()
-                            else:
-                                self._suppress_live_turn_audio = False
-                                self._kill_playback_flag = False
-                                if hasattr(self, "audio_player") and self.audio_player:
-                                    self.audio_player.reset_interrupt()
-                                self._record_routable_user_prompt(clean_user_speech)
+                            await self._handle_finalized_live_user_speech(self.current_user_speech.strip(), agent_name=agent_name)
 
                         for part in model_turn.parts or []:
                             # Feed raw audio chunks directly to playback buffer unless interrupted
@@ -6469,6 +6546,7 @@ class SolenethEngine:
 
                         ws_text = None
                         local_stt_used = False
+                        raw_stt_text = ""
                         if self._should_use_local_game_stt(require_ptt=False) and not is_wake_idle:
                             try:
                                 from core.local_stt import get_local_game_stt, LocalGameSTT
@@ -6477,7 +6555,8 @@ class SolenethEngine:
                                 loc_kind = loc_engine.model_info.get("model_kind") or "local_stt"
                                 clean_loc = (loc_txt or "").strip()
                                 if clean_loc:
-                                    clean_loc = self._apply_active_game_stt_corrections(clean_loc)
+                                    raw_stt_text = clean_loc
+                                    clean_loc = self._apply_active_game_stt_corrections(clean_loc, record_utterance=False)
                                 if clean_loc:
                                     if live_stt is not None:
                                         try:
@@ -6537,7 +6616,8 @@ class SolenethEngine:
                                             user_prompt += part.text
                             user_prompt = user_prompt.strip()
                             if user_prompt:
-                                user_prompt = self._apply_active_game_stt_corrections(user_prompt)
+                                raw_stt_text = user_prompt
+                                user_prompt = self._apply_active_game_stt_corrections(user_prompt, record_utterance=False)
                         logger.info(f"[STT RESULT] Raw transcribed text: '{user_prompt}'")
 
                         # Language / Script validation filter
@@ -6634,6 +6714,17 @@ class SolenethEngine:
                                     user_prompt = ""
                                     continue
                                 self.audio.wake_detector.record_active_turn()
+                            if raw_stt_text and user_prompt and hasattr(self, "game_mgr") and self.game_mgr and hasattr(self.game_mgr, "set_last_voice_utterance"):
+                                raw_post_wake = raw_stt_text
+                                wd_rec = getattr(getattr(self, "audio", None), "wake_detector", None)
+                                if wd_rec is not None and hasattr(wd_rec, "matches_wake_phrase"):
+                                    try:
+                                        m_raw, rem_raw = wd_rec.matches_wake_phrase(raw_post_wake)
+                                        if m_raw and rem_raw and len(rem_raw.strip()) >= 2:
+                                            raw_post_wake = rem_raw.strip()
+                                    except Exception:
+                                        pass
+                                self.game_mgr.set_last_voice_utterance(raw_post_wake)
                     except Exception as stt_err:
                         stt_ms = (time.perf_counter() - t_stt_0) * 1000
                         logger.error(f"[STT TRANSCRIPTION ERROR] ({stt_ms:.1f}ms) {stt_err}")
@@ -7156,6 +7247,8 @@ class SolenethEngine:
                                         config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=80),
                                     )
                                     heard = (getattr(fb, "text", "") or "").strip()
+                                    if heard and hasattr(self, "_apply_active_game_stt_corrections"):
+                                        heard = self._apply_active_game_stt_corrections(heard)
                             except Exception:
                                 heard = ""
                             if heard:
@@ -10061,10 +10154,13 @@ class SolenethEngine:
                     gm_ctx = self.game_mgr.get_active_game_context()
 
             was_explicit_reset = bool(self._reset_context_flag) or reason.startswith(
-                ("User Context Reset", "Workspace Switch", "Game Mode")
+                ("User Context Reset", "Workspace Switch", "Game Mode", "TTRPG Mode")
             )
             if was_explicit_reset:
                 self._reset_context_flag = False
+                # Fence outgoing session immediately once Step 1 confirms it is idle so new PTT/text
+                # during reconnect stays buffered in queues for the new session instead of hitting the stale one.
+                self._rotation_swapping_session = True
 
             # 3. Pre-seed new connection system instruction with the state summary
             #    (skip old context summary on explicit context reset / workspace switch)
@@ -10098,19 +10194,33 @@ class SolenethEngine:
                 live_config=new_config,
             )
 
+            def _old_session_ready_for_swap() -> bool:
+                if getattr(self, "_rotation_swapping_session", False):
+                    if not self.is_running:
+                        return False
+                    if self.is_speaking or self.is_tool_running:
+                        return False
+                    if time.time() < getattr(self, "_pending_tool_response_until", 0.0):
+                        return False
+                    if self.audio and not self.audio.is_output_empty():
+                        return False
+                    return True
+                if not self._is_audio_idle_for_rotation():
+                    return False
+                if self.audio and not self.audio.is_output_empty():
+                    return False
+                return True
+
             # 5. Critical Safeguard: Ensure the old session has completely finished speaking,
             # tool execution has settled, and the audio hardware buffer has drained before swapping or closing.
             # (A user action or assistant speech may have started on the old session while the 5-8s summary was generating)
             for _ in range(300):
-                if self._is_audio_idle_for_rotation():
-                    if self.audio and not self.audio.is_output_empty():
-                        await asyncio.sleep(0.05)
-                        continue
+                if _old_session_ready_for_swap():
                     break
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(0.05 if getattr(self, "_rotation_swapping_session", False) else 0.1)
 
             # If audio pipeline remains busy after 30s, abort swap rather than severing speech mid-sentence
-            if not self._is_audio_idle_for_rotation():
+            if not _old_session_ready_for_swap():
                 logger.warning(f"[ROTATION] Old session still busy after new connection ({reason}). Closing new connection and deferring rotation.")
                 try:
                     await new_session.close()
@@ -10130,6 +10240,7 @@ class SolenethEngine:
                     await asyncio.sleep(0.05)
 
             # 6. Atomically swap active session references
+            self._rotation_swapping_session = True
             old_session = self.session
             old_cm = self._active_cm
             old_recv_task = self._active_recv_task
@@ -10179,12 +10290,27 @@ class SolenethEngine:
             self._last_live_turn_completed_ts = now_rot
             self.last_agent_turn_timestamp = now_rot
             self._session_resumption_handle = None
-            self._is_transcribing = False
-            self._in_active_turn = False
+            aud_q = getattr(self.audio, "input_queue", None) if self.audio else None
+            has_buffered_audio = bool(
+                self.audio and (
+                    getattr(self.audio, "ptt_active", False) is True
+                    or getattr(self.audio, "_is_in_speech", False) is True
+                    or (aud_q is not None and callable(getattr(aud_q, "empty", None)) and aud_q.empty() is False)
+                )
+            )
+            has_buffered_text = bool(
+                hasattr(self, "_text_queue")
+                and callable(getattr(self._text_queue, "empty", None))
+                and self._text_queue.empty() is False
+            )
+            if not (has_buffered_audio or has_buffered_text):
+                self._is_transcribing = False
+                self._in_active_turn = False
+                self._is_audio_streaming = False
             self.is_tool_executing = False
-            self._is_audio_streaming = False
             self._reset_context_flag = False
             self._kill_playback_flag = False
+            self._rotation_swapping_session = False
 
             self.notify("chat_event", {
                 "type": "system",
@@ -10202,6 +10328,7 @@ class SolenethEngine:
             self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
             return False
         finally:
+            self._rotation_swapping_session = False
             self.session_lifecycle.rotation_in_progress = False
             self._rotation_scheduled = False
 
@@ -10437,6 +10564,8 @@ class SolenethEngine:
                                         config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=120),
                                     )
                                 transcript = (getattr(fb_resp, "text", "") or "").strip()
+                                if transcript and hasattr(self, "_apply_active_game_stt_corrections"):
+                                    transcript = self._apply_active_game_stt_corrections(transcript)
                                 logger.info(f"[LOCAL GAME PTT] Cloud STT fallback result: '{transcript}'")
                         except Exception as fb_err:
                             logger.warning(f"[LOCAL GAME PTT] Cloud STT fallback failed: {fb_err}")
