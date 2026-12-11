@@ -28,7 +28,7 @@ class TestHudTabsSystem(unittest.TestCase):
         self.assertIn("pane-construction", ed["html"])
         self.assertIn("pane-blueprints", ed["html"])
         tab_ids = [t["id"] for t in ed["hud_tabs"]]
-        self.assertEqual(tab_ids, ["construction", "blueprints"])
+        self.assertEqual(tab_ids, ["route", "construction", "blueprints"])
         self.assertTrue(all(t["hide_chat_input"] for t in ed["hud_tabs"]))
         self.assertIn("hud construction", ed["hud_tab_aliases"]["construction"])
         self.assertIn("hud blueprint", ed["hud_tab_aliases"]["blueprints"])
@@ -334,7 +334,7 @@ class TestHudTabsSystem(unittest.TestCase):
             res0 = bridge.get_game_hud_tab_settings("elite_dangerous")
             self.assertTrue(res0["success"])
             self.assertTrue(res0["has_panel"])
-            self.assertEqual([t["id"] for t in res0["hud_tabs"]], ["construction", "blueprints"])
+            self.assertEqual([t["id"] for t in res0["hud_tabs"]], ["route", "construction", "blueprints"])
             self.assertIn("hud chat", res0["voice_commands"]["chat"])
             self.assertIn("hud construction", res0["voice_commands"]["construction"])
             self.assertIn("hud blueprint", res0["voice_commands"]["blueprints"])

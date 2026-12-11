@@ -74,7 +74,7 @@ class TestAgnosticOrchestrator(unittest.IsolatedAsyncioTestCase):
         self.assertIn("workflow_orchestration", DELEGATE_MODERATE_TASK_DECLARATION["parameters"]["properties"]["task_type"]["enum"])
         self.assertIn("use Tier 3", DELEGATE_HEAVY_TASK_DECLARATION["description"])
         self.assertNotIn("use Tier 2", DELEGATE_HEAVY_TASK_DECLARATION["description"])
-        self.assertIn("delegate_moderate_task", GameEngine.CORE_GAME_TOOL_NAMES)
+        self.assertNotIn("delegate_moderate_task", GameEngine.CORE_GAME_TOOL_NAMES)
         self.assertNotIn("send_email_draft", ORCHESTRATOR_ALLOWED_TOOL_NAMES)
         self.assertIn("workflow_orchestration", DOSSIER_GENERATION_DIRECTIVE)
 
@@ -160,7 +160,7 @@ class TestAgnosticOrchestrator(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Microsoft Word", result["answer"])
         self.assertIn("delegate_heavy_task", result["tools_used"])
         self.assertIn("paste_to_document", result["tools_used"])
-        self.assertTrue(any(ev == "chat_event" and "Hydrogen Task Plan" in str(d.get("name", "")) for ev, d in self.events))
+        self.assertTrue(any(ev == "chat_event" and "Task Plan" in str(d.get("name", "")) for ev, d in self.events))
 
     async def test_paste_to_document_reads_file_path_from_disk(self):
         """Verifies paste_to_document tool supports file_path for lossless Argon -> app handoff."""
@@ -260,38 +260,41 @@ class TestTierOverrideRerunAndAccentLock(unittest.IsolatedAsyncioTestCase):
             "agent_name": "Soleneth",
             "api": {"agent_name": "Soleneth", "voice_accent": "British"},
         }
+        mock_ge = MagicMock()
+        mock_ge.is_game_mode_active.return_value = False
+        mock_ge.manager.is_game_mode_active.return_value = False
         with patch("core.engine.DesktopNotificationWatcher", return_value=MagicMock()), \
              patch("core.engine.LiveStreamService", return_value=MagicMock()), \
              patch("core.engine.SteamService", return_value=MagicMock()), \
-             patch("core.engine.GameEngine", return_value=MagicMock()):
+             patch("core.engine.GameEngine", return_value=mock_ge):
             self.engine = SolenethEngine(config_getter=lambda: self.mock_config)
         self.engine.notify = MagicMock()
         self.engine._speak_feedback = AsyncMock()
 
     def test_parse_tier_control_commands(self):
         self.assertEqual(
-            SolenethEngine.parse_tier_control_command("Soleneth, rerun that last request using Hydrogen"),
+            self.engine.parse_tier_control_command("Soleneth, rerun that last request using Hydrogen"),
             {"action": "rerun", "tier": "hydrogen"},
         )
         self.assertEqual(
-            SolenethEngine.parse_tier_control_command("Hey Soleneth, retry that previous question with Argon"),
+            self.engine.parse_tier_control_command("Hey Soleneth, retry that previous question with Argon"),
             {"action": "rerun", "tier": "argon"},
         )
         self.assertEqual(
-            SolenethEngine.parse_tier_control_command("Soleneth, use Hydrogen for this next task"),
+            self.engine.parse_tier_control_command("Soleneth, use Hydrogen for this next task"),
             {"action": "override_next", "tier": "hydrogen", "inline_task": None},
         )
-        inline = SolenethEngine.parse_tier_control_command("Use Argon to deep dive into geothermal heat pumps")
+        inline = self.engine.parse_tier_control_command("Use Argon to deep dive into geothermal heat pumps")
         self.assertEqual(inline["action"], "override_inline")
         self.assertEqual(inline["tier"], "argon")
-        neon_inline = SolenethEngine.parse_tier_control_command("Use Neon to deep dive into geothermal heat pumps")
+        neon_inline = self.engine.parse_tier_control_command("Use Neon to deep dive into geothermal heat pumps")
         self.assertEqual(neon_inline["action"], "override_inline")
         self.assertEqual(neon_inline["tier"], "neon")
         self.assertEqual(
-            SolenethEngine.parse_tier_control_command("Hey Soleneth, rerun that last request using Neon"),
+            self.engine.parse_tier_control_command("Hey Soleneth, rerun that last request using Neon"),
             {"action": "rerun", "tier": "neon"},
         )
-        self.assertIsNone(SolenethEngine.parse_tier_control_command("Tell me a joke about a doctor"))
+        self.assertIsNone(self.engine.parse_tier_control_command("Tell me a joke about a doctor"))
 
     async def test_sticky_next_turn_override_and_rerun_flow(self):
         self.engine.dispatcher.dispatch = AsyncMock(return_value={

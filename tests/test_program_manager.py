@@ -401,6 +401,33 @@ class TestGameToProgramSync(unittest.TestCase):
         # Clean up added game from GameManager
         bridge.delete_game_profile(res["game_id"])
 
+    def test_browse_game_executable_processes_and_task_manager(self):
+        from unittest.mock import MagicMock, patch
+        from core.gui_bridge import GUIBridge
+
+        bridge = GUIBridge(MagicMock(spec=[]))
+        bridge.program_mgr = self.pm
+
+        class MockWindow:
+            def create_file_dialog(self, **kwargs):
+                return [r"C:\Games\Cyberpunk2077\bin\x64\Cyberpunk2077.exe"]
+
+        bridge._window = MockWindow()
+        res = bridge.browse_game_executable()
+        self.assertTrue(res["success"])
+        self.assertEqual(res["file_name"], "Cyberpunk2077.exe")
+        self.assertEqual(res["suggested_name"], "Cyberpunk 2077")
+
+        procs = bridge.get_running_processes()
+        self.assertTrue(procs["success"])
+        self.assertIsInstance(procs["applications"], list)
+        self.assertIsInstance(procs["processes"], list)
+
+        with patch("subprocess.Popen") as mock_popen:
+            tm_res = bridge.open_task_manager()
+            self.assertTrue(tm_res["success"])
+            self.assertTrue(mock_popen.called)
+
 
 if __name__ == "__main__":
     unittest.main()

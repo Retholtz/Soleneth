@@ -115,7 +115,7 @@ class TestVoiceInterceptionReplay(unittest.TestCase):
             "save clip",
             "Soleneth, save clip",
             "capture clip",
-            "record that",
+            "instant replay",
             "save replay",
             "clip this",
             "Soleneth, save replay!"
@@ -135,7 +135,8 @@ class TestVoiceInterceptionReplay(unittest.TestCase):
             "How do I defeat this boss?",
             "What is the weather outside?",
             "Tell me about clipping coupons",
-            "Search for audio clips on youtube"
+            "Search for audio clips on youtube",
+            "Record that station in my scratchpad",
         ]
 
         for phrase in normal_phrases:

@@ -61,7 +61,8 @@ class TestHUDOverlayAndEndpoints(unittest.TestCase):
         mock_bridge = MagicMock()
 
         hud = HUDBridge(mock_win, mock_bridge)
-        res = hud.move_overlay(50000, 50000)
+        with patch("ui.hud_window._get_overlay_hwnd", return_value=None):
+            res = hud.move_overlay(50000, 50000)
 
         self.assertTrue(res["success"])
         mock_win.move.assert_called_once()
@@ -94,7 +95,7 @@ class TestHUDOverlayAndEndpoints(unittest.TestCase):
         self.assertIn('id="select-heavy-model"', content)
         self.assertIn('id="select-ttrpg-model"', content)
         self.assertNotIn('id="rp-ttrpg-model-select"', content)
-        self.assertIn('value="gemini-3.8-live"', content)
+        self.assertIn('value="gemini-4-live"', content)
         self.assertIn('value="gemini-3.8-flash"', content)
         self.assertIn('value="gemini-4-hydrogen"', content)
         self.assertIn('value="gemini-4-neon"', content)
@@ -120,7 +121,7 @@ class TestHUDOverlayAndEndpoints(unittest.TestCase):
         self.assertIn("DEFAULT_MODERATE_MODELS", content)
         self.assertIn("DEFAULT_HEAVY_MODELS", content)
         self.assertIn("DEFAULT_TTRPG_MODELS", content)
-        self.assertIn("gemini-3.8-live", content)
+        self.assertIn("gemini-4-live", content)
         self.assertIn("gemini-3.8-flash", content)
         self.assertIn("gemini-4-hydrogen", content)
         self.assertIn("gemini-4-neon", content)

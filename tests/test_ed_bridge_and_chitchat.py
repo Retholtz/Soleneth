@@ -1111,5 +1111,129 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
             self.assertIn(expected_deck, deck_html)
 
 
+class TestElitePanelTabsAndUIContracts(unittest.TestCase):
+    def test_voice_fast_path_tab_regex_aliases(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prof_path = Path(tmpdir) / "games.json"
+            prof_path.write_text(
+                json.dumps({
+                    "active_profile": "elite_dangerous_64",
+                    "game_mode_enabled": True,
+                    "profiles": {"elite_dangerous_64": {"display_name": "Elite Dangerous", "keybinds": {}}},
+                }),
+                encoding="utf-8",
+            )
+            mock_eng = MagicMock()
+            ge = GameEngine(profiles_path=str(prof_path), engine=mock_eng)
+            ge.chitchat_manager.stop()
+            ge.set_game_mode(True, user_explicit=True)
+            try:
+                cases = (
+                    ("materials panel", "materials"),
+                    ("open the materials tab", "materials"),
+                    ("engineering panel", "engineering"),
+                    ("bgs panel", "bgs_pp"),
+                    ("show powerplay tab", "bgs_pp"),
+                    ("switch to power play screen", "bgs_pp"),
+                    ("factions panel", "bgs_pp"),
+                    ("shopping panel", "shopping"),
+                    ("open wishlist tab", "shopping"),
+                    ("shopping list panel", "shopping"),
+                    ("cart screen", "shopping"),
+                    ("career tab", "career"),
+                    ("open my stats panel", "career"),
+                    ("show ranks panel", "career"),
+                    ("switch to codex screen", "career"),
+                    ("massacre tab", "career"),
+                    ("commander screen", "career"),
+                    ("cmdr tab", "career"),
+                    ("history panel", "career"),
+                    ("missions screen", "career"),
+                    ("reputation tab", "career"),
+                )
+                for phrase, expected_tab in cases:
+                    mock_eng.notify.reset_mock()
+                    res = ge.intercept_voice_turn(phrase)
+                    self.assertTrue(res.handled, f"Expected handled for '{phrase}'")
+                    self.assertEqual(res.action_type, "panel_switch_tab")
+                    self.assertEqual(res.details["tab"], expected_tab, f"Mismatch for '{phrase}'")
+            finally:
+                ge.stop()
+
+    def test_construction_ship_loads_helper(self):
+        from assets.game_modules.elite_dangerous.extension import compute_construction_ship_loads
+        self.assertIsNone(compute_construction_ship_loads(1000, 0))
+        self.assertIsNone(compute_construction_ship_loads(1000, -10))
+        self.assertIsNone(compute_construction_ship_loads(1000, None))
+        self.assertEqual(compute_construction_ship_loads(0, 720), 0)
+        self.assertEqual(compute_construction_ship_loads(-5, 720), 0)
+        self.assertEqual(compute_construction_ship_loads(720, 720), 1)
+        self.assertEqual(compute_construction_ship_loads(1440, 720), 2)
+        self.assertEqual(compute_construction_ship_loads(721, 720), 2)
+        self.assertEqual(compute_construction_ship_loads(1, 784), 1)
+
+    def test_panel_companion_ui_parity_career_and_csp(self):
+        import re
+        repo_root = Path(__file__).resolve().parent.parent
+        mod = json.loads((repo_root / "assets/game_modules/elite_dangerous/module.json").read_text(encoding="utf-8"))
+        aliases = mod.get("panel_tab_aliases", {})
+        for al in ("career", "commander", "cmdr", "history", "stats", "missions", "massacre", "reputation", "ranks", "codex"):
+            self.assertEqual(aliases.get(al), ["career", "Career"])
+        self.assertEqual([t["id"] for t in mod.get("companion_tabs", [])], ["controls", "inventory", "plotter", "projects", "piracy", "career"])
+
+        panel_html = (repo_root / "assets/game_modules/elite_dangerous/panel.html").read_text(encoding="utf-8")
+        companion_html = (repo_root / "assets/game_modules/elite_dangerous/companion.html").read_text(encoding="utf-8")
+
+        p_tabs = re.findall(r'class="icarus-tab-btn[^"]*"\s+data-tab="([^"]+)"', panel_html)
+        c_tabs = re.findall(r'class="subtab-btn[^"]*"\s+data-subtab="([^"]+)"', companion_html)
+        self.assertEqual(len(p_tabs), 10)
+        self.assertEqual(len(c_tabs), 11)
+        self.assertEqual(p_tabs[-3:], ["bgs_pp", "piracy", "career"])
+        self.assertEqual(c_tabs[-4:], ["bgs_pp", "piracy", "career", "chatter"])
+
+        self.assertIn("String(h.star_class || '')", panel_html)
+        self.assertNotIn("['K', 'G', 'B', 'F', 'O', 'A', 'M'].some((c) => star.toUpperCase()", panel_html)
+
+        for tok in ("chkAutoSwitchTabs", "unsoldRiskBox", "constructionMarketBanner", "shipCargoDetails", "shipCarrierDetails", "shipStoredModDetails", "careerRanksCard", "careerStatsCard", "routeBookmarksDetails", "45000"):
+            self.assertIn(tok, panel_html)
+        for tok in ("chkPhoneAutoSwitch", "phoneConstructionMarketBanner", "phoneShipCarrierDetails", "phoneShipStoredModDetails", "phoneCareerRanksCard", "phoneCareerStatsCard", "phoneRouteBookmarksDetails", "45000"):
+            self.assertIn(tok, companion_html)
+
+        p_ship = panel_html.split('id="pane-ship"', 1)[1].split('id="pane-system"', 1)[0]
+        p_bgs = panel_html.split('id="pane-bgs_pp"', 1)[1].split('id="pane-career"', 1)[0]
+        p_career = panel_html.split('id="pane-career"', 1)[1].split('<!-- === END CAREER TAB === -->', 1)[0]
+        self.assertNotIn("Commander Career History", p_ship)
+        self.assertNotIn("massacreStackDetails", p_bgs)
+        self.assertIn("massacreStackDetails", p_career)
+        self.assertIn("careerStatsCard", p_career)
+        self.assertIn("careerRanksCard", p_career)
+        self.assertIn("switchPanelTab('career'", panel_html)
+
+        c_ship = companion_html.split('id="pane-ship"', 1)[1].split('id="pane-cargo"', 1)[0]
+        c_bgs = companion_html.split('id="pane-bgs_pp"', 1)[1].split('id="pane-career"', 1)[0]
+        c_career = companion_html.split('id="pane-career"', 1)[1].split('<!-- === END CAREER TAB === -->', 1)[0]
+        self.assertNotIn("Commander Career History", c_ship)
+        self.assertNotIn("phoneMassacreStackDetails", c_bgs)
+        self.assertIn("phoneMassacreStackDetails", c_career)
+        self.assertIn("phoneCareerStatsCard", c_career)
+        self.assertIn("switchSubTab('career'", companion_html)
+
+        forbidden = [
+            re.compile(r"(?i)\b(?:src|href|action)\s*=\s*[\"']\s*https?://"),
+            re.compile(r"(?i)url\(\s*[\"']?\s*https?://"),
+            re.compile(r"\bfetch\s*\("),
+            re.compile(r"\bXMLHttpRequest\b"),
+            re.compile(r"\bWebSocket\b"),
+            re.compile(r"\bEventSource\b"),
+            re.compile(r"\bsendBeacon\s*\("),
+            re.compile(r"\bwindow\.open\s*\("),
+            re.compile(r"(?i)\bpywebview\b"),
+            re.compile(r"(?i)\ballow-same-origin\b"),
+        ]
+        for label, html in (("panel.html", panel_html), ("companion.html", companion_html)):
+            for pat in forbidden:
+                self.assertIsNone(pat.search(html), f"Forbidden pattern {pat.pattern} matched in {label}")
+
+
 if __name__ == "__main__":
     unittest.main()

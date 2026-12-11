@@ -378,12 +378,13 @@ class TestCharacterRosterVoices(unittest.TestCase):
         mock_engine.is_tool_executing = False
 
         cc = CompanionChitChatManager(game_manager=self.gm, engine=mock_engine)
-        cc_prompt = cc._build_chitchat_prompt(
-            "elite_dangerous",
-            "Event=FSDJump, Location=HIP 74989",
-            {"emotive_voice": False},
-            banter_angle="fact",
-        )
+        with patch("core.game_triggers.roll_banter_speaker_count", return_value=2):
+            cc_prompt = cc._build_chitchat_prompt(
+                "elite_dangerous",
+                "Event=FSDJump, Location=HIP 74989",
+                {"emotive_voice": False},
+                banter_angle="fact",
+            )
         self.assertIn("Game: Elite Dangerous (Milky Way)", cc_prompt)
         self.assertIn("configured Name", cc_prompt)
 

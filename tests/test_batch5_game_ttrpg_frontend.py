@@ -114,7 +114,7 @@ class TestGameEngineVoiceInterceptAndTools(unittest.TestCase):
     def test_core_game_tools_include_window_and_music_tools(self):
         from core.game_engine import GameEngine
 
-        for tool_name in ("tile_windows", "snap_window", "play_music"):
+        for tool_name in ("close_window", "focus_window", "play_music"):
             self.assertIn(tool_name, GameEngine.CORE_GAME_TOOL_NAMES)
 
     def test_media_pause_and_skip_do_not_hijack_gaming_sentences(self):

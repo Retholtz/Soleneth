@@ -40,7 +40,7 @@ class _FakeConnectCtx:
 class TestLatencyAndTTRPGEngine(unittest.TestCase):
     def test_ttrpg_model_config_sync_and_options(self):
         cfg = sync_config_schema({})
-        self.assertEqual(cfg["primary_model_endpoint"], "gemini-3.8-live")
+        self.assertEqual(cfg["primary_model_endpoint"], "gemini-4-live")
         self.assertEqual(cfg["tier2_moderate_model"], "gemini-4-hydrogen:medium")
         self.assertEqual(cfg["tier2_moderate_level"], "medium")
         self.assertEqual(cfg["tier3_heavy_model"], "gemini-4-neon:high")

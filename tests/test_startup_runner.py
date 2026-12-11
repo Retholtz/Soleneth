@@ -395,6 +395,68 @@ class TestProactiveNotificationsSubsystem(unittest.TestCase):
         self.assertIn("Render Complete - The render is finished.", res.get("result", ""))
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows Registry tests require Win32")
+class TestStartupManagerAndWindow(unittest.TestCase):
+    def setUp(self):
+        from core.startup_manager import is_boot_on_startup_enabled
+        self.original_enabled = is_boot_on_startup_enabled()
+
+    def tearDown(self):
+        from core.startup_manager import set_boot_on_startup
+        set_boot_on_startup(self.original_enabled)
+
+    def test_boot_on_startup_toggle(self):
+        from core.startup_manager import set_boot_on_startup, is_boot_on_startup_enabled
+        self.assertTrue(set_boot_on_startup(True))
+        self.assertTrue(is_boot_on_startup_enabled())
+        self.assertTrue(set_boot_on_startup(False))
+        self.assertFalse(is_boot_on_startup_enabled())
+
+    def test_schema_defaults(self):
+        from core.config_manager import sync_config_schema
+        schema = sync_config_schema({})
+        self.assertIn("boot_on_startup", schema)
+        self.assertIn("start_minimized", schema)
+        self.assertFalse(schema["boot_on_startup"])
+        self.assertFalse(schema["start_minimized"])
+
+    def test_apply_startup_configuration(self):
+        from core.config_manager import apply_startup_configuration
+        from core.startup_manager import is_boot_on_startup_enabled
+        apply_startup_configuration({"boot_on_startup": True})
+        self.assertTrue(is_boot_on_startup_enabled())
+        apply_startup_configuration({"boot_on_startup": False})
+        self.assertFalse(is_boot_on_startup_enabled())
+
+    def test_initialize_window_minimized(self):
+        from unittest.mock import MagicMock, patch
+        from main import initialize_window
+        mock_window = MagicMock()
+        with patch("main.load_config", return_value={"start_minimized": True}):
+            initialize_window(mock_window)
+            mock_window.minimize.assert_called_once()
+            mock_window.show.assert_not_called()
+
+    def test_initialize_window_normal(self):
+        from unittest.mock import MagicMock, patch
+        from main import initialize_window
+        mock_window = MagicMock()
+        with patch("main.load_config", return_value={"start_minimized": False}):
+            initialize_window(mock_window)
+            mock_window.show.assert_called_once()
+            mock_window.minimize.assert_not_called()
+
+    def test_initialize_window_minimize_fallback_to_show(self):
+        from unittest.mock import MagicMock, patch
+        from main import initialize_window
+        mock_window = MagicMock()
+        mock_window.minimize.side_effect = RuntimeError("Mock window minimize failure")
+        with patch("main.load_config", return_value={"start_minimized": True}):
+            initialize_window(mock_window)
+            mock_window.minimize.assert_called_once()
+            mock_window.show.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
 

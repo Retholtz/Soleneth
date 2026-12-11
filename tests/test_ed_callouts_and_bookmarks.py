@@ -598,6 +598,69 @@ class TestEliteCalloutsAndBookmarks(unittest.TestCase):
         for forbidden in ("stratum", "tectonicas", "platinum", "void opal", "exobiology", "prospectedasteroid", "bookmarks"):
             self.assertNotIn(forbidden, added_blob)
 
+    def test_exobiology_multipoint_distance_and_first_footfall_bonus(self):
+        from assets.game_modules.elite_dangerous.callouts import EliteCalloutsEngine
+        from assets.game_modules.elite_dangerous.journal_indexer import JournalIndexer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gm = self._make_game_manager(os.path.join(tmp, "games"), roster_enabled=False)
+            indexer = JournalIndexer(
+                db_path=os.path.join(tmp, "history.db"),
+                journal_dir=os.path.join(tmp, "journals"),
+            )
+            try:
+                emitted = []
+                now_val = [100.0]
+                eng = EliteCalloutsEngine(
+                    game_manager=gm,
+                    journal_indexer=indexer,
+                    callout_dispatcher=lambda p: emitted.append(p),
+                    clock=lambda: now_val[0],
+                )
+
+                eng.handle_telemetry_event("elite_dangerous", "Scan", {"event": "Scan", "StarSystem": "Sol", "BodyName": "Sol 7", "BodyID": 7, "Radius": 1_000_000.0, "WasFootfalled": False})
+                eng.handle_telemetry_event("elite_dangerous", "StatusUpdate", {"event": "StatusUpdate", "Latitude": 10.0, "Longitude": 20.0, "PlanetRadius": 1_000_000.0})
+                eng.handle_telemetry_event("elite_dangerous", "ScanOrganic", {"event": "ScanOrganic", "ScanType": "Log", "Genus_Localised": "Stratum", "Species_Localised": "Stratum Tectonicas", "Body": 7})
+                self.assertEqual(len(emitted), 0)
+
+                now_val[0] += 5.0
+                eng.handle_telemetry_event("elite_dangerous", "StatusUpdate", {"event": "StatusUpdate", "Latitude": 10.05, "Longitude": 20.0})
+                self.assertEqual(len(emitted), 1)
+                self.assertIn("sample 2", emitted[0]["text"].lower())
+
+                eng.handle_telemetry_event("elite_dangerous", "ScanOrganic", {"event": "ScanOrganic", "ScanType": "Sample", "Genus_Localised": "Stratum", "Species_Localised": "Stratum Tectonicas", "Body": 7})
+                self.assertEqual(len(eng._active_sample["samples"]), 2)
+
+                now_val[0] += 5.0
+                eng.handle_telemetry_event("elite_dangerous", "StatusUpdate", {"event": "StatusUpdate", "Latitude": 10.005, "Longitude": 20.0})
+                self.assertEqual(len(emitted), 1)
+
+                now_val[0] += 5.0
+                eng.handle_telemetry_event("elite_dangerous", "StatusUpdate", {"event": "StatusUpdate", "Latitude": 10.10, "Longitude": 20.0})
+                self.assertEqual(len(emitted), 2)
+                self.assertIn("sample 3", emitted[1]["text"].lower())
+
+                now_val[0] += 5.0
+                eng.handle_telemetry_event("elite_dangerous", "ScanOrganic", {"event": "ScanOrganic", "timestamp": "2026-12-07T10:00:00Z", "ScanType": "Analyse", "Genus_Localised": "Stratum", "Species_Localised": "Stratum Tectonicas", "Body": 7})
+                self.assertEqual(len(emitted), 3)
+                self.assertIn("95.1m cr", emitted[2]["text"].lower())
+                self.assertIn("first footfall bonus", emitted[2]["text"].lower())
+                self.assertIsNone(eng._active_sample)
+
+                eng.handle_telemetry_event("elite_dangerous", "ScanOrganic", {"event": "ScanOrganic", "ScanType": "Log", "Genus_Localised": "Stratum", "Species_Localised": "Stratum Tectonicas", "Body": 7})
+                self.assertIsNotNone(eng._active_sample)
+                eng.handle_telemetry_event("elite_dangerous", "LeaveBody", {"event": "LeaveBody"})
+                self.assertIsNone(eng._active_sample)
+
+                now_val[0] += 10.0
+                eng.handle_telemetry_event("elite_dangerous", "Scan", {"event": "Scan", "StarSystem": "Sol", "BodyName": "Sol 3", "BodyID": 3, "Radius": 1_000_000.0, "WasFootfalled": True})
+                eng.handle_telemetry_event("elite_dangerous", "ScanOrganic", {"event": "ScanOrganic", "timestamp": "2026-12-07T10:05:00Z", "ScanType": "Analyse", "Genus_Localised": "Stratum", "Species_Localised": "Stratum Tectonicas", "Body": 3})
+                self.assertEqual(len(emitted), 4)
+                self.assertIn("19.0m cr", emitted[3]["text"].lower())
+                self.assertNotIn("first footfall bonus", emitted[3]["text"].lower())
+            finally:
+                indexer.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

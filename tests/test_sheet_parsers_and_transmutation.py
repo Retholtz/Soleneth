@@ -4,6 +4,7 @@ Validates D&D 5e parsing, cross-genre transmutation, and 'Once and Done' state i
 """
 import os
 import shutil
+import tempfile
 import unittest
 from core.parsers.base_parser import UniversalCharacterCore
 from core.parsers.dnd5e_parser import DnD5eParser
@@ -17,8 +18,9 @@ from core.ttrpg_service import TTRPGService
 
 class TestSheetParsersAndTransmutation(unittest.TestCase):
     def setUp(self):
-        self.test_dir = "tests/test_campaign_isolation"
-        self.manifest_file = "tests/test_manifest.json"
+        self._tmp_root = tempfile.mkdtemp(prefix="soleneth_sheet_parsers_")
+        self.test_dir = os.path.join(self._tmp_root, "campaign_isolation")
+        self.manifest_file = os.path.join(self._tmp_root, "test_manifest.json")
         self.service = TTRPGService(data_dir=self.test_dir, manifest_path=self.manifest_file)
         self.service.active_state = {
             "campaign_id": "test_camp_01",
@@ -27,8 +29,16 @@ class TestSheetParsersAndTransmutation(unittest.TestCase):
 
         # Sample D&D 5e Root Payload (representing Shadow)
         self.sample_root_file = {
+            "schema_version": "2.1",
             "id": "char_shadow_root",
+            "name": "Shadow",
+            "archetype": "Rogue 1",
+            "level": 1,
             "native_genre": "fantasy_d20",
+            "vitals": {
+                "health": {"current": 9, "max": 9, "label": "Health"},
+                "guard": {"current": 13, "max": 13, "label": "Armor Defense"},
+            },
             "universal_core": {
                 "name": "Shadow",
                 "archetype": "Rogue 1",
@@ -53,13 +63,8 @@ class TestSheetParsersAndTransmutation(unittest.TestCase):
         }
 
     def tearDown(self):
-        if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir, ignore_errors=True)
-        if os.path.exists(self.manifest_file):
-            try:
-                os.remove(self.manifest_file)
-            except Exception:
-                pass
+        if os.path.exists(self._tmp_root):
+            shutil.rmtree(self._tmp_root, ignore_errors=True)
 
     def test_transmutation_fantasy_to_cyberpunk(self):
         variant = TransmutationEngine.refactor_character(
@@ -154,7 +159,7 @@ class TestSheetParsersAndTransmutation(unittest.TestCase):
 
     def test_vault_roundtrip_preserves_features_and_currency(self):
         from core.character_vault_service import CharacterVaultService
-        vault_test_dir = "tests/test_vault_dir"
+        vault_test_dir = os.path.join(self._tmp_root, "test_vault_dir")
         vault_service = CharacterVaultService(vault_dir=vault_test_dir)
         try:
             sample_char = {
@@ -202,7 +207,7 @@ class TestSheetParsersAndTransmutation(unittest.TestCase):
 
     def test_coc_vault_roundtrip_and_metrics(self):
         from core.character_vault_service import CharacterVaultService
-        vault_test_dir = "tests/test_coc_vault_dir"
+        vault_test_dir = os.path.join(self._tmp_root, "test_coc_vault_dir")
         vault_service = CharacterVaultService(vault_dir=vault_test_dir)
         try:
             coc_char = {
@@ -286,7 +291,7 @@ class TestSheetParsersAndTransmutation(unittest.TestCase):
 
         # 3. Test Vault and Campaign storage for Pathfinder character
         from core.character_vault_service import CharacterVaultService
-        vault_test_dir = "tests/test_pf_vault_dir"
+        vault_test_dir = os.path.join(self._tmp_root, "test_pf_vault_dir")
         vault_service = CharacterVaultService(vault_dir=vault_test_dir)
         try:
             merisiel_char = {
@@ -345,17 +350,35 @@ class TestSheetParsersAndTransmutation(unittest.TestCase):
     def test_crossover_item_adjudication_and_structured_spells(self):
         """Verifies item adjudication on strings/weapons and structured spells management."""
         from core.character_vault_service import CharacterVaultService
-        vault_test_dir = "tests/test_adj_vault_dir"
+        vault_test_dir = os.path.join(self._tmp_root, "test_adj_vault_dir")
         vault_service = CharacterVaultService(vault_dir=vault_test_dir)
         try:
             sample_char = {
+                "schema_version": "2.1",
                 "id": "char_amiri_root",
                 "name": "Amiri",
+                "level": 1,
+                "archetype": "Barbarian 1",
                 "ruleset": "pathfinder_2e",
                 "native_genre": "heroic_fantasy",
-                "inventory": ["Potion of Healing", "Shield", "Rope"],
+                "vitals": {"health": {"current": 18, "max": 18, "label": "Health"}, "guard": {"current": 16, "max": 16, "label": "Armor Defense"}},
+                "inventory": [
+                    "Potion of Healing",
+                    {"name": "Shield", "genre": "heroic_fantasy"},
+                    {"name": "Rope", "genre": "heroic_fantasy"},
+                ],
                 "weapons": [{"name": "Large bastard sword", "atk_bonus": "+7", "damage": "1d8+4"}],
-                "spells": []
+                "spells": [],
+                "universal_core": {
+                    "name": "Amiri",
+                    "archetype": "Barbarian 1",
+                    "level": 1,
+                    "normalized_attributes": {"might": 85, "agility": 60, "vigor": 75, "intellect": 45, "presence": 55},
+                },
+                "native_system_data": {
+                    "system_name": "pathfinder_2e",
+                    "class_level": "Barbarian 1",
+                },
             }
             vault_service._save_character(sample_char)
 

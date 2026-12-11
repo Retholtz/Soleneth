@@ -17,10 +17,8 @@ from tools.lore_tools import tool_query_campaign_lore
 
 class TestPhase4NarrativeAndScenes(unittest.TestCase):
     def setUp(self):
-        self.test_dir = "tests/test_phase4_temp"
-        if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir, ignore_errors=True)
-        os.makedirs(self.test_dir, exist_ok=True)
+        import tempfile
+        self.test_dir = tempfile.mkdtemp(prefix="soleneth_phase4_")
 
     def tearDown(self):
         if os.path.exists(self.test_dir):

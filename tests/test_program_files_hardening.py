@@ -39,6 +39,8 @@ class TestProgramFilesHardening(unittest.TestCase):
 
             bridge = MagicMock()
             bridge.get_raw_config.return_value = {"ui": {"hud_mode": "normal"}}
+            bridge.get_overlay_position.return_value = (100, 100)
+            bridge._get_saved_mode_position.return_value = (100, 100)
             main_win = MagicMock()
             overlay_win = MagicMock()
             overlay_win.events = MagicMock()

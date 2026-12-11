@@ -205,7 +205,7 @@ class TestTwoTierMemorySystem(unittest.IsolatedAsyncioTestCase):
 
         instruction = engine.build_system_instruction()
         self.assertIsNotNone(instruction)
-        self.assertIn("TWO-TIER MEMORY", instruction)
+        self.assertIn("ACTIONS, LIVE INTEL & MEMORY", instruction)
         self.assertIn("get_game_scratchpad", instruction)
         self.assertIn("search_copilot_log", instruction)
         engine.stop()

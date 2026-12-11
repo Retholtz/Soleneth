@@ -402,11 +402,13 @@ class TestWorkOrderV2TelemetryAndScrubber(unittest.TestCase):
         self.assertEqual(r_proj.action_type, "game_telemetry_pop")
         self.assertEqual(r_proj.details["pop_scope"], "project")
 
-        # 2) Station market question -> intercepted as game_telemetry_pop
-        r_mkt = ge.intercept_voice_turn("What can we buy at this station?")
+        # 2) Station market question (direct status, without 'buy') -> intercepted as game_telemetry_pop
+        r_mkt = ge.intercept_voice_turn("What does this station stock for our project?")
         self.assertTrue(r_mkt.handled)
         self.assertEqual(r_mkt.action_type, "game_telemetry_pop")
         self.assertEqual(r_mkt.details["pop_scope"], "station_market")
+        # Buy/search queries pass through to the full LLM
+        self.assertFalse(ge.intercept_voice_turn("What can we buy at this station?").handled)
 
         # 3) Conversational / external-search question -> NOT intercepted (stays in conversational memory!)
         r_chat = ge.intercept_voice_turn("Tell me about the history of this sector")

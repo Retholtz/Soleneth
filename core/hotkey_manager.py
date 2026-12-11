@@ -1260,6 +1260,7 @@ class HotkeyManager:
     def reset_key_states(self):
         """Clears transient pressed-key states (e.g. when the voice assistant enters Standby) without removing the global hook."""
         self._is_key_down = False
+        self._is_game_mode_key_down = False
         self._is_hud_key_down = False
         self._is_vr_reset_key_down = False
         self._is_hud_tab_key_down = False

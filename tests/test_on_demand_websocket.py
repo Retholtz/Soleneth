@@ -9,6 +9,38 @@ from core.engine import SolenethEngine
 
 class TestOnDemandWebSocket(unittest.TestCase):
     def setUp(self):
+        mock_ge_cls = MagicMock()
+        mock_ge_inst = mock_ge_cls.return_value
+        mock_ge_inst.is_game_mode_active.return_value = False
+        mock_ge_inst.manager.is_game_mode_active.return_value = False
+
+        mock_duck_cls = MagicMock()
+        mock_duck_cls.return_value.duck = AsyncMock()
+        mock_duck_cls.return_value.unduck = AsyncMock()
+
+        self._patches = [
+            patch("core.engine.GameEngine", mock_ge_cls),
+            patch("core.engine.HardwareService"),
+            patch("core.engine.SteamService"),
+            patch("core.engine.LiveStreamService"),
+            patch("core.engine.AudioDuckingService", mock_duck_cls),
+            patch("core.engine.DesktopNotificationWatcher"),
+            patch("core.engine.EmailMonitorService"),
+            patch("core.engine.ProjectService"),
+            patch("core.engine.TTRPGService"),
+            patch("core.engine.ProgramManager", create=True),
+            patch("core.engine.SessionLifecycleManager"),
+            patch("core.engine.ToolDispatcher"),
+            patch("core.engine.register_steam_tools"),
+            patch("core.engine.register_notification_tools"),
+            patch("core.engine.register_livestream_tools"),
+            patch("core.engine.register_hardware_tools"),
+            patch("core.engine.register_project_tools"),
+            patch("core.engine.register_ttrpg_tools"),
+            patch("core.engine.register_spell_tools"),
+        ]
+        for p in self._patches:
+            p.start()
         self.engine = SolenethEngine()
         self.engine._loop = asyncio.new_event_loop()
         self.engine.is_running = True
@@ -18,6 +50,8 @@ class TestOnDemandWebSocket(unittest.TestCase):
         if hasattr(self.engine, "_loop") and self.engine._loop:
             if not self.engine._loop.is_closed():
                 self.engine._loop.close()
+        for p in reversed(getattr(self, "_patches", [])):
+            p.stop()
 
     def test_is_on_demand_mode_detection(self):
         # 1. PTT mode -> on-demand True
@@ -370,7 +404,8 @@ class TestOnDemandWebSocket(unittest.TestCase):
         self.assertIn("https://www.googleapis.com/auth/calendar.readonly", GOOGLE_SCOPES)
 
         mgr = OAuthManager()
-        with patch.object(mgr, "_google_headers", return_value={"Authorization": "Bearer test_token"}):
+        with patch.object(mgr, "resolve_provider", return_value="google"), \
+             patch.object(mgr, "_google_headers", return_value={"Authorization": "Bearer test_token"}):
             def fake_get(url, headers=None, params=None, timeout=12):
                 resp = MagicMock()
                 resp.ok = True
@@ -439,7 +474,8 @@ class TestOnDemandWebSocket(unittest.TestCase):
         from core.oauth_manager import OAuthManager
 
         mgr = OAuthManager()
-        with patch.object(mgr, "_google_headers", return_value={"Authorization": "Bearer old_token"}):
+        with patch.object(mgr, "resolve_provider", return_value="google"), \
+             patch.object(mgr, "_google_headers", return_value={"Authorization": "Bearer old_token"}):
             def fake_get(url, headers=None, params=None, timeout=12):
                 resp = MagicMock()
                 if url.endswith("/users/me/calendarList"):
@@ -492,7 +528,8 @@ class TestOnDemandWebSocket(unittest.TestCase):
 
         # 3. Target date query simulation
         mgr = OAuthManager()
-        with patch.object(mgr, "_google_headers", return_value={"Authorization": "Bearer valid_tok"}):
+        with patch.object(mgr, "resolve_provider", return_value="google"), \
+             patch.object(mgr, "_google_headers", return_value={"Authorization": "Bearer valid_tok"}):
             def fake_get(url, headers=None, params=None, timeout=12):
                 resp = MagicMock()
                 if url.endswith("/users/me/calendarList"):

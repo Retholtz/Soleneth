@@ -20,10 +20,8 @@ from core.combat.combat_manager import CombatManager, Combatant
 
 class TestPhase2CombatLifecycle(unittest.TestCase):
     def setUp(self):
-        self.test_dir = "tests/test_phase2_temp"
-        if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir, ignore_errors=True)
-        os.makedirs(self.test_dir, exist_ok=True)
+        import tempfile
+        self.test_dir = tempfile.mkdtemp(prefix="soleneth_phase2_")
 
     def tearDown(self):
         if os.path.exists(self.test_dir):
@@ -500,6 +498,62 @@ class TestPhase2CombatLifecycle(unittest.TestCase):
         # Now when advancing to Dying Hero, it skips automatically to Healthy Ally
         hud2 = combat.next_turn()
         self.assertEqual(hud2.get("active_combatant"), "Healthy Ally")
+
+    def test_end_to_end_combat_and_rest(self):
+        combat = CombatManager(system_id="dnd_5e")
+        scene = SceneManager(campaign_id="test_run", base_data_dir=self.test_dir)
+        scene.clear_adversaries()
+        player = {
+            "id": "char_seraphina",
+            "name": "Seraphina Lightbrew",
+            "is_adversary": False,
+            "vitals": {"health": {"current": 10, "max": 10}, "guard": {"current": 12, "max": 12}},
+            "native_system_data": {
+                "armor_class": 12,
+                "initiative_bonus": 1,
+                "ability_scores": {"Dexterity": 12, "Constitution": 15},
+                "hit_points": {"current": 10, "max": 10, "temp": 0},
+                "weapons": [{"name": "Dagger", "atk_bonus": "+3", "damage": "1d4+1 piercing"}],
+                "spell_slots": {"level_1": {"current": 0, "max": 2, "reset_on": "long_rest"}},
+                "custom_meters": {
+                    "hit_dice": {"label": "Hit Dice (1d8)", "current": 1, "max": 1, "reset_on": "long_rest"},
+                    "healing_hands": {"label": "Healing Hands", "current": 0, "max": 1, "reset_on": "long_rest"},
+                },
+            },
+        }
+        scene.set_party([player])
+        scene.spawn_adversary("Goblin Raider", hp=7, ac=15, attack_bonus="+4", damage="1d6+2", dex_score=14)
+        scene.spawn_adversary("Goblin Archer", hp=7, ac=13, attack_bonus="+4", damage="1d6+2", dex_score=14)
+
+        participants = scene.get_all_participants()
+        self.assertEqual(len(participants), 3)
+        hud = combat.start_encounter(participants, reported_initiatives={"Seraphina Lightbrew": 18, "Goblin Raider": 12, "Goblin Archer": 6})
+        self.assertTrue(hud["is_active"])
+        self.assertEqual(hud["round"], 1)
+        self.assertEqual(hud["active_combatant"], "Seraphina Lightbrew")
+
+        res = combat.execute_attack("Seraphina Lightbrew", "Goblin Raider", weapon_name="Dagger", reported_atk_roll=18, reported_dmg_roll=5)
+        self.assertTrue(res["attack_result"].is_hit)
+        self.assertEqual(res["damage_report"].current_hp, 2)
+
+        self.assertEqual(combat.next_turn()["active_combatant"], "Goblin Raider")
+        self.assertEqual(combat.next_turn()["active_combatant"], "Goblin Archer")
+        hud = combat.next_turn()
+        self.assertEqual(hud["round"], 2)
+        self.assertEqual(hud["active_combatant"], "Seraphina Lightbrew")
+
+        res2 = combat.execute_attack("Seraphina Lightbrew", "Goblin Raider", weapon_name="Dagger", reported_atk_roll=20, reported_dmg_roll=5)
+        self.assertTrue(res2["damage_report"].is_downed)
+        self.assertEqual(res2["damage_report"].current_hp, 0)
+
+        summary = combat.end_encounter()
+        self.assertFalse(combat.is_active)
+        self.assertEqual(summary["rounds_elapsed"], 2)
+
+        combat.adapter.execute_rest(player, rest_type="long")
+        self.assertEqual(player["native_system_data"]["hit_points"]["current"], 10)
+        self.assertEqual(player["native_system_data"]["spell_slots"]["level_1"]["current"], 2)
+        self.assertEqual(player["native_system_data"]["custom_meters"]["healing_hands"]["current"], 1)
 
 
 if __name__ == "__main__":

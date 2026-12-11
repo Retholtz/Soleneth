@@ -48,9 +48,9 @@ class TestTwoTierDelegation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("delegate_heavy_task", names)
         self.assertIn("export_research_dossier", names)
 
-        # GameEngine core tools
-        self.assertIn("delegate_heavy_task", GameEngine.CORE_GAME_TOOL_NAMES)
-        self.assertIn("export_research_dossier", GameEngine.CORE_GAME_TOOL_NAMES)
+        # GameEngine core tools exclude Tier 2/3 desktop delegation tools
+        self.assertNotIn("delegate_heavy_task", GameEngine.CORE_GAME_TOOL_NAMES)
+        self.assertNotIn("export_research_dossier", GameEngine.CORE_GAME_TOOL_NAMES)
 
         # ToolDispatcher all declarations (sent to Gemini Live)
         all_decls = self.dispatcher.get_all_tool_declarations()
@@ -241,7 +241,7 @@ class TestTwoTierDelegation(unittest.IsolatedAsyncioTestCase):
 
 class TestReflexionArgonConfig(unittest.TestCase):
     def test_reflexion_engine_argon_thinking_config(self):
-        """Verifies ReflexionEngine constructs thinking_level='high' for gemini-4-argon."""
+        """Verifies ReflexionEngine defaults background optimization cleanly to Tier 2 (gemini-4-hydrogen, low)."""
         mock_engine = MagicMock()
         mock_engine.config = {
             "tier2_heavy_model": "gemini-4-argon",
@@ -249,18 +249,18 @@ class TestReflexionArgonConfig(unittest.TestCase):
             "tier2_thinking_budget": 2048,
         }
         engine = ReflexionEngine(engine=mock_engine)
-        self.assertEqual(engine.heavy_model, "gemini-4-argon")
-        self.assertEqual(engine.thinking_level, "high")
+        self.assertEqual(engine.heavy_model, "gemini-4-hydrogen")
+        self.assertEqual(engine.thinking_level, "low")
 
         config = engine._build_generate_config(response_mime_type="application/json")
-        self.assertIn(str(config.thinking_config.thinking_level).lower(), ("high", "thinkinglevel.high", "'high'"))
+        self.assertIn(str(config.thinking_config.thinking_level).lower(), ("low", "thinkinglevel.low", "'low'"))
         self.assertEqual(config.max_output_tokens, 65536)
         self.assertEqual(config.response_mime_type, "application/json")
 
     def test_schema_sync_defaults_to_argon(self):
-        """Verifies sync_config_schema defaults 3-tier endpoints cleanly to 3.8-live, Hydrogen Medium, and Neon High."""
+        """Verifies sync_config_schema defaults 3-tier endpoints cleanly to 4-live, Hydrogen Medium, and Neon High."""
         cfg = sync_config_schema({})
-        self.assertEqual(cfg["primary_model_endpoint"], "gemini-3.8-live")
+        self.assertEqual(cfg["primary_model_endpoint"], "gemini-4-live")
         self.assertEqual(cfg["tier2_moderate_model"], "gemini-4-hydrogen:medium")
         self.assertEqual(cfg["tier2_moderate_level"], "medium")
         self.assertEqual(cfg["tier3_heavy_model"], "gemini-4-neon:high")
@@ -399,6 +399,43 @@ class TestWakeWordWorkingChime(unittest.TestCase):
         self.assertTrue(os.path.exists(working_wav), "working.wav must exist")
         # Ensure play_chime_async('working') does not raise
         play_chime_async("working")
+
+
+class TestDispatcherDedupAndDossierExporter(unittest.TestCase):
+    def test_tool_declarations_no_duplicates(self):
+        from tools.dispatcher import ToolDispatcher
+        dispatcher = ToolDispatcher()
+        names = [d["name"] for d in dispatcher.get_core_declarations()]
+        self.assertIn("list_available_skills", names)
+        self.assertNotIn("list_saved_skills", names)
+        self.assertIn("register_monitoring_task", names)
+        self.assertNotIn("register_background_monitor", names)
+
+    def test_dossier_export_file_creation_and_content(self):
+        import os
+        import tempfile
+        import tools.dossier_exporter as de
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dossier_dir = os.path.join(tmpdir, "dossiers")
+            latest_link = os.path.join(tmpdir, "LATEST_DOSSIER.md")
+            with patch.object(de, "DOSSIER_DIR", dossier_dir), \
+                 patch.object(de, "LATEST_DOSSIER_LINK", latest_link):
+                result = de.export_research_dossier(
+                    title="Test Family Tree: Dr. Smith",
+                    content_markdown="### Immediate Relatives\n- Brother: John\n- Sister: Mary\n- Location: Ohio",
+                    category="genealogy",
+                    open_immediately=False,
+                )
+                self.assertEqual(result["status"], "success")
+                file_path = result["file_path"]
+                self.assertTrue(os.path.exists(file_path))
+                with open(file_path, "r", encoding="utf-8") as f:
+                    content = f.read()
+                self.assertIn("Test Family Tree: Dr. Smith", content)
+                self.assertIn("Brother: John", content)
+                self.assertTrue(os.path.exists(latest_link))
+                with open(latest_link, "r", encoding="utf-8") as f:
+                    self.assertEqual(content, f.read())
 
 
 if __name__ == "__main__":

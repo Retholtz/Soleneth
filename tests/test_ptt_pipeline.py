@@ -353,12 +353,12 @@ class TestPushToTalkPipeline(unittest.TestCase):
             # User releases PTT
             pipeline.set_ptt(False)
 
-            # Utterance should be in queue containing all 10 frames (6 preroll + 4 held)
+            # Utterance should be in queue containing bounded 4 preroll frames + 4 held frames
             self.assertFalse(pipeline.utterance_queue.empty())
             wav_bytes = pipeline.utterance_queue.get_nowait()
             with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
                 n_samples = wf.getnframes()
-                self.assertEqual(n_samples, 10 * frame_len)
+                self.assertEqual(n_samples, 8 * frame_len)
         finally:
             loop.close()
 

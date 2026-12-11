@@ -313,5 +313,59 @@ class TestOAuthAndFrontendXSSBatch3(unittest.TestCase):
         self.assertIn("data-rp-action", rp_js)
 
 
+class TestSecurityGuardsMerged(unittest.TestCase):
+    def test_ast_blocks_dangerous_calls(self):
+        from security.ast_gatekeeper import validate_python_code
+        valid, violations = validate_python_code("eval('2 + 2')")
+        self.assertFalse(valid)
+        self.assertTrue(any("eval" in v for v in violations))
+        valid, _ = validate_python_code("__import__('os').system('dir')")
+        self.assertFalse(valid)
+
+    def test_ast_allows_standard_automation(self):
+        from security.ast_gatekeeper import validate_python_code
+        safe_code = "import os\nimport json\nprint(os.path.exists('.'))\n"
+        valid, violations = validate_python_code(safe_code)
+        self.assertTrue(valid, f"Unexpected violations: {violations}")
+
+    def test_path_traversal_blocked(self):
+        from tools.skill_library import SkillLibrary
+        lib = SkillLibrary(library_dir=os.path.abspath("scripts/library"))
+        with self.assertRaises(PermissionError):
+            lib.get_skill_code("../../security/crypto.py")
+
+    def test_taskkill_sanitization(self):
+        from security.whitelist import WhitelistValidator
+        valid, _ = WhitelistValidator.terminate_process("notepad.exe")
+        self.assertTrue(valid)
+        valid, msg = WhitelistValidator.terminate_process("notepad.exe\" /T || echo pwned")
+        self.assertFalse(valid)
+        self.assertIn("Invalid process name format", msg)
+
+    def test_launch_uri_protocol_guard(self):
+        from security.whitelist import WhitelistValidator
+        valid, _ = WhitelistValidator.launch_uri("cmd.exe")
+        self.assertFalse(valid)
+        with patch("os.startfile", create=True) as mock_startfile:
+            valid, _ = WhitelistValidator.launch_uri("[https://google.com](https://google.com)")
+            self.assertTrue(valid)
+            mock_startfile.assert_called_once_with("https://google.com")
+
+    def test_crypto_dpapi_runtime_guards(self):
+        from security.crypto import protect_secret, unprotect_secret
+        secret = "super_secret_credential_value"
+        ciphertext = protect_secret(secret)
+        self.assertTrue(ciphertext.startswith("dpapi:"))
+        self.assertEqual(unprotect_secret(ciphertext), secret)
+        with self.assertRaises(ValueError):
+            unprotect_secret("missing_dpapi_prefix_raw_string")
+
+    def test_focus_window_whitelist_enforcement(self):
+        from tools.os_controls import focus_window
+        res = focus_window("definitely_unauthorized_app_batch2.exe", auto_launch=True)
+        self.assertEqual(res.get("status"), "error")
+        self.assertIn("whitelist", res.get("message", "").lower())
+
+
 if __name__ == "__main__":
     unittest.main()

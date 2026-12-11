@@ -298,7 +298,10 @@ class TestLootProficiencyAndQuests(unittest.TestCase):
 
         # Verify SolenethEngine exposes grant_loot & complete_quest during campaign sessions
         eng = SolenethEngine()
+        eng.game_engine = None
+        eng.game_mgr = None
         eng.active_workspace_type = "campaign"
+        eng.set_ttrpg_session_active(True)
         decls = [{"name": "grant_loot"}, {"name": "complete_quest"}, {"name": "run_shell_command"}]
         filtered_names = [d["name"] for d in eng._filter_tools_for_workspace(decls)]
         self.assertEqual(filtered_names, ["grant_loot", "complete_quest"])

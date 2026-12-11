@@ -262,6 +262,7 @@ class TestSpeakerLabels(unittest.TestCase):
             text="Should not play",
             channel="fleet_carrier",
             start_worker=False,
+            allow_queue_when_busy=False,
             on_play_start=lambda: fired.append("rejected"),
         )
         self.assertFalse(enqueued)

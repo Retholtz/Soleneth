@@ -676,7 +676,8 @@ class EliteDangerousExtension(GameExtension):
     def _ensure_massacre_tracker(self, game_manager: Any = None) -> MassacreStackTracker:
         gm = game_manager or self.game_manager
         indexer = self.journal_indexer or (getattr(gm, "ed_journal_indexer", None) if gm is not None else None)
-        target_db = getattr(indexer, "db_path", None) if indexer is not None else None
+        raw_db = getattr(indexer, "db_path", None) if indexer is not None else None
+        target_db = raw_db.strip() if isinstance(raw_db, str) and raw_db.strip() else None
         if self.massacre_tracker is None:
             self.massacre_tracker = MassacreStackTracker(db_path=target_db)
         elif target_db and os.path.abspath(str(target_db)) != os.path.abspath(self.massacre_tracker.db_path):

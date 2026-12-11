@@ -676,5 +676,53 @@ class TestAudioDuckingService(unittest.TestCase):
         self.assertEqual(rest_res["updated"], 2)
 
 
+class TestAudioDuckingCOMThreading(unittest.TestCase):
+    def setUp(self):
+        from core.audio_ducking import AudioDucker
+        self.ducker = AudioDucker()
+
+    def tearDown(self):
+        if hasattr(self.ducker, "restore_all"):
+            self.ducker.restore_all()
+
+    def test_duck_and_restore_in_raw_os_thread(self):
+        """Verifies ducking runs cleanly in a newly spawned OS thread without pre-existing COM state."""
+        import threading
+        error = None
+
+        def worker():
+            nonlocal error
+            try:
+                self.ducker.duck_all()
+                self.ducker.restore_all()
+            except Exception as e:
+                error = e
+
+        thread = threading.Thread(target=worker, name="DuckingWorkerThread")
+        thread.start()
+        thread.join(timeout=5.0)
+        self.assertFalse(thread.is_alive(), "Worker thread timed out.")
+        self.assertIsNone(error, f"Ducking raised an error in worker thread: {error}")
+
+    def test_duck_in_threadpool_executor(self):
+        """Verifies ducking runs across pool workers (e.g. asyncio.to_thread background tasks)."""
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            executor.submit(self.ducker.duck_all).result(timeout=5.0)
+            executor.submit(self.ducker.restore_all).result(timeout=5.0)
+        self.assertTrue(True)
+
+    def test_asyncio_to_thread_integration(self):
+        """Verifies calling ducking via asyncio.to_thread in an event loop."""
+        import asyncio
+
+        async def run_async():
+            await asyncio.to_thread(self.ducker.duck_all)
+            await asyncio.sleep(0.05)
+            await asyncio.to_thread(self.ducker.restore_all)
+
+        asyncio.run(run_async())
+
+
 if __name__ == "__main__":
     unittest.main()

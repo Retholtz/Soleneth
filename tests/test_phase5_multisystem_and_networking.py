@@ -1,14 +1,32 @@
 """
 tests/test_phase5_multisystem_and_networking.py - Phase 5 Multi-System Rulesets, WebSocket Gateway & Multiverse Warping
 """
+import importlib
+import sys
+import types as pytypes
 import unittest
 import asyncio
+from unittest.mock import patch
 from core.rulesets import get_ruleset
 from core.rulesets.pf2e_ruleset import PF2eRuleset
 from core.rulesets.coc7e_ruleset import CoC7eRuleset
 from core.rulesets.cyberpunk_ruleset import CyberpunkRuleset
 from core.multiverse.ballistics import transmute_ballistic_weapon
-from api.ws_gateway import ConnectionManager
+
+try:
+    from api.ws_gateway import ConnectionManager
+except ModuleNotFoundError:
+    _fake_fastapi = pytypes.ModuleType("fastapi")
+
+    class _FakeRouter:
+        def websocket(self, _path):
+            return lambda fn: fn
+
+    _fake_fastapi.APIRouter = _FakeRouter
+    _fake_fastapi.WebSocket = object
+    _fake_fastapi.WebSocketDisconnect = Exception
+    with patch.dict(sys.modules, {"fastapi": _fake_fastapi}):
+        ConnectionManager = importlib.import_module("api.ws_gateway").ConnectionManager
 
 
 class TestPhase5MultiSystemAndNetworking(unittest.TestCase):

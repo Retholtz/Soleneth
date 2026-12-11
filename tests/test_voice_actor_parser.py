@@ -260,20 +260,20 @@ class TestTabletopClarificationEngine(unittest.IsolatedAsyncioTestCase):
         # 1. Digital Dice Mode
         self.service.set_dice_mode("digital")
         prompt_digital = self.service.build_gm_context_prompt()
-        self.assertIn("[DICE ROLLING MODE: DIGITAL DICE (AUTOMATIC RESOLUTION)]", prompt_digital)
-        self.assertIn("CRITICAL RULE — NEVER ASK PLAYERS TO ROLL", prompt_digital)
-        self.assertIn("CRITICAL RULE — NO META-NARRATION", prompt_digital)
+        self.assertIn("[DICE ROLLING MODE: DIGITAL DICE (SOLENETH ROLLS FOR PLAYERS)]", prompt_digital)
+        self.assertIn("DIGITAL DICE ACTIVE:", prompt_digital)
+        self.assertIn("DO NOT read off or append dice formulas or math!", prompt_digital)
         self.assertIn("[DIALOGUE STYLE & ANTI-REPETITION DIRECTIVES]", prompt_digital)
         self.assertIn("NO REDUNDANT RECAP", prompt_digital)
         self.assertIn("NO ROBOTIC MENUS", prompt_digital)
-        self.assertIn("DIGITAL MODE ACTIVE: Do NOT tell or ask the player to roll dice", prompt_digital)
+        self.assertIn("never ask human players to roll physical plastic dice", prompt_digital.lower())
 
         # 2. Physical Dice Mode
         self.service.set_dice_mode("physical")
         prompt_physical = self.service.build_gm_context_prompt()
         self.assertIn("[DICE ROLLING MODE: PHYSICAL TABLETOP DICE (PLAYERS ROLL AT THE TABLE)]", prompt_physical)
         self.assertIn("The players are rolling their own physical dice", prompt_physical)
-        self.assertIn("Roll 1d20+4 for your attack roll!", prompt_physical)
+        self.assertIn("Sheila, please roll a d20 Perception check (+1 modifier)!", prompt_physical)
 
     def test_scene_hud_includes_active_dice_mode(self):
         self.service.set_dice_mode("digital")

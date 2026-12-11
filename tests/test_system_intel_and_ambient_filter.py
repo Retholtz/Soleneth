@@ -1388,8 +1388,8 @@ class TestSystemIntelAndAmbientFilter(unittest.TestCase):
             for utter in (
                 "Next half.",
                 "Next system on route",
-                "No, we're not going there. We are using the Neutron Superhighway to the last location. So we need the next hop.",
-                "We do not have the next system plotted. Plot to the next system, please.",
+                "Set course for the next hop.",
+                "Plot to the next system please.",
             ):
                 ev.clear()
                 res = ge.intercept_voice_turn(utter, agent_name="Soleneth")
@@ -1397,6 +1397,13 @@ class TestSystemIntelAndAmbientFilter(unittest.TestCase):
                 self.assertEqual(res.action_type, "plot_next_hop")
                 self.assertTrue(ev.wait(timeout=2.0), f"Timed out on '{utter}'")
                 self.assertEqual(routed[-1], "PSR J1752-2806")
+
+            # Multi-clause conversational speech mentioning "next hop" must pass through to the LLM
+            res_conv = ge.intercept_voice_turn(
+                "No, we're not going there. We are using the Neutron Superhighway to the last location. So we need the next hop.",
+                agent_name="Soleneth",
+            )
+            self.assertFalse(res_conv.handled)
 
             # Without active plotter route, phonetic "Next half." must NOT hijack unrelated speech
             ge.manager.ed_plotter.next_sys = ""

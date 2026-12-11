@@ -287,7 +287,8 @@ class TestHardwareService(unittest.TestCase):
 
     def test_cpu_monitor_backend_query(self):
         cpu = CpuMonitorBackend()
-        data = cpu.query()
+        with patch.object(cpu, "_query_user_mode_cpu_temp", return_value=None):
+            data = cpu.query()
         self.assertIn("cpu_name", data)
         self.assertIn("load_pct", data)
         self.assertIsNone(data["temp_c"])
@@ -318,6 +319,7 @@ class TestHardwareService(unittest.TestCase):
         with patch("core.hardware_service.PYNVML_AVAILABLE", False), \
              patch("core.hardware_service.AmdAdlBackend") as mock_adl_cls, \
              patch("core.hardware_service.WindowsGpuFallback") as mock_win_cls, \
+             patch.object(CpuMonitorBackend, "_query_user_mode_cpu_temp", return_value=None), \
              patch("core.hardware_service.logger") as mock_logger:
             mock_adl_cls.return_value.initialized = False
             mock_win_inst = mock_win_cls.return_value
@@ -355,8 +357,8 @@ class TestHardwareService(unittest.TestCase):
         self.assertNotIn("WinRing0", spec_text)
         with open("core/hardware_service.py", "r", encoding="utf-8") as f:
             svc_text = f.read()
-        self.assertNotIn("LibreHardwareMonitor", svc_text)
-        self.assertNotIn("OpenHardwareMonitor", svc_text)
+        self.assertNotIn("LibreHardwareMonitorLib", svc_text)
+        self.assertNotIn("WinRing0", svc_text)
         self.assertNotIn("AddReference", svc_text)
 
         temp_dir = tempfile.gettempdir()

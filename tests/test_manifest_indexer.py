@@ -78,8 +78,14 @@ class TestManifestIndexer(unittest.TestCase):
         self.assertEqual(len(data["turns"]), 2)
         self.assertEqual(data["turns"][1]["tools_used"], ["web_search"])
 
-        # Raw transcript in memory must be reset for next session
+        # Raw transcript in memory is cleared while silent flush (rotate_file=False) preserves session_id
         self.assertEqual(len(mgr.raw_transcript), 0)
+        self.assertEqual(mgr.session_id, flushed_id)
+
+        # Explicit rotate_file=True rotates to a fresh session_id
+        mgr.record_turn("user", "Start fresh")
+        rotated_id = mgr.flush_session_to_disk(rotate_file=True)
+        self.assertEqual(rotated_id, flushed_id)
         self.assertNotEqual(mgr.session_id, flushed_id)
 
     def test_empty_session_flush_returns_none(self):

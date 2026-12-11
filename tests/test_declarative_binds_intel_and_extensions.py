@@ -1650,6 +1650,7 @@ class TestProjectTrackerConstructionPOIAndCargoManifest(unittest.TestCase):
             fake_engine.is_user_speaking = False
             fake_engine._user_speaking = False
             fake_engine.is_tool_executing = False
+            fake_engine.tts_manager = None
             fake_engine._get_tts_playback_lock = None
             cc.engine = fake_engine
             dispatched_prompts = []

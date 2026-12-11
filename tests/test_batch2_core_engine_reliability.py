@@ -209,7 +209,7 @@ class TestSessionAndConfigBatch2(unittest.TestCase):
         self.assertEqual(reloaded["tts_voice"], "Puck")
         self.assertEqual(reloaded["api"]["voice_name"], "Puck")
         self.assertEqual(reloaded["tts_speed"], 1.25)
-        self.assertEqual(reloaded["tts_pace"], "brisk")
+        self.assertNotIn("tts_pace", reloaded)
         self.assertEqual(reloaded["voice_accent"], "British")
         self.assertEqual(reloaded["mode"], "ptt")
         self.assertEqual(reloaded["ptt_key"], "F12")
@@ -359,7 +359,7 @@ class TestEngineAndGuiBridgeBatch2(unittest.IsolatedAsyncioTestCase):
         chunk1 = SimpleNamespace(
             tool_call=None,
             server_content=SimpleNamespace(
-                input_transcription=SimpleNamespace(text="pause "),
+                input_transcription=SimpleNamespace(text="pause music"),
                 model_turn=None,
                 output_transcription=None,
                 grounding_metadata=None,
@@ -370,7 +370,7 @@ class TestEngineAndGuiBridgeBatch2(unittest.IsolatedAsyncioTestCase):
         chunk2 = SimpleNamespace(
             tool_call=None,
             server_content=SimpleNamespace(
-                input_transcription=SimpleNamespace(text="music"),
+                input_transcription=SimpleNamespace(text=""),
                 model_turn=None,
                 output_transcription=None,
                 grounding_metadata=None,
@@ -483,6 +483,21 @@ class TestEngineAndGuiBridgeBatch2(unittest.IsolatedAsyncioTestCase):
             fake_svc.close.assert_awaited_once()
         finally:
             loop.close()
+
+    def test_engine_directive_contains_closed_loop_verification(self):
+        """Verifies core/engine.py contains the Closed-Loop Outcome Verification and Self-Correction Protocol."""
+        engine_file = os.path.join(os.path.dirname(__file__), "..", "core", "engine.py")
+        with open(engine_file, "r", encoding="utf-8") as f:
+            content = f.read()
+
+        self.assertIn("CLOSED-LOOP OUTCOME VERIFICATION & AUTONOMOUS SELF-CORRECTION", content)
+        self.assertIn("The Closed-Loop Execution Rule:", content)
+        self.assertIn("Mandatory Visual Outcome Verification:", content)
+        self.assertIn("capture_screen_snapshot", content)
+        self.assertIn("Autonomous Self-Correction Loop ('Keep Trying Until It Succeeds')", content)
+        self.assertIn("find_and_click_element", content)
+        self.assertIn("target_description='document canvas'", content)
+        self.assertNotIn("Avoid calling `capture_screen_snapshot` after routine atomic actions", content)
 
 
 if __name__ == "__main__":

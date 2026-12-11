@@ -129,7 +129,8 @@ class TestAgnosticTelemetryProvider(unittest.TestCase):
             self.assertIn("'Kliff', 'Oongka', 'Damiane'", multi_dir)
             self.assertIn("Do NOT randomly pick a different protagonist", multi_dir)
 
-            # Fast-path macro is silent (tts_message is None)
+            # Fast-path macro is silent when confirmation_level is explicitly 'silent' (tts_message is None)
+            mgr.set_confirmation_level("crimson_desert", "silent")
             ge = GameEngine(profiles_path=str(pfile))
             with patch("core.game_manager.send_directinput_key", create=True), \
                  patch("core.game_macro_runner.send_directinput_key", create=True):
@@ -181,7 +182,7 @@ class TestAgnosticTelemetryProvider(unittest.TestCase):
         self.assertEqual(res3["key"], "state_overheating")
 
     def test_gui_bridge_toggle_and_engine_live_injection(self):
-        """Verify GuiBridge.toggle_game_telemetry toggles service and Engine injects into Flash Live."""
+        """Verify GuiBridge.toggle_game_telemetry toggles service and Engine dispatches proactive tactical alert."""
         from core.gui_bridge import GuiBridge
         from core.engine import SolenethEngine
 
@@ -191,13 +192,24 @@ class TestAgnosticTelemetryProvider(unittest.TestCase):
             engine.is_running = True
             engine.is_speaking = False
             engine._is_speaking = False
-            engine.session = MagicMock()
-            engine.session.send_client_content = AsyncMock()
+            engine.is_tool_executing = False
+            engine.tts_manager = None
+            engine.client = None
+            engine.genai_client = None
+            engine.game_mgr = None
+            engine.game_engine = None
+            engine._get_active_roster_game_id = lambda: ""
+            engine._get_tts_playback_lock = lambda: MagicMock(locked=MagicMock(return_value=False))
+            engine.post_proactive_event = MagicMock()
             engine.telemetry_service = TelemetryService(on_copilot_trigger=engine.inject_tactical_alert)
 
             async def _run():
                 await engine.inject_tactical_alert("Co-pilot alert: Health critical at 20%.")
-                engine.session.send_client_content.assert_awaited_once()
+                engine.post_proactive_event.assert_called_once()
+                self.assertEqual(
+                    engine.post_proactive_event.call_args.kwargs["alert_text"],
+                    "Health critical at 20%.",
+                )
 
             asyncio.run(_run())
 
@@ -221,6 +233,80 @@ class TestAgnosticTelemetryProvider(unittest.TestCase):
             self.assertFalse(res_off["telemetry_enabled"])
             self.assertFalse(profile_dict["telemetry_enabled"])
             self.assertFalse(bridge._engine.telemetry_service.enabled)
+
+
+class TestJournalWatcherAndGameContext(unittest.TestCase):
+    def setUp(self):
+        import os
+        from core.telemetry import DeclarativeFileTelemetryAdapter
+        from core.game_manager import GameManager
+        self._tmp = tempfile.TemporaryDirectory()
+        self.temp_dir = self._tmp.name
+        self.watcher = DeclarativeFileTelemetryAdapter(game_id="elite_dangerous", journal_dir=self.temp_dir)
+        self.mgr = GameManager(profiles_path=os.path.join(self.temp_dir, "test_profiles.json"))
+
+    def tearDown(self):
+        self.watcher.stop()
+        self.mgr.close()
+        self._tmp.cleanup()
+
+    def test_parse_journal_and_ship_loadout_events(self):
+        self.watcher._parse_event_line(json.dumps({"timestamp": "2026-10-03T21:00:00Z", "event": "FSDJump", "StarSystem": "Sol", "Body": "Earth", "Docked": False}))
+        self.watcher._parse_event_line(json.dumps({"timestamp": "2026-10-03T21:05:00Z", "event": "Docked", "StationName": "Li Qing Jao", "StarSystem": "Sol"}))
+        self.assertTrue(self.watcher.state["docked"])
+        self.assertEqual(self.watcher.state["station"], "Li Qing Jao")
+        self.assertIn("Li Qing Jao", self.watcher.get_summary_prompt_context())
+
+        self.watcher._parse_event_line(json.dumps({"event": "SupercruiseEntry", "StarSystem": "Sol"}))
+        self.assertTrue(self.watcher.state["supercruise"])
+        self.watcher._parse_event_line(json.dumps({"event": "SupercruiseExit", "Body": "Moon"}))
+        self.assertFalse(self.watcher.state["supercruise"])
+        self.watcher._parse_event_line(json.dumps({"event": "Loadout", "Ship": "anaconda", "ShipName": "Nebula Wanderer", "HullHealth": 0.95}))
+        self.watcher._parse_event_line(json.dumps({"event": "ShieldState", "ShieldsUp": False}))
+        summary = self.watcher.get_summary_prompt_context()
+        self.assertIn("Nebula Wanderer", summary)
+        self.assertIn("OFFLINE", summary)
+        self.assertIn("95%", summary)
+
+    def test_journal_file_tail_and_game_context_injection(self):
+        import os
+        import time
+        from core.gui_bridge import GUIBridge
+        from tools.dispatcher import ToolDispatcher
+        from tools.game_tools import register_game_tools
+
+        jfile = os.path.join(self.temp_dir, "Journal.2026-10-04T080000.01.log")
+        with open(jfile, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"event": "FSDJump", "StarSystem": "Achenar", "Body": "Achenar 3", "Docked": False}) + "\n")
+        self.watcher.start()
+        time.sleep(0.3)
+        self.assertEqual(self.watcher.state["star_system"], "Achenar")
+
+        self.assertEqual(self.mgr.get_active_game_context(), "")
+        self.mgr.add_game("Elite Dangerous", process_name="EliteDangerous64.exe", keybinds={"deploy heat sink": {"key": "v", "modifiers": [], "description": "Deploy Heat Sink"}})
+        self.mgr.set_active_profile("elite_dangerous")
+        self.mgr.set_game_mode(True, user_explicit=True)
+        self.mgr.get_profile("elite_dangerous")["scratchpad_raw"] = "Farm 50 Polonium in Shinrarta"
+        mock_watcher = MagicMock()
+        mock_watcher.get_summary_prompt_context.return_value = "[LIVE GAME TELEMETRY: Elite Dangerous]\n- Location: Shinrarta Dezhra | Status: Normal Space"
+        self.mgr.ed_watcher = mock_watcher
+
+        ctx = self.mgr.get_active_game_context()
+        self.assertIn("=== ACTIVE GAME COMPANION: Elite Dangerous ===", ctx)
+        self.assertIn("Farm 50 Polonium in Shinrarta", ctx)
+        self.assertIn("deploy heat sink", ctx)
+
+        dispatcher = ToolDispatcher()
+        tools = register_game_tools(dispatcher, self.mgr)
+        with patch("tools.os_controls._send_scancode_event"):
+            self.assertEqual(tools["trigger_game_action"]("deploy heat sink")["status"], "executed")
+
+        bridge = GUIBridge(MagicMock(dispatcher=dispatcher, game_mgr=self.mgr))
+        bridge.game_mgr = self.mgr
+        self.mgr.ed_watcher = MagicMock(state={"game": "Elite Dangerous", "active": True, "star_system": "Sol", "station": "Li Qing Jao", "docked": True})
+        t_live = bridge.get_game_telemetry()
+        self.assertTrue(t_live["active"])
+        self.assertEqual(t_live["station"], "Li Qing Jao")
 
 
 if __name__ == "__main__":

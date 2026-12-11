@@ -573,9 +573,9 @@ class TestDocumentPipelineWorkOrder(unittest.IsolatedAsyncioTestCase):
             def generate_content(self, model, contents, config=None):
                 calls_seen.append(model)
                 if len(calls_seen) == 1:
-                    # Tier 3 produces script using forbidden pathlib
-                    return SimpleNamespace(text="```python\nfrom pathlib import Path\nprint('hello')\n```")
-                # Tier 2 patches pathlib -> os.path in-place
+                    # Tier 3 produces script using forbidden ctypes
+                    return SimpleNamespace(text="```python\nimport ctypes\nprint('hello')\n```")
+                # Tier 2 patches ctypes -> os in-place
                 return SimpleNamespace(text="```python\nimport os\nprint('repaired_ok')\n```")
 
         disp = ToolDispatcher(config_getter=lambda: future_cfg)

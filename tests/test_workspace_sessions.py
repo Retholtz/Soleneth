@@ -241,13 +241,18 @@ class TestWorkspaceSessions(unittest.TestCase):
             }
         }
         svc.active_state = {
+            "campaign_id": "elf_hunt",
             "latest_recap": "Joe found a tarnished locket. They face the decision of reporting to Chief Olaf.",
             "current_location": "Investigation scene",
             "characters": {}
         }
+        svc.save_active_campaign_state()
 
         mock_engine = MagicMock()
         mock_engine.is_running = True
+        mock_engine._active_pipeline_mode = "modular"
+        mock_engine.session_mgr = None
+        mock_engine.session_manager = None
         mock_engine.active_workspace_type = "campaign"
         mock_engine.active_workspace_context_id = "elf_hunt"
         mock_engine.send_text = AsyncMock()

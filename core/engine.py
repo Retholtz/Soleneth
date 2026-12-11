@@ -5779,6 +5779,10 @@ class SolenethEngine:
 
                     # 6. Turn Complete
                     if server_content.turn_complete:
+                        # Finalize any pending user speech BEFORE resetting turn suppression flags
+                        pending_user_speech = self.current_user_speech.strip()
+                        if pending_user_speech:
+                            await self._handle_finalized_live_user_speech(pending_user_speech, agent_name=agent_name)
                         was_suppressed = bool(getattr(self, "_suppress_live_turn_audio", False) or getattr(self, "_macro_suppressed_turn", False))
                         self._suppress_live_turn_audio = False
                         self._macro_suppressed_turn = False
@@ -5791,23 +5795,6 @@ class SolenethEngine:
                         deferred_override_prompt = getattr(self, "_deferred_tier_override_prompt", None)
                         self._deferred_tier_override_prompt = None
                         self._kill_playback_flag = False
-                        # Finalize user speech if not already finalized
-                        clean_user_speech = self.current_user_speech.strip()
-                        if clean_user_speech:
-                            self.notify("chat_event", {
-                                "type": "user",
-                                "content": clean_user_speech,
-                                "source": "voice"
-                            })
-                            self.session_lifecycle.record_turn("user", clean_user_speech)
-                            self._record_routable_user_prompt(clean_user_speech)
-                            self.current_user_speech = ""
-                            if not deferred_override_prompt:
-                                tier_cmd = self.parse_tier_control_command(clean_user_speech, agent_name=agent_name)
-                                if tier_cmd or getattr(self, "_pending_tier_override", None):
-                                    deferred_override_prompt = clean_user_speech
-                                else:
-                                    self._record_routable_user_prompt(clean_user_speech)
 
                         clean_turn_text = "" if was_suppressed else self.current_turn_text.strip()
                         if clean_turn_text:

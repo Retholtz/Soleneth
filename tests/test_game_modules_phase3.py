@@ -183,9 +183,9 @@ class TestPhase3FrontendWiring(unittest.TestCase):
         self.assertIn("btn-calibrate-hud-bars", games_js)
         self.assertIn("game-uipi-warning-banner", html)
         self.assertIn("game-uipi-warning-banner", games_js)
-        self.assertIn("ptt-quick-bind-btn", html)
-        self.assertIn("Gamepad_LB", html)
-        self.assertIn("ptt-quick-bind-btn", app_js)
+        self.assertIn("pttKeybindBtn", html)
+        self.assertIn("Gamepad or HOTAS", html)
+        self.assertIn("pttKeybindBtn", app_js)
         self.assertIn("Mouse4 (Side Back)", app_js)
 
 

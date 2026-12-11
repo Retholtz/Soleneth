@@ -254,7 +254,7 @@ class TestGearKnowledgeAndSalvage(unittest.TestCase):
         )
 
         prompt = self.service.build_gm_context_prompt()
-        self.assertIn("[CONFISCATED, STORED, OR LOST PARTY ITEMS / WORLD CACHES]", prompt)
+        self.assertIn("[CONFISCATED & STORED PARTY ITEMS / WORLD CACHES]", prompt)
         self.assertIn("Knowledge to players: unknown", prompt)
         self.assertIn("Holder/Beast: Red Dragon", prompt)
         self.assertIn("UNSALVAGEABLE/DESTROYED", prompt)

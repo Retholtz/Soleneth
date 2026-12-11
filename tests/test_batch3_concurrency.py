@@ -1,6 +1,7 @@
 import os
 import time
 import json
+import tempfile
 import threading
 import unittest
 from unittest.mock import MagicMock, patch
@@ -11,18 +12,15 @@ from core.session_lifecycle import SessionLifecycleManager
 
 class TestBatch3Concurrency(unittest.TestCase):
     def test_atomic_config_write(self):
-        test_file = "test_config_atomic.json"
         data = {"status": "ok", "timestamp": time.time()}
-        
-        try:
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            test_file = os.path.join(tmpdir, "test_config_atomic.json")
             save_config_atomic(data, config_path=test_file)
             self.assertTrue(os.path.exists(test_file))
             with open(test_file, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
             self.assertEqual(loaded["status"], "ok")
-        finally:
-            if os.path.exists(test_file):
-                os.remove(test_file)
 
     def test_concurrent_singleton_initialization(self):
         from core.user_memory import get_user_memory

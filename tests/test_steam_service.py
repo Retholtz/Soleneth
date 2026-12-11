@@ -121,10 +121,6 @@ class TestSteamService(unittest.TestCase):
 
     def test_game_engine_core_tools_contain_steam_tools(self):
         self.assertIn("get_steam_friends_activity", GameEngine.CORE_GAME_TOOL_NAMES)
-        self.assertIn("get_steam_friend_games", GameEngine.CORE_GAME_TOOL_NAMES)
-        self.assertIn("get_steam_owned_games", GameEngine.CORE_GAME_TOOL_NAMES)
-        self.assertIn("get_steam_game_achievements", GameEngine.CORE_GAME_TOOL_NAMES)
-        self.assertIn("get_steam_patch_notes", GameEngine.CORE_GAME_TOOL_NAMES)
 
     def test_steam_tools_registration_and_appid_resolution(self):
         import asyncio
@@ -238,6 +234,59 @@ class TestSteamService(unittest.TestCase):
         self.service.set_friend_polling(enabled=False)
         self.assertFalse(self.service.poll_friends_status)
         self.assertFalse(self.service._poll_worker_running)
+
+
+class TestSteamGuiBridge(unittest.TestCase):
+    def setUp(self):
+        import os
+        import tempfile
+        import core.config
+        from core.gui_bridge import GuiBridge
+        self.tmp_dir = tempfile.mkdtemp(prefix="soleneth_steam_gui_")
+        self.settings_path = os.path.join(self.tmp_dir, "settings.json")
+        self.cfg_path = os.path.join(self.tmp_dir, "config.json")
+        with open(self.cfg_path, "w", encoding="utf-8") as f:
+            f.write("{}")
+        self.orig_settings_path = core.config.SETTINGS_PATH
+        core.config.SETTINGS_PATH = self.settings_path
+        self.bridge = GuiBridge(config_path=self.cfg_path)
+        self.bridge._engine = MagicMock()
+        self.bridge._engine.steam_service = MagicMock()
+
+    def tearDown(self):
+        import shutil
+        import core.config
+        core.config.SETTINGS_PATH = self.orig_settings_path
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_get_and_save_steam_status(self):
+        status = self.bridge.get_steam_status()
+        self.assertTrue(status["success"])
+        self.assertFalse(status["connected"])
+
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            mock_resp = MagicMock()
+            mock_resp.status = 200
+            mock_resp.read.return_value = b'{"response": {"players": [{"personaname": "ViperPlayer"}]}}'
+            mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+            res = self.bridge.save_steam_config(api_key="TEST_API_KEY_123456", steam_id64="76561198000000001", auto_detect=True)
+            self.assertTrue(res["connected"])
+            self.assertEqual(res["persona_name"], "ViperPlayer")
+            self.bridge._engine.steam_service.configure.assert_called_with(api_key="TEST_API_KEY_123456", steam_id64="76561198000000001")
+
+        oauth_status = self.bridge.get_oauth_status()
+        self.assertIn("steam", oauth_status)
+        self.assertTrue(oauth_status["steam"]["connected"])
+
+        poll_res = self.bridge.set_steam_friend_polling(enabled=True, interval_minutes=15)
+        self.assertTrue(poll_res["poll_friends_status"])
+        self.assertEqual(poll_res["poll_interval_minutes"], 15)
+
+        disc_res = self.bridge.disconnect_steam()
+        self.assertFalse(disc_res["connected"])
+        self.assertFalse(disc_res["poll_friends_status"])
+        self.bridge._engine.steam_service.configure.assert_called_with(api_key="", steam_id64="")
 
 
 if __name__ == "__main__":

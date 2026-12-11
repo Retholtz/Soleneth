@@ -288,6 +288,7 @@ class TestGameNavAndFallback(unittest.TestCase):
             "deploy landing gear": {"key": "l", "modifiers": [], "description": "Toggle landing gear"}
         })
         self.mgr.set_active_profile("elite_dangerous")
+        self.mgr.set_game_mode(True, user_explicit=True)
 
         # 1. Game Mode Enabled: Context is strictly locked to Elite Dangerous
         self.assertTrue(self.mgr.is_game_mode_active())
@@ -318,6 +319,7 @@ class TestGameNavAndFallback(unittest.TestCase):
 
         self.mgr.add_game("Elite Dangerous", process_name="EliteDangerous64.exe")
         self.mgr.set_active_profile("elite_dangerous")
+        self.mgr.set_game_mode(True, user_explicit=True)
 
         status = bridge.get_game_mode()
         self.assertTrue(status["is_active"])
@@ -361,9 +363,10 @@ class TestGameNavAndFallback(unittest.TestCase):
             notifications.append((enabled, gid, gname))
         self.mgr.on_game_mode_changed = on_changed
 
-        self.mgr.set_active_profile("crimson_desert")
-        self.assertTrue(self.mgr.game_mode_enabled)
-        self.assertTrue(self.mgr.is_game_mode_active())
+        with patch.object(self.mgr, "is_game_running", return_value=True):
+            self.mgr.set_active_profile("crimson_desert")
+            self.assertTrue(self.mgr.game_mode_enabled)
+            self.assertTrue(self.mgr.is_game_mode_active())
         self.assertEqual(len(notifications), 1)
         self.assertEqual(notifications[0], (True, "crimson_desert", "Crimson Desert"))
 
@@ -395,15 +398,18 @@ class TestGameNavAndFallback(unittest.TestCase):
         from core.engine import Engine
         engine = Engine(config_getter=lambda: {"api": {"system_instruction": "You are Soleneth desktop assistant."}})
         engine.game_mgr = self.mgr
+        if getattr(engine, "game_engine", None) is not None:
+            engine.game_engine.manager = self.mgr
         self.mgr.add_game("Crimson Desert")
         self.mgr.data["profiles"]["crimson_desert"]["universe_name"] = "Pywel"
         self.mgr.set_active_profile("crimson_desert")
+        self.mgr.set_game_mode(True, user_explicit=True)
         self.assertTrue(self.mgr.is_game_mode_active())
 
         # 1. System instruction when Game Mode is active
         sys_inst = engine._build_system_instruction()
-        self.assertIn("IN-CHARACTER GAME MODE ENGAGED — CRIMSON DESERT", sys_inst)
-        self.assertIn("ZERO TOLERANCE FOR OUT-OF-UNIVERSE DEVIATION", sys_inst)
+        self.assertIn("IN-CHARACTER GAME MODE — CRIMSON DESERT", sys_inst)
+        self.assertIn("UNIVERSE IMMERSION: You are completely immersed in Pywel", sys_inst)
         self.assertIn("Pywel", sys_inst)
         self.assertIn("disable Game Mode", sys_inst)
         # User-configured personality is preserved in-character during Game Mode
@@ -481,6 +487,7 @@ class TestGameNavAndFallback(unittest.TestCase):
         engine.game_mgr = self.mgr
         self.mgr.add_game("Crimson Desert")
         self.mgr.set_active_profile("crimson_desert")
+        self.mgr.set_game_mode(True, user_explicit=True)
 
         # Initial active state
         self.assertTrue(self.mgr.is_game_mode_active())
@@ -533,6 +540,136 @@ class TestGameNavAndFallback(unittest.TestCase):
             self.assertEqual(res["status"], "map_not_open")
             self.assertFalse(res["success"])
             self.assertIn("Attempted to open the map with 'm'", res["message"])
+
+
+class TestGameEngineCoreAndBridgeCRUD(unittest.TestCase):
+    def setUp(self):
+        import shutil
+        self._tmp_dir = tempfile.mkdtemp(prefix="soleneth_ge_crud_")
+        self.test_json = os.path.join(self._tmp_dir, "games_profiles.json")
+        self.mgr = GameManager(profiles_path=self.test_json)
+
+    def tearDown(self):
+        import shutil
+        self.mgr.close()
+        shutil.rmtree(self._tmp_dir, ignore_errors=True)
+
+    def test_scancode_dictionary_coverage(self):
+        from tools.os_controls import SCANCODE_MAP
+        for k in ("w", "i", "h", "delete", "shift"):
+            self.assertIn(k, SCANCODE_MAP)
+
+    def test_profile_crud_keybinds_and_scratchpad(self):
+        self.assertEqual(self.mgr.data.get("profiles"), {})
+        self.assertEqual(self.mgr.data.get("active_profile"), "")
+        self.assertIsNone(self.mgr.get_active_profile())
+
+        res = self.mgr.add_game("Star Citizen", process_name="StarCitizen.exe", keybinds={"quantum drive": {"key": "b", "modifiers": [], "description": "Engage QT"}})
+        self.assertTrue(res["success"])
+        self.mgr.add_game("Cyberpunk 2077", process_name="Cyberpunk2077.exe")
+        self.assertEqual(self.mgr.data["active_profile"], "star_citizen")
+        self.assertTrue(self.mgr.set_active_profile("cyberpunk_2077"))
+        self.assertFalse(self.mgr.set_active_profile("non_existent_game"))
+
+        self.assertTrue(self.mgr.set_keybind("cyberpunk_2077", phrase="dodge roll", key="space", modifiers=["alt"], description="Quick evasive roll"))
+        g_cp = self.mgr.get_profile("cyberpunk_2077")
+        self.assertEqual(g_cp["keybinds"]["dodge roll"]["modifiers"], ["alt"])
+        self.assertTrue(self.mgr.update_scratchpad("cyberpunk_2077", "active_quests", "Defeat the Mountain Beast"))
+        self.assertIn("Defeat the Mountain Beast", g_cp["scratchpad"]["active_quests"])
+
+        with patch("tools.os_controls._send_scancode_event") as mock_send:
+            trig = self.mgr.trigger_action("quantum drive")
+            self.assertIn(trig["status"], ("executed", "ignored"))
+        self.mgr.set_active_profile("star_citizen")
+        with patch("tools.os_controls._send_scancode_event") as mock_send:
+            ok = self.mgr.trigger_action("quantum drive")
+            self.assertEqual(ok["status"], "executed")
+            self.assertTrue(mock_send.called)
+        self.assertEqual(self.mgr.trigger_action("unknown gesture")["status"], "ignored")
+
+        self.assertTrue(self.mgr.delete_game("star_citizen")["success"])
+        self.assertEqual(self.mgr.data["active_profile"], "cyberpunk_2077")
+        self.assertTrue(self.mgr.delete_game("cyberpunk_2077")["success"])
+        self.assertEqual(self.mgr.data["active_profile"], "")
+
+    def test_elite_dangerous_binds_xml_parser(self):
+        import shutil
+        temp_dir = tempfile.mkdtemp(prefix="ed_binds_test_")
+        try:
+            binds_file = os.path.join(temp_dir, "Custom.4.0.binds")
+            with open(binds_file, "w", encoding="utf-8") as f:
+                f.write("""<?xml version="1.0" encoding="UTF-8"?>
+<Root PresetName="Custom">
+    <DeployHeatSink><Primary Device="Keyboard" Key="Key_V" /><Secondary Device="{NoDevice}" Key="" /></DeployHeatSink>
+    <ToggleFlightAssist><Primary Device="Keyboard" Key="Key_Z" /><Secondary Device="{NoDevice}" Key="" /></ToggleFlightAssist>
+    <ChargeECM><Primary Device="Keyboard" Key="Key_C"><Modifier Device="Keyboard" Key="Key_LeftShift" /></Primary></ChargeECM>
+    <IncreaseEnginesPower><Primary Device="Keyboard" Key="Key_Up" /></IncreaseEnginesPower>
+</Root>""")
+            self.mgr.add_game("Elite Dangerous", bindings_dir=temp_dir)
+            from core.binds_scanners import scan_profile_bindings
+            discovered = scan_profile_bindings(self.mgr.get_profile("elite_dangerous"), game_id="elite_dangerous")
+            self.assertEqual(discovered["deploy heat sink"]["key"], "v")
+            self.assertEqual(discovered["charge ecm"]["modifiers"], ["leftshift"])
+            self.assertEqual(discovered["divert power to engines"]["key"], "up")
+            sync_res = self.mgr.sync_game_binds("elite_dangerous")
+            self.assertTrue(sync_res["success"])
+            self.assertGreaterEqual(sync_res["count"], 4)
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    def test_directinput_key_validation_and_recall_fighter_macro(self):
+        from tools.os_controls import SCANCODE_MAP, send_directinput_key, send_directinput_combo
+        from core.game_macro_runner import MacroRunner
+        from core.api_telemetry import VALID_FEATURE_TAGS, api_feature_context
+
+        self.assertFalse(send_directinput_key("nonexistent_key_123"))
+        with patch("tools.os_controls._send_scancode_event") as mock_send:
+            self.assertTrue(send_directinput_key("w", duration_sec=0.001))
+            self.assertTrue(mock_send.called)
+            self.assertTrue(send_directinput_combo(["shift"], "delete", hold_duration=0.001))
+            for i in range(10):
+                self.assertEqual(SCANCODE_MAP[f"num{i}"], SCANCODE_MAP[f"numpad_{i}"])
+                self.assertEqual(SCANCODE_MAP[f"num_{i}"], SCANCODE_MAP[f"numpad_{i}"])
+            mock_send.reset_mock()
+            self.assertTrue(send_directinput_key("num0", duration_sec=0.001))
+            self.assertEqual(mock_send.call_args_list[0].args, (0x52, 0))
+            self.assertFalse(send_directinput_combo(["shift"], "nonexistent_key_123", hold_duration=0.001))
+
+        runner = MacroRunner()
+        profile = {
+            "display_name": "Elite Dangerous",
+            "module_id": "elite_dangerous",
+            "keybinds": {
+                "order request dock": {
+                    "key": "numpad_0", "modifiers": [], "description": "Order Request Dock",
+                    "source": "auto_detected", "action_id": "OrderRequestDock", "device": "keyboard",
+                }
+            },
+        }
+        fail_res = runner._run_sequence(name="bad_key", seq_def={"steps": [{"action": "press", "key": "nonexistent_key_123", "delay_ms": 0}], "sync": True}, profile=profile, state_flags={})
+        self.assertEqual(fail_res["status"], "failed")
+        with patch("tools.os_controls.send_directinput_key", return_value=True) as mock_key:
+            self.assertEqual(runner.execute_action("recall fighter", profile=profile)["status"], "executed")
+            mock_key.assert_called_once_with("numpad_0")
+        self.assertIn("elite_ambient_radio", VALID_FEATURE_TAGS)
+        with api_feature_context("elite_ambient_radio", "radio_chatter") as ctx:
+            self.assertEqual(ctx["feature_tag"], "elite_ambient_radio")
+
+    def test_gui_bridge_game_crud_and_macro_dispatch(self):
+        bridge = GUIBridge(MagicMock())
+        bridge.game_mgr = self.mgr
+        add_res = bridge.add_game_profile("Star Citizen", "StarCitizen.exe")
+        self.assertTrue(add_res["success"])
+        self.assertIn("star_citizen", bridge.get_game_profiles()["profiles"])
+        self.assertTrue(bridge.save_game_keybind("star_citizen", "open inventory", "i", [], "Open Inventory")["success"])
+        with patch("tools.os_controls._send_scancode_event") as mock_send:
+            res = bridge.test_game_macro("open inventory")
+            self.assertEqual(res["status"], "executed")
+            self.assertTrue(mock_send.called)
+        self.assertTrue(bridge.update_game_scratchpad("star_citizen", "Note 1")["success"])
+        self.assertFalse(bridge.set_active_game_profile("invalid_game_xyz")["success"])
+        self.assertFalse(bridge.add_game_profile("   ")["success"])
+        self.assertTrue(bridge.delete_game_profile("star_citizen")["success"])
 
 
 if __name__ == "__main__":

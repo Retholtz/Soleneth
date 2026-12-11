@@ -99,11 +99,11 @@ class TestDnDSpellParsing(unittest.TestCase):
 
         # Check levels and damages
         s_map = {s["name"]: s for s in sanitized}
-        self.assertEqual(s_map["Light"]["level"], "Cantrip")
+        self.assertEqual(s_map["Light"]["level"], 0)
         self.assertEqual(s_map["Shocking Grasp"]["damage"], "1d8 Lightning")
-        self.assertEqual(s_map["Burning Hands"]["level"], "1st Level")
+        self.assertEqual(s_map["Burning Hands"]["level"], 1)
         self.assertEqual(s_map["Burning Hands"]["damage"], "3d6 Fire")
-        self.assertEqual(s_map["Dragon's Breath"]["level"], "2nd Level")
+        self.assertEqual(s_map["Dragon's Breath"]["level"], 2)
 
     def test_sanitize_weapons_filter_spells(self):
         raw_weapons = [

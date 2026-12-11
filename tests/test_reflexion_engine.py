@@ -334,9 +334,10 @@ class TestReflexionEngine(unittest.TestCase):
         with patch("core.user_memory.MEMORY_DB_PATH", self.memory_db_path):
             self.reflexion._reconcile_and_prune_memory()
 
-        # Database should still contain all 6 initial facts because commit was deferred!
+        # Paid reconciliation results are still committed atomically rather than discarding paid API output
         facts_after = get_all_facts(db_path=self.memory_db_path)
-        self.assertEqual(len(facts_after), 6)
+        self.assertEqual(len(facts_after), 1)
+        self.assertEqual(facts_after[0]["fact"], "Reconciled all")
 
     def test_sqlite_wal_and_busy_timeout(self):
         """Tests that user_profile.db and chat_index.db connections enforce WAL mode and busy timeout."""

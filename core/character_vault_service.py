@@ -692,6 +692,8 @@ class CharacterVaultService:
         feats = ch.get("features_and_traits") or ch.get("traits_and_abilities") or ch.get("features") or []
         raw_attrs = ch.get("attributes") or {}
 
+        from core.parsers.dnd5e_parser import clean_traits_and_headers, sanitize_inventory, normalize_spell_level
+
         if is_coc:
             custom = ch.get("custom_meters") or {}
             san_cur = custom.get("sanity", {}).get("current", 50) if isinstance(custom.get("sanity"), dict) else (ch.get("sanity") or 50)
@@ -730,12 +732,11 @@ class CharacterVaultService:
                 },
                 "skills": ch.get("skills") or {},
                 "weapons": sanitize_character_weapons(ch.get("weapons") or [], ch.get("spells") or []),
-                "inventory": ch.get("inventory") or [],
+                "inventory": sanitize_inventory(ch.get("inventory") or []),
                 "features_and_traits": feats,
                 "backstory": ch.get("backstory_details") or {}
             }
 
-        from core.parsers.dnd5e_parser import clean_traits_and_headers, sanitize_inventory, normalize_spell_level
         class_level_clean = re.sub(r'[\(\[].*?[\)\]]', '', str(ch.get("class_level") or ch.get("archetype") or ch.get("class") or "Adventurer")).strip()
         feats = clean_traits_and_headers(feats)
         spells_clean = []
@@ -839,7 +840,7 @@ class CharacterVaultService:
             if not existing_root:
                 # First ensure canonical root baseline exists in vault
                 init_root = json.loads(json.dumps(character_data))
-                init_root["schema_version"] = "2.0"
+                init_root["schema_version"] = "2.1"
                 init_root["id"] = root_id
                 init_root["is_root"] = True
                 init_root["parent_id"] = None
@@ -860,7 +861,7 @@ class CharacterVaultService:
                 cnt += 1
 
             char_record = json.loads(json.dumps(character_data))
-            char_record["schema_version"] = "2.0"
+            char_record["schema_version"] = "2.1"
             char_record["id"] = branch_id
             char_record["is_root"] = False
             char_record["parent_id"] = root_id
@@ -868,7 +869,7 @@ class CharacterVaultService:
             char_record["name"] = f"{c_name} ({char_record['variant_label']})"
         else:
             char_record = json.loads(json.dumps(character_data))
-            char_record["schema_version"] = "2.0"
+            char_record["schema_version"] = "2.1"
             char_record["id"] = root_id
             char_record["is_root"] = True
             char_record["parent_id"] = None
@@ -941,7 +942,16 @@ class CharacterVaultService:
             char_record["defenses"] = character_data.get("defenses") or character_data.get("resistances") or ""
             char_record["resistances"] = character_data.get("resistances") or character_data.get("defenses") or ""
 
-        # Ensure universal_core & native_system_data exist for schema 2.0
+        if not char_record.get("level") or int(char_record.get("level") or 0) < 1:
+            m_lvl = re.search(r"\b(\d+)\b", arch_check)
+            char_record["level"] = max(1, min(30, int(m_lvl.group(1)))) if m_lvl else 1
+        if not str(char_record.get("archetype") or "").strip():
+            char_record["archetype"] = str(char_record.get("class_and_level") or char_record.get("class") or "Adventurer")
+        if isinstance(char_record.get("inventory"), list):
+            from core.parsers.dnd5e_parser import sanitize_inventory
+            char_record["inventory"] = sanitize_inventory(char_record["inventory"])
+
+        # Ensure universal_core & native_system_data exist for schema 2.1
         if "universal_core" not in char_record:
             char_record["universal_core"] = self._build_universal_core(char_record)
         if "native_system_data" not in char_record:

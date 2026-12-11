@@ -67,7 +67,7 @@ class TestGameModeLiveRotation(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("run_saved_script", filtered_names)
         self.assertNotIn("execute_automation_script", filtered_names)
         self.assertIn("close_window", filtered_names)
-        self.assertIn("close_application", filtered_names)
+        self.assertNotIn("close_application", filtered_names)
         self.assertIn("trigger_game_action", filtered_names)
 
         # In Desktop Mode (unfiltered)

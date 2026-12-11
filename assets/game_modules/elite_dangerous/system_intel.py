@@ -141,7 +141,7 @@ def _default_spansh_fetch(id64: int, timeout_sec: float = 6.0) -> Any:
 
 
 def _resolve_journal_files(journal_paths: Optional[List[str]] = None, max_files: int = 12) -> List[str]:
-    patterns = list(journal_paths or [DEFAULT_JOURNAL_GLOB])
+    patterns = [DEFAULT_JOURNAL_GLOB] if journal_paths is None else list(journal_paths)
     found: List[str] = []
     for pat in patterns:
         expanded = os.path.expandvars(os.path.expanduser(str(pat or "").strip()))

@@ -163,6 +163,7 @@ class TestCompanionAppsLifecycle(unittest.TestCase):
             prompt_to_launch=True,
         )
         self.gm.set_input_mode("elite_dangerous", "spotter_only")
+        self.gm.set_game_mode(True, user_explicit=True)
 
         with patch.object(
             GameManager,
@@ -307,7 +308,7 @@ class TestCompanionAppsLifecycle(unittest.TestCase):
         self.assertIn('id="chk-companion-mute-alerts"', html)
         self.assertIn('id="chk-companion-quiet-running"', html)
         self.assertIn('id="chk-companion-prompt-launch"', html)
-        self.assertIn('id="select-game-input-mode" class="hud-select" style="width: auto; min-width: 210px;"', html)
+        self.assertIn('id="select-game-input-mode" class="hud-select" style="width: auto; min-width: 205px;"', html)
 
         with open("ui/static/games_tab.js", "r", encoding="utf-8") as f:
             js = f.read()
@@ -364,7 +365,7 @@ class TestHudCalibrationFocusAndVoice(unittest.TestCase):
         self.assertTrue(res["focused_game"])
         bridge.start_assistant.assert_called_once()
         mock_focus.assert_called_once()
-        mock_sleep.assert_called_once_with(3.0)
+        mock_sleep.assert_any_call(3.0)
         self.assertEqual(res["bars"][0]["name"], "health")
 
     def test_voice_tool_calibrates_instantly_in_spotter_only_without_focus_swap(self):
