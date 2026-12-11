@@ -18,6 +18,14 @@ DEFAULT_CACHE_REL_PATH = os.path.join("data", "scratchpad", "last_tool_output.tx
 MAX_PAYLOAD_CHAR_LIMIT = 800
 SUMMARY_CHAR_LIMIT = 500
 
+# Script execution tools whose spilled payloads retain compact status & stdout/stderr diagnostics
+SCRIPT_EXECUTION_TOOLS = {
+    "execute_automation_script",
+    "run_saved_script",
+}
+SCRIPT_STDERR_CHAR_CAP = 800
+SCRIPT_STDOUT_CHAR_CAP = 1000
+
 # Structured control/handoff fields that should survive truncation on non-exempt tools
 PRESERVED_CONTROL_KEYS = (
     "file_path",
@@ -287,10 +295,22 @@ def sanitize_tool_result(
         for ctrl_key in PRESERVED_CONTROL_KEYS:
             if ctrl_key in result_dict and result_dict[ctrl_key] is not None:
                 val = result_dict[ctrl_key]
-                if isinstance(val, str) and len(val) > PRESERVED_FIELD_CHAR_CAP and ctrl_key not in ("file_path", "filename"):
-                    sanitized[ctrl_key] = val[:PRESERVED_FIELD_CHAR_CAP] + "..."
+                cap = SCRIPT_STDERR_CHAR_CAP if (resolved_tool_name in SCRIPT_EXECUTION_TOOLS and ctrl_key == "error") else PRESERVED_FIELD_CHAR_CAP
+                if isinstance(val, str) and len(val) > cap and ctrl_key not in ("file_path", "filename"):
+                    sanitized[ctrl_key] = val[:cap] + "..."
                 else:
                     sanitized[ctrl_key] = val
+
+        # Preserve compact top-level script execution diagnostics even when output spills to scratchpad
+        if resolved_tool_name in SCRIPT_EXECUTION_TOOLS:
+            if "exit_code" in result_dict and result_dict["exit_code"] is not None:
+                sanitized["exit_code"] = result_dict["exit_code"]
+            if "block_reason" in result_dict and result_dict["block_reason"]:
+                sanitized["block_reason"] = result_dict["block_reason"]
+            for diag_key, diag_cap in (("stderr", SCRIPT_STDERR_CHAR_CAP), ("stdout", SCRIPT_STDOUT_CHAR_CAP)):
+                diag_val = result_dict.get(diag_key)
+                if isinstance(diag_val, str):
+                    sanitized[diag_key] = (diag_val[:diag_cap] + "...") if len(diag_val) > diag_cap else diag_val
 
         # Preserve private pass-through keys (such as _jpeg_bytes for screen snapshots) and multimodal image_bytes
         for k, v in result_dict.items():

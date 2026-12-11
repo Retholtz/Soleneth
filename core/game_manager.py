@@ -1874,6 +1874,77 @@ class GameManager:
             pass
         return None
 
+    def _collect_running_process_names(self) -> set[str]:
+        """Returns lowercase running process executable names via psutil."""
+        running: set[str] = set()
+        if sys.platform != "win32":
+            return running
+        try:
+            import psutil
+            for proc in psutil.process_iter(['name']):
+                try:
+                    p_name = proc.info.get('name')
+                    if p_name:
+                        running.add(p_name.lower().strip())
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+        except Exception:
+            pass
+        return running
+
+    def get_running_protected_game(self) -> Optional[Dict[str, str]]:
+        """
+        Checks ALL configured game profiles and returns the first running game marked
+        `spotter_only` or `anti_cheat_protected`, even if Game Mode is currently disabled.
+        """
+        profiles = self.data.get("profiles", {})
+        if not profiles:
+            return None
+
+        protected_targets = {}
+        for gid, profile in profiles.items():
+            if not isinstance(profile, dict):
+                continue
+            is_protected = (
+                self.get_input_mode(gid) == "spotter_only"
+                or bool(profile.get("spotter_only"))
+                or bool(profile.get("anti_cheat_protected"))
+            )
+            if not is_protected:
+                continue
+
+            candidate_names = []
+            raw_pname = (profile.get("executable") or profile.get("process_name") or "").strip()
+            if raw_pname:
+                candidate_names.append(raw_pname)
+            extra_names = profile.get("process_names") or []
+            if isinstance(extra_names, (list, tuple, set)):
+                candidate_names.extend(str(n).strip() for n in extra_names if str(n).strip())
+
+            normalized = []
+            for raw in candidate_names:
+                pname = os.path.basename(raw).lower()
+                if pname:
+                    normalized.append((pname, os.path.splitext(pname)[0]))
+                    for pe in _get_paired_executables(pname):
+                        normalized.append((pe.lower(), os.path.splitext(pe.lower())[0]))
+            if normalized:
+                protected_targets[gid] = (profile.get("display_name") or gid, normalized)
+
+        if not protected_targets:
+            return None
+
+        running_procs = self._collect_running_process_names()
+        if not running_procs:
+            return None
+
+        for gid, (display_name, patterns) in protected_targets.items():
+            for proc_name in running_procs:
+                for pname, pstem in patterns:
+                    if proc_name == pname or (pstem and pstem in proc_name):
+                        return {"game_id": gid, "display_name": display_name}
+        return None
+
     def check_and_update_foreground_game(self) -> dict:
         """
         Checks if a configured game is currently focused in the foreground or loaded.

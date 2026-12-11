@@ -253,7 +253,7 @@ class ReflexionEngine:
         gm = getattr(ge, "manager", None) if ge else getattr(self.engine, "game_manager", None)
         if gm is not None and hasattr(gm, "is_game_mode_active"):
             try:
-                if gm.is_game_mode_active():
+                if gm.is_game_mode_active() is True:
                     return False
             except Exception:
                 pass
@@ -349,21 +349,37 @@ class ReflexionEngine:
                     db.update_optimized_code(run_id, "", status="blocked_by_ast")
                     return
 
+                try:
+                    compile(clean_code, f"<reflexion:{run_id}>", "exec")
+                except SyntaxError as syn_err:
+                    logger.warning(f"[REFLEXION] Generated code for '{run_id}' failed syntax check: {syn_err}")
+                    db.update_optimized_code(run_id, "", status="syntax_error")
+                    return
+
                 promoted_name = None
                 skill_library = getattr(self.engine, "skill_library", None)
                 if not skill_library and hasattr(self.engine, "dispatcher") and self.engine.dispatcher:
                     skill_library = getattr(self.engine.dispatcher, "skill_library", None)
 
-                # Only update an already-promoted skill in the library; do NOT auto-promote
-                # one-off user task scripts on their first run (promotion requires 3 clean runs via telemetry_db).
+                # Only update an already-promoted pure-Python skill in the library after AST + compile checks
+                # and rollback backup; GUI/OS skills and non-library scripts are staged to .candidates/ safely.
                 if skill_library:
                     try:
                         existing_skill = skill_library.find_matching_skill_name(intent, threshold=0.80)
                         if existing_skill:
-                            up_res = skill_library.update_skill_code(existing_skill, clean_code)
+                            up_res = skill_library.update_skill_code(
+                                existing_skill,
+                                clean_code,
+                                allow_gui_overwrite=False,
+                                create_backup=True,
+                            )
                             if up_res.get("status") == "success":
                                 promoted_name = existing_skill
-                                logger.info(f"[PROMOTION] Updated existing skill '{existing_skill}' with optimized code.")
+                                logger.info(f"[PROMOTION] Updated existing skill '{existing_skill}' with optimized code (backup saved).")
+                            elif up_res.get("status") == "staged_candidate":
+                                logger.info(f"[REFLEXION] Staged GUI/OS skill refactor '{existing_skill}' to .candidates/ without overwriting live skill.")
+                        elif hasattr(skill_library, "stage_optimization_candidate"):
+                            skill_library.stage_optimization_candidate(run_id or "candidate", clean_code, intent=intent)
                     except Exception as promo_err:
                         logger.warning(f"[PROMOTION ERROR] Could not update skill for '{run_id}': {promo_err}")
 

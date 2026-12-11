@@ -36,9 +36,13 @@ BLOCKED_OPEN_PATH_FRAGMENTS: Tuple[str, ...] = (
 # Used by both ASTSecurityGatekeeper and all LLM script-generation prompts so they never drift.
 BUNDLED_STDLIB_MODULES: Set[str] = {
     "argparse",
+    "asyncio",
     "base64",
+    "bisect",
     "calendar",
     "collections",
+    "configparser",
+    "contextlib",
     "copy",
     "csv",
     "dataclasses",
@@ -46,16 +50,21 @@ BUNDLED_STDLIB_MODULES: Set[str] = {
     "decimal",
     "difflib",
     "enum",
+    "fnmatch",
     "fractions",
     "functools",
     "glob",
+    "gzip",
     "hashlib",
+    "heapq",
     "html",
     "io",
     "itertools",
     "json",
+    "logging",
     "math",
     "os",
+    "pathlib",
     "pprint",
     "random",
     "re",
@@ -63,10 +72,13 @@ BUNDLED_STDLIB_MODULES: Set[str] = {
     "sqlite3",
     "statistics",
     "string",
+    "struct",
     "sys",
     "tempfile",
     "textwrap",
     "time",
+    "tomllib",
+    "traceback",
     "typing",
     "unicodedata",
     "urllib",
@@ -138,7 +150,7 @@ def format_bundled_runtime_prompt_guardrail() -> str:
     return (
         "FROZEN PYTHON RUNTIME GUARDRAILS (STRICT):\n"
         "- Soleneth executes scripts inside its own self-contained frozen Python 3.14 runtime (no system Python required).\n"
-        "- ALLOWED LIBRARIES ONLY: Python 3.14 standard library (including `sqlite3`, `csv`, `json`, `html`, `xml`, `zipfile`, `glob`, `tempfile`, `io`, `re`, `math`, `statistics`, `datetime`, `urllib.parse`, `os`, `sys`, `time`) "
+        "- ALLOWED LIBRARIES ONLY: Python 3.14 standard library (including `sqlite3`, `csv`, `json`, `html`, `xml`, `zipfile`, `glob`, `pathlib`, `asyncio`, `logging`, `contextlib`, `gzip`, `tempfile`, `io`, `re`, `math`, `statistics`, `datetime`, `urllib.parse`, `os`, `sys`, `time`) "
         f"plus bundled packages: {third_party}; and internal helpers: {internal}.\n"
         "- For documents, presentations, charts, databases, and spreadsheets, use `sqlite3`, `csv`, `openpyxl` (.xlsx), `docx` (.docx), `pptx` (.pptx), `matplotlib` (with `matplotlib.use('Agg')` for charts/graphs), `PIL` (images), `bs4` (HTML), and `numpy` (or `win32com.client` when Microsoft Office is installed).\n"
         f"- FORBIDDEN: NEVER import unbundled packages ({forbidden}) — and NEVER write speculative `try: import <unlisted>` probes (the AST gatekeeper checks imports statically before execution). NEVER run `pip install` or `ensurepip`, and NEVER shell out to `python`, `powershell`, or `cmd` (`subprocess`, `os.system`, `ctypes` are blocked).\n"
@@ -167,7 +179,6 @@ BLOCKED_MODULES: Set[str] = {
     "runpy",
     "inspect",
     "operator",
-    "pathlib",
     "shutil",
     "nt",
     "posix",
@@ -189,7 +200,6 @@ BLOCKED_SUBMODULES: Set[str] = {
 }
 
 BLOCKED_ATTRIBUTE_ACCESS: Dict[str, Set[str]] = {
-    "shutil": {"rmtree", "move", "copy", "copy2", "copytree"},
     "os": {
         "system",
         "popen",
@@ -255,7 +265,7 @@ BLOCKED_ATTRIBUTE_ACCESS: Dict[str, Set[str]] = {
     },
 }
 
-# Dangerous attributes blocked on ANY receiver expression (catches chained lookups like `a.b.system` or `exc.__traceback__.tb_frame`)
+# Dangerous attributes blocked on ANY receiver expression (catches chained lookups like exc.__traceback__.tb_frame)
 BLOCKED_GLOBAL_ATTRS: Set[str] = {
     "tb_frame",
     "tb_next",
@@ -278,7 +288,6 @@ BLOCKED_GLOBAL_ATTRS: Set[str] = {
     "ShellExecuteEx",
     "WinExec",
     "CreateProcess",
-    "system",
     "popen",
     "startfile",
     "rmtree",
@@ -288,6 +297,44 @@ BLOCKED_GLOBAL_ATTRS: Set[str] = {
     "_getframe",
     "_current_frames",
     "_exit",
+}
+
+_PATH_CLASS_NAMES: Set[str] = {
+    "Path",
+    "PurePath",
+    "WindowsPath",
+    "PosixPath",
+    "PureWindowsPath",
+    "PurePosixPath",
+}
+_PATH_CHAIN_METHODS: Set[str] = {
+    "parent",
+    "parents",
+    "resolve",
+    "absolute",
+    "expanduser",
+    "with_name",
+    "with_stem",
+    "with_suffix",
+    "joinpath",
+    "cwd",
+    "home",
+}
+BLOCKED_PATH_ALWAYS_METHODS: Set[str] = {
+    "unlink",
+    "rmdir",
+    "symlink_to",
+    "hardlink_to",
+    "chmod",
+}
+BLOCKED_PATH_TYPED_METHODS: Set[str] = {
+    "unlink",
+    "rmdir",
+    "rename",
+    "replace",
+    "symlink_to",
+    "hardlink_to",
+    "chmod",
 }
 
 BLOCKED_DUNDER_NAMES: Set[str] = {
@@ -385,12 +432,84 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
 
     def __init__(self):
         self.violations: List[str] = []
-        # Maps alias identifier -> canonical base module name (e.g. {"o": "os"})
+        # Maps alias identifier -> canonical module or dotted module name (e.g. {"o": "os"})
         self.module_aliases: Dict[str, str] = {}
+        self.pathlib_imported: bool = False
+        self.path_class_aliases: Set[str] = set()
+        self.path_vars: Set[str] = set()
 
     @property
     def errors(self) -> List[str]:
         return self.violations
+
+    def _is_path_expr(self, expr: ast.AST) -> bool:
+        if isinstance(expr, ast.Name):
+            return expr.id in self.path_vars or expr.id in self.path_class_aliases
+        if isinstance(expr, ast.Attribute):
+            root_mod = self._resolve_attr_root_module(expr.value)
+            if root_mod == "pathlib" and expr.attr in _PATH_CLASS_NAMES:
+                return True
+            return expr.attr in ("parent", "parents") and self._is_path_expr(expr.value)
+        if isinstance(expr, ast.Call):
+            if isinstance(expr.func, ast.Name) and expr.func.id in self.path_class_aliases:
+                return True
+            if isinstance(expr.func, ast.Attribute):
+                root_mod = self._resolve_attr_root_module(expr.func.value)
+                if root_mod == "pathlib" and expr.func.attr in _PATH_CLASS_NAMES:
+                    return True
+                if expr.func.attr in _PATH_CHAIN_METHODS and (
+                    self._is_path_expr(expr.func.value)
+                    or (isinstance(expr.func.value, ast.Name) and expr.func.value.id in self.path_class_aliases)
+                ):
+                    return True
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div):
+            return self._is_path_expr(expr.left) or self._is_path_expr(expr.right)
+        if isinstance(expr, ast.Subscript):
+            return self._is_path_expr(expr.value)
+        return False
+
+    def _resolve_attr_root_module(self, expr: ast.AST) -> Optional[str]:
+        parts: List[str] = []
+        cur = expr
+        while isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        if isinstance(cur, ast.Name):
+            resolved_root = self.module_aliases.get(cur.id, cur.id)
+            return resolved_root.split(".")[0]
+        return None
+
+    def _record_path_target(self, target: ast.AST) -> None:
+        if isinstance(target, ast.Name):
+            self.path_vars.add(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                self._record_path_target(elt)
+
+    def visit_Assign(self, node: ast.Assign):
+        self.visit(node.value)
+        if self._is_path_expr(node.value):
+            for tgt in node.targets:
+                self._record_path_target(tgt)
+        for tgt in node.targets:
+            self.visit(tgt)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign):
+        if node.value is not None:
+            self.visit(node.value)
+            if self._is_path_expr(node.value):
+                self._record_path_target(node.target)
+        self.visit(node.target)
+
+    def visit_With(self, node: ast.With):
+        for item in node.items:
+            self.visit(item.context_expr)
+            if item.optional_vars is not None:
+                if self._is_path_expr(item.context_expr):
+                    self._record_path_target(item.optional_vars)
+                self.visit(item.optional_vars)
+        for stmt in node.body:
+            self.visit(stmt)
 
     def visit_Import(self, node: ast.Import):
         for alias in node.names:
@@ -398,6 +517,8 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
             base_module = full_name.split(".")[0].lower()
             local_name = alias.asname or alias.name.split(".")[0]
             self.module_aliases[local_name] = base_module
+            if base_module == "pathlib":
+                self.pathlib_imported = True
             if not _is_module_allowed(full_name):
                 self.violations.append(f"Import of non-allowlisted module '{alias.name}' is prohibited.")
         self.generic_visit(node)
@@ -416,6 +537,8 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
         full_mod = node.module
         full_mod_lower = full_mod.lower()
         base_module = full_mod_lower.split(".")[0]
+        if base_module == "pathlib":
+            self.pathlib_imported = True
 
         if not _is_module_allowed(full_mod):
             self.violations.append(f"Import from non-allowlisted module '{node.module}' is prohibited.")
@@ -442,9 +565,10 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
                 bound_name = alias.asname or alias.name
                 if base_module == "win32com" and alias.name == "client":
                     self.module_aliases[bound_name] = "win32com.client"
-                elif not _is_module_allowed(f"{full_mod}.{alias.name}") and base_module in ("core", "tools"):
-                    # Already checked full_mod against ALLOWED_INTERNAL_MODULES above
-                    pass
+                elif base_module == "os" and alias.name == "path":
+                    self.module_aliases[bound_name] = "os.path"
+                elif base_module == "pathlib" and alias.name in _PATH_CLASS_NAMES:
+                    self.path_class_aliases.add(bound_name)
 
         self.generic_visit(node)
 
@@ -458,28 +582,50 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
             self.violations.append(f"Access to restricted dunder identifier '{ident}' is prohibited.")
         self.generic_visit(node)
 
+    def _is_blocked_module_attribute(self, receiver: ast.AST, attr: str) -> Optional[str]:
+        if isinstance(receiver, ast.Name):
+            resolved_mod = self.module_aliases.get(receiver.id, receiver.id).split(".")[0]
+            if resolved_mod in BLOCKED_ATTRIBUTE_ACCESS and attr in BLOCKED_ATTRIBUTE_ACCESS[resolved_mod]:
+                return f"{resolved_mod}.{attr}"
+            return None
+
+        if isinstance(receiver, ast.Attribute):
+            root_mod = self._resolve_attr_root_module(receiver)
+            # Catch chained module attribute bypasses like `os.path.os.system(...)` or `path.os.system(...)`
+            if root_mod in BLOCKED_ATTRIBUTE_ACCESS or root_mod == "pathlib":
+                if receiver.attr in BLOCKED_ATTRIBUTE_ACCESS and attr in BLOCKED_ATTRIBUTE_ACCESS[receiver.attr]:
+                    return f"{receiver.attr}.{attr}"
+                if root_mod in BLOCKED_ATTRIBUTE_ACCESS and attr in BLOCKED_ATTRIBUTE_ACCESS[root_mod]:
+                    return f"{root_mod}.{attr}"
+        return None
+
     def visit_Attribute(self, node: ast.Attribute):
         attr = node.attr
-        is_safe_re_compile = (
-            attr == "compile"
-            and isinstance(node.value, ast.Name)
-            and self.module_aliases.get(node.value.id, node.value.id) == "re"
-        )
         if attr in BLOCKED_DUNDER_NAMES:
             self.violations.append(f"Access to restricted dunder attribute '{attr}' is prohibited.")
         elif attr.startswith("__") and attr.endswith("__") and attr not in ALLOWED_DUNDER_ATTRS:
             self.violations.append(f"Access to restricted dunder attribute '{attr}' is prohibited.")
         elif attr in BLOCKED_GLOBAL_ATTRS:
             self.violations.append(f"Access to restricted attribute '{attr}' is prohibited.")
-        elif attr in BLOCKED_CALLS and not is_safe_re_compile:
-            self.violations.append(f"Reference to prohibited attribute '{attr}' is blocked.")
+        elif attr in BLOCKED_CALLS:
+            # Only block builtin calls/refs accessed via builtins / __builtins__ (not benign obj.input / re.compile)
+            root_mod = self._resolve_attr_root_module(node.value)
+            if root_mod in ("builtins", "__builtins__"):
+                self.violations.append(f"Reference to prohibited builtin attribute '{root_mod}.{attr}' is blocked.")
 
-        if isinstance(node.value, ast.Name):
-            resolved_mod = self.module_aliases.get(node.value.id, node.value.id)
-            if resolved_mod in BLOCKED_ATTRIBUTE_ACCESS and attr in BLOCKED_ATTRIBUTE_ACCESS[resolved_mod]:
-                self.violations.append(f"Reference to prohibited attribute '{resolved_mod}.{attr}' is blocked.")
-            elif attr.startswith("_") and node.value.id in self.module_aliases:
-                self.violations.append(f"Access to private module attribute '{resolved_mod}.{attr}' is prohibited.")
+        blocked_mod_attr = self._is_blocked_module_attribute(node.value, attr)
+        if blocked_mod_attr:
+            self.violations.append(f"Reference to prohibited attribute '{blocked_mod_attr}' is blocked.")
+        elif isinstance(node.value, ast.Name) and attr.startswith("_") and node.value.id in self.module_aliases:
+            resolved_mod = self.module_aliases[node.value.id]
+            self.violations.append(f"Access to private module attribute '{resolved_mod}.{attr}' is prohibited.")
+
+        # Block destructive pathlib.Path methods without breaking str.replace()
+        if (attr in BLOCKED_PATH_ALWAYS_METHODS and (self.pathlib_imported or self._is_path_expr(node.value))) or (
+            attr in BLOCKED_PATH_TYPED_METHODS and self._is_path_expr(node.value)
+        ):
+            self.violations.append(f"Destructive Path method '.{attr}' is prohibited by safety policy.")
+
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call):
@@ -490,6 +636,8 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
                 self.violations.append(f"Call to prohibited builtin function '{fn_name}()'.")
             if fn_name == "open":
                 self._validate_open_call(node)
+            if fn_name in self.path_class_aliases:
+                self._validate_path_constructor_call(node)
             resolved = self.module_aliases.get(fn_name, "")
             if "." in resolved:
                 mod_part, attr_part = resolved.split(".", 1)
@@ -498,26 +646,41 @@ class ASTSecurityGatekeeper(ast.NodeVisitor):
             if fn_name in COM_DISPATCH_METHODS:
                 self._validate_com_call(fn_name, node)
 
-        # 2. Attribute method calls: os.system(...), o.system(...), win32com.client.Dispatch(...)
+        # 2. Attribute method calls: os.system(...), o.system(...), os.path.os.system(...), win32com.client.Dispatch(...)
         elif isinstance(node.func, ast.Attribute):
             attr_name = node.func.attr
-            is_safe_re_compile = (
-                attr_name == "compile"
-                and isinstance(node.func.value, ast.Name)
-                and self.module_aliases.get(node.func.value.id, node.func.value.id) == "re"
-            )
-            if attr_name in BLOCKED_CALLS and not is_safe_re_compile:
-                self.violations.append(f"Prohibited method invocation '{attr_name}()'.")
-            elif isinstance(node.func.value, ast.Name):
-                raw_obj = node.func.value.id
-                resolved_mod = self.module_aliases.get(raw_obj, raw_obj)
-                if resolved_mod in BLOCKED_ATTRIBUTE_ACCESS and attr_name in BLOCKED_ATTRIBUTE_ACCESS[resolved_mod]:
-                    self.violations.append(f"Call to prohibited method '{resolved_mod}.{attr_name}()'.")
+            root_mod = self._resolve_attr_root_module(node.func.value)
+            if attr_name in BLOCKED_CALLS and root_mod in ("builtins", "__builtins__"):
+                self.violations.append(f"Prohibited builtin invocation '{root_mod}.{attr_name}()'.")
+            blocked_mod_attr = self._is_blocked_module_attribute(node.func.value, attr_name)
+            if blocked_mod_attr:
+                self.violations.append(f"Call to prohibited method '{blocked_mod_attr}()'.")
+            if root_mod == "pathlib" and attr_name in _PATH_CLASS_NAMES:
+                self._validate_path_constructor_call(node)
+            if attr_name == "open" and self._is_path_expr(node.func.value):
+                self._validate_static_path_literal(node.func.value)
 
             if attr_name in COM_DISPATCH_METHODS:
                 self._validate_com_call(attr_name, node)
 
         self.generic_visit(node)
+
+    def _validate_path_constructor_call(self, node: ast.Call):
+        """Checks static Path('...') literals against blocked filenames/directories."""
+        if node.args:
+            self._validate_static_path_literal(node.args[0])
+
+    def _validate_static_path_literal(self, target_arg: ast.AST):
+        if isinstance(target_arg, ast.Constant) and isinstance(target_arg.value, str):
+            raw_lower = target_arg.value.strip().lower()
+            base_name = raw_lower.replace("\\", "/").rsplit("/", 1)[-1]
+            if base_name in BLOCKED_OPEN_FILENAMES:
+                self.violations.append(f"Access to sensitive configuration file '{target_arg.value}' is prohibited.")
+                return
+            for frag in BLOCKED_OPEN_PATH_FRAGMENTS:
+                if frag in raw_lower:
+                    self.violations.append(f"Access to protected system/security path '{target_arg.value}' is prohibited.")
+                    return
 
     def _validate_open_call(self, node: ast.Call):
         """Blocks static open() paths targeting sensitive Soleneth config/secret files or protected OS/install directories."""

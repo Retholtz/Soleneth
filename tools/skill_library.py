@@ -5,6 +5,7 @@ Saved skills are stored in scripts/library/ and indexed in skills_catalog.json,
 allowing the agent to recall and execute them with zero latency and sync across devices via Git.
 """
 
+import ast
 import datetime
 import difflib
 import json
@@ -20,6 +21,39 @@ from tools.script_runner import ScriptRunner
 CATALOG_PATH = user_data_path("scripts", "skills_catalog.json")
 LIBRARY_DIR = user_data_path("scripts", "library")
 BUNDLED_LIBRARY_DIR = resource_path("scripts", "library")
+
+_SIDE_EFFECT_GUI_IMPORTS = frozenset({
+    "win32gui",
+    "win32api",
+    "tools.gui_primitives",
+    "tools.os_controls",
+    "tools.screen_vision",
+})
+
+
+def has_side_effect_gui_imports(code: str) -> bool:
+    """Returns True if the script imports desktop GUI/OS automation helpers."""
+    if not code:
+        return False
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                name = (alias.name or "").strip()
+                if name in _SIDE_EFFECT_GUI_IMPORTS or name.split(".")[0] in _SIDE_EFFECT_GUI_IMPORTS:
+                    return True
+        elif isinstance(node, ast.ImportFrom):
+            mod = (node.module or "").strip()
+            if mod in _SIDE_EFFECT_GUI_IMPORTS:
+                return True
+            for alias in node.names:
+                sub = (alias.name or "").strip()
+                if mod and sub and f"{mod}.{sub}" in _SIDE_EFFECT_GUI_IMPORTS:
+                    return True
+    return False
 
 
 def promote_cached_script(source_script_path: str, intent_label: str, script_hash: str) -> bool:
@@ -348,8 +382,15 @@ class SkillLibrary:
 
         return best_match
 
-    def update_skill_code(self, skill_name: str, script_code: str) -> dict:
-        """Updates the source code and timestamp of an existing skill."""
+    def update_skill_code(
+        self,
+        skill_name: str,
+        script_code: str,
+        *,
+        allow_gui_overwrite: bool = True,
+        create_backup: bool = True,
+    ) -> dict:
+        """Updates the source code and timestamp of an existing skill safely."""
         clean_name = re.sub(r"[^a-zA-Z0-9_]", "_", skill_name.strip().lower())
         catalog = self._load_catalog()
 
@@ -362,12 +403,55 @@ class SkillLibrary:
 
         is_safe, error_msg = validate_python_script(clean_code)
         if not is_safe:
-            return {"status": "blocked", "error": f"AST Gatekeeper Rejected: {error_msg}"}
+            return {
+                "status": "blocked",
+                "block_reason": "ast_gatekeeper",
+                "error": f"AST Gatekeeper Rejected: {error_msg}",
+            }
+
+        try:
+            compile(clean_code, f"<skill:{clean_name}>", "exec")
+        except SyntaxError as syn_err:
+            return {"status": "syntax_error", "error": f"Syntax validation failed: {syn_err}"}
 
         filename = catalog[clean_name].get("file", f"{clean_name}.py")
         script_path = os.path.join(self.library_dir, filename)
 
+        existing_code = ""
+        resolved_existing = self._resolve_skill_file(filename)
+        if resolved_existing and os.path.exists(resolved_existing):
+            try:
+                with open(resolved_existing, "r", encoding="utf-8") as ef:
+                    existing_code = ef.read()
+            except Exception:
+                existing_code = ""
+
+        if not allow_gui_overwrite and (
+            has_side_effect_gui_imports(existing_code) or has_side_effect_gui_imports(clean_code)
+        ):
+            cand_dir = os.path.join(self.library_dir, ".candidates")
+            os.makedirs(cand_dir, exist_ok=True)
+            cand_path = os.path.join(cand_dir, f"{clean_name}.py")
+            try:
+                with open(cand_path, "w", encoding="utf-8") as cf:
+                    cf.write(clean_code)
+                return {
+                    "status": "staged_candidate",
+                    "skill_name": clean_name,
+                    "candidate_path": cand_path,
+                    "message": f"Staged GUI/OS skill refactor for '{clean_name}' to candidates directory instead of overwriting active skill.",
+                }
+            except Exception as e:
+                return {"status": "error", "error": str(e)}
+
         try:
+            if create_backup and existing_code:
+                backup_dir = os.path.join(self.library_dir, ".backups")
+                os.makedirs(backup_dir, exist_ok=True)
+                backup_path = os.path.join(backup_dir, f"{clean_name}.py.bak")
+                with open(backup_path, "w", encoding="utf-8") as bf:
+                    bf.write(existing_code)
+
             with open(script_path, "w", encoding="utf-8") as f:
                 f.write(clean_code)
 
@@ -385,6 +469,32 @@ class SkillLibrary:
             }
         except Exception as e:
             return {"status": "error", "error": str(e)}
+
+    def stage_optimization_candidate(self, slug: str, script_code: str, intent: str = "") -> str:
+        """Persists a validated Reflexion optimization candidate into scripts/library/.candidates/."""
+        clean_slug = re.sub(r"[^a-zA-Z0-9_]", "_", (slug or "candidate").strip().lower()).strip("_") or "candidate"
+        cand_dir = os.path.join(self.library_dir, ".candidates")
+        os.makedirs(cand_dir, exist_ok=True)
+        cand_path = os.path.join(cand_dir, f"{clean_slug}.py")
+        header = f"# Reflexion optimization candidate | intent: {intent.strip()}\n" if intent else ""
+        with open(cand_path, "w", encoding="utf-8") as f:
+            f.write(header + (script_code or "").strip() + "\n")
+        return cand_path
+
+    def list_optimization_candidates(self) -> List[Dict[str, str]]:
+        """Lists staged Reflexion optimization candidates on disk."""
+        cand_dir = os.path.join(self.library_dir, ".candidates")
+        if not os.path.isdir(cand_dir):
+            return []
+        out: List[Dict[str, str]] = []
+        for fname in sorted(os.listdir(cand_dir)):
+            if fname.endswith(".py"):
+                out.append({
+                    "name": fname[:-3],
+                    "file": fname,
+                    "path": os.path.join(cand_dir, fname),
+                })
+        return out
 
     def run_skill(self, skill_name: str, args: Optional[dict] = None) -> dict:
         """Executes a saved skill from the library with arguments."""
@@ -442,6 +552,7 @@ class SkillLibrary:
         if not is_safe:
             return {
                 "status": "blocked",
+                "block_reason": "ast_gatekeeper",
                 "error": f"AST Gatekeeper Rejected: {error_msg}",
                 "message": f"Cannot save skill: {error_msg}"
             }

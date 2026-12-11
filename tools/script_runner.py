@@ -20,10 +20,30 @@ from typing import Dict, Optional, Any, List, Tuple
 import psutil
 
 from core.logger import get_logger
+from core.startup_runner import SAFE_SUBPROCESS_ENV_KEYS
 from core.telemetry_db import TelemetryDB, record_script_execution
 from security.ast_gatekeeper import validate_python_script
 
 logger = get_logger("ScriptRunner")
+
+_EXTRA_SAFE_ENV_KEYS = frozenset({
+    "COMPUTERNAME",
+    "USERNAME",
+    "SYSTEMDRIVE",
+    "COMMONPROGRAMFILES",
+    "VIRTUAL_ENV",
+    "SKILL_ARGS",
+})
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_SECRET_KEY_MARKERS = ("KEY", "SECRET", "TOKEN", "PASS", "CRED", "AUTH")
+_SENSITIVE_AUTOMATION_IMPORTS = frozenset({
+    "win32gui",
+    "win32api",
+    "win32com",
+    "tools.gui_primitives",
+    "tools.os_controls",
+    "psutil",
+})
 
 
 def check_polling_loop(code: str) -> bool:
@@ -124,7 +144,9 @@ class ScriptRunner:
     def __init__(
         self,
         workspace_root: Optional[str] = None,
-        telemetry_db: Optional[TelemetryDB] = None
+        telemetry_db: Optional[TelemetryDB] = None,
+        game_manager: Any = None,
+        game_manager_getter: Any = None,
     ):
         from core.paths import get_user_data_dir, is_frozen
         self.workspace_root = workspace_root or get_user_data_dir()
@@ -132,6 +154,8 @@ class ScriptRunner:
         os.makedirs(self.cache_dir, exist_ok=True)
 
         self.telemetry_db = telemetry_db or TelemetryDB()
+        self.game_manager = game_manager
+        self.game_manager_getter = game_manager_getter
 
         # Locate active Python interpreter: frozen builds always use --run-script bridge first
         if is_frozen():
@@ -155,31 +179,99 @@ class ScriptRunner:
         if getattr(self, "_use_frozen_script_flag", False):
             cmd = [self.python_exe, "--run-script", script_file]
         else:
-            cmd = [self.python_exe, script_file]
+            cmd = [self.python_exe, "-m", "core.script_bootstrap", script_file]
         if args is not None:
             cmd.append(json.dumps(args))
         return cmd
 
     def _get_execution_env(self, args: Optional[dict] = None) -> dict:
-        env = os.environ.copy()
-        # Strip sensitive API/OAuth credentials from child script environment
-        for secret_key in (
-            "GEMINI_API_KEY",
-            "GOOGLE_API_KEY",
-            "OPENAI_API_KEY",
-            "ANTHROPIC_API_KEY",
-            "SOLENETH_MASTER_KEY",
-            "GOOGLE_CLIENT_SECRET",
-            "MS_CLIENT_SECRET",
-        ):
-            env.pop(secret_key, None)
+        allowed_keys = set(SAFE_SUBPROCESS_ENV_KEYS) | _EXTRA_SAFE_ENV_KEYS
+        env: Dict[str, str] = {}
+        for key, val in os.environ.items():
+            key_upper = key.upper()
+            if key_upper in allowed_keys:
+                env[key] = val
+            elif key_upper.startswith("SOLENETH_") and not any(m in key_upper for m in _SECRET_KEY_MARKERS):
+                env[key] = val
         python_path = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = (self.workspace_root + os.pathsep + python_path) if python_path else self.workspace_root
+        path_parts = []
+        for candidate in (self.workspace_root, _REPO_ROOT, *(python_path.split(os.pathsep) if python_path else [])):
+            if candidate and candidate not in path_parts:
+                path_parts.append(candidate)
+        env["PYTHONPATH"] = os.pathsep.join(path_parts)
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
         if args is not None:
             env["SKILL_ARGS"] = json.dumps(args)
         return env
+
+    @staticmethod
+    def _extract_imported_modules(code: str) -> set[str]:
+        modules: set[str] = set()
+        if not code:
+            return modules
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            return modules
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    name = (alias.name or "").strip()
+                    if name:
+                        modules.add(name)
+                        modules.add(name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                mod = (node.module or "").strip()
+                if mod:
+                    modules.add(mod)
+                    modules.add(mod.split(".")[0])
+                    for alias in node.names:
+                        sub = (alias.name or "").strip()
+                        if sub and sub != "*":
+                            modules.add(f"{mod}.{sub}")
+        return modules
+
+    def _resolve_game_manager(self) -> Any:
+        if self.game_manager is not None:
+            return self.game_manager
+        if callable(self.game_manager_getter):
+            try:
+                return self.game_manager_getter()
+            except Exception:
+                return None
+        return None
+
+    def _check_anti_cheat_guard(self, code: str) -> Optional[Dict[str, Any]]:
+        imported = self._extract_imported_modules(code)
+        matched = [
+            mod for mod in imported
+            if mod in _SENSITIVE_AUTOMATION_IMPORTS or mod.startswith("win32com.")
+        ]
+        if not matched:
+            return None
+        gm = self._resolve_game_manager()
+        if not gm or not hasattr(gm, "get_running_protected_game"):
+            return None
+        try:
+            protected = gm.get_running_protected_game()
+        except Exception:
+            protected = None
+        if not protected:
+            return None
+        game_name = protected.get("display_name") or protected.get("game_id") or "protected game"
+        msg = (
+            f"Blocked GUI/OS automation script ({', '.join(sorted(set(matched)))}) because "
+            f"anti-cheat-protected game '{game_name}' is currently running in the background. "
+            "Pure data, math, and HTTP scripts remain allowed."
+        )
+        return {
+            "status": "blocked",
+            "block_reason": "anti_cheat_guard",
+            "exit_code": 1,
+            "error": msg,
+            "message": msg,
+        }
 
     def _run_subprocess_monitored(
         self,
@@ -297,6 +389,7 @@ class ScriptRunner:
             logger.warning("[SCRIPT BLOCKED] PowerShell script execution rejected by security policy (use Python).")
             return {
                 "status": "blocked",
+                "block_reason": "powershell_disabled",
                 "script_type": st_lower,
                 "description": description,
                 "error": "PowerShell execution is disabled for security; please write a Python script instead.",
@@ -326,6 +419,7 @@ class ScriptRunner:
                 )
                 return {
                     "status": "blocked",
+                    "block_reason": "ast_gatekeeper",
                     "script_type": "python",
                     "description": description,
                     "error": f"AST Gatekeeper Rejected: {error_msg}",
@@ -337,12 +431,30 @@ class ScriptRunner:
                     "memory_peak_mb": 0.0,
                     "run_id": active_run_id
                 }
-
-        ext = ".py" if st_lower == "python" else (".ps1" if st_lower in ("powershell", "ps1") else ".txt")
+            ac_block = self._check_anti_cheat_guard(script_clean)
+            if ac_block:
+                logger.warning(f"[SCRIPT BLOCKED] Anti-cheat background guard rejected script: {ac_block['error']}")
+                return {
+                    **ac_block,
+                    "script_type": "python",
+                    "description": description,
+                    "execution_time_ms": 0.0,
+                    "retry_count": 0,
+                    "traceback_history": [ac_block["error"]],
+                    "memory_peak_mb": 0.0,
+                    "run_id": active_run_id,
+                }
+        else:
+            logger.error(f"[SCRIPT ERROR] Unsupported script type '{script_type}'.")
+            return {
+                "status": "error",
+                "script_type": script_type,
+                "error": f"Unsupported script type '{script_type}'. Must be 'python'."
+            }
 
         # 2. Cache script for logging and auditability
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        script_file = os.path.join(self.cache_dir, f"auto_script_{ts}{ext}")
+        script_file = os.path.join(self.cache_dir, f"auto_script_{ts}.py")
 
         try:
             with open(script_file, "w", encoding="utf-8") as f:
@@ -357,22 +469,7 @@ class ScriptRunner:
             }
 
         # 3. Build execution command
-        if st_lower == "python":
-            cmd = self._build_python_cmd(script_file, args)
-        elif st_lower in ("powershell", "ps1"):
-            cmd = [
-                "powershell.exe",
-                "-NoProfile",
-                "-ExecutionPolicy", "Bypass",
-                "-File", script_file
-            ]
-        else:
-            logger.error(f"[SCRIPT ERROR] Unsupported script type '{script_type}'.")
-            return {
-                "status": "error",
-                "script_type": script_type,
-                "error": f"Unsupported script type '{script_type}'. Must be 'python' or 'powershell'."
-            }
+        cmd = self._build_python_cmd(script_file, args)
 
         # 4. Execute with runtime metrics instrumentation
         t0 = time.perf_counter()
@@ -454,7 +551,7 @@ class ScriptRunner:
 
             # 7. Frequency-based auto-promotion evaluation for cached Python scripts
             if st_lower == "python" and ("scripts\\cache" in script_file or "scripts/cache" in script_file):
-                clean_exec = bool(success and status == "success")
+                clean_exec = bool(success)
                 stats = self.telemetry_db.record_script_execution(
                     script_path=script_file,
                     intent_label=description or intent_key,
@@ -604,9 +701,14 @@ class ScriptRunner:
                 logger.warning(f"[SKILL BLOCKED] AST Gatekeeper rejected {file_name}: {error_msg}")
                 return {
                     "status": "blocked",
+                    "block_reason": "ast_gatekeeper",
                     "error": f"AST Gatekeeper Rejected: {error_msg}",
                     "message": f"Skill execution was blocked by the safety gatekeeper: {error_msg}"
                 }
+            ac_block = self._check_anti_cheat_guard(code)
+            if ac_block:
+                logger.warning(f"[SKILL BLOCKED] Anti-cheat background guard rejected {file_name}: {ac_block['error']}")
+                return ac_block
         except Exception as e:
             logger.error(f"[SKILL ERROR] Failed reading script {file_name}: {e}")
             return {"status": "error", "error": f"Failed reading script: {e}"}

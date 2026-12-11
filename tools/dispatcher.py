@@ -597,23 +597,6 @@ SAVE_SCRIPT_TO_LIBRARY_DECLARATION = {
     }
 }
 
-LIST_SAVED_SKILLS_DECLARATION = {
-    "name": "list_saved_skills",
-    "description": (
-        "Lists or searches available reusable automation skills currently in the permanent Skill Library, including descriptions and required parameters."
-    ),
-    "parameters": {
-        "type": "OBJECT",
-        "properties": {
-            "query": {
-                "type": "STRING",
-                "description": "Optional keyword or task query to search for relevant skills (e.g. 'table', 'word', 'tile windows')."
-            }
-        },
-        "required": []
-    }
-}
-
 LIST_AVAILABLE_SKILLS_DECLARATION = {
     "name": "list_available_skills",
     "description": (
@@ -822,37 +805,6 @@ EXECUTE_AUTOMATION_SCRIPT_DECLARATION = {
             }
         },
         "required": ["script_code"]
-    }
-}
-
-REGISTER_BACKGROUND_MONITOR_DECLARATION = {
-    "name": "register_background_monitor",
-    "description": (
-        "Registers a persistent background monitor script that runs periodically on startup and boot. "
-        "Use this for long-term autonomous monitoring instructions (e.g. 'Monitor real estate listings matching criteria every 4 hours and notify me'). "
-        "Scripts should print '[NOTIFY] <message>' to proactively surface alerts to the user."
-    ),
-    "parameters": {
-        "type": "OBJECT",
-        "properties": {
-            "task_id": {
-                "type": "STRING",
-                "description": "Unique slug name for the task (e.g. 'real_estate_zillow_monitor', 'server_health_check')."
-            },
-            "description": {
-                "type": "STRING",
-                "description": "Plain text explanation of what the script checks and monitors."
-            },
-            "python_code": {
-                "type": "STRING",
-                "description": "The standalone Python code that executes the check. Output lines starting with '[NOTIFY]' to alert the user."
-            },
-            "interval_minutes": {
-                "type": "INTEGER",
-                "description": "Polling frequency in minutes (e.g. 60, 240, 1440). Default is 60."
-            }
-        },
-        "required": ["task_id", "description", "python_code"]
     }
 }
 
@@ -2000,7 +1952,7 @@ class ToolDispatcher:
     ):
         self.screen_pipeline = screen_pipeline or ScreenCapturePipeline()
         self.gui_controller = GuiPrimitivesController(self.screen_pipeline)
-        self.script_runner = ScriptRunner()
+        self.script_runner = ScriptRunner(game_manager_getter=self._get_game_manager)
         self.skill_library = SkillLibrary()
         self.user_memory = UserMemory()
         self.on_event = on_event
@@ -2016,6 +1968,15 @@ class ToolDispatcher:
         self.skill_router = BM25CatalogRouter()
         self._catalog_mtime = 0.0
         self._refresh_skill_index()
+
+    def _get_game_manager(self):
+        ge = getattr(self, "game_engine", None)
+        if ge is not None and getattr(ge, "manager", None) is not None:
+            return ge.manager
+        eng = getattr(self, "engine", None)
+        if eng is not None:
+            return getattr(eng, "game_mgr", None)
+        return None
 
     def set_active_scope(self, scopes: List[str]):
         """Sets active tool category fences/scopes (e.g. ['ttrpg_tools', 'media_tools'])."""
@@ -2152,6 +2113,7 @@ class ToolDispatcher:
             SCROLL_PAGE_DECLARATION,
             RUN_SAVED_SCRIPT_DECLARATION,
             SAVE_SCRIPT_TO_LIBRARY_DECLARATION,
+            READ_SAVED_SKILL_DECLARATION,
             LIST_AVAILABLE_SKILLS_DECLARATION,
             REGISTER_MONITORING_TASK_DECLARATION,
             LIST_BACKGROUND_MONITORS_DECLARATION,
@@ -2983,6 +2945,11 @@ class ToolDispatcher:
                     "content": f"💾 [SAVED SKILL] {result.get('message', skill_name)}"
                 })
                 self._refresh_skill_index()
+                if result.get("status") == "success" and getattr(self, "engine", None) and hasattr(self.engine, "refresh_skills_context"):
+                    try:
+                        self.engine.refresh_skills_context()
+                    except Exception:
+                        pass
                 return result
 
             elif fn_name in ("list_saved_skills", "list_available_skills"):

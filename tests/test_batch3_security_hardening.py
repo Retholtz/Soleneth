@@ -49,7 +49,7 @@ class TestASTGatekeeperBatch3(unittest.TestCase):
             "import _winapi",
             "import inspect",
             "import operator",
-            "import pathlib",
+            "from pathlib import Path\nPath('x').unlink()",
             "from . import hidden",
             "from core.config_manager import load_config",
             "from security.crypto import unprotect_secret",

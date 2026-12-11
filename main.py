@@ -36,56 +36,8 @@ def strip_mark_of_the_web(target_dir: Path) -> int:
 # Placed BEFORE strip_mark_of_the_web() and GUI imports so child script runs start
 # immediately without walking _internal/ or launching WebView2/audio.
 if len(sys.argv) >= 3 and sys.argv[1] == "--run-script":
-    import builtins as _builtins
-    import runpy
-
-    _orig_open = _builtins.open
-    _exe_dir = os.path.realpath(os.path.dirname(os.path.abspath(sys.executable)))
-    _meipass_dir = os.path.realpath(getattr(sys, "_MEIPASS", "")) if getattr(sys, "_MEIPASS", None) else ""
-    _protected_write_roots = [
-        os.path.realpath(p)
-        for p in (
-            os.environ.get("SYSTEMROOT", r"C:\Windows"),
-            os.environ.get("PROGRAMFILES", r"C:\Program Files"),
-            os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
-            _meipass_dir,
-            _exe_dir if getattr(sys, "frozen", False) else "",
-        )
-        if p
-    ]
-    _sensitive_basenames = {".env", "config.json"}
-
-    def _safe_script_open(file, mode="r", *args, **kwargs):
-        if isinstance(file, (str, bytes, os.PathLike)):
-            raw_path = os.fsdecode(file)
-            resolved = os.path.realpath(os.path.abspath(raw_path))
-            base_lower = os.path.basename(resolved).lower()
-            if base_lower in _sensitive_basenames:
-                raise PermissionError(f"Access to sensitive configuration file '{base_lower}' is blocked in sandboxed scripts.")
-            is_write = any(ch in str(mode) for ch in ("w", "a", "x", "+"))
-            if is_write:
-                for root in _protected_write_roots:
-                    try:
-                        if os.path.commonpath([root, resolved]) == root:
-                            raise PermissionError(f"Write access to protected system/install directory is blocked: {resolved}")
-                    except ValueError:
-                        continue
-        return _orig_open(file, mode, *args, **kwargs)
-
-    _builtins.open = _safe_script_open
-
-    _script_path = sys.argv[2]
-    _script_args = sys.argv[3:]
-    sys.argv = [_script_path] + _script_args
-    try:
-        runpy.run_path(_script_path, run_name="__main__")
-        sys.exit(0)
-    except SystemExit as _se:
-        sys.exit(_se.code if isinstance(_se.code, int) else 0)
-    except Exception:
-        import traceback
-        traceback.print_exc()
-        sys.exit(1)
+    from core.script_bootstrap import run_sandboxed_script
+    sys.exit(run_sandboxed_script(sys.argv[2], sys.argv[3:]))
 
 # Fast-path API cost breakdown CLI mode (--cost-report): prints feature-level USD spend
 # from SQLite api_usage_log and exits without launching WebView2 or audio.

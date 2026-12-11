@@ -80,6 +80,28 @@ from ui.notifications import NotificationDispatcher
 
 logger = get_logger("Engine")
 
+# Only application-whitelist lifecycle tools (or explicit block_reason="app_whitelist")
+# halt Cortex's tool loop for a user whitelist prompt. Script AST rejections / anti-cheat blocks
+# feed back to Cortex so it can rewrite/adjust and retry cleanly.
+APP_WHITELIST_BLOCK_TOOLS = frozenset({
+    "launch_application",
+    "close_application",
+    "close_window",
+    "focus_window",
+    "navigate_browser",
+})
+
+
+def _should_halt_for_whitelist_block(fn_name: str, result: Any) -> bool:
+    if not isinstance(result, dict) or result.get("status") != "blocked":
+        return False
+    block_reason = str(result.get("block_reason") or "").strip().lower()
+    if block_reason == "app_whitelist":
+        return True
+    if block_reason in ("ast_gatekeeper", "anti_cheat_guard", "powershell_disabled"):
+        return False
+    return fn_name in APP_WHITELIST_BLOCK_TOOLS
+
 def _create_genai_client(api_key: str) -> genai.Client:
     """Creates a google.genai.Client pinned to v1beta (required for Gemini 4 Live WebSocket & /v1beta/voices)."""
     try:
@@ -3222,6 +3244,37 @@ class SolenethEngine:
             self._base_system_instruction = self._base_system_instruction.rstrip() + "\n" + lexicon_guide
 
         logger.info("[ENGINE] Updated active lexicon context in base system instruction.")
+
+    def refresh_skills_context(self) -> bool:
+        """Hot-refreshes the embedded Skill Library manifest block in `_base_system_instruction` mid-session."""
+        dispatcher = getattr(self, "dispatcher", None)
+        skill_lib = getattr(dispatcher, "skill_library", None) if dispatcher else None
+        if not skill_lib or not getattr(self, "_base_system_instruction", ""):
+            return False
+
+        skills_summary = skill_lib.get_manifest_summary()
+        start_marker = "<!-- SKILL LIBRARY MANIFEST START -->"
+        end_marker = "<!-- SKILL LIBRARY MANIFEST END -->"
+        new_block = f"{start_marker}\n{skills_summary}\n{end_marker}"
+
+        base = self._base_system_instruction
+        if start_marker in base and end_marker in base:
+            prefix = base.split(start_marker, 1)[0]
+            suffix = base.split(end_marker, 1)[1]
+            self._base_system_instruction = f"{prefix}{new_block}{suffix}"
+        else:
+            # Fallback: leave existing prompt intact if markers are absent
+            return False
+
+        if hasattr(self, "active_system_prompt") and isinstance(getattr(self, "active_system_prompt", None), str):
+            if start_marker in self.active_system_prompt and end_marker in self.active_system_prompt:
+                p_pre = self.active_system_prompt.split(start_marker, 1)[0]
+                p_suf = self.active_system_prompt.split(end_marker, 1)[1]
+                self.active_system_prompt = f"{p_pre}{new_block}{p_suf}"
+
+        self._session_resumption_handle = None
+        logger.info("[ENGINE] Hot-refreshed Skill Library manifest in base system instruction.")
+        return True
 
     def update_user_identity_directive(self):
         """Updates the active session prompt context with the latest user identity directive."""
@@ -7340,7 +7393,7 @@ class SolenethEngine:
                                 self.session_lifecycle.record_tool_chars(res_chars)
                             except Exception:
                                 pass
-                            if isinstance(result, dict) and result.get("status") == "blocked":
+                            if _should_halt_for_whitelist_block(fn_name, result):
                                 blocked_by_whitelist = True
 
                             # Handle inspect_screen_context multimodal injection or screen snapshot JPEG if returned
@@ -8029,7 +8082,7 @@ class SolenethEngine:
             "  * NEVER launch, open, or click Windows Sound Control Panel (`mmsys.cpl`), `control.exe mmsys.cpl`, Windows Audio Troubleshooter (`control.exe /name Microsoft.Troubleshooting`, `msdt.exe`), or Device Manager (`devmgmt.msc`). Modifying Windows Sound endpoints or running troubleshooters restarts the Windows Audio Service and terminates active hardware audio output.\n\n"
             "PERMANENT SKILL LIBRARY (REUSABLE AUTOMATIONS):\n"
             "You possess a persistent, version-controlled library of tested automation scripts. Before writing new code from scratch, ALWAYS check if a matching skill is available and invoke `run_saved_script(skill_name, args)`. If you need to see how a saved skill was implemented, invoke `read_saved_skill(skill_name)`:\n"
-            f"{skills_summary}\n\n"
+            f"<!-- SKILL LIBRARY MANIFEST START -->\n{skills_summary}\n<!-- SKILL LIBRARY MANIFEST END -->\n\n"
             "CRITICAL RULE FOR CREATING TABLES & DOCUMENT COMPARISONS:\n"
             "- When asked to create, compare, or insert a table into an open document (e.g. 'Within this document, create a table comparing X and Y', 'Create a comparison table in Google Docs / Word', 'Compare these items with pros and cons in a table'):\n"
             "  1. Do NOT type queries, headers, or titles into the document or browser with `type_text`.\n"
