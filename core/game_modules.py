@@ -921,6 +921,11 @@ def validate_game_module(raw_data: Any) -> Tuple[bool, Optional[Dict[str, Any]],
             sanitized["default_pois"] = clean_pois
     if isinstance(raw_data.get("chitchat_events"), list):
         sanitized["chitchat_events"] = [str(e).strip() for e in raw_data["chitchat_events"] if str(e).strip()]
+    for topic_key in ("chitchat_lore_topics", "chitchat_realworld_trivia_topics", "chitchat_joke_topics"):
+        if isinstance(raw_data.get(topic_key), list):
+            cleaned_topics = [str(t).strip() for t in raw_data[topic_key] if str(t).strip()]
+            if cleaned_topics:
+                sanitized[topic_key] = cleaned_topics
     if isinstance(raw_data.get("trigger_events"), list):
         clean_tevs = []
         for tev in raw_data["trigger_events"]:

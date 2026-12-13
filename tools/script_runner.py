@@ -849,13 +849,16 @@ class ScriptRunner:
 
         is_safe, error_msg = validate_python_script(script_clean, profile="game_data")
         if not is_safe:
+            hint = ""
+            if "urllib.request" in error_msg or "http.client" in error_msg:
+                hint = " Use 'requests' or 'httpx' for allowed HTTPS API requests instead."
             return {
                 "status": "blocked",
                 "block_reason": "ast_gatekeeper",
                 "exit_code": 1,
                 "description": description,
-                "error": f"AST Gatekeeper Rejected: {error_msg}",
-                "message": f"Game data script blocked by safety policy: {error_msg}",
+                "error": f"AST Gatekeeper Rejected: {error_msg}{hint}",
+                "message": f"Game data script blocked by safety policy: {error_msg}{hint}",
             }
 
         clamped_timeout = max(5, min(45, int(timeout or 30)))

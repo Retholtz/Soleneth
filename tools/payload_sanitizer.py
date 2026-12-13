@@ -200,6 +200,12 @@ EXEMPT_TOOLS = {
     "upload_pptx_to_google_slides",
     "upload_docx_to_google_docs",
     "upload_xlsx_to_google_sheets",
+    "query_game_intel",
+    "query_system_intel",
+    "query_commander_history",
+    "query_underworld",
+    "get_current_game_telemetry",
+    "get_trade_profit_summary",
 }
 
 

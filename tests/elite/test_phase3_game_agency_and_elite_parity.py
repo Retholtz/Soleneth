@@ -508,16 +508,17 @@ class TestGameDataManifestAndCapabilityGate(unittest.TestCase):
                 self.assertIn("plot_cargo_vector", elite_allowed)
                 self.assertIn("plot_xeno_survey", elite_allowed)
                 self.assertIn("clear_plotter_route", elite_allowed)
+                self.assertIn("get_trade_profit_summary", elite_allowed)
                 self.assertFalse(hasattr(GameEngine, "ELITE_DANGEROUS_TOOL_NAMES"))
                 ed_ext_tools = ge._extension_tools_by_module.get("elite_dangerous", set())
                 self.assertEqual(len(ed_ext_tools), 16)
-                # Verify CORE_GAME_TOOL_NAMES (minus 5 gated) + 16 Elite extension tools == 60
+                # Verify CORE_GAME_TOOL_NAMES (minus 5 gated) + 16 Elite extension tools == 61
                 expected_elite_tools = (
                     (GameEngine.CORE_GAME_TOOL_NAMES - GameEngine.VISUAL_MAP_NAV_TOOL_NAMES)
                     | ed_ext_tools
                 )
                 self.assertEqual(elite_allowed, expected_elite_tools)
-                self.assertEqual(len(elite_allowed), 60)
+                self.assertEqual(len(elite_allowed), 61)
                 print(f"[VERIFIED] Elite Dangerous active Game Mode tool count = {len(elite_allowed)}")
             finally:
                 ge.stop()

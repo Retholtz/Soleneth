@@ -2810,11 +2810,72 @@
         } else {
           items.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
         }
+        const formatCargoName = (raw) => {
+          const s = String(raw || '').trim();
+          return (s && s === s.toLowerCase())
+            ? s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+            : s;
+        };
         if (listEl) {
           listEl.innerHTML = items.length
-            ? items.map((it) => `<div class="item-row"><span>${esc(it.name)}</span><span class="item-count">${Number(it.count || 0)} t</span></div>`).join('')
+            ? items.map((it) => `<div class="item-row"><span>${esc(formatCargoName(it.name))}</span><span class="item-count">${Number(it.count || 0)} t</span></div>`).join('')
             : `<div class="empty-state">${q ? 'No matching cargo.' : 'Cargo hold is empty.'}</div>`;
         }
+      }
+
+      function formatTradeProfitShort(cr) {
+        const v = Number(cr || 0);
+        if (!Number.isFinite(v) || v <= 0) return '';
+        if (v >= 1e6) return `+${(v / 1e6).toFixed(1)}M Cr`;
+        if (v >= 1000) return `+${Math.round(v / 1000).toLocaleString()}k Cr`;
+        return `+${Math.round(v).toLocaleString()} Cr`;
+      }
+
+      function buildCargoTradeSummary(hops, idx) {
+        const h = (Array.isArray(hops) && hops[idx]) ? hops[idx] : {};
+        const prevHop = (idx > 0 && Array.isArray(hops)) ? hops[idx - 1] : null;
+        const nextHop = (Array.isArray(hops) && idx + 1 < hops.length) ? hops[idx + 1] : null;
+        const prevManifest = (prevHop && Array.isArray(prevHop.buy_manifest)) ? prevHop.buy_manifest : [];
+        const sellItems = prevManifest
+          .map((it) => String((it && it.commodity) || '').trim())
+          .filter(Boolean);
+        const sellTxt = sellItems.length ? `Sell ${sellItems.join(', ')}` : '';
+        let buyTxt = '';
+        if (h.is_final_destination && !h.buy_manifest_text) {
+          buyTxt = '🏁 SELL ALL (Final Destination)';
+        } else if (h.buy_manifest_text) {
+          buyTxt = String(h.buy_manifest_text).trim();
+        } else if (Array.isArray(h.buy_manifest) && h.buy_manifest.length) {
+          const items = h.buy_manifest
+            .map((it) => {
+              const comm = String((it && it.commodity) || '').trim();
+              if (!comm) return '';
+              const amt = Number((it && it.amount) || 0);
+              return amt > 0 ? `${amt}t ${comm}` : comm;
+            })
+            .filter(Boolean);
+          if (items.length) buyTxt = `Buy ${items.join(', ')}`;
+        }
+        const sellPart = (buyTxt && /^sell\b/i.test(buyTxt)) ? '' : sellTxt;
+        let destTxt = '';
+        if (!h.is_final_destination && nextHop && !buyTxt.includes('→')) {
+          const dSys = String(nextHop.system || '').trim();
+          const dStn = String(nextHop.station || '').trim();
+          if (dSys || dStn) {
+            destTxt = dStn ? (dSys ? `${dSys} (${dStn})` : dStn) : dSys;
+          }
+        }
+        const coreTxt = [sellPart, buyTxt].filter(Boolean).join(' • ');
+        const actionTxt = coreTxt + (destTxt ? `${coreTxt ? ' ' : ''}→ ${destTxt}` : '');
+        return { sellTxt: sellPart, buyTxt, destTxt, actionTxt };
+      }
+
+      function resolveShadowDestination(hops, idx) {
+        const h = (Array.isArray(hops) && hops[idx]) ? hops[idx] : {};
+        const nextHop = (Array.isArray(hops) && idx + 1 < hops.length) ? hops[idx + 1] : null;
+        const destSys = String(h.destination_system || (!h.is_final_destination && nextHop ? nextHop.system : '') || '').trim();
+        const destStn = String(h.destination_station || (!h.is_final_destination && nextHop ? nextHop.station : '') || '').trim();
+        return destSys ? (destStn ? `${destSys} (${destStn})` : destSys) : destStn;
       }
 
       function renderRoute() {
@@ -2906,12 +2967,20 @@
           sumExtra = ` • ${Number(route.total_tritium_used).toLocaleString()}t Tritium`;
         } else if (deckState.selectedRouteType === 'riches' && route.est_total_value != null) {
           sumExtra = ` • ~${Math.round(Number(route.est_total_value) / 1e6)}M Cr`;
+        } else if (deckState.selectedRouteType === 'cargo' && Number(route.est_total_profit || 0) > 0) {
+          sumExtra = ` • ${formatTradeProfitShort(route.est_total_profit)}`;
         } else if (deckState.selectedRouteType === 'shadow' && route.est_total_profit_label) {
           sumExtra = ` • ${route.est_total_profit_label}`;
         } else if (routeStats.isMultiJump) {
           sumExtra = ` • ${routeStats.remWaypoints} waypoints`;
         }
-        if (sumEl) sumEl.textContent = `${routeStats.remJumps} / ${routeStats.totalJumps} jumps remaining${sumExtra}`;
+        const isTradeStopsMode = !isUserMode && (deckState.selectedRouteType === 'cargo' || deckState.selectedRouteType === 'shadow');
+        const remStops = Math.max(0, hops.length - curIdx);
+        if (sumEl) {
+          sumEl.textContent = isTradeStopsMode
+            ? `${remStops} / ${hops.length} stops remaining${sumExtra}`
+            : `${routeStats.remJumps} / ${routeStats.totalJumps} jumps remaining${sumExtra}`;
+        }
 
         if (nextCard) {
           if (nextHop) {
@@ -2921,6 +2990,7 @@
             const isNeutron = Boolean(nextHop.is_neutron || nextHop.neutron || starType === 'neutron' || starClass.toLowerCase().includes('neutron'));
             const starLbl = starClass || (isNeutron ? 'Neutron' : (starType && starType !== 'other' ? starType : ''));
             const extraMeta = [];
+            let tradeActionTxt = '';
             if (isUserMode && nextHop.scoopable) {
               extraMeta.push('⛽ Scoopable');
             } else if (deckState.selectedRouteType === 'carrier') {
@@ -2932,11 +3002,21 @@
               const rBodies = Array.isArray(nextHop.bodies) ? nextHop.bodies : [];
               if (rBodies.length) extraMeta.push(`${rBodies.length} target${rBodies.length > 1 ? 's' : ''}`);
               if (nextHop.est_system_value != null) extraMeta.push(`~${Math.round(Number(nextHop.est_system_value) / 1000).toLocaleString()}k Cr`);
+            } else if (deckState.selectedRouteType === 'cargo') {
+              const facIcon = nextHop.facility_type === 'settlement' ? '🏭' : '🛰️';
+              extraMeta.push(`${facIcon} ${nextHop.station_type_label || 'Starport'}`);
+              extraMeta.push(`Pad ${nextHop.pad_size || 'M'}`);
+              if (nextHop.distance_ls != null) extraMeta.push(`${Math.round(Number(nextHop.distance_ls)).toLocaleString()} Ls`);
+              const profStr = formatTradeProfitShort(nextHop.est_profit);
+              if (profStr) extraMeta.push(profStr);
+              tradeActionTxt = buildCargoTradeSummary(hops, curIdx).actionTxt;
             } else if (deckState.selectedRouteType === 'shadow') {
-              if (nextHop.station) extraMeta.push(nextHop.station);
-              if (nextHop.sell_hint) extraMeta.push(nextHop.sell_hint);
-              if (nextHop.buy_hint) extraMeta.push(nextHop.buy_hint);
-              if (nextHop.destination_system) extraMeta.push(`→ ${nextHop.destination_system}`);
+              extraMeta.push(`Pad ${nextHop.pad_size || 'M'}`);
+              if (nextHop.distance_ls != null) extraMeta.push(`${Math.round(Number(nextHop.distance_ls)).toLocaleString()} Ls`);
+              if (nextHop.est_profit_label) extraMeta.push(nextHop.est_profit_label);
+              const sHints = [nextHop.sell_hint, nextHop.buy_hint].filter(Boolean).join(' • ');
+              const sDest = resolveShadowDestination(hops, curIdx);
+              tradeActionTxt = sHints + (sDest ? `${sHints ? ' ' : ''}→ ${sDest}` : '');
             }
             const meta = [
               starLbl,
@@ -2959,10 +3039,17 @@
             )
               ? `<div class="next-hop-meta" style="color:var(--tone-cyan-bright);margin-top:3px;">↳ Next jump: <strong>${esc(matchInfo.nextImmediateHop.system || '')}</strong>${matchInfo.nextImmediateHop.distance_ly != null ? ` (${Number(matchInfo.nextImmediateHop.distance_ly).toFixed(1)} ly)` : ''}</div>`
               : '';
+            const stnTitleHtml = (isTradeStopsMode && nextHop.station)
+              ? ` <span style="font-size:0.82em;font-weight:500;color:var(--dim);">(${esc(nextHop.station)})</span>`
+              : '';
+            const tradeSubHtml = tradeActionTxt
+              ? `<div class="next-hop-meta" style="color:var(--tone-amber-text);font-weight:600;margin-top:3px;">${esc(tradeActionTxt)}</div>`
+              : '';
             nextCard.innerHTML = `
               <div class="card-title" style="margin:0;">Next Waypoint${headerTag}</div>
-              <div class="next-hop-sys">${esc(sysName)}</div>
+              <div class="next-hop-sys">${esc(sysName)}${stnTitleHtml}</div>
               <div class="next-hop-meta">${esc(meta || `${remHops} jumps left`)}</div>
+              ${tradeSubHtml}
               ${immediateSub}
               <div class="hop-actions">${actionBtns}</div>`;
             document.getElementById('edCopyHopBtn').onclick = () => {
@@ -3002,6 +3089,31 @@
               const valStr = h.est_system_value != null ? `${Math.round(Number(h.est_system_value) / 1000).toLocaleString()}k Cr` : '';
               const bTxt = rBodies.length ? `${rBodies.length}b` : '';
               hopHtmlParts.push(`<div class="hop-row ${cls}"><span>${idx + 1}. ${esc(h.system || '')}</span><span style="color:var(--dim);font-size:0.74rem;">${esc([bTxt, valStr].filter(Boolean).join(' • '))}</span></div>`);
+            } else if (deckState.selectedRouteType === 'cargo') {
+              const isPast = idx < curIdx || h.status === 'completed' || h.status === 'passed';
+              const isCur = !isPast && (idx === curIdx || h.status === 'current');
+              const stTag = isPast ? '✓ DONE' : (isCur ? '▶ CURRENT' : `#${idx + 1}`);
+              const facTag = h.is_final_destination
+                ? '🏁 FINAL SELL'
+                : `${h.facility_type === 'settlement' ? '🏭' : '🛰️'} ${esc(h.station_type_label || 'Starport')}`;
+              const padTxt = h.pad_size || 'M';
+              const distLsTxt = h.distance_ls != null ? ` · ${Math.round(Number(h.distance_ls)).toLocaleString()} Ls` : '';
+              const distLyTxt = h.distance_ly != null ? ` · ${Number(h.distance_ly).toFixed(1)} ly` : '';
+              const profTxt = formatTradeProfitShort(h.est_profit);
+              const cInfo = buildCargoTradeSummary(hops, idx);
+              hopHtmlParts.push(`
+                <div class="hop-row ${cls}" style="flex-direction:column;align-items:stretch;gap:3px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span><strong>${stTag}</strong> ${esc(h.system || '')}${h.station ? ` (${esc(h.station)})` : ''}</span>
+                    <span style="display:inline-flex;gap:4px;align-items:center;">
+                      ${profTxt ? `<span style="font-size:0.7rem;color:var(--tone-emerald-text);">${esc(profTxt)}</span>` : ''}
+                      <button type="button" class="btn-sm" data-pir-copy="${esc(h.system || '')}">Copy</button>
+                    </span>
+                  </div>
+                  <div style="font-size:0.7rem;color:var(--dim);">${facTag} • Pad ${esc(padTxt)}${esc(distLsTxt)}${esc(distLyTxt)}</div>
+                  ${cInfo.actionTxt ? `<div style="font-size:0.71rem;color:var(--tone-amber-text);">${esc(cInfo.actionTxt)}</div>` : ''}
+                </div>
+              `);
             } else if (deckState.selectedRouteType === 'shadow') {
               const isPast = idx < curIdx || h.status === 'completed' || h.status === 'passed';
               const isCur = !isPast && (idx === curIdx || h.status === 'current');
@@ -3013,9 +3125,8 @@
               const padTxt = h.pad_size || 'M';
               const distTxt = h.distance_ls != null ? ` · ${Math.round(Number(h.distance_ls)).toLocaleString()} Ls` : '';
               const hints = [h.sell_hint, h.buy_hint].filter(Boolean).map(esc).join(' • ');
-              const destTxt = h.destination_system
-                ? ` → ${esc(h.destination_system)}${h.destination_station ? ` (${esc(h.destination_station)})` : ''}`
-                : '';
+              const sDest = resolveShadowDestination(hops, idx);
+              const destTxt = sDest ? `${hints ? ' ' : ''}→ ${esc(sDest)}` : '';
               hopHtmlParts.push(`
                 <div class="hop-row ${cls}" style="flex-direction:column;align-items:stretch;gap:3px;">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -4146,7 +4257,7 @@
           html += held.map((h) => `
             <div class="pir-row">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                <span><strong>${esc(h.name)}</strong> × ${h.count}t ${h.is_stolen ? '(STOLEN)' : ''}</span>
+                <span><strong>${esc((h.name && h.name === h.name.toLowerCase()) ? h.name.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : h.name)}</strong> × ${h.count}t ${h.is_stolen ? '(STOLEN)' : ''}</span>
                 <span class="pir-tier-pill pir-tier-${esc(h.return_tier || 'medium')}">${esc(h.return_tier || 'medium')}</span>
               </div>
             </div>`).join('');

@@ -1685,10 +1685,12 @@ def send_directinput_combo(modifiers: list[str], key_name: str, hold_duration: f
                 _send_scancode_event(sc, ext)
                 active_mods.append((sc, ext))
         
-        time.sleep(0.02)
+        time.sleep(0.045)
         # Pulse primary action key
         return send_directinput_key(key_name, duration_sec=hold_duration)
     finally:
+        if active_mods:
+            time.sleep(0.025)
         # Release modifiers in reverse order
         for sc, ext in reversed(active_mods):
             _send_scancode_event(sc, ext | KEYEVENTF_KEYUP)

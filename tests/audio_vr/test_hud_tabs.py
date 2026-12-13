@@ -402,6 +402,29 @@ class TestHudTabsSystem(unittest.TestCase):
         self.assertIn("documents", chat_data)
         bridge.get_documents.assert_called_once_with("dossiers")
 
+    def test_elite_hud_and_companion_render_cargo_and_shadow_trade_details(self):
+        """Both hud.html and companion.html must display Cargo Vector & Shadow Run items, ports, and destinations."""
+        hud_html = (REPO_ROOT / "assets" / "game_modules" / "elite_dangerous" / "hud.html").read_text(encoding="utf-8")
+        self.assertIn('activeSpanshType === "cargo"', hud_html)
+        self.assertIn("buildCargoTradeSummary", hud_html)
+        self.assertIn("resolveShadowDestination", hud_html)
+        self.assertIn("buy_manifest_text", hud_html)
+        self.assertIn("destination_station", hud_html)
+        self.assertIn("isCargo", hud_html)
+        # Ensure HUD security constraints remain intact after adding helpers
+        self.assertIsNone(re.search(r"https?://", hud_html, re.IGNORECASE))
+        self.assertNotIn("fetch(", hud_html)
+        self.assertNotIn("pywebview", hud_html.lower())
+        self.assertNotIn("XMLHttpRequest", hud_html)
+        self.assertNotIn("WebSocket", hud_html)
+
+        comp_html = (REPO_ROOT / "assets" / "game_modules" / "elite_dangerous" / "companion.html").read_text(encoding="utf-8")
+        self.assertIn("deckState.selectedRouteType === 'cargo'", comp_html)
+        self.assertIn("buildCargoTradeSummary", comp_html)
+        self.assertIn("resolveShadowDestination", comp_html)
+        self.assertIn("buy_manifest_text", comp_html)
+        self.assertIn("destination_station", comp_html)
+
 
 if __name__ == "__main__":
     unittest.main()

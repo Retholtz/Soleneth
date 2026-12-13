@@ -94,10 +94,15 @@ def create_telemetry_adapter(
     else:
         adapter_key = raw_prof_key or game_id
 
-    # Deep-merge module telemetry defaults into profile copy passed to adapter (without mutating caller profile)
+    # Deep-merge module telemetry defaults into profile copy passed to adapter (module rules win over stale profile snapshots,
+    # while preserving explicit user local path overrides)
     effective_prof = dict(prof)
     if mod_tel:
-        effective_prof["telemetry"] = _deep_merge_dicts(mod_tel, telemetry_cfg)
+        merged_tel = _deep_merge_dicts(telemetry_cfg, mod_tel)
+        for path_key in ("dir", "telemetry_dir", "path", "native_file_path", "journal_dir"):
+            if telemetry_cfg.get(path_key):
+                merged_tel[path_key] = telemetry_cfg[path_key]
+        effective_prof["telemetry"] = merged_tel
 
     adapter_cls = ADAPTER_REGISTRY.get(adapter_key.lower() if isinstance(adapter_key, str) else "")
     if adapter_cls is None:

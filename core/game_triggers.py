@@ -611,6 +611,53 @@ class GameTriggerEngine:
                 mpath = os.path.join(str(tdir), "Market.json")
                 if os.path.isfile(mpath):
                     st["_local_market_path"] = mpath
+
+            if not is_test:
+                # 6a. Suppress while an active Cargo Vector or Shadow Run route is still in progress
+                plotter = getattr(self.game_manager, "ed_plotter", None) if self.game_manager else None
+                if plotter is not None and hasattr(plotter, "get_snapshot"):
+                    try:
+                        snap = plotter.get_snapshot() or {}
+                    except Exception:
+                        snap = {}
+                    active_rt = str(snap.get("active_route_type") or "").strip().lower()
+                    if active_rt in ("cargo", "shadow"):
+                        rt_data = (snap.get("routes") or {}).get(active_rt)
+                        rt_hops = rt_data.get("hops") if isinstance(rt_data, dict) else None
+                        if isinstance(rt_hops, list) and any(
+                            isinstance(h, dict) and str(h.get("status") or "").strip().lower() not in ("completed", "passed")
+                            for h in rt_hops
+                        ):
+                            logger.info("[TRIGGERS] trade_check '%s': suppressed while active %s route is in progress", rule_name, active_rt)
+                            return {"status": "skipped", "rule": rule_name, "message": f"Suppressed while {active_rt} route is active."}
+
+                # 6b. Merge live cargo metrics from adapter if missing, then suppress when cargo hold is full
+                if adapter is not None and hasattr(adapter, "get_state"):
+                    try:
+                        ad_st = adapter.get_state() or {}
+                        for ck in ("cargo_capacity", "cargo_count", "cargo_used", "cargo_free"):
+                            if st.get(ck) is None and ad_st.get(ck) is not None:
+                                st[ck] = ad_st.get(ck)
+                    except Exception:
+                        pass
+                if st.get("cargo_free") is not None:
+                    try:
+                        if int(st["cargo_free"]) <= 0:
+                            logger.info("[TRIGGERS] trade_check '%s': skipped (cargo_free=%s)", rule_name, st["cargo_free"])
+                            return {"status": "skipped", "rule": rule_name, "message": "Cargo hold is full (0t free)."}
+                    except (TypeError, ValueError):
+                        pass
+                if st.get("cargo_capacity") is not None:
+                    try:
+                        cap_int = int(st["cargo_capacity"])
+                        used_raw = st.get("cargo_count") if st.get("cargo_count") is not None else (st.get("cargo_used") or 0)
+                        used_int = int(used_raw or 0)
+                        if cap_int <= 0 or used_int >= cap_int:
+                            logger.info("[TRIGGERS] trade_check '%s': skipped (cargo hold full: %st / %st)", rule_name, used_int, cap_int)
+                            return {"status": "skipped", "rule": rule_name, "message": f"Cargo hold is full ({used_int}t / {cap_int}t)."}
+                    except (TypeError, ValueError):
+                        pass
+
             raw_ev = dict(raw_event or {})
             dest_sys = str(raw_ev.get("destination_system") or st.get("route_destination") or "").strip()
             dest_stn = str(raw_ev.get("destination_station") or rule.get("destination_station") or "").strip()
@@ -621,7 +668,7 @@ class GameTriggerEngine:
                 from core.game_modules import get_module_for_game
                 from core.game_intel import query_declarative_intel
                 mod = get_module_for_game(game_id, profile=prof) or {}
-                trade_ep = (prof.get("intel_endpoints") or {}).get("trade") or (mod.get("intel_endpoints") or {}).get("trade")
+                trade_ep = (mod.get("intel_endpoints") or {}).get("trade") or (prof.get("intel_endpoints") or {}).get("trade")
                 if not isinstance(trade_ep, dict) or not trade_ep.get("url"):
                     return {"status": "error", "message": "No declarative trade endpoint configured for this game."}
                 res = query_declarative_intel(
@@ -791,6 +838,8 @@ class CompanionChitChatManager:
         self._last_interdicted_ts: Dict[str, float] = {}
         self._last_hazard_ts: Dict[str, float] = {}
         self._last_chitchat_ts: float = 0.0
+        self._last_idle_topic_ts: float = time.time()
+        self._last_route_dock_callout: Dict[str, Tuple[str, float]] = {}
         self._last_chat_relay_ts: float = 0.0
         self._last_peek_ts: float = 0.0
         self._last_peek_thumb: Optional[Any] = None
@@ -811,6 +860,10 @@ class CompanionChitChatManager:
         self._joke_theme_idx: int = random.randint(0, len(self._JOKE_THEMES) - 1)
         self._fact_theme_idx: int = random.randint(0, len(self._FACT_THEMES) - 1)
         self._banter_idx: int = random.randint(0, 7)
+        self._bucket_idx: int = random.randint(0, 2)
+        self._relevant_idx: int = random.randint(0, 3)
+        self._fact_kind_idx: int = 0
+        self._deck_queues: Dict[Tuple[str, str], List[str]] = {}
         self._lock = threading.Lock()
         self._running = True
         self._idle_thread = threading.Thread(target=self._idle_loop, daemon=True, name="CompanionChitChatLoop")
@@ -1188,6 +1241,31 @@ class CompanionChitChatManager:
             logger.debug("[CHITCHAT] Game news fetch skipped for '%s': %s", game_id, e)
             return None
 
+    def _draw_from_deck_locked(
+        self,
+        game_id: str,
+        deck_name: str,
+        items: List[str],
+        avoid_blob: str = "",
+    ) -> str:
+        """Draws a non-repeating topic from a shuffled per-game deck, preferring items not recently seen."""
+        clean_items = [str(x).strip() for x in (items or []) if str(x).strip()]
+        if not clean_items:
+            return ""
+        key = (str(game_id or "default"), deck_name)
+        queue = self._deck_queues.get(key)
+        if not queue:
+            queue = list(clean_items)
+            random.shuffle(queue)
+            if avoid_blob:
+                fresh = [it for it in queue if it[:24].lower() not in avoid_blob]
+                stale = [it for it in queue if it[:24].lower() in avoid_blob]
+                if fresh:
+                    queue = fresh + stale
+        picked = queue.pop(0)
+        self._deck_queues[key] = queue
+        return picked
+
     def _pick_idle_banter_angle(
         self,
         settings: Dict[str, Any],
@@ -1195,54 +1273,256 @@ class CompanionChitChatManager:
         allow_scenic: bool = True,
     ) -> Tuple[str, str]:
         """
-        Selects a fresh, non-repetitive banter angle across ALL enabled topic checkboxes
-        (Jokes / Facts & Trivia / Relevant Info / Live Game News / Scenic Observation),
-        enforcing strict category rotation and a 12-minute cooldown on scenic/star remarks.
+        Selects a balanced, non-repetitive banter angle across all enabled topic buckets
+        (Jokes / Facts & Lore / Relevant Info), ensuring equal rotation across enabled
+        checkboxes and drawing from module-curated lore, real-world trivia, and joke decks.
         """
         now = time.time()
-        pool: List[str] = []
+        mod: Dict[str, Any] = {}
+        prof: Dict[str, Any] = {}
+        if game_id and self.game_manager:
+            try:
+                from core.game_modules import get_module_for_game
+                prof = self.game_manager.get_profile(game_id) or {}
+                mod = get_module_for_game(game_id, profile=prof) or {}
+            except Exception:
+                mod = {}
+
+        buckets: List[str] = []
         if settings.get("topic_jokes", False):
-            pool.append("joke")
+            buckets.append("joke")
         if settings.get("topic_facts", True):
-            pool.append("fact")
+            buckets.append("fact")
         if settings.get("topic_relevant", True):
-            pool.extend(["goal_checkin", "recent_discovery_callback"])
-            # Include live in-universe game news (e.g. GalNet) whenever configured in the module
-            if game_id:
-                try:
-                    from core.game_modules import get_module_for_game
-                    mod = get_module_for_game(game_id, profile=self.game_manager.get_profile(game_id) if self.game_manager else None) or {}
-                    if isinstance(mod.get("news_feed"), dict) and mod["news_feed"].get("url"):
-                        pool.append("game_news")
-                except Exception:
-                    pass
-            with self._lock:
-                scenic_ok = allow_scenic and (now - self._last_scenic_ts) >= 720.0
-            if scenic_ok:
-                pool.append("scenic_observation")
-        if not pool:
-            pool = ["goal_checkin"]
+            buckets.append("relevant")
+        if not buckets:
+            buckets = ["relevant"]
+
+        rel_pool: List[str] = ["goal_checkin", "recent_discovery_callback"]
+        if isinstance(mod.get("news_feed"), dict) and mod["news_feed"].get("url"):
+            rel_pool.append("game_news")
+        with self._lock:
+            scenic_ok = allow_scenic and (now - self._last_scenic_ts) >= 720.0
+        if scenic_ok:
+            rel_pool.append("scenic_observation")
+
+        hist_blob = " ".join(str(x).lower() for x in (prof.get("chitchat_history") or [])[-80:])
 
         with self._lock:
-            recent_cats = list(self._recent_angles[-3:])
-            fresh_pool = [a for a in pool if a not in recent_cats]
-            if not fresh_pool:
-                fresh_pool = [a for a in pool if not recent_cats or a != recent_cats[-1]] or pool
-            angle = fresh_pool[self._banter_idx % len(fresh_pool)]
+            avoid_blob = (hist_blob + " " + " ".join(self._recent_spoken_lines[-40:]).lower()).strip()
+            bucket = buckets[self._bucket_idx % len(buckets)]
+            self._bucket_idx += 1
+
+            if bucket == "relevant":
+                recent_cats = list(self._recent_angles[-3:])
+                fresh_rel = [a for a in rel_pool if a not in recent_cats]
+                if not fresh_rel:
+                    fresh_rel = [a for a in rel_pool if not recent_cats or a != recent_cats[-1]] or rel_pool
+                angle = fresh_rel[self._relevant_idx % len(fresh_rel)]
+                self._relevant_idx += 1
+            else:
+                angle = bucket
+
             self._banter_idx += 1
             self._recent_angles.append(angle)
             if len(self._recent_angles) > 25:
                 self._recent_angles = self._recent_angles[-25:]
             if angle == "scenic_observation":
                 self._last_scenic_ts = now
+
             theme_seed = ""
             if angle == "joke":
-                theme_seed = self._JOKE_THEMES[self._joke_theme_idx % len(self._JOKE_THEMES)]
-                self._joke_theme_idx += 1
+                joke_deck = mod.get("chitchat_joke_topics") if isinstance(mod.get("chitchat_joke_topics"), list) else []
+                if joke_deck:
+                    theme_seed = self._draw_from_deck_locked(game_id, "joke", joke_deck, avoid_blob=avoid_blob)
+                if not theme_seed:
+                    theme_seed = self._JOKE_THEMES[self._joke_theme_idx % len(self._JOKE_THEMES)]
+                    self._joke_theme_idx += 1
             elif angle == "fact":
-                theme_seed = self._FACT_THEMES[self._fact_theme_idx % len(self._FACT_THEMES)]
-                self._fact_theme_idx += 1
+                lore_deck = mod.get("chitchat_lore_topics") if isinstance(mod.get("chitchat_lore_topics"), list) else []
+                rw_deck = (
+                    mod.get("chitchat_realworld_trivia_topics")
+                    if isinstance(mod.get("chitchat_realworld_trivia_topics"), list)
+                    else []
+                )
+                if lore_deck and rw_deck:
+                    use_rw = (self._fact_kind_idx % 3) == 2
+                    self._fact_kind_idx += 1
+                    if use_rw:
+                        picked_rw = self._draw_from_deck_locked(game_id, "realworld", rw_deck, avoid_blob=avoid_blob)
+                        theme_seed = f"[REAL-WORLD SPACE/SCIENCE] {picked_rw}" if picked_rw else ""
+                    else:
+                        picked_lore = self._draw_from_deck_locked(game_id, "lore", lore_deck, avoid_blob=avoid_blob)
+                        theme_seed = f"[LORE] {picked_lore}" if picked_lore else ""
+                elif lore_deck:
+                    picked_lore = self._draw_from_deck_locked(game_id, "lore", lore_deck, avoid_blob=avoid_blob)
+                    theme_seed = f"[LORE] {picked_lore}" if picked_lore else ""
+                elif rw_deck:
+                    picked_rw = self._draw_from_deck_locked(game_id, "realworld", rw_deck, avoid_blob=avoid_blob)
+                    theme_seed = f"[REAL-WORLD SPACE/SCIENCE] {picked_rw}" if picked_rw else ""
+                if not theme_seed:
+                    theme_seed = self._FACT_THEMES[self._fact_theme_idx % len(self._FACT_THEMES)]
+                    self._fact_theme_idx += 1
         return angle, theme_seed
+
+    @staticmethod
+    def _join_natural_items(items: List[str]) -> str:
+        clean = [str(x).strip() for x in items if str(x).strip()]
+        if not clean:
+            return ""
+        if len(clean) == 1:
+            return clean[0]
+        if len(clean) == 2:
+            return f"{clean[0]} and {clean[1]}"
+        return ", ".join(clean[:-1]) + f", and {clean[-1]}"
+
+    def _build_docked_trade_route_callout(
+        self,
+        game_id: str,
+        raw_event: Optional[Dict[str, Any]],
+        state_snapshot: Optional[Dict[str, Any]],
+    ) -> Optional[Tuple[str, str]]:
+        """Builds a crew trade-stop callout prompt when docking at a Cargo Vector or Shadow Run stop."""
+        plotter = getattr(self.game_manager, "ed_plotter", None) if self.game_manager else None
+        if plotter is None or not hasattr(plotter, "get_snapshot"):
+            return None
+        try:
+            snap = plotter.get_snapshot() or {}
+        except Exception:
+            return None
+
+        active_rt = str(snap.get("active_route_type") or "").strip().lower()
+        if active_rt not in ("cargo", "shadow"):
+            return None
+        route = (snap.get("routes") or {}).get(active_rt)
+        hops = route.get("hops") if isinstance(route, dict) else None
+        if not isinstance(hops, list) or not hops:
+            return None
+
+        ev = raw_event or {}
+        st = state_snapshot or {}
+        ev_sys = str(ev.get("StarSystem") or st.get("star_system") or "").strip()
+        ev_stn = str(ev.get("StationName") or st.get("station") or "").strip()
+        if not ev_sys:
+            return None
+        ev_sys_low = ev_sys.lower()
+        ev_stn_low = ev_stn.lower()
+
+        def _matches(hop: Any) -> bool:
+            if not isinstance(hop, dict):
+                return False
+            h_sys = str(hop.get("system") or "").strip().lower()
+            h_stn = str(hop.get("station") or "").strip().lower()
+            return h_sys == ev_sys_low and (not h_stn or not ev_stn_low or h_stn == ev_stn_low)
+
+        cur_idx = next((i for i, h in enumerate(hops) if isinstance(h, dict) and h.get("status") == "current"), None)
+        matched_idx: Optional[int] = None
+        if cur_idx is not None:
+            if cur_idx - 1 >= 0 and _matches(hops[cur_idx - 1]):
+                matched_idx = cur_idx - 1
+            elif _matches(hops[cur_idx]):
+                matched_idx = cur_idx
+        elif _matches(hops[-1]):
+            matched_idx = len(hops) - 1
+
+        if matched_idx is None:
+            return None
+
+        hop = hops[matched_idx]
+        next_hop = hops[matched_idx + 1] if (matched_idx + 1 < len(hops) and isinstance(hops[matched_idx + 1], dict)) else None
+        prev_hop = hops[matched_idx - 1] if (matched_idx > 0 and isinstance(hops[matched_idx - 1], dict)) else None
+        is_final = bool(hop.get("is_final_destination"))
+
+        sell_desc = ""
+        buy_desc = ""
+        dest_sys = ""
+        dest_stn = ""
+        is_smuggle = False
+
+        if active_rt == "cargo":
+            if prev_hop and isinstance(prev_hop.get("buy_manifest"), list):
+                sell_items = [
+                    str(it.get("commodity") or "").strip()
+                    for it in prev_hop["buy_manifest"]
+                    if isinstance(it, dict) and str(it.get("commodity") or "").strip()
+                ]
+                sell_desc = self._join_natural_items(sell_items)
+            if not is_final:
+                if isinstance(hop.get("buy_manifest"), list) and hop["buy_manifest"]:
+                    buy_parts: List[str] = []
+                    for it in hop["buy_manifest"]:
+                        if not isinstance(it, dict):
+                            continue
+                        comm = str(it.get("commodity") or "").strip()
+                        if not comm:
+                            continue
+                        try:
+                            amt = int(it.get("amount") or 0)
+                        except (TypeError, ValueError):
+                            amt = 0
+                        buy_parts.append(f"{amt}t {comm}" if amt > 0 else comm)
+                    buy_desc = self._join_natural_items(buy_parts)
+                if not buy_desc:
+                    raw_bm = str(hop.get("buy_manifest_text") or "").strip()
+                    if raw_bm and "sell all" not in raw_bm.lower():
+                        raw_bm = re.sub(r"^sell\s+.+?[·•]\s*buy\s+", "", raw_bm, flags=re.IGNORECASE)
+                        raw_bm = re.sub(r"^buy\s+", "", raw_bm, flags=re.IGNORECASE)
+                        raw_bm = raw_bm.split("→")[0].strip()
+                        buy_desc = raw_bm
+                if next_hop:
+                    dest_sys = str(next_hop.get("system") or "").strip()
+                    dest_stn = str(next_hop.get("station") or "").strip()
+        else:
+            raw_sell = str(hop.get("sell_hint") or "").strip()
+            sell_desc = re.sub(r"^sell\s+", "", raw_sell, flags=re.IGNORECASE).strip()
+            raw_buy = str(hop.get("buy_hint") or "").strip()
+            buy_desc = re.sub(r"^buy\s+", "", raw_buy, flags=re.IGNORECASE).strip()
+            dest_sys = str(
+                hop.get("destination_system")
+                or (next_hop.get("system") if (next_hop and not is_final) else "")
+                or ""
+            ).strip()
+            dest_stn = str(
+                hop.get("destination_station")
+                or (next_hop.get("station") if (next_hop and not is_final) else "")
+                or ""
+            ).strip()
+            is_smuggle = (
+                str(hop.get("leg_type") or "").strip().lower() == "illegal"
+                or "black market" in raw_sell.lower()
+            )
+
+        if not sell_desc and not buy_desc:
+            return None
+
+        if dest_stn and dest_sys:
+            dest_desc = f"{dest_stn} here in {dest_sys}" if dest_sys.lower() == ev_sys_low else f"{dest_stn} in {dest_sys}"
+        else:
+            dest_desc = dest_stn or dest_sys
+
+        raw_callsign = self.game_manager.get_callsign(game_id) if hasattr(self.game_manager, "get_callsign") else ""
+        callsigns = [c.strip() for c in str(raw_callsign or "").split(";") if c.strip()]
+        callsign = random.choice(callsigns) if callsigns else "Captain"
+
+        if sell_desc and buy_desc:
+            dest_clause = f" for {dest_desc}" if dest_desc else ""
+            sample_line = f"{callsign}, after we sell the {sell_desc}, load up on {buy_desc} next{dest_clause}."
+        elif buy_desc:
+            dest_clause = f" for {dest_desc}" if dest_desc else ""
+            sample_line = f"{callsign}, load up on {buy_desc} here{dest_clause}."
+        else:
+            sample_line = f"{callsign}, we're at the final stop — unload the {sell_desc} to wrap up the run."
+
+        route_lbl = "Shadow Run" if active_rt == "shadow" else "Cargo Vector"
+        smuggle_note = "; keep it low-key for the Black Market drop" if (active_rt == "shadow" and is_smuggle) else ""
+        prompt = (
+            f"[AUTO-TRIGGER CALLOUT] ({route_lbl} stop at {ev_stn or ev_sys} in {ev_sys}) "
+            f"Deliver this concise, natural 1-sentence in-character crew callout to {callsign} "
+            f"(keep ONLY these exact commodity and destination names; do not invent extra items or numbers{smuggle_note}) "
+            f"right now: {sample_line}"
+        )
+        dedup_key = f"{active_rt}:{matched_idx}:{ev_sys_low}:{ev_stn_low}"
+        return dedup_key, prompt
 
     def _format_live_route_grounding(self, state_snapshot: Optional[Dict[str, Any]] = None) -> str:
         """Builds a strict ground-truth route hop summary for crew banter from active Plotter + live NavRoute."""
@@ -1271,11 +1551,40 @@ class CompanionChitChatManager:
                         else len(rem_hops)
                     )
                     dest = str(route.get("destination_system") or hops[-1].get("system") or "").strip()
-                    next_sys = str(rem_hops[0].get("system") or "").strip() if rem_hops else ""
+                    next_hop_obj = rem_hops[0] if (rem_hops and isinstance(rem_hops[0], dict)) else {}
+                    next_sys = str(next_hop_obj.get("system") or "").strip()
+                    next_stn = str(next_hop_obj.get("station") or "").strip()
                     lbl = str(snap.get("active_route_label") or active_rt or "Plotter").strip()
                     if dest and rem_jumps > 0:
-                        nxt_note = f", next waypoint {next_sys}" if next_sys and next_sys.lower() != dest.lower() else ""
-                        parts.append(f"{lbl} to {dest} ({rem_jumps} jumps remaining{nxt_note})")
+                        if active_rt in ("cargo", "shadow") and next_hop_obj:
+                            stop_lbl = f"{next_sys} ({next_stn})" if next_stn else next_sys
+                            trade_bits: List[str] = []
+                            if active_rt == "cargo":
+                                bm_txt = str(next_hop_obj.get("buy_manifest_text") or "").strip()
+                                if bm_txt:
+                                    trade_bits.append(bm_txt)
+                                follow_hop = rem_hops[1] if (len(rem_hops) > 1 and isinstance(rem_hops[1], dict)) else None
+                                if follow_hop and not next_hop_obj.get("is_final_destination"):
+                                    f_sys = str(follow_hop.get("system") or "").strip()
+                                    f_stn = str(follow_hop.get("station") or "").strip()
+                                    if f_sys or f_stn:
+                                        trade_bits.append(f"→ {f_sys} ({f_stn})" if f_stn else f"→ {f_sys}")
+                            else:
+                                sh = str(next_hop_obj.get("sell_hint") or "").strip()
+                                bh = str(next_hop_obj.get("buy_hint") or "").strip()
+                                if sh:
+                                    trade_bits.append(sh)
+                                if bh:
+                                    trade_bits.append(bh)
+                                ds = str(next_hop_obj.get("destination_system") or "").strip()
+                                dp = str(next_hop_obj.get("destination_station") or "").strip()
+                                if ds:
+                                    trade_bits.append(f"→ {ds} ({dp})" if dp else f"→ {ds}")
+                            trade_note = f" [{', '.join(trade_bits)}]" if trade_bits else ""
+                            parts.append(f"{lbl} ({len(rem_hops)} stops left, current stop {stop_lbl}{trade_note})")
+                        else:
+                            nxt_note = f", next waypoint {next_sys}" if next_sys and next_sys.lower() != dest.lower() else ""
+                            parts.append(f"{lbl} to {dest} ({rem_jumps} jumps remaining{nxt_note})")
             except Exception:
                 pass
 
@@ -1351,21 +1660,38 @@ class CompanionChitChatManager:
                 f"Headline: \"{news_item['title']}\" ({news_item.get('date', 'recent')}). "
                 f"Summary: {news_item.get('summary', '')}. React in 1-2 natural, conversational sentences (do NOT read it like a news anchor!)."
             )
+        if theme_seed.startswith("[REAL-WORLD SPACE/SCIENCE] "):
+            clean_seed = theme_seed[len("[REAL-WORLD SPACE/SCIENCE] "):].strip()
+            fact_hint = (
+                f" Share ONE fascinating real-world spaceflight, NASA, or science pioneer fact tied directly to: {clean_seed}. "
+                "Connect it briefly to what we're flying through right now in 1-2 conversational sentences (do NOT talk about stars/coronas or Generation Ships)."
+            )
+        elif theme_seed.startswith("[LORE] "):
+            clean_seed = theme_seed[len("[LORE] "):].strip()
+            fact_hint = (
+                f" Share ONE specific, immersive in-universe lore/history tidbit about: {clean_seed}. "
+                "Speak like a veteran pilot who knows the galaxy's history in 1-2 natural sentences (do NOT open with 'Quiet stretches...' and do NOT drift back to Generation Ships unless Generation Ships is the assigned topic above)."
+            )
+        else:
+            fact_hint = (
+                f" Share ONE genuinely interesting, concise in-universe lore tidbit or setting fact "
+                f"(theme angle: {theme_seed or 'setting lore'}). Keep it conversational (1-2 sentences), stay strictly in-universe, and do NOT talk about stars/coronas."
+            )
+
         angle_hints = {
-            "scenic_observation": " Focus on a fresh atmospheric detail of the surroundings or journey (avoid generic 'corona/furnace' clichés if you've mentioned stars recently).",
-            "goal_checkin": " Casually riff on the player's active goal, cargo, or checklist if present, otherwise make an organic travel/crew remark (do NOT comment on stars/coronas).",
-            "recent_discovery_callback": " Call back to a recent discovery, port, ship loadout quirk, or session milestone (do NOT comment on stars/coronas).",
+            "scenic_observation": " Focus on a fresh atmospheric detail of our immediate surroundings or flight vector (NEVER open with 'Quiet stretches...' or generic 'corona/furnace' clichés).",
+            "goal_checkin": " Riff specifically on the player's live cargo, plotted route, current system politics/Powerplay, or active goal (NEVER open with 'Quiet stretches...' or talk about stars/coronas).",
+            "recent_discovery_callback": " Call back specifically to a recent port, ship loadout quirk, trade profit, or session milestone from the context (NEVER open with 'Quiet stretches...' or talk about stars/coronas).",
             "game_news": news_hint or " Share a casual in-universe rumor or current-events remark.",
             "joke": (
-                f" Tell ONE fresh, clever, quick in-world joke or dry co-pilot quip fitting this game's genre/setting "
-                f"(theme angle: {theme_seed or 'co-pilot dry wit'}). Keep it punchy (1-2 sentences), completely original, and do NOT talk about stars/coronas."
+                f" Tell ONE unmistakable, punchy in-universe JOKE with a clear setup and punchline fitting this game's setting "
+                f"(premise: {theme_seed or 'co-pilot humor'}). If 2+ crew members speak, Speaker 1 delivers the joke and Speaker 2 laughs, groans, or tops the punchline! "
+                "Keep it crisp (1-2 sentences), and NEVER open with 'Quiet stretches...' or talk about stars/coronas."
             ),
-            "fact": (
-                f" Share ONE genuinely interesting, concise in-universe lore tidbit or real-world science/history fact tied to this game's setting "
-                f"(theme angle: {theme_seed or 'setting trivia'}). Keep it conversational (1-2 sentences) and do NOT talk about stars/coronas."
-            ),
+            "fact": fact_hint,
         }
         angle_part = angle_hints.get(banter_angle, "")
+        anti_cliche_rule = " NEVER open with cliché filler like 'Quiet stretches like this...', 'Nice and quiet out here...', or unprompted Generation Ship riffs."
         addr = f" (you may address them as {callsign.split(';')[0].strip()})" if callsign else ""
         game_title = str((prof or {}).get("display_name") or game_id or "this game").strip()
         universe_name = str((prof or {}).get("universe_name") or (prof or {}).get("world_name") or "").strip()
@@ -1426,7 +1752,7 @@ class CompanionChitChatManager:
         return (
             f"[COMPANION CHIT-CHAT] Game: {game_scope_lbl} (stay strictly in-universe). "
             f"Make a spontaneous, natural 1-2 sentence in-character co-pilot remark{addr} "
-            f"fitting the moment. Context: {context_note}.{screen_part}{emotive_part}{angle_part}"
+            f"fitting the moment. Context: {context_note}.{screen_part}{emotive_part}{angle_part}{anti_cliche_rule}"
             f"{profanity_rule}{recent_avoid}{route_grounding}{ext_grounding}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant.{roster_banter_part}"
         )
 
@@ -1622,8 +1948,45 @@ class CompanionChitChatManager:
         sec = str(ev.get("SystemSecurity_Localised") or ev.get("SystemSecurity") or "").strip()
         if sec and ("anarchy" in sec.lower() or "lawless" in sec.lower()):
             bits.append("Dangerous Anarchy/Lawless territory")
-        if ev.get("TotalSale"):
-            bits.append(f"Trade sale payout={ev.get('TotalSale')}")
+        if ev.get("TotalSale") is not None or isinstance(ev.get("_trade_summary"), dict):
+            tsum = ev.get("_trade_summary") if isinstance(ev.get("_trade_summary"), dict) else None
+            if tsum is not None:
+                c_disp = str(tsum.get("commodity_display") or "Cargo")
+                cnt = int(tsum.get("count") or 0)
+                gross = int(tsum.get("total_sale") or 0)
+                cost_b = int(tsum.get("cost_basis") or 0)
+                net_p = int(tsum.get("net_profit") or 0)
+                ppu = int(tsum.get("profit_per_unit") or 0)
+                bm_tag = " on the Black Market" if tsum.get("black_market") else ""
+                sess_net = int(tsum.get("session_net_profit") or net_p)
+                if cost_b > 0:
+                    profit_lbl = f"NET PROFIT={net_p:+,} Cr ({ppu:+,} Cr/t)" if net_p >= 0 else f"NET LOSS={net_p:,} Cr ({ppu:,} Cr/t)"
+                    bits.append(
+                        f"Sold {cnt}t of {c_disp}{bm_tag}: {profit_lbl} | Gross sale={gross:,} Cr | "
+                        f"Purchase cost={cost_b:,} Cr | Session cumulative net profit={sess_net:+,} Cr "
+                        f"(IMPORTANT: announce the NET PROFIT/LOSS after subtracting purchase cost, NOT the gross sale figure)"
+                    )
+                else:
+                    bits.append(
+                        f"Sold {cnt}t of {c_disp}{bm_tag} for {gross:,} Cr (zero recorded buy cost — mined/salvaged/untracked cargo)"
+                    )
+            else:
+                gross = int(ev.get("TotalSale") or 0)
+                cnt = int(ev.get("Count") or 0)
+                avg_paid = float(ev.get("AvgPricePaid") or 0.0)
+                c_raw = str(ev.get("Type_Localised") or ev.get("Type") or "Cargo").strip()
+                c_disp = c_raw.replace("_", " ").title() if c_raw == c_raw.lower() else c_raw
+                if avg_paid > 0 and cnt > 0:
+                    cost_b = int(round(avg_paid * cnt))
+                    net_p = gross - cost_b
+                    ppu = int(round(net_p / cnt))
+                    bits.append(
+                        f"Sold {cnt}t of {c_disp}: NET PROFIT={net_p:+,} Cr ({ppu:+,} Cr/t) | "
+                        f"Gross sale={gross:,} Cr | Purchase cost={cost_b:,} Cr "
+                        f"(IMPORTANT: announce the NET PROFIT after subtracting purchase cost, NOT the gross sale figure)"
+                    )
+                else:
+                    bits.append(f"Trade sale payout={gross:,} Cr ({cnt}t of {c_disp})")
         if str(event_type).lower() == "repairall" and ev.get("Cost"):
             bits.append(f"Ship repaired after minor hull/module damage (repair bill={ev.get('Cost')} credits — great moment to quip about auto-dock scraping the slot or a rough landing)")
         if str(event_type).lower() == "hulldamage" and ev.get("Health") is not None:
@@ -1771,13 +2134,39 @@ class CompanionChitChatManager:
         state_snapshot: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Potentially emits an organic event-triggered chit-chat remark or filtered in-game chat relay."""
+        ev_dict = raw_event if isinstance(raw_event, dict) else {}
+        ev_raw_low = str(event_type or "").strip().lower()
+
+        # Priority Route Trade-Stop Callout when docking on an active Cargo Vector or Shadow Run
+        # (active trade-navigation guidance runs even when casual chitchat frequency is "off")
+        if ev_raw_low == "docked":
+            if (
+                self.engine
+                and getattr(self.engine, "is_running", False)
+                and getattr(self.game_manager, "game_mode_enabled", False)
+                and _is_game_process_actively_running(self.game_manager, game_id)
+                and not self._is_suppressed_by_companion(game_id)
+            ):
+                route_callout = self._build_docked_trade_route_callout(game_id, ev_dict, state_snapshot)
+                if route_callout is not None:
+                    dedup_key, callout_prompt = route_callout
+                    now = time.time()
+                    should_fire = False
+                    with self._lock:
+                        prev_key, prev_ts = self._last_route_dock_callout.get(game_id, ("", 0.0))
+                        if dedup_key != prev_key or (now - prev_ts) >= 20.0:
+                            self._last_route_dock_callout[game_id] = (dedup_key, now)
+                            self._last_chitchat_ts = now
+                            should_fire = True
+                    if should_fire:
+                        return self._dispatch_or_defer_chat_prompt(game_id, callout_prompt, ttl_sec=20.0)
+                    return False
+
         settings = self._get_settings(game_id)
         if settings["frequency"] == "off":
             return False
 
         # Dedicated In-Game Chat Window Channel Filtering (Local / System / NPC / Squadron / Player + Translate)
-        ev_dict = raw_event if isinstance(raw_event, dict) else {}
-        ev_raw_low = str(event_type or "").strip().lower()
         if ev_raw_low == "interdicted":
             with self._lock:
                 self._last_interdicted_ts[game_id] = time.time()
@@ -2148,12 +2537,15 @@ class CompanionChitChatManager:
             "underattack", "interdicted", "shieldstate", "hulldamage", "heatwarning", "heatdamage",
             "fighterdestroyed", "died", "escapeinterdiction", "bounty", "repairall",
         )
+        is_direct_event_callout = is_combat_or_urgent_ev or ev_low_banter in (
+            "marketsell", "missioncompleted", "codexentry", "fssallbodiesfound", "saascancomplete", "scanorganic",
+        )
+        # On direct outcome events (combat, emergencies, trade sales, major scans), keep banter directly about the event.
         # On routine travel events (e.g. FSDJump, SupercruiseExit, Undocked, Docked), rotate cleanly
-        # across Jokes, Facts & Trivia, Relevant Info, Live Game News (GalNet), and occasional Scenic remarks
-        # so Soleneth NEVER falls into a repetitive "look at that star corona" loop!
+        # across Jokes, Facts/Lore, and Relevant Info.
         angle, theme_seed = (
-            ("scenic_observation", "")
-            if is_combat_or_urgent_ev
+            ("banter" if not is_combat_or_urgent_ev else "scenic_observation", "")
+            if is_direct_event_callout
             else self._pick_idle_banter_angle(settings, game_id=game_id, allow_scenic=True)
         )
 
@@ -2171,7 +2563,8 @@ class CompanionChitChatManager:
             if angle == "game_news":
                 news_item = self._fetch_game_news_item(game_id)
                 if not news_item:
-                    angle, theme_seed = self._pick_idle_banter_angle(settings, game_id="", allow_scenic=False)
+                    angle = "goal_checkin"
+                    theme_seed = ""
             ctx_note = self._enrich_event_context(
                 event_type,
                 raw_event,
@@ -2272,14 +2665,19 @@ class CompanionChitChatManager:
                 _dispatch_engine_proactive_prompt(self.engine, prompt)
                 continue
 
-            # Quiet cruising / ambient banter using randomized per-level idle timer (gated by last spoken chitchat,
-            # NOT reset by noisy background telemetry events so Jokes, Facts & News actually fire!)
+            # Idle topic cadence (Jokes, Lore/Facts, Relevant Info) runs on its own timer so frequent
+            # jump/scan telemetry events never starve it; only require a brief 30s breathing gap after recent speech.
             with self._lock:
                 if self._active_freq_rolled != settings["frequency"] or self._next_idle_sec <= 0:
                     self._roll_timers_locked(settings["frequency"])
                 idle_target = self._next_idle_sec
+                last_idle = self._last_idle_topic_ts
+                last_spoken = self._last_chitchat_ts
 
-            if (time.time() - max(self._last_chitchat_ts, self._last_event_ts)) < idle_target:
+            now_ts = time.time()
+            if (now_ts - last_idle) < idle_target:
+                continue
+            if last_spoken > 0 and (now_ts - last_spoken) < 30.0:
                 continue
 
             angle, theme_seed = self._pick_idle_banter_angle(settings, game_id=active_id, allow_scenic=True)
@@ -2287,26 +2685,62 @@ class CompanionChitChatManager:
             if angle == "game_news":
                 news_item = self._fetch_game_news_item(active_id)
                 if not news_item:
-                    angle, theme_seed = self._pick_idle_banter_angle(settings, game_id="", allow_scenic=False)
+                    angle = "goal_checkin"
+                    theme_seed = ""
             with self._lock:
-                self._last_chitchat_ts = time.time()
+                now_fire = time.time()
+                self._last_idle_topic_ts = now_fire
+                self._last_chitchat_ts = now_fire
                 self._session_chitchat_count += 1
                 self._roll_timers_locked(settings["frequency"])
-                self._pending_history_tag = (active_id, angle, time.time())
+                self._pending_history_tag = (active_id, angle, now_fire)
 
             prof = self.game_manager.get_profile(active_id) or {}
             st = adapter.get_state() if (adapter and hasattr(adapter, "get_state")) else {}
             loc = st.get("star_system") or st.get("zone") or st.get("region") or prof.get("display_name") or "current area"
-            goals = str(prof.get("scratchpad_raw") or "").strip()[:160]
-            recent_log = self._consume_fresh_copilot_discovery(prof) if settings.get("topic_relevant", True) else ""
-            active_ev_summary = str(st.get("active_events_summary") or "").strip()
-            ctx_parts = [f"Quiet stretch in {loc}"]
-            if goals and settings.get("topic_relevant", True):
-                ctx_parts.append(f"Player goals: {goals}")
-            if active_ev_summary and settings.get("topic_relevant", True):
-                ctx_parts.append(f"Active event progress: {active_ev_summary}")
-            if recent_log:
-                ctx_parts.append(f"Recent discovery: {recent_log}")
+            stn = str(st.get("station") or "").strip()
+            body = str(st.get("body") or "").strip()
+            if st.get("docked") and stn:
+                phase_ctx = f"Docked at {stn} in {loc}"
+            elif st.get("landed") and body:
+                phase_ctx = f"Landed on {body} in {loc}"
+            elif st.get("supercruise"):
+                phase_ctx = f"Cruising through supercruise in {loc}"
+            elif stn:
+                phase_ctx = f"In normal space near {stn} in {loc}"
+            else:
+                phase_ctx = f"Operating in {loc}"
+
+            ctx_parts = [phase_ctx]
+            if settings.get("topic_relevant", True):
+                goals = str(prof.get("scratchpad_raw") or "").strip()[:160]
+                recent_log = self._consume_fresh_copilot_discovery(prof)
+                active_ev_summary = str(st.get("active_events_summary") or "").strip()
+                cargo_items = [
+                    f"{it.get('name')} x{it.get('count')}"
+                    for it in (st.get("cargo_items") or [])[:5]
+                    if isinstance(it, dict) and it.get("name") and int(it.get("count") or 0) > 0
+                ]
+                if cargo_items:
+                    ctx_parts.append(f"Cargo hold: {', '.join(cargo_items)}")
+                ctrl_pow = str(st.get("controlling_power") or "").strip()
+                pp_state = str(st.get("powerplay_state") or "").strip()
+                if ctrl_pow:
+                    ctx_parts.append(f"System power: {ctrl_pow}" + (f" ({pp_state})" if pp_state else ""))
+                ledger_getter = getattr(self.game_manager, "get_trade_ledger", None)
+                if callable(ledger_getter):
+                    try:
+                        tsum = ledger_getter(active_id).get_summary(session_only=True, recent_limit=1)
+                        if tsum.get("sell_count", 0) > 0:
+                            ctx_parts.append(f"Session net trade profit: {tsum['net_profit']:+,} Cr")
+                    except Exception:
+                        pass
+                if goals:
+                    ctx_parts.append(f"Player goals: {goals}")
+                if active_ev_summary:
+                    ctx_parts.append(f"Active event progress: {active_ev_summary}")
+                if recent_log:
+                    ctx_parts.append(f"Recent discovery: {recent_log}")
             want_peek = bool(settings["screen_peek"]) and angle == "scenic_observation"
             peek = self._describe_screen_peek(active_id) if want_peek else {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
             prompt = self._build_chitchat_prompt(
@@ -2323,9 +2757,10 @@ class CompanionChitChatManager:
             )
             if angle == "game_news" and news_item and hasattr(self.game_manager, "record_chitchat_history"):
                 self.game_manager.record_chitchat_history(active_id, f"game_news: {news_item['title'][:120]}")
-            elif angle in ("joke", "fact") and hasattr(self.game_manager, "record_chitchat_history"):
+            elif angle in ("joke", "fact") and theme_seed and hasattr(self.game_manager, "record_chitchat_history"):
+                clean_seed_rec = re.sub(r"^\[[^\]]+\]\s*", "", theme_seed)
                 self.game_manager.record_chitchat_history(
                     active_id,
-                    f"{angle}: {theme_seed} ({loc})",
+                    f"{angle}: {clean_seed_rec[:100]} ({loc})",
                 )
             _dispatch_engine_proactive_prompt(self.engine, prompt)

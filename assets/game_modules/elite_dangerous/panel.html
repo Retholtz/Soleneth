@@ -3895,6 +3895,12 @@
         }
 
         // Cargo Hold Manifest
+        const formatCargoName = (raw) => {
+          const s = String(raw || '').trim();
+          return (s && s === s.toLowerCase())
+            ? s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+            : s;
+        };
         const cargoCapPill = document.getElementById('shipCargoCapPill');
         const cargoListEl = document.getElementById('shipCargoList');
         const cCount = typeof t.cargo_count === 'number' ? t.cargo_count : 0;
@@ -3908,7 +3914,7 @@
           setHtmlIfChanged(
             cargoListEl,
             cargoItems.length
-              ? cargoItems.map((it) => `<div class="list-row"><span>${esc(it.name)}</span><strong>${Number(it.count || 0)} t</strong></div>`).join('')
+              ? cargoItems.map((it) => `<div class="list-row"><span>${esc(formatCargoName(it.name))}</span><strong>${Number(it.count || 0)} t</strong></div>`).join('')
               : `<div class="empty-msg">${q ? 'No matching cargo.' : 'Cargo hold is empty.'}</div>`
           );
         }
@@ -6343,7 +6349,7 @@
             setHtmlIfChanged(holdEl, held.map((h) => `
               <div class="pir-row" style="margin-bottom:5px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                  <strong>${esc(h.name)} × ${h.count}t ${h.is_stolen ? '<span style="color:var(--tone-crimson-text);">(STOLEN)</span>' : ''}</strong>
+                  <strong>${esc((h.name && h.name === h.name.toLowerCase()) ? h.name.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : h.name)} × ${h.count}t ${h.is_stolen ? '<span style="color:var(--tone-crimson-text);">(STOLEN)</span>' : ''}</strong>
                   <span class="pir-tier-pill pir-tier-${esc(h.return_tier || 'medium')}">${esc(h.return_tier || 'medium')}</span>
                 </div>
                 <div style="font-size:0.69rem;color:var(--text-dim);">${esc(h.category || '')}</div>

@@ -46,6 +46,7 @@ class GameEngine:
         "trigger_game_action",
         "toggle_game_mode",
         "query_game_intel",
+        "get_trade_profit_summary",
         "query_player_profile",
         "recall_game_memory",
         "record_copilot_observation",
@@ -120,6 +121,9 @@ class GameEngine:
         from core.game_extensions import load_all_active_extensions
         self.trigger_engine = GameTriggerEngine(self.manager, engine=self.engine)
         self.chitchat_manager = CompanionChitChatManager(self.manager, engine=self.engine)
+        self._trade_ledgers: Dict[str, Any] = {}
+        self._trade_ledger_lock = threading.Lock()
+        self.manager.get_trade_ledger = self.get_trade_ledger
 
         self.active_extensions = load_all_active_extensions()
         self._extension_tool_names: Set[str] = set()
@@ -133,6 +137,45 @@ class GameEngine:
         self.ambient_radio = getattr(self.active_extensions.get("elite_dangerous"), "ambient_radio", None)
 
         def _on_telemetry_event(game_id: str, event_type: str, raw_event: Dict[str, Any], state_snapshot: Dict[str, Any]):
+            ev_for_chitchat = raw_event
+            ev_low = str(event_type or "").strip().lower()
+            if ev_low in ("marketbuy", "marketsell") and isinstance(raw_event, dict) and game_id:
+                try:
+                    ledger = self.get_trade_ledger(game_id)
+                    st = state_snapshot if isinstance(state_snapshot, dict) else {}
+                    comm = raw_event.get("Type_Localised") or raw_event.get("Type") or ""
+                    cnt = raw_event.get("Count") or 0
+                    stn = str(st.get("station") or raw_event.get("StationName") or "").strip()
+                    sys_n = str(st.get("star_system") or raw_event.get("StarSystem") or "").strip()
+                    ts_ev = str(raw_event.get("timestamp") or "").strip()
+                    if ev_low == "marketbuy":
+                        ledger.record_buy(
+                            commodity=comm,
+                            count=cnt,
+                            unit_price=raw_event.get("BuyPrice") or 0,
+                            total_cost=raw_event.get("TotalCost"),
+                            station=stn,
+                            system=sys_n,
+                            timestamp=ts_ev,
+                        )
+                    else:
+                        trade_sum = ledger.record_sell(
+                            commodity=comm,
+                            count=cnt,
+                            unit_price=raw_event.get("SellPrice") or 0,
+                            total_sale=raw_event.get("TotalSale"),
+                            avg_price_paid=raw_event.get("AvgPricePaid"),
+                            black_market=bool(raw_event.get("BlackMarket")),
+                            illegal_goods=bool(raw_event.get("IllegalGoods")),
+                            stolen_goods=bool(raw_event.get("StolenGoods")),
+                            station=stn,
+                            system=sys_n,
+                            timestamp=ts_ev,
+                        )
+                        ev_for_chitchat = dict(raw_event)
+                        ev_for_chitchat["_trade_summary"] = trade_sum
+                except Exception as e:
+                    logger.debug("[GAME_ENGINE] Trade ledger record error: %s", e)
             for ext in self.active_extensions.values():
                 try:
                     ext.on_telemetry_event(game_id, event_type, raw_event, state_snapshot)
@@ -143,7 +186,7 @@ class GameEngine:
             except Exception as e:
                 logger.debug("[GAME_ENGINE] trigger_engine.handle_event error: %s", e)
             try:
-                self.chitchat_manager.on_telemetry_event(game_id, event_type, raw_event, state_snapshot)
+                self.chitchat_manager.on_telemetry_event(game_id, event_type, ev_for_chitchat, state_snapshot)
             except Exception as e:
                 logger.debug("[GAME_ENGINE] chitchat_manager.on_telemetry_event error: %s", e)
 
@@ -177,6 +220,17 @@ class GameEngine:
         self.manager._notify_mode_changed()
         logger.info("[GAME_ENGINE] Gaming subsystem initialized and watching foreground processes.")
 
+    def get_trade_ledger(self, game_id: Optional[str] = None):
+        """Returns the cached per-game TradeLedger instance."""
+        gid = str(game_id or (self.manager.data or {}).get("active_profile") or "game").strip() or "game"
+        with self._trade_ledger_lock:
+            ledger = self._trade_ledgers.get(gid)
+            if ledger is None:
+                from core.trade_ledger import TradeLedger
+                ledger = TradeLedger(gid)
+                self._trade_ledgers[gid] = ledger
+            return ledger
+
     def stop(self):
         """Cleanly tears down background threads and watchers."""
         try:
@@ -187,6 +241,14 @@ class GameEngine:
                     pass
             if self.engine is not None and getattr(self.engine, "tts_manager", None) is not None:
                 self.engine.tts_manager.stop()
+            with getattr(self, "_trade_ledger_lock", threading.Lock()):
+                for ledger in getattr(self, "_trade_ledgers", {}).values():
+                    try:
+                        ledger.close()
+                    except Exception:
+                        pass
+                if hasattr(self, "_trade_ledgers"):
+                    self._trade_ledgers.clear()
             self.manager.close()
             logger.info("[GAME_ENGINE] Gaming subsystem stopped cleanly.")
         except Exception as e:
@@ -1924,9 +1986,9 @@ class GameEngine:
             f"CPU/GPU temps, VRAM, and FPS ARE allowed — call `get_hardware_telemetry`.\n"
             f"3. ACTIONS, LIVE INTEL & MEMORY:\n"
             f"   - Call `get_current_game_telemetry` BEFORE answering cargo, vessel, location, or project-remaining questions (includes `station_project_matches` from local Market.json).\n"
-            f"   - Use `query_game_intel(query, category)` for live market (`market`), multi-item/project one-stop stations (`shopping_list`, `query='project'`), station-to-station profit runs (`trade`), outfitting, services, and news (`news`). NEVER loop `category='market'` for multiple items — use `station_project_matches` or one `shopping_list` call. Never tell the player to check a website.\n"
+            f"   - Use `query_game_intel(query, category)` for live market (`market`), multi-item/project one-stop stations (`shopping_list`, `query='project'`), station-to-station profit runs (`trade`), outfitting, services, and news (`news`). Pass `orbital_only=True` when the player asks for an orbital station (or non-settlement), `pad_size` (`'S'`/`'M'`/`'L'`) when a pad constraint is specified, and `include_carriers=True` only when carriers are requested. NEVER loop `category='market'` for multiple items — use `station_project_matches` or one `shopping_list` call. Never tell the player to check a website.\n"
             f"   - Direct Intel Answer Rule: When `query_game_intel` already returns structured station/market results, answer the user directly from those results — do NOT call `execute_game_data_script` to re-inspect the same result.\n"
-            f"   - Tiered In-Game Data Agency: Always prefer built-in game tools first for fast, deterministic actions, and ALWAYS execute cockpit/gameplay inputs via `trigger_game_action`, `run_game_key_sequence`, or macros (NEVER via scripts). When the player asks a novel in-game data, market, history, or planning question not covered by built-in tools, silently run `execute_game_data_script` (reading from `SOLENETH_GAME_TELEMETRY_DIR` / `SOLENETH_GAME_DATA_DIR` or querying allowed public APIs) and answer concisely in-character without reciting raw Python code aloud. Save reusable queries via `save_game_data_script` and reuse them via `list_game_data_scripts` / `run_game_data_script`. When asked to plot or target a discovered destination, use the game's route tool or `copy_game_text_to_clipboard`.\n"
+            f"   - Tiered In-Game Data Agency: Always prefer built-in game tools first for fast, deterministic actions, and ALWAYS execute cockpit/gameplay inputs via `trigger_game_action`, `run_game_key_sequence`, or macros (NEVER via scripts). When the player asks a novel in-game data, market, history, or planning question not covered by built-in tools, silently run `execute_game_data_script` (reading only from `SOLENETH_GAME_TELEMETRY_DIR` / `SOLENETH_GAME_DATA_DIR` — NEVER `data/scratchpad/` — and querying allowed public APIs via `requests` or `httpx`, NEVER `urllib.request` or `http.client`) and answer concisely in-character without reciting raw Python code aloud. Save reusable queries via `save_game_data_script` and reuse them via `list_game_data_scripts` / `run_game_data_script`. When asked to plot or target a discovered destination, use the game's route tool or `copy_game_text_to_clipboard`.\n"
             f"   - Navigation: use `route_to_map_bookmark` for numbered bookmarks, `remember_game_poi` to save POIs, and resolve named NPCs/bases/POIs to their parent routable system before calling `search_and_route_destination`.\n"
             f"   - UI, In-Game Chat & Macros: NEVER call `close_window` for in-game menus (use `trigger_game_action`). Use `complete_game_ui_task(goal=...)` for stateful menus/panels/services (Refuel, Repair, Request Docking). You CAN send in-game text chat messages via `run_game_key_sequence` (open the chat/comms panel, type any channel prefix + message, press Enter, then close the panel) — NEVER claim you lack access to in-game chat/comms. You CAN run ad-hoc sequences (`run_game_key_sequence`) and save reusable macros (`save_game_macro`). Never claim an action succeeded unless a tool confirmed it.\n"
             f"   - Use `get_game_scratchpad`, `update_game_scratchpad`, `record_copilot_observation`, and `search_copilot_log` for notes/intel. NEVER write vague placeholders like 'requirements logged' — when asked to note an on-screen manifest or start a new build/base, inspect the screen for actual item quantities (or tell the player if it's unreadable) and save the site via `remember_game_poi`.\n"
@@ -1945,6 +2007,18 @@ class GameEngine:
         scripts_block = self.build_game_data_scripts_block(active_id)
         if scripts_block:
             immersion_banner += f"{scripts_block}\n"
+        if active_id:
+            try:
+                sess_trade = self.get_trade_ledger(active_id).get_summary(session_only=True, recent_limit=3)
+                if sess_trade.get("buy_count", 0) > 0 or sess_trade.get("sell_count", 0) > 0:
+                    immersion_banner += (
+                        f"SESSION TRADE LEDGER (ground truth — report NET profit, never gross revenue): "
+                        f"Spent={sess_trade['total_spent']:,} Cr ({sess_trade['tons_bought']}t bought) | "
+                        f"Gross Sales={sess_trade['total_revenue']:,} Cr ({sess_trade['tons_sold']}t sold) | "
+                        f"Net Profit={sess_trade['net_profit']:+,} Cr.\n"
+                    )
+            except Exception:
+                pass
         game_context = self.manager.get_active_game_context(include_personality=False, include_live_telemetry=include_live_telemetry)
         return f"{immersion_banner}\n\n{game_context}"
 

@@ -219,6 +219,8 @@ def _render_template(node: Any, ctx: Dict[str, Any]) -> Any:
         if "$if" in node:
             cond_val = _lookup_context_var(str(node["$if"]), ctx)
             if not cond_val:
+                if "$else" in node:
+                    return _render_template(node.get("$else"), ctx)
                 return _OMIT_SENTINEL
             return _render_template(node.get("$value"), ctx)
 
@@ -521,9 +523,23 @@ def _station_supports_pad(rec: Dict[str, Any], required_pad: Any) -> bool:
     return _INTEL_PAD_RANK.get(have, 2) >= _INTEL_PAD_RANK.get(req, 1)
 
 
+def _apply_pad_override(tel: Dict[str, Any], pad_size: str) -> str:
+    pad_norm = str(pad_size or "").strip().upper()
+    if pad_norm in _INTEL_PAD_RANK:
+        tel["ship_pad_size"] = pad_norm
+        tel["needs_large_pad"] = (pad_norm == "L")
+        return pad_norm
+    return ""
+
+
+def _query_mentions_carrier(query: str) -> bool:
+    q_low = str(query or "").lower()
+    return any(tok in q_low for tok in ("carrier", "fleet carrier", "squadron carrier"))
+
+
 def _classify_station_bucket(rec: Dict[str, Any]) -> str:
     """Classifies a station into 'orbital_port', 'planetary', or 'fleet_carrier'."""
-    stype = str(rec.get("type") or "").strip().lower()
+    stype = str(rec.get("type") or rec.get("station_type") or "").strip().lower()
     if "carrier" in stype:
         return "fleet_carrier"
     if rec.get("is_planetary") is True or any(tok in stype for tok in ("planetary", "settlement", "surface")):
@@ -1211,6 +1227,9 @@ def _query_declarative_shopping_list(
     query: str,
     location: str = "",
     telemetry_state: Optional[Dict[str, Any]] = None,
+    orbital_only: bool = False,
+    include_carriers: Optional[bool] = None,
+    pad_size: str = "",
 ) -> Dict[str, Any]:
     """
     100% game-agnostic multi-item / project shopping-list station finder.
@@ -1221,6 +1240,7 @@ def _query_declarative_shopping_list(
     endpoint_name = str(endpoint_spec.get("name") or endpoint_spec.get("url"))
     method = str(endpoint_spec.get("method") or "POST").upper().strip()
     tel = dict(telemetry_state or {})
+    _apply_pad_override(tel, pad_size)
 
     # 1. Resolve target needed items: {canonical_lower: {"name": display_name, "needed": int}}
     raw_q = str(query or "").strip()
@@ -1368,7 +1388,11 @@ def _query_declarative_shopping_list(
     default_excl_types = [str(t).strip().lower() for t in (endpoint_spec.get("default_exclude_station_types") or []) if str(t).strip()]
     allow_mentions = [str(t).strip().lower() for t in (endpoint_spec.get("allow_excluded_if_query_mentions") or []) if str(t).strip()]
     q_low_sl = str(query or "").lower()
-    if default_excl_types and not (allow_mentions and any(m in q_low_sl for m in allow_mentions)):
+    effective_orbital_only = bool(orbital_only)
+    effective_include_carriers = (include_carriers is True) or (include_carriers is None and _query_mentions_carrier(raw_q))
+    if effective_include_carriers and not effective_orbital_only:
+        exclude_types = {t for t in exclude_types if "carrier" not in t}
+    if default_excl_types and (effective_orbital_only or not (allow_mentions and any(m in q_low_sl for m in allow_mentions))):
         exclude_types.update(default_excl_types)
     sl_req_pad = _resolve_requested_pad(tel)
 
@@ -1376,6 +1400,10 @@ def _query_declarative_shopping_list(
     total_needed_kinds = len(needed_items)
     for stn in stations:
         if not isinstance(stn, dict):
+            continue
+        if effective_orbital_only and _classify_station_bucket(stn) != "orbital_port":
+            continue
+        if (not effective_include_carriers) and _classify_station_bucket(stn) == "fleet_carrier":
             continue
         stype = str(stn.get("type") or "").strip()
         stype_low = stype.lower()
@@ -1478,6 +1506,9 @@ def query_declarative_intel(
     destination_station: str = "",
     destination_system: str = "",
     cargo_tons: Optional[int] = None,
+    orbital_only: bool = False,
+    include_carriers: Optional[bool] = None,
+    pad_size: str = "",
 ) -> Dict[str, Any]:
     """
     Executes a single declarative REST intel endpoint from `.solenethmodule.json`.
@@ -1507,6 +1538,9 @@ def query_declarative_intel(
             query=query,
             location=location,
             telemetry_state=telemetry_state,
+            orbital_only=orbital_only,
+            include_carriers=include_carriers,
+            pad_size=pad_size,
         )
 
     timeout_sec = float(endpoint_spec.get("timeout_sec") or 10.0)
@@ -1522,9 +1556,22 @@ def query_declarative_intel(
 
     # Resolve location fallback (use default_location from spec if live location unknown)
     tel = dict(telemetry_state or {})
+    pad_norm = _apply_pad_override(tel, pad_size)
     effective_loc = str(location or "").strip()
     if not effective_loc or effective_loc.lower() in ("unknown", "current location"):
         effective_loc = str(endpoint_spec.get("default_location") or "").strip()
+
+    q_low = str(query or "").lower()
+    allow_mentions = [
+        str(t).strip().lower()
+        for t in (endpoint_spec.get("allow_excluded_if_query_mentions") or [])
+        if str(t).strip()
+    ]
+    mentions_excluded = bool(allow_mentions and any(tok in q_low for tok in allow_mentions))
+    effective_orbital_only = bool(orbital_only)
+    effective_include_carriers = (include_carriers is True) or (
+        include_carriers is None and _query_mentions_carrier(query)
+    )
 
     ctx: Dict[str, Any] = {
         "query": query.strip(),
@@ -1533,6 +1580,9 @@ def query_declarative_intel(
         "location": effective_loc,
         "location_encoded": urllib.parse.quote(effective_loc),
         "telemetry": tel,
+        "orbital_only": effective_orbital_only,
+        "include_carriers": effective_include_carriers,
+        "npc_stations_only": (not effective_orbital_only) and (not effective_include_carriers) and (not mentions_excluded),
     }
 
     url = _interpolate_str(str(endpoint_spec["url"]), ctx)
@@ -1598,9 +1648,12 @@ def query_declarative_intel(
     enforce_pad = bool(endpoint_spec.get("enforce_pad_filter", False))
     req_pad = _resolve_requested_pad(tel)
     def_excl = [str(t).strip().lower() for t in (endpoint_spec.get("default_exclude_station_types") or []) if str(t).strip()]
-    allow_mentions = [str(t).strip().lower() for t in (endpoint_spec.get("allow_excluded_if_query_mentions") or []) if str(t).strip()]
-    q_low = str(query or "").lower()
-    active_excl = [] if (allow_mentions and any(tok in q_low for tok in allow_mentions)) else def_excl
+    excl_types = [str(t).strip().lower() for t in (endpoint_spec.get("exclude_station_types") or []) if str(t).strip()]
+    active_excl: List[str] = []
+    if effective_orbital_only or not mentions_excluded:
+        active_excl.extend(def_excl)
+    if effective_orbital_only or not effective_include_carriers:
+        active_excl.extend(excl_types)
 
     filtered_items: List[Dict[str, Any]] = []
     for item in raw_items:
@@ -1608,10 +1661,14 @@ def query_declarative_intel(
             filtered_items.append(item)
             continue
         stype_low = str(item.get("type") or item.get("station_type") or "").strip().lower()
+        is_station_row = bool(stype_low or "large_pads" in item or "medium_pads" in item or "has_large_pad" in item)
+        if is_station_row and effective_orbital_only and _classify_station_bucket(item) != "orbital_port":
+            continue
+        if is_station_row and (not effective_include_carriers) and _classify_station_bucket(item) == "fleet_carrier":
+            continue
         if active_excl and stype_low and any(ex in stype_low for ex in active_excl):
             continue
-        is_station_row = bool(stype_low or "large_pads" in item or "medium_pads" in item or "has_large_pad" in item)
-        if is_station_row and (enforce_pad or req_pad == "L") and req_pad:
+        if is_station_row and (enforce_pad or req_pad == "L" or bool(pad_norm)) and req_pad:
             if not _station_supports_pad(item, req_pad):
                 continue
         filtered_items.append(item)

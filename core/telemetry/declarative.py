@@ -19,6 +19,18 @@ from core.telemetry.base import BaseTelemetryAdapter
 logger = get_logger("DeclarativeTelemetry")
 
 
+def _format_display_item_name(val: Any) -> Any:
+    """Title-cases raw all-lowercase internal item names while preserving localized mixed-case strings."""
+    if not isinstance(val, str):
+        return val
+    s = val.strip()
+    if not s:
+        return s
+    if s == s.lower():
+        return " ".join(part.capitalize() for part in s.replace("_", " ").split())
+    return s
+
+
 def _extract_path(obj: Any, path_spec: Any) -> Any:
     """
     Resolves a dotted path (supporting negative integer list indices like `Route.-1.StarSystem`)
@@ -907,8 +919,12 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                                         if not isinstance(item, dict):
                                             continue
                                         entry = {}
+                                        title_case_name = state_key == "cargo_items" or bool(fspec.get("title_case_fallback"))
                                         for out_k, sub_path in sub_fields.items():
-                                            entry[out_k] = _extract_path(item, sub_path)
+                                            sub_val = _extract_path(item, sub_path)
+                                            if title_case_name and out_k == "name":
+                                                sub_val = _format_display_item_name(sub_val)
+                                            entry[out_k] = sub_val
                                         mapped.append(entry)
                                     self.state[state_key] = mapped
                             elif "contains_any" in fspec and "path" in fspec:
@@ -1276,10 +1292,14 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                             if fspec.get("require_len") is not None:
                                 if not (isinstance(val, list) and len(val) == int(fspec["require_len"])):
                                     continue
+                            if state_key == "ship_name" and isinstance(val, str):
+                                val = val.strip()
                             self.state[state_key] = val
                     else:
                         val = _extract_path(ev, fspec)
                         if val is not None:
+                            if state_key == "ship_name" and isinstance(val, str):
+                                val = val.strip()
                             self.state[state_key] = val
 
                 if self._nav_route_systems and "star_system" in (handler.get("set_state") or {}):

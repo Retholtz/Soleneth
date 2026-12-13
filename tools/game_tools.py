@@ -242,6 +242,19 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                 "cargo_tons": {
                     "type": "integer",
                     "description": "For category='trade': optional available cargo space in tons (auto-calculated from live telemetry if omitted)."
+                },
+                "orbital_only": {
+                    "type": "boolean",
+                    "description": "If true, restrict results to orbital/space stations only (exclude planetary ports, surface settlements, and carriers). Set true when the player asks for an orbital station or non-settlement."
+                },
+                "include_carriers": {
+                    "type": "boolean",
+                    "description": "If true, include player Fleet Carriers and Squadron Carriers. Defaults to false (permanent NPC stations only) unless the player explicitly asks for carriers."
+                },
+                "pad_size": {
+                    "type": "string",
+                    "enum": ["S", "M", "L"],
+                    "description": "Optional minimum landing pad size ('S', 'M', or 'L'). Defaults to the player's current ship pad size from live telemetry."
                 }
             },
             "required": []
@@ -256,6 +269,9 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         destination_station: str = "",
         destination_system: str = "",
         cargo_tons: Optional[int] = None,
+        orbital_only: bool = False,
+        include_carriers: Optional[bool] = None,
+        pad_size: str = "",
     ) -> dict:
         query = str(query or "").strip()
         active_id = game_manager.data.get("active_profile", "") if game_manager else ""
@@ -331,12 +347,12 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                 if os.path.isfile(mpath):
                     telemetry_state["_local_market_path"] = mpath
 
-        # 3. Tier 1 Declarative REST Intel Engine (from profile override or .solenethmodule.json `intel_endpoints`)
+        # 3. Tier 1 Declarative REST Intel Engine (module definition takes precedence over stale profile snapshots; custom profile categories preserved)
         intel_endpoints: Dict[str, Any] = {}
-        if isinstance(mod, dict) and isinstance(mod.get("intel_endpoints"), dict):
-            intel_endpoints.update(mod["intel_endpoints"])
         if isinstance(profile, dict) and isinstance(profile.get("intel_endpoints"), dict):
             intel_endpoints.update(profile["intel_endpoints"])
+        if isinstance(mod, dict) and isinstance(mod.get("intel_endpoints"), dict):
+            intel_endpoints.update(mod["intel_endpoints"])
 
         if loaded_ext is not None and hasattr(loaded_ext, "normalize_intel_query"):
             try:
@@ -367,6 +383,9 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                 destination_station=destination_station or "",
                 destination_system=destination_system or "",
                 cargo_tons=cargo_tons,
+                orbital_only=bool(orbital_only),
+                include_carriers=include_carriers,
+                pad_size=str(pad_size or ""),
             )
             # Record any discovered Port/Settlement -> Sector mappings in typed session memory
             if game_manager and hasattr(game_manager, "record_session_location") and isinstance(live_res.get("results"), list):
@@ -2035,7 +2054,9 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         name="execute_game_data_script",
         description=(
             "Runs a read-only Python script inside the anti-cheat-safe Game Data Sandbox to inspect "
-            "declared game telemetry/database files or query declared public game APIs over HTTPS. "
+            "declared game telemetry/database files in SOLENETH_GAME_TELEMETRY_DIR or SOLENETH_GAME_DATA_DIR, "
+            "or query declared public game APIs over HTTPS using `requests` or `httpx` (NEVER `urllib.request` or `http.client`). "
+            "NEVER attempt to open `data/scratchpad/` files (blocked by sandbox). "
             "All Win32, GUI, SendInput, and external writes are strictly blocked."
         ),
         parameters={
@@ -2043,7 +2064,11 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             "properties": {
                 "script_code": {
                     "type": "string",
-                    "description": "Standalone Python code using read-only data/HTTP libraries (json, csv, sqlite3, math, requests, httpx).",
+                    "description": (
+                        "Standalone Python code using read-only data/HTTP libraries (json, csv, sqlite3, math, requests, httpx). "
+                        "Use `requests` or `httpx` for HTTPS (never `urllib.request` or `http.client`). "
+                        "Read only from `SOLENETH_GAME_TELEMETRY_DIR` or `SOLENETH_GAME_DATA_DIR` (never `data/scratchpad/`)."
+                    ),
                 },
                 "description": {
                     "type": "string",
@@ -2219,6 +2244,55 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             "message": f"Copied '{cleaned}' to clipboard." if copied else "Failed to write text to clipboard.",
         }
 
+    @dispatcher.register(
+        name="get_trade_profit_summary",
+        description=(
+            "Returns accurate trade ledger totals (amount spent, gross sales revenue, cost basis, and true NET PROFIT) "
+            "and recent buy/sell transactions for the active game. Use this when the player asks how much profit "
+            "they made on a sale, this session, today, or this week."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "since_hours": {
+                    "type": "number",
+                    "description": "Optional lookback window in hours (e.g. 24 for today, 168 for this week). Omit for all-time or session_only.",
+                },
+                "session_only": {
+                    "type": "boolean",
+                    "description": "If true, restrict totals to the current session only (default false).",
+                },
+                "recent_limit": {
+                    "type": "integer",
+                    "description": "Maximum number of recent buy/sell transactions to include (default 10).",
+                },
+            },
+            "required": [],
+        },
+    )
+    def get_trade_profit_summary(
+        since_hours: Optional[float] = None,
+        session_only: bool = False,
+        recent_limit: int = 10,
+    ) -> dict:
+        if not game_manager:
+            return {"status": "error", "message": "Game manager unavailable."}
+        active_id = str(game_manager.data.get("active_profile") or "").strip()
+        if not active_id:
+            return {"status": "error", "message": "No active game profile selected."}
+        getter = getattr(game_manager, "get_trade_ledger", None)
+        if callable(getter):
+            ledger = getter(active_id)
+        else:
+            from core.trade_ledger import TradeLedger
+            ledger = TradeLedger(active_id)
+        summary = ledger.get_summary(
+            since_hours=since_hours,
+            session_only=bool(session_only),
+            recent_limit=int(recent_limit or 10),
+        )
+        return {"status": "success", **summary}
+
     registered = {
         "get_current_game_telemetry": get_current_game_telemetry,
         "get_current_game_status": get_current_game_status,
@@ -2256,6 +2330,7 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         "run_game_data_script": run_game_data_script,
         "list_game_data_scripts": list_game_data_scripts,
         "copy_game_text_to_clipboard": copy_game_text_to_clipboard,
+        "get_trade_profit_summary": get_trade_profit_summary,
     }
     if hasattr(dispatcher, "register_game_only_tools"):
         dispatcher.register_game_only_tools([k for k in registered.keys() if k != "toggle_game_mode"])

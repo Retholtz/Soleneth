@@ -2120,6 +2120,732 @@ class TestProjectTrackerConstructionPOIAndCargoManifest(unittest.TestCase):
         self.assertEqual(res["results"][0]["pad_size"], "M")
         self.assertIn("pad_size: M", res["intel"])
 
+    def test_payload_sanitizer_exempts_bounded_game_intel_and_telemetry_tools(self):
+        from tools.payload_sanitizer import sanitize_tool_result
+
+        big_results = [
+            {
+                "system": f"Sys {i}",
+                "station": f"Station {i}",
+                "station_type": "Coriolis Starport",
+                "buy_price_cr": 400 + i,
+                "supply": 1000 + i,
+                "pad_size": "L",
+            }
+            for i in range(6)
+        ]
+        payload = {
+            "status": "success",
+            "results": big_results,
+            "intel": "Station details:\n" + ("X" * 1100),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for tool_name in (
+                "query_game_intel",
+                "query_system_intel",
+                "query_commander_history",
+                "query_underworld",
+                "get_current_game_telemetry",
+            ):
+                out = sanitize_tool_result(tool_name, payload, base_dir=tmp)
+                self.assertNotIn("cache_path", out, f"{tool_name} should not spill to cache_path")
+                self.assertEqual(out["results"], big_results)
+                self.assertEqual(out["intel"], payload["intel"])
+
+    def test_query_game_intel_prefers_module_endpoint_over_stale_profile_override(self):
+        from core.game_manager import GameManager
+        from tools.game_tools import register_game_tools
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pfile = Path(tmp) / "profiles.json"
+            mgr = GameManager(profiles_path=str(pfile))
+            mgr.add_game("Elite Dangerous 64", process_name="EliteDangerous64.exe")
+            mgr.set_active_profile("elite_dangerous_64")
+            prof = mgr.get_active_profile()
+            prof["intel_endpoints"] = {
+                "market": {
+                    "name": "Stale Market",
+                    "method": "POST",
+                    "url": "https://stale.example/market",
+                    "body_template": {"size": 5},
+                },
+                "custom_profile_intel": {
+                    "name": "Custom Profile Endpoint",
+                    "method": "GET",
+                    "url": "https://custom.example/intel",
+                },
+            }
+
+            mock_adapter = MagicMock()
+            mock_adapter.get_state.return_value = {"star_system": "81 Cancri", "ship_pad_size": "M"}
+            mock_adapter.get_location.return_value = {"system": "81 Cancri"}
+            mgr.active_telemetry_adapter = mock_adapter
+
+            dispatcher = _DummyDispatcher()
+            tools = register_game_tools(dispatcher, mgr, engine=MagicMock())
+            captured = []
+
+            def _fake_query_decl(**kwargs):
+                captured.append(kwargs)
+                return {
+                    "status": "success",
+                    "source": kwargs["endpoint_spec"].get("name"),
+                    "canonical_query": kwargs["query"],
+                    "reference_location": kwargs["location"],
+                    "count": 1,
+                    "results": [{"system": "LHS 2029", "station": "Orbital Port", "station_type": "Outpost"}],
+                    "intel": "1. station: Orbital Port",
+                }
+
+            with patch("core.game_intel.query_declarative_intel", side_effect=_fake_query_decl):
+                out_mkt = tools["query_game_intel"](
+                    query="tobacco",
+                    category="market",
+                    orbital_only=True,
+                    pad_size="M",
+                )
+                out_custom = tools["query_game_intel"](query="anything", category="custom_profile_intel")
+
+            self.assertEqual(out_mkt["status"], "success")
+            self.assertEqual(captured[0]["endpoint_spec"]["url"], "https://spansh.co.uk/api/stations/search")
+            self.assertEqual(captured[0]["endpoint_spec"]["body_template"]["size"], 25)
+            self.assertTrue(captured[0]["orbital_only"])
+            self.assertEqual(captured[0]["pad_size"], "M")
+            self.assertEqual(out_custom["status"], "success")
+            self.assertEqual(captured[1]["endpoint_spec"]["url"], "https://custom.example/intel")
+            mgr.close()
+
+    def test_market_intel_filters_carriers_and_supports_orbital_only_and_pad_size(self):
+        from core.game_intel import _VALUE_RESOLVER_CACHE, query_declarative_intel
+        from core.game_modules import get_module_for_game
+
+        _VALUE_RESOLVER_CACHE.clear()
+        mod = get_module_for_game("elite_dangerous")
+        market_ep = mod["intel_endpoints"]["market"]
+
+        mixed_results = [
+            {
+                "name": "Makoun Hydroponics Collection",
+                "system_name": "LHS 2029",
+                "type": "Settlement",
+                "distance": 10.5,
+                "distance_to_arrival": 165,
+                "large_pads": 1,
+                "medium_pads": 0,
+                "market": [{"commodity": "Tobacco", "buy_price": 4043, "supply": 26}],
+            },
+            {
+                "name": "TBY-N8G",
+                "system_name": "LP 488-37",
+                "type": "Drake-Class Carrier",
+                "distance": 10.8,
+                "distance_to_arrival": 0,
+                "large_pads": 8,
+                "medium_pads": 4,
+                "market": [{"commodity": "Tobacco", "buy_price": 248, "supply": 738}],
+            },
+            {
+                "name": "Bates Survey",
+                "system_name": "LP 488-37",
+                "type": "Planetary Port",
+                "distance": 12.1,
+                "distance_to_arrival": 300,
+                "large_pads": 2,
+                "medium_pads": 4,
+                "market": [{"commodity": "Tobacco", "buy_price": 4100, "supply": 500}],
+            },
+            {
+                "name": "Tiny Small Outpost",
+                "system_name": "LHS 6179",
+                "type": "Outpost",
+                "distance": 13.0,
+                "distance_to_arrival": 200,
+                "large_pads": 0,
+                "medium_pads": 0,
+                "small_pads": 1,
+                "market": [{"commodity": "Tobacco", "buy_price": 4200, "supply": 300}],
+            },
+            {
+                "name": "Orbital Hub",
+                "system_name": "LHS 6179",
+                "type": "Outpost",
+                "distance": 14.2,
+                "distance_to_arrival": 410,
+                "large_pads": 0,
+                "medium_pads": 2,
+                "market": [{"commodity": "Tobacco", "buy_price": 4350, "supply": 900}],
+            },
+        ]
+
+        captured_payloads = []
+
+        def fake_http(url, method="POST", payload=None, timeout_sec=10.0, headers=None):
+            if "field_values/market" in url:
+                return {"values": ["Tobacco"]}
+            captured_payloads.append(payload)
+            return {"results": mixed_results}
+
+        with patch("core.game_intel._http_json", side_effect=fake_http):
+            res_default = query_declarative_intel(
+                market_ep,
+                query="tobacco",
+                location="81 Cancri",
+                telemetry_state={"star_system": "81 Cancri"},
+            )
+            res_orbital = query_declarative_intel(
+                market_ep,
+                query="tobacco",
+                location="81 Cancri",
+                telemetry_state={"star_system": "81 Cancri"},
+                orbital_only=True,
+                pad_size="M",
+            )
+            res_carriers = query_declarative_intel(
+                market_ep,
+                query="tobacco",
+                location="81 Cancri",
+                telemetry_state={"star_system": "81 Cancri"},
+                include_carriers=True,
+            )
+
+        # Default: excludes Settlements & Carriers server-side (8 permanent NPC types) and client-side
+        default_types = captured_payloads[0]["filters"]["type"]["value"]
+        self.assertEqual(len(default_types), 8)
+        self.assertIn("Planetary Port", default_types)
+        self.assertNotIn("Drake-Class Carrier", default_types)
+        self.assertEqual([r["station"] for r in res_default["results"]], ["Bates Survey", "Tiny Small Outpost", "Orbital Hub"])
+
+        # Orbital + M pad: sends 6 orbital-only types and excludes Planetary Port, Settlement, Carrier, and S-only outpost
+        orbital_types = captured_payloads[1]["filters"]["type"]["value"]
+        self.assertEqual(len(orbital_types), 6)
+        self.assertNotIn("Planetary Port", orbital_types)
+        self.assertEqual([r["station"] for r in res_orbital["results"]], ["Orbital Hub"])
+
+        # include_carriers=True: omits type filter server-side and retains Drake-Class Carrier
+        self.assertNotIn("type", captured_payloads[2]["filters"])
+        self.assertIn("TBY-N8G", [r["station"] for r in res_carriers["results"]])
+
+    def test_game_data_script_urllib_block_returns_requests_hint(self):
+        from tools.script_runner import ScriptRunner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = ScriptRunner(workspace_root=tmp, telemetry_db=MagicMock())
+            res = runner.execute_game_data_script(
+                "import urllib.request\nprint('hi')\n",
+                game_id="elite_dangerous_64",
+                description="Query Spansh",
+            )
+        self.assertEqual(res["status"], "blocked")
+        self.assertIn("requests", res["error"])
+        self.assertIn("httpx", res["message"])
+
+    def test_copperhead_autodock_override_and_silent_running_suppress_zero_throttle(self):
+        from core.telemetry.factory import create_telemetry_adapter
+        from core.game_macro_runner import should_zero_throttle_on_dock, is_ship_autodock_enabled
+
+        stale_prof = {
+            "module_id": "elite_dangerous",
+            "display_name": "Elite Dangerous 64",
+            "process_name": "EliteDangerous64.exe",
+            "autodock_ship_overrides": {"copperhead": False},
+            "telemetry": {
+                "adapter": "declarative_file",
+                "event_handlers": [
+                    {
+                        "events": ["Loadout"],
+                        "set_state": {"ship_type": "Ship", "ship_name": "ShipName"},
+                        "derived_rules": [
+                            {
+                                "source_state": "ship_type",
+                                "target_state": "ship_display_name",
+                                "fallback_to_source": True,
+                                "value_map": {"anaconda": "Anaconda"},
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+        adapter = create_telemetry_adapter("elite_dangerous_64", profile=stale_prof)
+        adapter._parse_event_line(json.dumps({
+            "event": "Loadout",
+            "Ship": "mediumsmuggler01",
+            "ShipName": " ",
+            "Modules": [{"Item": "int_dockingcomputer_advanced"}],
+        }))
+        st = adapter.get_state()
+        self.assertEqual(st["ship_display_name"], "Copperhead")
+        self.assertEqual(st["ship_name"], "")
+        self.assertFalse(is_ship_autodock_enabled(stale_prof, st))
+        self.assertFalse(should_zero_throttle_on_dock(stale_prof, st))
+
+        # Even if raw state only has ship_type='mediumsmuggler01' (no ship_display_name), alias lookup honors override
+        self.assertFalse(
+            should_zero_throttle_on_dock(
+                {"module_id": "elite_dangerous", "autodock_ship_overrides": {"copperhead": False}},
+                {"ship_type": "mediumsmuggler01", "has_autodock": True},
+            )
+        )
+        # Silent Running always prevents auto zero-throttle / autodock takeover
+        self.assertFalse(
+            should_zero_throttle_on_dock(
+                {"module_id": "elite_dangerous", "autodock_ship_overrides": {"anaconda": True}},
+                {"ship_type": "anaconda", "ship_display_name": "Anaconda", "has_autodock": True, "silent_running": True},
+            )
+        )
+
+    def test_cargo_items_capitalize_lowercase_names_and_preserve_mixed_case(self):
+        from core.telemetry.factory import create_telemetry_adapter
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cargo_file = Path(tmp) / "Cargo.json"
+            cargo_file.write_text(
+                json.dumps({
+                    "Vessel": "Ship",
+                    "Count": 14,
+                    "Inventory": [
+                        {"Name": "tobacco", "Count": 10},
+                        {"Name": "liquid_oxygen", "Count": 2},
+                        {"Name": "phneutraliser", "Name_Localised": "pH Neutraliser", "Count": 2},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            prof = {
+                "module_id": "elite_dangerous",
+                "display_name": "Elite Dangerous 64",
+                "process_name": "EliteDangerous64.exe",
+                "telemetry": {"dir": tmp},
+            }
+            adapter = create_telemetry_adapter("elite_dangerous_64", profile=prof)
+            adapter.refresh_companion_files()
+            items = adapter.get_state().get("cargo_items") or []
+            names = [it.get("name") for it in items]
+            self.assertEqual(names, ["Tobacco", "Liquid Oxygen", "pH Neutraliser"])
+
+    def test_trade_ledger_tracks_buy_cost_basis_and_reports_net_profit(self):
+        from core.trade_ledger import TradeLedger
+        from core.game_triggers import CompanionChitChatManager
+        from core.game_manager import GameManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = TradeLedger("elite_dangerous_64", db_path=os.path.join(tmp, "trade_ledger.db"))
+            ledger.record_buy("tobacco", count=55, unit_price=4043, station="Makoun", system="LHS 2029")
+            ledger.record_buy("tobacco", count=201, unit_price=5209, station="Maxwell Market", system="LP 546-48")
+
+            # When AvgPricePaid is provided by game telemetry
+            sell1 = ledger.record_sell(
+                "tobacco",
+                count=256,
+                unit_price=39544,
+                total_sale=10123264,
+                avg_price_paid=4959,
+                black_market=True,
+                station="Kolmogorov City",
+                system="Kali",
+            )
+            self.assertEqual(sell1["commodity_display"], "Tobacco")
+            self.assertEqual(sell1["cost_basis"], 256 * 4959)
+            self.assertEqual(sell1["net_profit"], 10123264 - (256 * 4959))
+            self.assertEqual(sell1["cost_source"], "game_avg_price_paid")
+
+            # Fallback to ledger weighted-average cost when AvgPricePaid is 0/omitted
+            ledger.record_buy("gold", count=10, unit_price=10000, station="A", system="Sol")
+            sell2 = ledger.record_sell("gold", count=10, unit_price=15000, total_sale=150000, avg_price_paid=0)
+            self.assertEqual(sell2["cost_basis"], 100000)
+            self.assertEqual(sell2["net_profit"], 50000)
+            self.assertEqual(sell2["cost_source"], "ledger_cost_basis")
+
+            summary = ledger.get_summary(session_only=True)
+            self.assertEqual(summary["sell_count"], 2)
+            self.assertEqual(summary["net_profit"], sell1["net_profit"] + 50000)
+
+            pfile = Path(tmp) / "profiles.json"
+            mgr = GameManager(profiles_path=str(pfile))
+            cc = CompanionChitChatManager(mgr, engine=MagicMock())
+            cc.stop()
+            ctx = cc._enrich_event_context(
+                "MarketSell",
+                {"TotalSale": 10123264, "_trade_summary": sell1},
+                {"star_system": "Kali", "station": "Kolmogorov City"},
+            )
+            self.assertIn("NET PROFIT=+8,853,760 Cr", ctx)
+            self.assertIn("Purchase cost=1,269,504 Cr", ctx)
+            ledger.close()
+            mgr.close()
+
+    def test_chitchat_balanced_topics_elite_lore_realworld_gating_and_no_starvation(self):
+        from core.game_triggers import CompanionChitChatManager
+        from core.game_manager import GameManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pfile = Path(tmp) / "profiles.json"
+            mgr = GameManager(profiles_path=str(pfile))
+            mgr.add_game("Elite Dangerous", process_name="EliteDangerous64.exe")
+            gid = "elite_dangerous"
+            mgr.set_chitchat_settings(gid, frequency="chatty", topic_jokes=True, topic_facts=True, topic_relevant=True)
+            cc = CompanionChitChatManager(mgr, engine=MagicMock())
+            cc.stop()
+            settings = cc._get_settings(gid)
+
+            # Balanced 3-bucket rotation hits joke, fact, and relevant info equally
+            picks = [cc._pick_idle_banter_angle(settings, game_id=gid, allow_scenic=False) for _ in range(9)]
+            angles = [a for a, _ in picks]
+            self.assertEqual(angles.count("joke"), 3)
+            self.assertEqual(angles.count("fact"), 3)
+            self.assertEqual(sum(1 for a in angles if a in ("goal_checkin", "recent_discovery_callback", "game_news")), 3)
+
+            # Fact seeds alternate between Elite lore and Elite real-world space/science pioneers without duplicates
+            fact_seeds = [cc._pick_idle_banter_angle({"topic_jokes": False, "topic_facts": True, "topic_relevant": False}, game_id=gid)[1] for _ in range(6)]
+            self.assertTrue(any(s.startswith("[LORE] ") for s in fact_seeds))
+            self.assertTrue(any(s.startswith("[REAL-WORLD SPACE/SCIENCE] ") for s in fact_seeds))
+            self.assertEqual(len(set(fact_seeds)), 6)
+
+            # Non-space games NEVER receive NASA/real-world spaceflight trivia seeds
+            mgr.add_game("Fantasy Quest", process_name="FantasyQuest.exe")
+            other_facts = [cc._pick_idle_banter_angle({"topic_jokes": False, "topic_facts": True, "topic_relevant": False}, game_id="fantasy_quest")[1] for _ in range(4)]
+            self.assertFalse(any("REAL-WORLD SPACE/SCIENCE" in s for s in other_facts))
+
+            # Anti-cliché prompt check + joke prompt check
+            joke_prompt = cc._build_chitchat_prompt(gid, "Supercruise in Kali", settings, banter_angle="joke", theme_seed="Hutton mug")
+            self.assertIn("NEVER open with cliché filler", joke_prompt)
+            self.assertIn("setup and punchline", joke_prompt)
+
+            # Idle cadence does not starve even when _last_event_ts is brand new
+            self.assertTrue(hasattr(cc, "_last_idle_topic_ts"))
+            mgr.close()
+
+    def test_get_trade_profit_summary_tool_fenced_and_exempt_from_truncation(self):
+        from core.game_engine import GameEngine
+        from tools.dispatcher import ToolDispatcher
+        from tools.payload_sanitizer import EXEMPT_TOOLS
+
+        self.assertIn("get_trade_profit_summary", GameEngine.CORE_GAME_TOOL_NAMES)
+        self.assertIn("get_trade_profit_summary", EXEMPT_TOOLS)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dispatcher = ToolDispatcher()
+            ge = GameEngine(dispatcher=dispatcher, profiles_path=os.path.join(tmpdir, "games.json"))
+            try:
+                ge.manager.game_mode_enabled = False
+                desktop_names = {d["name"] for d in dispatcher.get_core_declarations()}
+                self.assertNotIn("get_trade_profit_summary", desktop_names)
+            finally:
+                ge.stop()
+
+    def test_docked_trade_route_callout_for_cargo_vector_and_shadow_run(self):
+        from core.game_triggers import CompanionChitChatManager
+        from core.game_manager import GameManager
+
+        class _FakePlotter:
+            def __init__(self, snap):
+                self._snap = snap
+
+            def get_snapshot(self):
+                return self._snap
+
+        cargo_hops = [
+            {
+                "index": 1,
+                "system": "Kali",
+                "station": "Kolmogorov City",
+                "status": "completed",
+                "buy_manifest": [{"commodity": "Water Purifiers", "amount": 256}],
+                "buy_manifest_text": "Buy 256t Water Purifiers",
+                "is_final_destination": False,
+            },
+            {
+                "index": 2,
+                "system": "Kali",
+                "station": "Hoffman Station",
+                "status": "completed",
+                "buy_manifest": [{"commodity": "Tritium", "amount": 256}],
+                "buy_manifest_text": "Buy 256t Tritium",
+                "is_final_destination": False,
+            },
+            {
+                "index": 3,
+                "system": "Sol",
+                "station": "Abraham Lincoln",
+                "status": "current",
+                "buy_manifest": [],
+                "buy_manifest_text": "SELL ALL (Final Destination)",
+                "is_final_destination": True,
+            },
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pfile = Path(tmp) / "profiles.json"
+            mgr = GameManager(profiles_path=str(pfile))
+            mgr.add_game("Elite Dangerous", process_name="EliteDangerous64.exe")
+            gid = "elite_dangerous"
+            mgr.set_chitchat_settings(gid, frequency="off")
+            mgr.set_callsign(gid, "Commander; Michael; Mike")
+            mgr.game_mode_enabled = True
+            mgr.is_game_running = lambda _g=None: True
+
+            fake_engine = MagicMock()
+            fake_engine.is_running = True
+            fake_engine.is_speaking = False
+            fake_engine._is_speaking = False
+            fake_engine.is_user_speaking = False
+            fake_engine._user_speaking = False
+            fake_engine.is_tool_executing = False
+            fake_engine.tts_manager = None
+            fake_engine._get_tts_playback_lock = None
+
+            mgr.ed_plotter = _FakePlotter({
+                "active_route_type": "cargo",
+                "active_route_label": "Cargo Vector",
+                "routes": {"cargo": {"hops": cargo_hops, "destination_system": "Sol"}},
+            })
+            cc = CompanionChitChatManager(mgr, engine=fake_engine)
+            cc.stop()
+
+            dispatched = []
+            with patch(
+                "core.game_triggers._dispatch_engine_proactive_prompt",
+                side_effect=lambda _e, p: (dispatched.append(p), True)[1],
+            ):
+                # 1. Intermediate Cargo Vector stop (after plotter already marked hop 2 completed & hop 3 current)
+                self.assertTrue(cc.on_telemetry_event(
+                    gid,
+                    "Docked",
+                    {"StarSystem": "Kali", "StationName": "Hoffman Station"},
+                    {"star_system": "Kali", "station": "Hoffman Station", "docked": True},
+                ))
+                self.assertEqual(len(dispatched), 1)
+                self.assertTrue(dispatched[0].startswith("[AUTO-TRIGGER CALLOUT]"))
+                self.assertIn("Cargo Vector stop at Hoffman Station in Kali", dispatched[0])
+                self.assertIn("right now: ", dispatched[0])
+                self.assertNotIn("Commander; Michael", dispatched[0])
+                self.assertNotIn(";", dispatched[0].split("right now: ", 1)[1])
+                spoken_sample = dispatched[0].split("right now: ", 1)[1]
+                self.assertTrue(spoken_sample.startswith(("Commander,", "Michael,", "Mike,")), f"Unexpected prefix: {spoken_sample}")
+                self.assertIn("Water Purifiers", dispatched[0])
+                self.assertIn("256t Tritium", dispatched[0])
+                self.assertIn("Abraham Lincoln in Sol", dispatched[0])
+
+                # Verify inject_tactical_alert triggers Flash LLM (needs_llm) AND extracts clean fallback without brackets
+                import asyncio
+                from unittest.mock import AsyncMock
+                from core.engine import SolenethEngine
+                eng = SolenethEngine.__new__(SolenethEngine)
+                eng.is_running = True
+                eng.audio = None
+                eng.audio_player = None
+                eng._is_speaking = False
+                eng.is_tool_executing = False
+                eng.tts_manager = None
+                eng.client = None
+                eng.genai_client = None
+                eng.game_mgr = mgr
+                eng.game_engine = None
+                eng.post_proactive_event = MagicMock()
+                eng._get_active_roster_game_id = lambda: gid
+                eng._is_urgent_tactical_alert = lambda _p: False
+                eng._get_tts_playback_lock = lambda: MagicMock(locked=lambda: False)
+                spoken_out = []
+                eng._speak_feedback = AsyncMock(side_effect=lambda text, **_kw: spoken_out.append(text))
+                asyncio.run(eng.inject_tactical_alert(dispatched[0]))
+                self.assertEqual(len(spoken_out), 1)
+                self.assertEqual(spoken_out[0], spoken_sample)
+                self.assertNotIn("[AUTO-TRIGGER CALLOUT]", spoken_out[0])
+
+                # 2. Duplicate Docked within 20s is deduped
+                self.assertFalse(cc.on_telemetry_event(
+                    gid,
+                    "Docked",
+                    {"StarSystem": "Kali", "StationName": "Hoffman Station"},
+                    {"star_system": "Kali", "station": "Hoffman Station", "docked": True},
+                ))
+
+                # 3. Docking at an unrelated station does NOT trigger a trade-stop callout
+                self.assertFalse(cc.on_telemetry_event(
+                    gid,
+                    "Docked",
+                    {"StarSystem": "Deciat", "StationName": "Garay Terminal"},
+                    {"star_system": "Deciat", "station": "Garay Terminal", "docked": True},
+                ))
+
+                # 4. Opening Cargo Vector stop (buy only, hop 1 current)
+                opening_hops = [
+                    {**cargo_hops[0], "status": "current"},
+                    {**cargo_hops[1], "status": "pending"},
+                    {**cargo_hops[2], "status": "pending"},
+                ]
+                mgr.ed_plotter = _FakePlotter({
+                    "active_route_type": "cargo",
+                    "active_route_label": "Cargo Vector",
+                    "routes": {"cargo": {"hops": opening_hops, "destination_system": "Sol"}},
+                })
+                self.assertTrue(cc.on_telemetry_event(
+                    gid,
+                    "Docked",
+                    {"StarSystem": "Kali", "StationName": "Kolmogorov City"},
+                    {"star_system": "Kali", "station": "Kolmogorov City", "docked": True},
+                ))
+                self.assertIn("256t Water Purifiers", dispatched[-1])
+                self.assertIn("Hoffman Station here in Kali", dispatched[-1])
+
+                # 5. Final Cargo Vector stop (all hops completed -> sell only)
+                final_hops = [dict(h, status="completed") for h in cargo_hops]
+                mgr.ed_plotter = _FakePlotter({
+                    "active_route_type": "cargo",
+                    "active_route_label": "Cargo Vector",
+                    "routes": {"cargo": {"hops": final_hops, "destination_system": "Sol"}},
+                })
+                self.assertTrue(cc.on_telemetry_event(
+                    gid,
+                    "Docked",
+                    {"StarSystem": "Sol", "StationName": "Abraham Lincoln"},
+                    {"star_system": "Sol", "station": "Abraham Lincoln", "docked": True},
+                ))
+                self.assertIn("Tritium", dispatched[-1])
+                self.assertIn("final stop", dispatched[-1])
+
+                # 6. Shadow Run stop (sell contraband + load legal backhaul + destination port/system)
+                shadow_hops = [
+                    {
+                        "index": 1,
+                        "system": "Lave",
+                        "station": "Lave Station",
+                        "status": "completed",
+                        "leg_type": "illegal",
+                        "sell_hint": "Sell Imperial Slaves (Black Market)",
+                        "buy_hint": "Buy Lavian Brandy",
+                        "destination_system": "Leesti",
+                        "destination_station": "George Lucas",
+                    },
+                    {
+                        "index": 2,
+                        "system": "Leesti",
+                        "station": "George Lucas",
+                        "status": "current",
+                        "leg_type": "legal",
+                        "sell_hint": "Sell Lavian Brandy",
+                        "buy_hint": "",
+                        "is_final_destination": True,
+                    },
+                ]
+                mgr.ed_plotter = _FakePlotter({
+                    "active_route_type": "shadow",
+                    "active_route_label": "Shadow Run",
+                    "routes": {"shadow": {"hops": shadow_hops, "destination_system": "Leesti"}},
+                })
+                self.assertTrue(cc.on_telemetry_event(
+                    gid,
+                    "Docked",
+                    {"StarSystem": "Lave", "StationName": "Lave Station"},
+                    {"star_system": "Lave", "station": "Lave Station", "docked": True},
+                ))
+                self.assertTrue(dispatched[-1].startswith("[AUTO-TRIGGER CALLOUT]"))
+                self.assertIn("Shadow Run stop at Lave Station in Lave", dispatched[-1])
+                self.assertIn("Imperial Slaves (Black Market)", dispatched[-1])
+                self.assertIn("Lavian Brandy", dispatched[-1])
+                self.assertIn("George Lucas in Leesti", dispatched[-1])
+                self.assertIn("Black Market drop", dispatched[-1])
+            mgr.close()
+
+    def test_trade_check_suppressed_on_active_cargo_shadow_or_full_hold(self):
+        from core.game_triggers import GameTriggerEngine
+        from core.game_manager import GameManager
+
+        class _FakePlotter:
+            def __init__(self, snap):
+                self._snap = snap
+
+            def get_snapshot(self):
+                return self._snap
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pfile = Path(tmp) / "profiles.json"
+            mgr = GameManager(profiles_path=str(pfile))
+            mgr.add_game("Elite Dangerous", process_name="EliteDangerous64.exe")
+            gid = "elite_dangerous"
+            mgr.game_mode_enabled = True
+            mgr.is_game_running = lambda _g=None: True
+
+            fake_engine = MagicMock()
+            fake_engine.is_running = True
+            fake_engine.is_speaking = False
+            fake_engine._is_speaking = False
+
+            trig = GameTriggerEngine(mgr, engine=fake_engine)
+            trig.stop()
+
+            rule = {
+                "id": "auto_trade_check_on_route",
+                "name": "Pre-Departure Best Trade Suggestion",
+                "action_type": "trade_check",
+                "condition": "state.docked",
+            }
+            base_state = {
+                "docked": True,
+                "star_system": "Kali",
+                "station": "Hoffman Station",
+                "route_destination": "LTT 12680",
+                "cargo_capacity": 256,
+                "cargo_count": 100,
+            }
+
+            with patch("core.game_intel.query_declarative_intel") as mock_intel, patch(
+                "core.game_triggers._dispatch_engine_proactive_prompt", return_value=True
+            ) as mock_dispatch:
+                mock_intel.return_value = {
+                    "status": "success",
+                    "results": [{"commodity": "Gold", "buy_price": 45000, "profit_per_unit": 9000, "high_demand": True, "destination_station": "Weber Enterprise", "haul_qty": 156, "est_trip_profit": 1404000}],
+                }
+
+                # 1. Suppressed while Cargo Vector has remaining hops
+                mgr.ed_plotter = _FakePlotter({
+                    "active_route_type": "cargo",
+                    "routes": {"cargo": {"hops": [{"system": "Kali", "status": "current"}, {"system": "Sol", "status": "pending"}]}},
+                })
+                res1 = trig.execute_trigger_rule(gid, rule, {}, dict(base_state), is_test=False)
+                self.assertEqual(res1["status"], "skipped")
+                self.assertIn("cargo", res1["message"])
+                mock_intel.assert_not_called()
+
+                # 2. Suppressed while Shadow Run has remaining hops
+                mgr.ed_plotter = _FakePlotter({
+                    "active_route_type": "shadow",
+                    "routes": {"shadow": {"hops": [{"system": "Lave", "status": "current"}, {"system": "Leesti", "status": "pending"}]}},
+                })
+                res2 = trig.execute_trigger_rule(gid, rule, {}, dict(base_state), is_test=False)
+                self.assertEqual(res2["status"], "skipped")
+                self.assertIn("shadow", res2["message"])
+                mock_intel.assert_not_called()
+
+                # 3. Does NOT suppress when all hops on Cargo Vector are already completed
+                mgr.ed_plotter = _FakePlotter({
+                    "active_route_type": "cargo",
+                    "routes": {"cargo": {"hops": [{"system": "Kali", "status": "completed"}, {"system": "Sol", "status": "completed"}]}},
+                })
+                res3 = trig.execute_trigger_rule(gid, rule, {}, dict(base_state), is_test=False)
+                self.assertEqual(res3["status"], "executed")
+                self.assertEqual(mock_intel.call_count, 1)
+
+                # 4. Suppressed when cargo hold is full (256 / 256) or 0 capacity
+                mgr.ed_plotter = _FakePlotter({"active_route_type": None, "routes": {}})
+                full_state = dict(base_state, cargo_count=256, cargo_capacity=256)
+                res4 = trig.execute_trigger_rule(gid, rule, {}, full_state, is_test=False)
+                self.assertEqual(res4["status"], "skipped")
+                self.assertIn("full", res4["message"].lower())
+                self.assertEqual(mock_intel.call_count, 1)
+
+                zero_cap_state = dict(base_state, cargo_count=0, cargo_capacity=0)
+                res4b = trig.execute_trigger_rule(gid, rule, {}, zero_cap_state, is_test=False)
+                self.assertEqual(res4b["status"], "skipped")
+                self.assertEqual(mock_intel.call_count, 1)
+
+                # 5. Proceeds normally when no active Cargo/Shadow route & cargo space available
+                res5 = trig.execute_trigger_rule(gid, rule, {}, dict(base_state), is_test=False)
+                self.assertEqual(res5["status"], "executed")
+                self.assertEqual(mock_intel.call_count, 2)
+                self.assertEqual(mock_dispatch.call_count, 2)
+            mgr.close()
+
 
 if __name__ == "__main__":
     unittest.main()

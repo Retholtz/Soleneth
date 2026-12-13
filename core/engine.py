@@ -3995,6 +3995,7 @@ class SolenethEngine:
                 "[IN-GAME CHAT RELAY",
                 "[IN-GAME TARGET SCAN]",
                 "[AUTO-TRIGGER CALLOUT]",
+                "[ROUTE TRADE STOP CALLOUT",
                 "Warn the ",
                 "Notify the ",
                 "Mention briefly",

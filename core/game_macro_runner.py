@@ -428,6 +428,50 @@ def resolve_active_ship_autodock_key(state_flags: Optional[Dict[str, Any]]) -> T
     return "", ""
 
 
+_MODULE_SHIP_DISPLAY_CACHE: Dict[str, Dict[str, str]] = {}
+
+
+def _resolve_module_ship_display_alias(
+    profile: Optional[Dict[str, Any]],
+    raw_ship_type: Any,
+) -> str:
+    """Looks up a module's ship_display_name value_map alias for raw internal ship IDs (e.g. mediumsmuggler01 -> Copperhead)."""
+    raw_low = str(raw_ship_type or "").strip().lower()
+    if not raw_low or not isinstance(profile, dict):
+        return ""
+    mod_key = str(profile.get("module_id") or profile.get("display_name") or "").strip()
+    if not mod_key:
+        return ""
+    cache_key = mod_key.lower()
+    vmap = _MODULE_SHIP_DISPLAY_CACHE.get(cache_key)
+    if vmap is None:
+        vmap = {}
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(mod_key, profile=profile) or {}
+            tel = mod.get("telemetry") if isinstance(mod, dict) else None
+            if isinstance(tel, dict):
+                handlers = (tel.get("event_handlers") or []) + (tel.get("event_rules") or [])
+                for er in handlers:
+                    if not isinstance(er, dict):
+                        continue
+                    for dr in (er.get("derived_rules") or []):
+                        if (
+                            isinstance(dr, dict)
+                            and dr.get("target_state") == "ship_display_name"
+                            and isinstance(dr.get("value_map"), dict)
+                        ):
+                            for mk, mv in dr["value_map"].items():
+                                k_clean = str(mk or "").strip().lower()
+                                v_clean = str(mv or "").strip()
+                                if k_clean and v_clean:
+                                    vmap[k_clean] = v_clean
+        except Exception:
+            pass
+        _MODULE_SHIP_DISPLAY_CACHE[cache_key] = vmap
+    return vmap.get(raw_low, "")
+
+
 def is_ship_autodock_enabled(
     profile: Optional[Dict[str, Any]],
     state_flags: Optional[Dict[str, Any]] = None,
@@ -446,6 +490,11 @@ def is_ship_autodock_enabled(
         norm = normalize_ship_autodock_key(st.get(field))
         if norm and norm not in candidates:
             candidates.append(norm)
+    for field in ("ship_type", "ship"):
+        alias = _resolve_module_ship_display_alias(prof, st.get(field))
+        norm_alias = normalize_ship_autodock_key(alias)
+        if norm_alias and norm_alias not in candidates:
+            candidates.append(norm_alias)
     for key in candidates:
         if key in overrides:
             return bool(overrides[key])
@@ -460,8 +509,10 @@ def should_zero_throttle_on_dock(
     profile: Optional[Dict[str, Any]],
     state_flags: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    """Returns True only when the active ship has a Docking Computer (`has_autodock`) AND its toggle is ON."""
+    """Returns True only when the active ship has a Docking Computer (`has_autodock`), Silent Running is OFF, and its toggle is ON."""
     st = state_flags if isinstance(state_flags, dict) else {}
+    if bool(st.get("silent_running")):
+        return False
     if not bool(st.get("has_autodock")):
         return False
     return is_ship_autodock_enabled(profile, st)
