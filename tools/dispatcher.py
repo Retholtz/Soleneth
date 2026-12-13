@@ -53,7 +53,7 @@ from tools.payload_sanitizer import sanitize_tool_result
 from tools.screen_vision import capture_screen_image
 from core.paths import resource_path, user_data_path
 from security.ast_gatekeeper import format_bundled_runtime_prompt_guardrail
-from tools.dossier_exporter import export_research_dossier
+from tools.dossier_exporter import export_research_dossier, resolve_existing_dossier_path
 from tools.clipboard import paste_markdown_to_target_app
 
 CATALOG_PATH = user_data_path("scripts", "skills_catalog.json")
@@ -911,7 +911,8 @@ ADJUST_VR_HUD_DECLARATION = {
 EXPORT_DOSSIER_DECLARATION = {
     "name": "export_research_dossier",
     "description": (
-        "Direct disk export for pre-existing findings or brief text summaries to a Markdown file on disk. "
+        "Direct disk export for pre-existing findings or brief text summaries to a Markdown file on disk, "
+        "or in-place update/append to an existing Markdown dossier (`target_path`). "
         "Do NOT use this tool to generate new comprehensive guides, recipes, manuals, or research dossiers from scratch—"
         "always use `delegate_heavy_task` instead so Gemini 4 Argon can synthesize the full publication-grade document."
     ),
@@ -924,7 +925,7 @@ EXPORT_DOSSIER_DECLARATION = {
             },
             "content_markdown": {
                 "type": "STRING",
-                "description": "The complete, detailed research content formatted in Markdown."
+                "description": "The complete, detailed research content formatted in Markdown (or the new section to append when update_mode='append')."
             },
             "category": {
                 "type": "STRING",
@@ -934,6 +935,15 @@ EXPORT_DOSSIER_DECLARATION = {
             "open_immediately": {
                 "type": "BOOLEAN",
                 "description": "True if the user asked to see or open the report immediately on their screen."
+            },
+            "target_path": {
+                "type": "STRING",
+                "description": "Optional filename or path of an existing dossier in data/dossiers/ to update in place instead of creating a new file."
+            },
+            "update_mode": {
+                "type": "STRING",
+                "enum": ["create", "append", "replace"],
+                "description": "Write mode: 'create' (default, new file), 'append' (add content_markdown to the end of target_path), or 'replace' (overwrite target_path body in place)."
             }
         },
         "required": ["title", "content_markdown"]
@@ -944,10 +954,11 @@ DELEGATE_HEAVY_TASK_DECLARATION = {
     "name": "delegate_heavy_task",
     "description": (
         "Delegates complex multi-step synthesis, comprehensive guides/manuals/recipes from scratch, deep research document generation, "
+        "in-place updates/appends to existing Markdown dossiers (`target_dossier_path`), "
         "high-stakes calibrated correspondence (resignation letters, formal speeches, executive announcements), or intricate Python automation coding "
         "to the Tier 3 Heavy Reasoning Model (Gemini 4.0 Neon / Carbon). "
         "ALWAYS invoke this tool whenever the user asks to 'use Neon', 'use Carbon', 'use Argon', 'use Tier 3', 'think deeply', create an exhaustive document or guide, "
-        "or requires multi-page structured reports with tables, diagrams, and meticulous detail."
+        "update/append deep content to an existing dossier, or requires multi-page structured reports with tables, diagrams, and meticulous detail."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -956,7 +967,7 @@ DELEGATE_HEAVY_TASK_DECLARATION = {
                 "type": "STRING",
                 "enum": ["research_dossier", "correspondence", "python_automation", "deep_analysis"],
                 "description": (
-                    "The category of heavy task to delegate to Tier 3: 'research_dossier' for exhaustive guides, manuals, recipes, or research reports; "
+                    "The category of heavy task to delegate to Tier 3: 'research_dossier' for exhaustive guides, manuals, recipes, or research reports (and updating/appending existing dossiers); "
                     "'correspondence' for high-stakes letters, speeches, emails, or memos where deep calibration is requested without executive summaries; "
                     "'python_automation' for robust scripts; 'deep_analysis' for system or strategic audits."
                 )
@@ -993,6 +1004,15 @@ DELEGATE_HEAVY_TASK_DECLARATION = {
             "target_app": {
                 "type": "STRING",
                 "description": "The target application name for pasting (e.g. 'google docs', 'winword', 'notepad', 'chrome'). Defaults to 'google docs'."
+            },
+            "target_dossier_path": {
+                "type": "STRING",
+                "description": "Optional filename or path of an existing Markdown dossier in data/dossiers/ to update or append to in place instead of creating a second file. Always pass this when modifying or appending references/sections to an existing dossier."
+            },
+            "update_mode": {
+                "type": "STRING",
+                "enum": ["create", "append", "replace"],
+                "description": "How to write a research_dossier: 'create' (default for new dossiers), 'append' (synthesize only the new section/references and append to target_dossier_path), or 'replace' (output the complete revised dossier to overwrite target_dossier_path in place)."
             }
         },
         "required": ["task_type", "title", "instructions"]
@@ -3241,13 +3261,17 @@ class ToolDispatcher:
                 content_markdown = str(args.get("content_markdown", ""))
                 category = str(args.get("category", "general"))
                 open_immediately = bool(args.get("open_immediately", False))
+                target_path = str(args.get("target_path", "") or "").strip() or None
+                update_mode = str(args.get("update_mode", "create") or "create").strip().lower()
+                is_in_place_update = bool(target_path) or update_mode in ("append", "replace")
 
                 # SAFETY NET: If the generated content is shallow (< 1500 chars) or appears to be a stub/outline
-                # for a guide, tutorial, recipe, deep report, or dossier, delegate to Tier 2 (Gemini 4 Argon)
+                # for a NEW guide, tutorial, recipe, deep report, or dossier, delegate to Tier 3
                 # to automatically synthesize the full exhaustive document rather than saving an inadequate stub.
+                # Skip this interception when updating/appending to an existing dossier in place.
                 is_shallow = len(content_markdown.strip()) < 1500
                 lower_title = title.lower()
-                needs_enrichment = is_shallow and any(
+                needs_enrichment = (not is_in_place_update) and is_shallow and any(
                     kw in lower_title or kw in content_markdown.lower()
                     for kw in ("guide", "sourdough", "recipe", "instruction", "dossier", "report", "manual", "tutorial", "scratch", "deep", "comprehensive")
                 )
@@ -3270,17 +3294,23 @@ class ToolDispatcher:
                     })
                     return result
 
-                result = export_research_dossier(
-                    title=title,
-                    content_markdown=content_markdown,
-                    category=category,
-                    open_immediately=open_immediately
-                )
-                self.notify("chat_event", {
-                    "type": "tool",
-                    "name": "Research Dossier",
-                    "content": f"📁 [DOSSIER] Saved '{result.get('filename', title)}' ({result.get('char_count', 0)} chars)"
-                })
+                export_kwargs: Dict[str, Any] = {
+                    "title": title,
+                    "content_markdown": content_markdown,
+                    "category": category,
+                    "open_immediately": open_immediately,
+                }
+                if is_in_place_update:
+                    export_kwargs["target_path"] = target_path
+                    export_kwargs["update_mode"] = update_mode
+                result = export_research_dossier(**export_kwargs)
+                if result.get("status") == "success":
+                    verb = f"Updated ({result.get('update_mode', 'append')})" if result.get("updated") else "Saved"
+                    self.notify("chat_event", {
+                        "type": "tool",
+                        "name": "Research Dossier",
+                        "content": f"📁 [DOSSIER] {verb} '{result.get('filename', title)}' ({result.get('char_count', 0)} chars)"
+                    })
                 return result
 
             elif fn_name == "delegate_moderate_task":
@@ -3328,11 +3358,20 @@ class ToolDispatcher:
                 title = str(args.get("title", "Heavy_Task")).strip() or "Heavy_Task"
                 instructions = str(args.get("instructions", "")).strip()
                 context_data = str(args.get("context_data", "")).strip()
+                try:
+                    from core.document_viewer import format_active_viewer_context
+                    viewer_ctx = format_active_viewer_context()
+                    if viewer_ctx and viewer_ctx not in context_data and viewer_ctx not in instructions:
+                        context_data = f"{viewer_ctx}\n\n{context_data}".strip()
+                except Exception:
+                    pass
                 category = str(args.get("category", "general"))
                 open_immediately = bool(args.get("open_immediately", False))
                 execute_if_code = bool(args.get("execute_if_code", True))
                 raw_paste_flag = args.get("paste_to_active_doc", None)
                 paste_to_active_doc = None if raw_paste_flag is None else bool(raw_paste_flag)
+                target_dossier_path = str(args.get("target_dossier_path", "") or "").strip() or None
+                update_mode = str(args.get("update_mode", "create") or "create").strip().lower()
                 target_app = str(args.get("target_app", "")).strip()
                 if not target_app or target_app.lower() in ("chrome", "browser"):
                     if any(kw in instructions.lower() or kw in title.lower() for kw in ("google doc", "google docs", "docs", "doc")):
@@ -3340,17 +3379,22 @@ class ToolDispatcher:
                     elif not target_app:
                         target_app = "google docs"
 
-                result = await self.execute_heavy_task(
-                    task_type=task_type,
-                    title=title,
-                    instructions=instructions,
-                    context_data=context_data,
-                    category=category,
-                    open_immediately=open_immediately,
-                    execute_if_code=execute_if_code,
-                    paste_to_active_doc=paste_to_active_doc,
-                    target_app=target_app
-                )
+                heavy_kwargs: Dict[str, Any] = {
+                    "task_type": task_type,
+                    "title": title,
+                    "instructions": instructions,
+                    "context_data": context_data,
+                    "category": category,
+                    "open_immediately": open_immediately,
+                    "execute_if_code": execute_if_code,
+                    "paste_to_active_doc": paste_to_active_doc,
+                    "target_app": target_app,
+                }
+                if target_dossier_path:
+                    heavy_kwargs["target_dossier_path"] = target_dossier_path
+                if update_mode != "create":
+                    heavy_kwargs["update_mode"] = update_mode
+                result = await self.execute_heavy_task(**heavy_kwargs)
                 from core.model_discovery import resolve_tier_model
                 _, _, t3_label = resolve_tier_model(self.config_getter() if self.config_getter else {}, tier=3)
                 res_status = str(result.get("status") or "").lower()
@@ -3633,14 +3677,23 @@ class ToolDispatcher:
         target_app: str,
         heavy_model: str,
         is_dossier: bool = False,
+        target_dossier_path: Optional[str] = None,
+        update_mode: str = "create",
     ) -> Dict[str, Any]:
-        """Exports heavy-model markdown to disk and optionally handles direct paste + verification snapshot."""
-        dossier_res = export_research_dossier(
-            title=title,
-            content_markdown=markdown_content,
-            category=category,
-            open_immediately=open_immediately,
-        )
+        """Exports heavy-model markdown to disk (or updates an existing dossier in place) and optionally pastes + captures verification snapshot."""
+        export_kwargs: Dict[str, Any] = {
+            "title": title,
+            "content_markdown": markdown_content,
+            "category": category,
+            "open_immediately": open_immediately,
+        }
+        if target_dossier_path or (update_mode and update_mode != "create"):
+            export_kwargs["target_path"] = target_dossier_path
+            export_kwargs["update_mode"] = update_mode
+
+        dossier_res = export_research_dossier(**export_kwargs)
+        if not isinstance(dossier_res, dict) or dossier_res.get("status") != "success":
+            return dossier_res if isinstance(dossier_res, dict) else {"status": "error", "message": "Dossier export failed."}
 
         if paste_to_active_doc is False:
             should_paste = False
@@ -3683,6 +3736,8 @@ class ToolDispatcher:
 
         is_pasted = bool(pasted_info)
         jpeg_bytes = None
+        is_updated = bool(dossier_res.get("updated"))
+        eff_mode = str(dossier_res.get("update_mode") or update_mode or "create")
         noun_cap = f"Research dossier '{title}'" if is_dossier else f"Draft '{title}'"
         if is_pasted:
             tail_prompt = (
@@ -3699,18 +3754,27 @@ class ToolDispatcher:
                 logger.debug(f"[HEAVY_TASK] Closed-loop snapshot capture skipped: {se}")
         else:
             file_hint = dossier_res.get("file_path") or ""
-            directive = (
-                f"{noun_cap} synthesized via Tier 3 ({heavy_model}) and saved to disk at '{file_hint}'. "
-                f"Content has NOT been pasted into {effective_target} yet. Open/focus the target application, verify its canvas on screen, "
-                f"and call paste_to_document(file_path='{file_hint}', target_app='{effective_target}') followed by visual confirmation."
-            )
+            if is_updated:
+                directive = (
+                    f"Existing dossier '{dossier_res.get('filename') or title}' was updated in place ({eff_mode}) "
+                    f"via Tier 3 ({heavy_model}) at '{file_hint}'. "
+                    "Deliver a concise 1-to-2 sentence confirmation over voice confirming the original file was updated."
+                )
+            else:
+                directive = (
+                    f"{noun_cap} synthesized via Tier 3 ({heavy_model}) and saved to disk at '{file_hint}'. "
+                    f"Content has NOT been pasted into {effective_target} yet. Open/focus the target application, verify its canvas on screen, "
+                    f"and call paste_to_document(file_path='{file_hint}', target_app='{effective_target}') followed by visual confirmation."
+                )
 
         res_data: Dict[str, Any] = {
             "status": "success",
             "task_type": task_type,
             "file_path": dossier_res.get("file_path"),
             "filename": dossier_res.get("filename"),
-            "char_count": len(markdown_content),
+            "char_count": dossier_res.get("char_count", len(markdown_content)),
+            "updated": is_updated,
+            "update_mode": eff_mode,
             "pasted": is_pasted,
             "pasted_to_doc": is_pasted,
             "directive": directive,
@@ -3731,11 +3795,13 @@ class ToolDispatcher:
         open_immediately: bool = False,
         execute_if_code: bool = True,
         paste_to_active_doc: Optional[bool] = None,
-        target_app: str = "chrome"
+        target_app: str = "chrome",
+        target_dossier_path: Optional[str] = None,
+        update_mode: str = "create",
     ) -> Dict[str, Any]:
         """
         Executes a complex task on demand using the Tier 3 Heavy Reasoning Model (Gemini 4 Argon).
-        Generates exhaustive research dossiers, complex Python scripts, or deep analysis.
+        Generates exhaustive research dossiers (or updates/appends existing ones in place), complex Python scripts, or deep analysis.
         """
         client = self._get_or_init_genai_client()
         if not client:
@@ -3763,6 +3829,140 @@ class ToolDispatcher:
             except Exception as exc:
                 logger.warning("[DISPATCHER] Game Mode check failed in execute_heavy_task: %s", exc)
 
+        def _auto_attach_referenced_dossiers(
+            raw_instructions: str,
+            raw_context: str,
+            extra_paths: Optional[List[str]] = None,
+        ) -> str:
+            """If instructions/context mention a local dossier .md path without pasting its contents, inject it so Tier 3 never relies on parametric memory."""
+            combined = f"{raw_instructions}\n{raw_context}"
+            matches = re.findall(r"(?:[A-Za-z]:[\\/])?[\w./\\-]*dossiers[\\/][\w.-]+\.md", combined, flags=re.IGNORECASE)
+            candidates = list(extra_paths or []) + matches
+            if not candidates:
+                return raw_context
+            enriched = raw_context or ""
+            seen_paths = set()
+            for raw_p in candidates:
+                if not raw_p:
+                    continue
+                clean_p = str(raw_p).strip().strip("\"'`")
+                cand_paths = [clean_p]
+                if not os.path.isabs(clean_p):
+                    cand_paths.append(user_data_path(*re.split(r"[\\/]+", clean_p)))
+                    cand_paths.append(os.path.abspath(clean_p))
+                resolved_existing = resolve_existing_dossier_path(clean_p)
+                if resolved_existing:
+                    cand_paths.append(resolved_existing)
+                resolved = next((p for p in cand_paths if p and os.path.isfile(p)), None)
+                if not resolved:
+                    continue
+                norm_resolved = os.path.normcase(os.path.abspath(resolved))
+                if norm_resolved in seen_paths:
+                    continue
+                seen_paths.add(norm_resolved)
+                try:
+                    with open(resolved, "r", encoding="utf-8", errors="replace") as df:
+                        dossier_body = df.read()
+                    # Skip if substantial dossier content is already embedded in context_data
+                    sample_head = dossier_body[:240].strip()
+                    if sample_head and sample_head in enriched:
+                        continue
+                    max_chars = 120_000
+                    if len(dossier_body) > max_chars:
+                        dossier_body = dossier_body[:max_chars] + "\n... [dossier truncated at 120,000 chars]"
+                    enriched = (
+                        f"{enriched}\n\n"
+                        f"=== AUTHORITATIVE SOURCE DOSSIER ({os.path.basename(resolved)}) ===\n"
+                        f"CRITICAL: Extract ALL factual thresholds, claims, entities, numbers, tables, and structure VERBATIM from this dossier below. "
+                        f"NEVER substitute facts or values from parametric memory.\n\n"
+                        f"{dossier_body}\n"
+                        f"=== END AUTHORITATIVE SOURCE DOSSIER ===\n"
+                    ).strip()
+                    logger.info(f"[HEAVY_TASK] Auto-attached referenced dossier '{os.path.basename(resolved)}' ({len(dossier_body):,} chars) into Tier 3 prompt.")
+                except Exception as read_err:
+                    logger.warning(f"[HEAVY_TASK] Failed reading referenced dossier '{resolved}': {read_err}")
+            return enriched
+
+        def _infer_dossier_update_target(
+            raw_instructions: str,
+            raw_context: str,
+            explicit_target: Optional[str],
+            explicit_mode: str,
+        ) -> tuple[Optional[str], str, Optional[str]]:
+            """Resolves (resolved_target_path, effective_update_mode, error_message) for research_dossier tasks."""
+            mode = str(explicit_mode or "create").strip().lower()
+            if mode not in ("create", "append", "replace"):
+                return None, "create", f"Unsupported update_mode: '{explicit_mode}'."
+
+            append_pat = re.compile(
+                r"\b(append(?:ing|ed|s)?|at\s+the\s+end|to\s+the\s+end|"
+                r"add(?:ing)?\s+(?:[\w-]+\s+){0,4}(?:references|sources|bibliography|citations|appendix|addendum|section))\b",
+                re.IGNORECASE,
+            )
+
+            if explicit_target and str(explicit_target).strip():
+                resolved = resolve_existing_dossier_path(explicit_target)
+                if not resolved:
+                    return None, "create", f"Target dossier not found: {explicit_target}"
+                eff_mode = mode if mode in ("append", "replace") else ("append" if append_pat.search(raw_instructions) else "replace")
+                return resolved, eff_mode, None
+
+            # Extract candidate dossier paths from instructions (or active viewer dossier if referenced)
+            inst_matches = re.findall(
+                r"(?:[A-Za-z]:[\\/])?[\w./\\-]*dossiers[\\/][\w.-]+\.md",
+                raw_instructions or "",
+                flags=re.IGNORECASE,
+            )
+            viewer_matches: List[str] = []
+            if not inst_matches and raw_context:
+                m_viewer = re.search(
+                    r"\[ACTIVE DOCUMENT OPEN IN VIEWER:\s*category=dossiers\b[^\]]*\bpath='([^']+\.md)'",
+                    raw_context,
+                    flags=re.IGNORECASE,
+                )
+                if m_viewer and re.search(r"\b(this|the|existing)\s+(?:dossier|document|report|file|paper)\b", raw_instructions or "", re.IGNORECASE):
+                    viewer_matches.append(m_viewer.group(1))
+
+            resolved_candidates: List[str] = []
+            seen_cand = set()
+            for cand_raw in inst_matches + viewer_matches:
+                res = resolve_existing_dossier_path(cand_raw)
+                if res:
+                    nk = os.path.normcase(res)
+                    if nk not in seen_cand:
+                        seen_cand.add(nk)
+                        resolved_candidates.append(res)
+
+            if mode in ("append", "replace"):
+                if len(resolved_candidates) == 1:
+                    return resolved_candidates[0], mode, None
+                return None, mode, f"target_dossier_path is required when update_mode='{mode}'."
+
+            is_explicit_new = bool(re.search(
+                r"\b(create\s+a\s+new|make\s+a\s+new|generate\s+a\s+new|write\s+a\s+new|new\s+(?:dossier|document|report|file|paper)|separate\s+(?:dossier|document|file)|from\s+scratch|slide|slides|presentation|powerpoint|pptx|lecture|handout)\b",
+                raw_instructions or "",
+                re.IGNORECASE,
+            ))
+            has_update_intent = bool(re.search(
+                r"\b(update|append|add\s+to\s+(?:the\s+)?(?:end|existing|this)|revise|edit|modify|amend|augment)\b",
+                raw_instructions or "",
+                re.IGNORECASE,
+            ))
+            if has_update_intent and not is_explicit_new and len(resolved_candidates) == 1:
+                eff_mode = "append" if append_pat.search(raw_instructions or "") else "replace"
+                return resolved_candidates[0], eff_mode, None
+
+            return None, "create", None
+
+        resolved_dossier_target: Optional[str] = None
+        effective_dossier_mode = "create"
+        if task_type == "research_dossier":
+            resolved_dossier_target, effective_dossier_mode, target_err = _infer_dossier_update_target(
+                instructions, context_data, target_dossier_path, update_mode
+            )
+            if target_err:
+                return {"status": "error", "message": target_err}
+
         # Cost Guardrail 2: Deduplicate rapid retries (normalizing 'v2'/'retry' suffixes) & cap hourly Tier 3 calls
         now_ts = time.time()
         if not hasattr(self, "_tier3_call_timestamps"):
@@ -3771,7 +3971,8 @@ class ToolDispatcher:
             self._tier3_last_signature = ("", 0.0, "")
         norm_title_sig = re.sub(r"\b(?:v\d+|retry\s*\d*|attempt\s*\d*|fixed|fix)\b", "", str(title or "").lower()).strip()
         norm_title_sig = re.sub(r"\s+", " ", norm_title_sig)
-        sig = f"{task_type}:{norm_title_sig}"
+        target_sig = os.path.basename(resolved_dossier_target).lower() if resolved_dossier_target else ""
+        sig = f"{task_type}:{effective_dossier_mode}:{target_sig}:{norm_title_sig}"
         prev_sig, prev_ts, prev_script = (
             self._tier3_last_signature if len(self._tier3_last_signature) == 3
             else (self._tier3_last_signature[0], self._tier3_last_signature[1], "")
@@ -3915,34 +4116,80 @@ class ToolDispatcher:
                 return {"status": "error", "message": str(e)}
 
         elif task_type == "research_dossier":
-            prompt = (
-                f"You are Soleneth's Tier 2 Deep Reasoning Engine. Synthesize an exhaustive, publication-grade "
-                f"Markdown research dossier for: '{title}'.\n\n"
-                f"Instructions:\n{instructions}\n\n"
+            effective_context = _auto_attach_referenced_dossiers(
+                instructions,
+                context_data,
+                extra_paths=[resolved_dossier_target] if resolved_dossier_target else None,
             )
-            if context_data:
-                prompt += f"Context & Background Data:\n{context_data}\n\n"
-            prompt += (
-                "Formatting & Typography Requirements (Optimized for Google Docs, Word & Web):\n"
-                "- Write comprehensive, deeply structured publication-grade Markdown.\n"
-                "- Include an Executive Summary, Detailed Granular Findings, Key Entities & Facts, and Actionable Takeaways.\n"
-                "- Clean Typography & Units: Do NOT use raw LaTeX math delimiters ($...$, \\circ, \\text{}) for temperatures, ratios, chemical formulas, or units. Use clean native Unicode directly: e.g., '25°C', '77°F', '±0.5°C', '≤ 4°C', 'CO₂', 'H₂O', 'Ca²⁺'.\n"
-                "- Standard Portrait Page Table Layout: Keep tables between 3 to 5 columns maximum so table columns do not horizontally compress or wrap letters vertically on 8.5x11 portrait pages. Group related attributes if necessary.\n"
-                "- Multi-line Table Cells: Do NOT output raw '<br>' tags in table cells. Use clean concise prose or markdown list items.\n"
-                "- Workflows & Visuals: Word processors like Google Docs do not render raw Mermaid blocks. Present workflows and sequences as clearly structured numbered phase breakdowns, step-by-step pipeline cards, or clean ASCII flow diagrams.\n"
-                "- Presentation / Teaching Dossier Separation: Whenever this dossier accompanies a slide deck, lecture, or teaching session, structure every slide section into TWO clearly labeled blocks so downstream slides and learner handouts never leak presenter cues:\n"
-                "  1. `**On-Slide Takeaways:**` — 3 to 5 crisp, complete, audience-facing bullets (~10–20 words each, bold lead-in phrase, zero ellipsis truncation) ready to place directly onto visible slides.\n"
-                "  2. `**Speaker Notes & Presenter Pearls:**` — deep clinical/domain rationale, Socratic discussion prompts (e.g., 'Ask residents...'), teaching pearls, and full trial/reference citations intended exclusively for the presenter's dossier and PowerPoint Speaker Notes.\n"
-                "- Completeness: Do NOT truncate, use placeholders, or summarize prematurely.\n"
-            )
+            if resolved_dossier_target and effective_dossier_mode == "append":
+                target_name = os.path.basename(resolved_dossier_target)
+                prompt = (
+                    f"You are Soleneth's Tier 3 Deep Reasoning Engine. You are APPENDING a new Markdown section to the existing "
+                    f"research dossier '{target_name}' (whose complete text is provided in Context below).\n\n"
+                    f"Task Title: '{title}'\n"
+                    f"Instructions:\n{instructions}\n\n"
+                )
+                if effective_context:
+                    prompt += f"Context & Existing Dossier:\n{effective_context}\n\n"
+                prompt += (
+                    "Append-Mode Formatting & Grounding Requirements:\n"
+                    "- Output ONLY the new Markdown section(s) to append to the end of the existing dossier.\n"
+                    "- Do NOT repeat the document title, metadata header, Executive Summary, or sections already present in the existing dossier.\n"
+                    "- Do NOT output any disclaimer about lacking local filesystem access—the host system will append your Markdown directly to the target file on disk.\n"
+                    "- Ground every citation, claim, entity, and cross-reference in the existing dossier text provided above.\n"
+                    "- Clean Typography & Units: Do NOT use raw LaTeX math delimiters ($...$, \\circ, \\text{}) for temperatures, ratios, chemical formulas, or units. Use clean native Unicode directly.\n"
+                    "- Standard Portrait Page Table Layout: Keep any tables between 3 to 5 columns maximum and do NOT output raw '<br>' tags in table cells.\n"
+                    "- Completeness: Do NOT truncate, use placeholders, or summarize prematurely.\n"
+                )
+                wants_lecture_spec = False
+            elif resolved_dossier_target and effective_dossier_mode == "replace":
+                target_name = os.path.basename(resolved_dossier_target)
+                prompt = (
+                    f"You are Soleneth's Tier 3 Deep Reasoning Engine. You are UPDATING IN PLACE the existing "
+                    f"research dossier '{target_name}' (whose complete text is provided in Context below).\n\n"
+                    f"Task Title: '{title}'\n"
+                    f"Revision Instructions:\n{instructions}\n\n"
+                )
+                if effective_context:
+                    prompt += f"Context & Existing Dossier:\n{effective_context}\n\n"
+                prompt += (
+                    "In-Place Revision Requirements:\n"
+                    "- Output the COMPLETE updated Markdown body incorporating all requested revisions while preserving untouched sections, tables, and structure faithfully.\n"
+                    "- Do NOT output the '*Generated by Soleneth Agent*' metadata banner or any disclaimer about lacking local filesystem access—the host system will update the target file directly on disk.\n"
+                    "- Clean Typography & Units: Do NOT use raw LaTeX math delimiters ($...$, \\circ, \\text{}) for temperatures, ratios, chemical formulas, or units. Use clean native Unicode directly.\n"
+                    "- Standard Portrait Page Table Layout: Keep tables between 3 to 5 columns maximum and do NOT output raw '<br>' tags in table cells.\n"
+                    "- Completeness: Do NOT truncate, use placeholders, or omit existing sections unless instructed.\n"
+                )
+                wants_lecture_spec = False
+            else:
+                prompt = (
+                    f"You are Soleneth's Tier 2 Deep Reasoning Engine. Synthesize an exhaustive, publication-grade "
+                    f"Markdown research dossier for: '{title}'.\n\n"
+                    f"Instructions:\n{instructions}\n\n"
+                )
+                if effective_context:
+                    prompt += f"Context & Background Data:\n{effective_context}\n\n"
+                prompt += (
+                    "Formatting & Typography Requirements (Optimized for Google Docs, Word & Web):\n"
+                    "- Write comprehensive, deeply structured publication-grade Markdown.\n"
+                    "- Include an Executive Summary, Detailed Granular Findings, Key Entities & Facts, and Actionable Takeaways.\n"
+                    "- Clean Typography & Units: Do NOT use raw LaTeX math delimiters ($...$, \\circ, \\text{}) for temperatures, ratios, chemical formulas, or units. Use clean native Unicode directly: e.g., '25°C', '77°F', '±0.5°C', '≤ 4°C', 'CO₂', 'H₂O', 'Ca²⁺'.\n"
+                    "- Standard Portrait Page Table Layout: Keep tables between 3 to 5 columns maximum so table columns do not horizontally compress or wrap letters vertically on 8.5x11 portrait pages. Group related attributes if necessary.\n"
+                    "- Multi-line Table Cells: Do NOT output raw '<br>' tags in table cells. Use clean concise prose or markdown list items.\n"
+                    "- Workflows & Visuals: Word processors like Google Docs do not render raw Mermaid blocks. Present workflows and sequences as clearly structured numbered phase breakdowns, step-by-step pipeline cards, or clean ASCII flow diagrams.\n"
+                    "- Presentation / Teaching Dossier Separation: Whenever this dossier accompanies a slide deck, lecture, or teaching session, structure every slide section into TWO clearly labeled blocks so downstream slides and learner handouts never leak presenter cues:\n"
+                    "  1. `**On-Slide Takeaways:**` — 3 to 5 crisp, complete, audience-facing bullets (~10–20 words each, bold lead-in phrase, zero ellipsis truncation) ready to place directly onto visible slides.\n"
+                    "  2. `**Speaker Notes & Presenter Pearls:**` — deep clinical/domain rationale, Socratic discussion prompts (e.g., 'Ask residents...'), teaching pearls, and full trial/reference citations intended exclusively for the presenter's dossier and PowerPoint Speaker Notes.\n"
+                    "- Completeness: Do NOT truncate, use placeholders, or summarize prematurely.\n"
+                )
 
-            wants_lecture_spec = any(
-                kw in f"{title} {instructions}".lower()
-                for kw in ("slide", "slides", "presentation", "powerpoint", "pptx", "lecture", "curriculum", "handout", "teaching dossier", "deck")
-            )
-            if wants_lecture_spec:
-                from core.doc_validator import format_lecture_spec_schema_prompt
-                prompt += "\n" + format_lecture_spec_schema_prompt()
+                wants_lecture_spec = any(
+                    kw in f"{title} {instructions}".lower()
+                    for kw in ("slide", "slides", "presentation", "powerpoint", "pptx", "lecture", "curriculum", "handout", "teaching dossier", "deck")
+                )
+                if wants_lecture_spec:
+                    from core.doc_validator import format_lecture_spec_schema_prompt
+                    prompt += "\n" + format_lecture_spec_schema_prompt()
 
             try:
                 loop = asyncio.get_running_loop()
@@ -4018,6 +4265,8 @@ class ToolDispatcher:
                     target_app=target_app,
                     heavy_model=heavy_model,
                     is_dossier=True,
+                    target_dossier_path=resolved_dossier_target,
+                    update_mode=effective_dossier_mode,
                 )
                 if lecture_spec_path:
                     final_res["job_id"] = job_id
@@ -4028,47 +4277,6 @@ class ToolDispatcher:
             except Exception as e:
                 logger.error(f"[HEAVY_TASK] Research dossier synthesis failed: {e}")
                 return {"status": "error", "message": str(e)}
-
-        def _auto_attach_referenced_dossiers(raw_instructions: str, raw_context: str) -> str:
-            """If instructions/context mention a local dossier .md path without pasting its contents, inject it so Neon never relies on parametric memory."""
-            combined = f"{raw_instructions}\n{raw_context}"
-            matches = re.findall(r"(?:[A-Za-z]:[\\/])?[\w./\\-]*data[\\/]dossiers[\\/][\w.-]+\.md", combined, flags=re.IGNORECASE)
-            if not matches:
-                return raw_context
-            enriched = raw_context or ""
-            seen_paths = set()
-            for raw_p in matches:
-                clean_p = raw_p.strip().strip("\"'`")
-                cand_paths = [clean_p]
-                if not os.path.isabs(clean_p):
-                    cand_paths.append(user_data_path(*re.split(r"[\\/]+", clean_p)))
-                    cand_paths.append(os.path.abspath(clean_p))
-                resolved = next((p for p in cand_paths if os.path.isfile(p)), None)
-                if not resolved or resolved in seen_paths:
-                    continue
-                seen_paths.add(resolved)
-                try:
-                    with open(resolved, "r", encoding="utf-8", errors="replace") as df:
-                        dossier_body = df.read()
-                    # Skip if substantial dossier content is already embedded in context_data
-                    sample_head = dossier_body[:240].strip()
-                    if sample_head and sample_head in enriched:
-                        continue
-                    max_chars = 120_000
-                    if len(dossier_body) > max_chars:
-                        dossier_body = dossier_body[:max_chars] + "\n... [dossier truncated at 120,000 chars]"
-                    enriched = (
-                        f"{enriched}\n\n"
-                        f"=== AUTHORITATIVE SOURCE DOSSIER ({os.path.basename(resolved)}) ===\n"
-                        f"CRITICAL: Extract ALL clinical/factual thresholds, numbers, tables, and rules VERBATIM from this dossier below. "
-                        f"NEVER substitute older guidelines or values from parametric memory.\n\n"
-                        f"{dossier_body}\n"
-                        f"=== END AUTHORITATIVE SOURCE DOSSIER ===\n"
-                    ).strip()
-                    logger.info(f"[HEAVY_TASK] Auto-attached referenced dossier '{os.path.basename(resolved)}' ({len(dossier_body):,} chars) into Neon prompt.")
-                except Exception as read_err:
-                    logger.warning(f"[HEAVY_TASK] Failed reading referenced dossier '{resolved}': {read_err}")
-            return enriched
 
         if task_type == "python_automation":
             effective_context = _auto_attach_referenced_dossiers(instructions, context_data)

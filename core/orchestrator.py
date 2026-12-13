@@ -140,7 +140,8 @@ OPERATING RULES:
    - Keep steps realistic and ordered so dependent resources load cleanly (e.g. opening an app/page, preparing content, verifying focus, inserting content, verifying visually).
 2. SUB-CONTRACT HEAVY AUTHORING TO TIER 3 (`delegate_heavy_task`) SPARINGLY:
    - Draft normal letters, emails, summaries, notes, and short-to-medium documents yourself in Tier 2.
-   - ONLY sub-contract `delegate_heavy_task(..., paste_to_active_doc=False)` when the user asks to author a **brand-new** exhaustive multi-page research dossier/manual from scratch, or explicitly requests Tier 3.
+   - ONLY sub-contract `delegate_heavy_task(..., paste_to_active_doc=False)` when the user asks to author a **brand-new** exhaustive multi-page research dossier/manual from scratch, update/append deep content to an existing `.md` dossier (`target_dossier_path=..., update_mode="append" | "replace"`), or explicitly requests Tier 3.
+   - **NEVER** call `delegate_heavy_task` without `target_dossier_path` when modifying or appending to an existing dossier in `data/dossiers/` (that creates a duplicate file instead of updating in place!). For direct verbatim text appends/edits, you may also call `export_research_dossier(..., target_path=..., update_mode="append" | "replace")`.
    - **NEVER** call `delegate_heavy_task` to convert an *already-existing* dossier into `lecture_spec.json`, and **NEVER** re-call `delegate_heavy_task` to regenerate a saved script that failed a small AST/runtime error — revise/patch the saved script in place in Tier 2!
    - When Tier 3 returns a `file_path`, pass it directly into `paste_to_document(file_path=..., target_app=...)` AFTER verifying the target editor is open, focused, and ready. Never paste blindly before checking the window!
 3. PRESENTATIONS, SLIDE DECKS & AUDIENCE HANDOUTS (DETERMINISTIC ZERO-INVENTION COMPILER WORKFLOW):

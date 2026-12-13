@@ -18,6 +18,8 @@ def delegate_heavy_task(
     paste_to_target: bool = False,
     paste_to_active_doc: Optional[bool] = None,
     target_app: str = "google docs",
+    target_dossier_path: Optional[str] = None,
+    update_mode: str = "create",
     **kwargs
 ) -> Dict[str, Any]:
     """Synchronous entrypoint for automation scripts delegating heavy reasoning to Gemini 4 Argon."""
@@ -56,7 +58,9 @@ def delegate_heavy_task(
             open_immediately=open_immediately,
             execute_if_code=execute_if_code,
             paste_to_active_doc=should_paste,
-            target_app=target_app
+            target_app=target_app,
+            target_dossier_path=target_dossier_path,
+            update_mode=update_mode,
         )
 
     try:
