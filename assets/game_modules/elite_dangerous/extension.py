@@ -1145,6 +1145,147 @@ class EliteDangerousExtension(GameExtension):
                 pass
         return False
 
+    @classmethod
+    def _resolve_carrier_poi_info(
+        cls,
+        prof: Optional[Dict[str, Any]],
+        extras: Optional[Dict[str, Any]],
+    ) -> Dict[str, str]:
+        """Returns carrier metadata {name, callsign, system} from live CarrierStats or stored known_pois."""
+        name = ""
+        callsign = ""
+        system = ""
+        ed_car = extras.get("ed_carrier") if isinstance(extras, dict) and isinstance(extras.get("ed_carrier"), dict) else {}
+        if ed_car:
+            name = str(ed_car.get("name") or "").strip()
+            callsign = str(ed_car.get("callsign") or "").strip()
+            system = str(ed_car.get("current_system") or "").strip()
+        if isinstance(prof, dict):
+            known_pois = prof.get("known_pois") if isinstance(prof.get("known_pois"), dict) else {}
+            fc_poi = known_pois.get("fleet_carrier") if isinstance(known_pois.get("fleet_carrier"), dict) else None
+            if fc_poi is None:
+                for pkey, pval in known_pois.items():
+                    if not isinstance(pval, dict):
+                        continue
+                    blob = f"{pkey} {pval.get('name', '')} {pval.get('type', '')}".lower()
+                    cs = str(pval.get("callsign") or "").strip()
+                    if "carrier" in blob or (cs and cls._CARRIER_CALLSIGN_RE.match(cs)):
+                        fc_poi = pval
+                        break
+            if isinstance(fc_poi, dict):
+                if not name:
+                    name = str(fc_poi.get("name") or "").strip()
+                if not callsign:
+                    callsign = str(fc_poi.get("callsign") or "").strip()
+                if not system:
+                    system = str(fc_poi.get("system") or "").strip()
+            ident = str(prof.get("fleet_carrier_identifier") or "").strip()
+            if ident and not name:
+                name = ident
+        return {"name": name, "callsign": callsign, "system": system}
+
+    @classmethod
+    def _build_known_pois_list(cls, prof: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
+        """Builds a compact sorted POI list [{id, name, system, callsign}] for UI datalists."""
+        if not isinstance(prof, dict):
+            return []
+        known_pois = prof.get("known_pois")
+        if not isinstance(known_pois, dict):
+            return []
+        items: List[Tuple[Tuple[int, str], Dict[str, str]]] = []
+        for pkey, pval in known_pois.items():
+            if not isinstance(pval, dict):
+                continue
+            sys_name = str(pval.get("system") or "").strip()
+            if not sys_name:
+                continue
+            pname = str(pval.get("name") or pkey).strip()
+            cs = str(pval.get("callsign") or "").strip()
+            src = str(pval.get("source") or "").strip().lower()
+            pid = str(pval.get("id") or pkey).strip()
+            if pid == "fleet_carrier" or "carrier" in pid.lower() or (cs and cls._CARRIER_CALLSIGN_RE.match(cs)):
+                tier = 0
+            elif src in ("telemetry", "user"):
+                tier = 1
+            elif pid in ("colonia", "sagittarius_a"):
+                tier = 2
+            else:
+                tier = 3
+            items.append((
+                (tier, pname.lower()),
+                {"id": pid, "name": pname, "system": sys_name, "callsign": cs},
+            ))
+        items.sort(key=lambda pair: pair[0])
+        return [pair[1] for pair in items]
+
+    @classmethod
+    def _resolve_poi_system_name(
+        cls,
+        raw_input: Any,
+        prof: Optional[Dict[str, Any]],
+        extras: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Resolves a POI name/callsign/alias (e.g. 'My Carrier', 'Lone Wolf', 'Colonia') to its stored star system."""
+        clean = str(raw_input or "").strip()
+        if not clean:
+            return ""
+        low = clean.lower()
+        carrier_info = cls._resolve_carrier_poi_info(prof, extras)
+        if low in ("carrier", "fleet carrier", "my carrier", "my fleet carrier", "our carrier", "our fleet carrier"):
+            if carrier_info.get("system"):
+                return carrier_info["system"]
+        if carrier_info.get("name") and low == carrier_info["name"].lower() and carrier_info.get("system"):
+            return carrier_info["system"]
+        if carrier_info.get("callsign") and low == carrier_info["callsign"].lower() and carrier_info.get("system"):
+            return carrier_info["system"]
+
+        if isinstance(prof, dict) and isinstance(prof.get("known_pois"), dict):
+            for pkey, pval in prof["known_pois"].items():
+                if not isinstance(pval, dict):
+                    continue
+                sys_name = str(pval.get("system") or "").strip()
+                if not sys_name:
+                    continue
+                pname = str(pval.get("name") or "").strip()
+                cs = str(pval.get("callsign") or "").strip()
+                pid = str(pval.get("id") or pkey).strip()
+                candidates = [pid.lower(), str(pkey).lower(), pname.lower(), cs.lower()]
+                if pname and cs:
+                    candidates.append(f"{pname} ({cs})".lower())
+                for a in (pval.get("aliases") or []):
+                    if a:
+                        candidates.append(str(a).strip().lower())
+                if low in candidates:
+                    return sys_name
+        return clean
+
+    @staticmethod
+    def _resolve_active_ed_profile(gm: Any, game_id: str = "") -> Tuple[str, Optional[Dict[str, Any]]]:
+        if gm is None or not hasattr(gm, "get_profile"):
+            return (game_id or "elite_dangerous"), None
+        candidates = []
+        if game_id:
+            candidates.append(game_id)
+        try:
+            active_id = gm.get_active_profile_id() if hasattr(gm, "get_active_profile_id") else None
+            if active_id:
+                candidates.append(str(active_id))
+        except Exception:
+            pass
+        candidates.extend(["elite_dangerous_64", "elite_dangerous"])
+        seen = set()
+        for gid in candidates:
+            if not gid or gid in seen:
+                continue
+            seen.add(gid)
+            try:
+                prof = gm.get_profile(gid)
+            except Exception:
+                prof = None
+            if isinstance(prof, dict):
+                return gid, prof
+        return (game_id or "elite_dangerous"), None
+
     def _read_user_nav_route(
         self,
         current_system: str = "",
@@ -1326,15 +1467,25 @@ class EliteDangerousExtension(GameExtension):
         cur_sys = str(telemetry.get("star_system") or "").strip() if isinstance(telemetry, dict) else ""
         user_nav_route = self._read_user_nav_route(current_system=cur_sys)
         has_carrier_poi = self._has_carrier_poi_or_config(prof, extras, plotter=self.plotter)
+        carrier_poi = self._resolve_carrier_poi_info(prof, extras)
+        known_pois_list = self._build_known_pois_list(prof)
         events_summary = self.get_active_events_summary(prof)
         jr_info = self._compute_live_jump_ranges(
             game_id,
             telemetry if isinstance(telemetry, dict) else None,
             game_manager=gm,
         )
-        if jr_info.get("max_jump_range", 0.0) > 0 and self.plotter is not None:
+        if self.plotter is not None:
             try:
-                self.plotter.sync_telemetry_from_state(jr_info)
+                plotter_sync: Dict[str, Any] = dict(jr_info) if jr_info.get("max_jump_range", 0.0) > 0 else {}
+                if carrier_poi.get("system"):
+                    plotter_sync["carrier_poi_system"] = carrier_poi["system"]
+                if carrier_poi.get("name"):
+                    plotter_sync["carrier_poi_name"] = carrier_poi["name"]
+                if known_pois_list:
+                    plotter_sync["known_pois"] = known_pois_list
+                if plotter_sync:
+                    self.plotter.sync_telemetry_from_state(plotter_sync)
             except Exception:
                 pass
         out: Dict[str, Any] = {
@@ -1346,6 +1497,8 @@ class EliteDangerousExtension(GameExtension):
             "ed_surface_nav": ed_surface_nav,
             "user_nav_route": user_nav_route,
             "has_carrier_poi": has_carrier_poi,
+            "carrier_poi": carrier_poi,
+            "known_pois": known_pois_list,
             "active_community_goals": list(self._community_goals.values()),
             "active_events_summary": events_summary,
             "auto_tab_event": dict(self._last_auto_tab_event) if self._last_auto_tab_event else None,
@@ -1439,9 +1592,9 @@ class EliteDangerousExtension(GameExtension):
             "   - For live Powerplay 2.0 pledge/rank/merits/system stance, BGS faction influences, active conflicts, or BGS "
             "tick countdown, call `get_bgs_powerplay_status`.\n"
             "   - For planetary Lat/Long waypoints, call `manage_surface_waypoint`.\n"
-            "   - For Neutron Superhighway, Cargo Vector trade routes, or Xeno-Survey exobiology routes, call `plot_neutron_route`, `plot_cargo_vector`, or `plot_xeno_survey` (they automatically use live ship/system telemetry and populate the Plotter tab & next-hop clipboard). Use `clear_plotter_route` to remove/clear an active or named plotter route.\n"
-            "   - For Fleet Carrier Tritium routing or Road to Riches exploration plotting (with optional `max_results` stops 1–100 and `max_ls`), call `plot_carrier_route` or `plot_road_to_riches`.\n"
-            "   - For active plotter status, copying the next hop, or skipping/advancing a hop on the active route, call `manage_active_route`.\n"
+            "   - For Neutron Superhighway, Cargo Vector trade routes (both A↔B trade loops and multi-hop trade runs), or Xeno-Survey exobiology routes, call `plot_neutron_route`, `plot_cargo_vector`, or `plot_xeno_survey` (they automatically use live ship/system telemetry and populate the Plotter tab & next-hop clipboard). Use `clear_plotter_route` to remove/clear an active or named plotter route.\n"
+            "   - For Fleet Carrier Tritium routing or Cartography Run (formerly Road to Riches) exploration plotting (with optional `max_results` stops 1–100 and `max_ls`), call `plot_carrier_route` or `plot_road_to_riches`.\n"
+            "   - For active plotter status (including an active Shadow Run in the plotter/HUD), copying the next hop, skipping/advancing a hop, or toggling Cargo Vector `loop`/`multi_hop` mode, call `manage_active_route`.\n"
             "   - For star system bodies/stations/biomes or nearest Horizons Material Traders, call `query_system_intel`.\n"
             "   - For Piracy/Underworld overview, Criminal systems (`criminal_systems`), Lawful Black Markets (`black_markets`), Record Cleaners (`record_cleaners`), Smuggling Runs (`corridors` / `start_corridor`), Shadow Runs (`shadow_run` / `start_shadow_run`), and active run control (`run_status` / `advance_run` / `continue_shadow_run` / `clear_run`), call `query_underworld`.\n"
             "   - For active Massacre mission stack counts, lowest-faction Grab Next hints, or stack payout/Cr-per-hour, call `get_massacre_stack_status`.\n"
@@ -1818,8 +1971,8 @@ class EliteDangerousExtension(GameExtension):
         @dispatcher.register(
             name="plot_road_to_riches",
             description=(
-                "Plots a high-value Road to Riches exploration route via Spansh (point-to-point or local loop) "
-                "and copies the first system to the clipboard."
+                "Plots a high-value Cartography Run (formerly Road to Riches) exploration route via Spansh "
+                "(point-to-point or local loop) and copies the first system to the clipboard."
             ),
             parameters={
                 "type": "object",
@@ -2260,25 +2413,30 @@ class EliteDangerousExtension(GameExtension):
         @dispatcher.register(
             name="manage_active_route",
             description=(
-                "Inspects the active Elite Dangerous plotter route status, copies the current next hop to "
-                "the clipboard (`copy_next_hop`), or advances/skips to the next hop (`skip_hop`)."
+                "Inspects the active Elite Dangerous plotter route status (including Shadow Run), copies the current next hop to "
+                "the clipboard (`copy_next_hop`), advances/skips to the next hop (`skip_hop`), or sets Cargo Vector mode (`set_cargo_mode`)."
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["status", "copy_next_hop", "skip_hop"],
+                        "enum": ["status", "copy_next_hop", "skip_hop", "set_cargo_mode"],
                         "description": "Active route action (default 'status').",
                     },
                     "route_type": {
                         "type": "string",
-                        "description": "Optional route type override ('neutron', 'cargo', 'xeno', 'carrier', 'riches').",
+                        "description": "Optional route type override ('neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow').",
+                    },
+                    "cargo_route_mode": {
+                        "type": "string",
+                        "enum": ["loop", "multi_hop"],
+                        "description": "Cargo Vector mode when action is 'set_cargo_mode': 'loop' (A<->B) or 'multi_hop'.",
                     },
                 },
             },
         )
-        def manage_active_route(action: str = "status", route_type: str = "") -> Dict[str, Any]:
+        def manage_active_route(action: str = "status", route_type: str = "", cargo_route_mode: str = "") -> Dict[str, Any]:
             plotter = ext.plotter or (getattr(game_manager, "ed_plotter", None) if game_manager is not None else None)
             if plotter is None:
                 return {"success": False, "error": "Plotter is not initialized."}
@@ -2288,6 +2446,16 @@ class EliteDangerousExtension(GameExtension):
                 return plotter.copy_next_hop(rt)
             if act == "skip_hop":
                 return plotter.skip_hop(rt)
+            if act == "set_cargo_mode":
+                mode_val = str(cargo_route_mode or "multi_hop").strip().lower()
+                res = plotter.set_cargo_route_mode(mode_val)
+                ge = getattr(game_manager, "_game_engine", None)
+                if res.get("success") and ge and callable(getattr(ge, "on_notify", None)):
+                    try:
+                        ge.on_notify("ed_plotter_update", {"success": True, **res})
+                    except Exception:
+                        pass
+                return res
             snap = plotter.get_snapshot()
             active_rt = rt or snap.get("active_route_type")
             active_route = (snap.get("routes") or {}).get(active_rt) if active_rt else None
@@ -2436,12 +2604,17 @@ class EliteDangerousExtension(GameExtension):
                         "type": "boolean",
                         "description": "Whether to loop back to the starting system (default true).",
                     },
+                    "route_mode": {
+                        "type": "string",
+                        "enum": ["loop", "multi_hop"],
+                        "description": "Optional Cargo Vector mode: 'loop' for A<->B trade loops (default 2 hops), 'multi_hop' for multi-hop trade runs (default 5 hops).",
+                    },
                 },
                 "required": [],
             },
         )
         def plot_cargo_vector(
-            max_hops: int = 5,
+            max_hops: Optional[int] = None,
             source_system: str = "",
             source_station: str = "",
             facility_filter: str = "",
@@ -2450,20 +2623,37 @@ class EliteDangerousExtension(GameExtension):
             jump_range: float = 0.0,
             cargo_capacity: int = 0,
             allow_loop: bool = True,
+            route_mode: str = "",
         ) -> Dict[str, Any]:
             plotter, err = _get_synced_plotter()
             if err:
                 return {"status": "error", "message": err}
+            rm_clean = str(route_mode or "").strip().lower()
+            if rm_clean == "loop":
+                eff_loop = True
+                eff_hops = int(max_hops) if max_hops is not None else 2
+                if hasattr(plotter, "set_cargo_route_mode"):
+                    plotter.set_cargo_route_mode("loop")
+            elif rm_clean == "multi_hop":
+                eff_loop = False
+                cur_ui = plotter.get_snapshot().get("ui_state") or {}
+                eff_hops = int(max_hops) if max_hops is not None else max(1, min(20, int(cur_ui.get("cargo_max_hops") or 10)))
+                if hasattr(plotter, "set_cargo_route_mode"):
+                    plotter.set_cargo_route_mode("multi_hop")
+            else:
+                eff_loop = bool(allow_loop)
+                cur_ui = plotter.get_snapshot().get("ui_state") or {}
+                eff_hops = int(max_hops) if max_hops is not None else (2 if eff_loop else max(1, min(20, int(cur_ui.get("cargo_max_hops") or 10))))
             res = plotter.plot_cargo_vector(
                 source_system=source_system or None,
                 source_station=source_station or None,
-                max_hops=int(max_hops or 5),
+                max_hops=eff_hops,
                 jump_range=(float(jump_range) if jump_range and float(jump_range) > 0 else None),
                 cargo_capacity=(int(cargo_capacity) if cargo_capacity and int(cargo_capacity) > 0 else None),
                 facility_filter=facility_filter or None,
                 max_ls=int(max_ls or 5000),
                 starting_capital=(int(starting_capital) if starting_capital and int(starting_capital) > 0 else None),
-                allow_loop=bool(allow_loop),
+                allow_loop=eff_loop,
                 set_active=True,
             )
             if not res.get("success"):
@@ -2595,14 +2785,14 @@ class EliteDangerousExtension(GameExtension):
             name="clear_plotter_route",
             description=(
                 "Removes/clears an active or specific Elite Dangerous Plotter route "
-                "(neutron, cargo, xeno, carrier, riches, or 'all')."
+                "(neutron, cargo, xeno, carrier, riches, shadow, or 'all')."
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "route_type": {
                         "type": "string",
-                        "description": "Optional route to clear: 'neutron', 'cargo', 'xeno', 'carrier', 'riches', 'all', or empty for the active route.",
+                        "description": "Optional route to clear: 'neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'all', or empty for the active route.",
                     },
                 },
                 "required": [],
@@ -2614,7 +2804,7 @@ class EliteDangerousExtension(GameExtension):
                 return {"status": "error", "message": err}
             rt = str(route_type or "").strip().lower()
             if rt == "all":
-                for k in ("neutron", "cargo", "xeno", "carrier", "riches"):
+                for k in ("neutron", "cargo", "xeno", "carrier", "riches", "shadow"):
                     plotter.clear_route(k)
                 snap = plotter.get_snapshot()
                 ge = getattr(game_manager, "_game_engine", None)
@@ -3136,57 +3326,96 @@ class EliteDangerousExtension(GameExtension):
             if plotter is None:
                 plotter = ElitePlotterManager()
                 self.plotter = plotter
+            gid_cur = ""
             try:
                 adapter = getattr(gm, "active_telemetry_adapter", None) or getattr(gm, "ed_watcher", None) if gm is not None else None
                 live_tel = adapter.get_state() if (adapter is not None and hasattr(adapter, "get_state")) else (plotter.get_snapshot().get("telemetry") or {})
-                gid_cur = str(getattr(adapter, "game_id", "") or "elite_dangerous")
+                gid_cur = str(getattr(adapter, "game_id", "") or "")
+                gid_cur, _prof_tmp = self._resolve_active_ed_profile(gm, gid_cur)
                 jr_info = self._compute_live_jump_ranges(gid_cur, live_tel if isinstance(live_tel, dict) else {}, game_manager=gm)
                 if jr_info.get("max_jump_range", 0.0) > 0:
                     plotter.sync_telemetry_from_state(jr_info)
             except Exception:
                 pass
+            gid_cur, prof_resolved = self._resolve_active_ed_profile(gm, gid_cur)
+            extras_resolved = self._get_profile_extras(gid_cur, gm)
             rt = str(data.get("route_type") or "neutron").strip().lower()
             if rt == "neutron":
+                n_src = self._resolve_poi_system_name(data.get("source"), prof_resolved, extras_resolved) or None
+                n_dest = self._resolve_poi_system_name(data.get("destination"), prof_resolved, extras_resolved)
                 res = plotter.plot_neutron_route(
-                    destination=str(data.get("destination") or ""),
-                    source=data.get("source"),
+                    destination=n_dest,
+                    source=n_src,
                     jump_range=data.get("jump_range"),
                     efficiency=int(data.get("efficiency") or 60),
                 )
             elif rt == "cargo":
+                cmode = str(data.get("cargo_route_mode") or "").strip().lower()
+                raw_mh = data.get("max_hops")
+                cur_ui = plotter.get_snapshot().get("ui_state") or {}
+                pref_mh = max(1, min(20, int(cur_ui.get("cargo_max_hops") or 10)))
+                if cmode == "loop":
+                    eff_loop = True
+                    eff_hops = int(raw_mh) if raw_mh not in (None, "") else 2
+                    if hasattr(plotter, "update_ui_prefs"):
+                        plotter.update_ui_prefs({
+                            "cargo_route_mode": "loop",
+                            **({"cargo_facility_filter": data["facility_filter"]} if data.get("facility_filter") else {}),
+                        })
+                elif cmode == "multi_hop":
+                    eff_loop = False
+                    eff_hops = max(1, min(20, int(raw_mh) if raw_mh not in (None, "") else pref_mh))
+                    if hasattr(plotter, "update_ui_prefs"):
+                        plotter.update_ui_prefs({
+                            "cargo_route_mode": "multi_hop",
+                            "cargo_max_hops": eff_hops,
+                            **({"cargo_facility_filter": data["facility_filter"]} if data.get("facility_filter") else {}),
+                        })
+                else:
+                    eff_loop = bool(data.get("allow_loop", True))
+                    eff_hops = max(1, min(20, int(raw_mh) if raw_mh not in (None, "") else (2 if eff_loop else pref_mh)))
                 res = plotter.plot_cargo_vector(
                     source_system=data.get("source") or data.get("source_system"),
                     source_station=data.get("source_station"),
-                    max_hops=int(data.get("max_hops") or 5),
+                    max_hops=eff_hops,
                     jump_range=data.get("jump_range"),
                     cargo_capacity=data.get("cargo_capacity"),
                     starting_capital=data.get("starting_capital"),
                     facility_filter=data.get("facility_filter"),
                     max_ls=int(data.get("max_ls") or 5000),
-                    allow_loop=bool(data.get("allow_loop", True)),
+                    allow_loop=eff_loop,
                 )
             elif rt == "xeno":
+                x_rad = int(data.get("radius") or 50)
+                x_hp = bool(data.get("high_payout_only", True))
+                if hasattr(plotter, "update_ui_prefs"):
+                    plotter.update_ui_prefs({"xeno_radius": x_rad, "xeno_high_payout_only": x_hp})
                 res = plotter.plot_xeno_survey(
                     source_system=data.get("source") or data.get("source_system"),
                     destination_system=data.get("destination") or data.get("destination_system"),
                     jump_range=data.get("jump_range"),
-                    radius=int(data.get("radius") or 50),
+                    radius=x_rad,
                     max_systems=int(data.get("max_systems") or 30),
-                    high_payout_only=bool(data.get("high_payout_only", True)),
+                    high_payout_only=x_hp,
                     min_payout_cr=data.get("min_payout_cr"),
                     max_ls=int(data.get("max_ls") or 5000),
                     allow_loop=bool(data.get("allow_loop", True)),
                 )
             elif rt == "carrier":
-                fc_extras = self._get_profile_extras("elite_dangerous", gm).get("ed_carrier") or {}
+                fc_extras = extras_resolved.get("ed_carrier") or {}
+                carrier_poi = self._resolve_carrier_poi_info(prof_resolved, extras_resolved)
                 default_fuel = int(fc_extras.get("fuel_level") or 1000)
                 spc = fc_extras.get("space_usage") if isinstance(fc_extras.get("space_usage"), dict) else {}
                 default_cap = int(spc.get("cargo") or 0) + int(spc.get("crew") or 0) + int(spc.get("ship_packs") or 0) + int(spc.get("module_packs") or 0)
                 if default_cap <= 0:
                     default_cap = 1000
+                c_src = self._resolve_poi_system_name(data.get("source"), prof_resolved, extras_resolved)
+                if not c_src:
+                    c_src = str(carrier_poi.get("system") or "").strip() or None
+                c_dest = self._resolve_poi_system_name(data.get("destination"), prof_resolved, extras_resolved)
                 res = plotter.plot_carrier_route(
-                    destination=str(data.get("destination") or ""),
-                    source=data.get("source"),
+                    destination=c_dest,
+                    source=c_src,
                     capacity_used=int(data.get("capacity_used") if data.get("capacity_used") not in (None, "") else default_cap),
                     calculate_starting_fuel=bool(data.get("calculate_starting_fuel", True)),
                     tritium_fuel=int(data.get("tritium_fuel") if data.get("tritium_fuel") not in (None, "") else default_fuel),
@@ -3194,26 +3423,114 @@ class EliteDangerousExtension(GameExtension):
             elif rt == "riches":
                 raw_max_res = data.get("max_results")
                 max_res_val = max(1, min(100, int(raw_max_res) if raw_max_res not in (None, "") else 25))
+                r_rad = int(data.get("radius") or 25)
+                r_min_val = int(data.get("min_value") if data.get("min_value") not in (None, "") else 500_000)
+                if hasattr(plotter, "update_ui_prefs"):
+                    plotter.update_ui_prefs({
+                        "riches_stops": max_res_val,
+                        "riches_radius": r_rad,
+                        "riches_min_value": r_min_val,
+                    })
                 res = plotter.plot_road_to_riches(
                     source=data.get("source"),
                     destination=data.get("destination"),
                     jump_range=data.get("jump_range"),
-                    radius=int(data.get("radius") or 25),
+                    radius=r_rad,
                     max_results=max_res_val,
-                    min_value=int(data.get("min_value") if data.get("min_value") not in (None, "") else 500_000),
+                    min_value=r_min_val,
                     use_mapping_value=bool(data.get("use_mapping_value", True)),
                     max_ls=int(data.get("max_ls") or 5000),
                 )
+            elif rt == "shadow":
+                ctx = self._get_live_underworld_context(gm, explicit_reference_system=str(data.get("source") or data.get("reference_system") or "").strip())
+                uw = self._ensure_underworld(gm)
+                sh_hops = max(2, min(20, int(data.get("hops") or data.get("max_hops") or 5)))
+                sh_leg = max(10.0, min(180.0, float(data.get("max_leg_ly") or 45.0)))
+                sh_jr = float(data.get("jump_range") or data.get("jump_range_ly") or ctx["jump_range_ly"] or 50.0)
+                sh_cap = int(data.get("cargo_capacity") or ctx["cargo_capacity"] or 256)
+                sh_pad = str(data.get("min_pad") or ctx["min_pad"] or "M").strip().upper()
+                if hasattr(plotter, "update_ui_prefs"):
+                    plotter.update_ui_prefs({"shadow_hops": sh_hops, "shadow_max_leg_ly": int(round(sh_leg))})
+                planned = uw.plan_shadow_run(
+                    ctx["system_name"],
+                    hops=sh_hops,
+                    jump_range_ly=sh_jr,
+                    cargo_capacity=sh_cap,
+                    min_pad=sh_pad,
+                    max_leg_ly=sh_leg,
+                    reference_pos=ctx["star_pos"],
+                )
+                if not planned.get("success") or not (planned.get("hops") or []):
+                    return {
+                        "success": False,
+                        "ext_action": action,
+                        "error": planned.get("error") or planned.get("warning") or "Unable to plan Shadow Run.",
+                        "shadow_run": planned,
+                        "plotter": plotter.get_snapshot(),
+                    }
+                started = uw.start_run(
+                    planned,
+                    current_system=ctx["system_name"],
+                    current_station=ctx["station_name"],
+                    docked=ctx["docked"],
+                )
+                active_run = started.get("active_smuggling_run")
+                if isinstance(active_run, dict) and hasattr(plotter, "set_shadow_route"):
+                    plotter.set_shadow_route(active_run, set_active=True)
+                target_sys = str(started.get("target_system") or "").strip()
+                if target_sys:
+                    self._copy_system_to_clipboard(target_sys, gm)
+                p_snap = plotter.get_snapshot()
+                return {
+                    "success": True,
+                    "ext_action": action,
+                    "route_type": "shadow",
+                    "shadow_run": planned,
+                    "active_smuggling_run": active_run,
+                    "plotter": p_snap,
+                    "broadcast_event": "ed_plotter_update",
+                }
             else:
                 res = {"success": False, "error": f"Unsupported route_type '{rt}'."}
-            return {**res, "ext_action": action, "plotter": plotter.get_snapshot()}
+            return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
+
+        if action == "set_plotter_prefs":
+            plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+            if plotter is None:
+                return {"success": False, "ext_action": action, "error": "Plotter unavailable."}
+            res = plotter.update_ui_prefs(data) if hasattr(plotter, "update_ui_prefs") else {"success": True}
+            return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
+
+        if action == "set_cargo_facility_filter":
+            plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+            if plotter is None:
+                return {"success": False, "ext_action": action, "error": "Plotter unavailable."}
+            res = plotter.set_cargo_facility_filter(
+                str(data.get("facility_filter") or data.get("filter") or ""),
+                replot=bool(data.get("replot", False)),
+            )
+            return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
+
+        if action == "set_xeno_high_payout":
+            plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+            if plotter is None:
+                return {"success": False, "ext_action": action, "error": "Plotter unavailable."}
+            res = plotter.set_xeno_high_payout_only(bool(data.get("enabled", True)))
+            return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
+
+        if action == "set_cargo_route_mode":
+            plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+            if plotter is None:
+                return {"success": False, "ext_action": action, "error": "Plotter unavailable."}
+            res = plotter.set_cargo_route_mode(str(data.get("mode") or ""))
+            return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
 
         if action == "clear_active_route":
             plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
             if plotter is None:
                 return {"success": False, "ext_action": action, "error": "Plotter unavailable."}
             res = plotter.clear_route(data.get("route_type"))
-            return {**res, "ext_action": action, "plotter": plotter.get_snapshot()}
+            return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
 
         if action == "clear_massacre_stack":
             m_tracker = self._ensure_massacre_tracker(gm)
@@ -3416,12 +3733,26 @@ class EliteDangerousExtension(GameExtension):
             )
             target_sys = str(res.get("target_system") or "").strip()
             copied = self._copy_system_to_clipboard(target_sys, gm) if target_sys else False
-            return {
+            out: Dict[str, Any] = {
                 **res,
                 "ext_action": action,
                 "copied_system": target_sys,
                 "clipboard_copied": copied,
             }
+            active_run = res.get("active_smuggling_run")
+            plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+            if plotter is not None and isinstance(active_run, dict) and active_run.get("run_type") == "shadow_run" and hasattr(plotter, "set_shadow_route"):
+                plotter.set_shadow_route(active_run, set_active=True)
+                p_snap = plotter.get_snapshot()
+                out["plotter"] = p_snap
+                out["broadcast_event"] = "ed_plotter_update"
+                ge = engine or (getattr(gm, "_game_engine", None) if gm is not None else None)
+                if ge and callable(getattr(ge, "on_notify", None)):
+                    try:
+                        ge.on_notify("ed_plotter_update", {"success": True, **p_snap})
+                    except Exception:
+                        pass
+            return out
 
         if action == "piracy_advance_run":
             uw = self._ensure_underworld(gm)
@@ -3429,12 +3760,26 @@ class EliteDangerousExtension(GameExtension):
             res = uw.advance_run(delta=delta)
             target_sys = str(res.get("target_system") or "").strip()
             copied = self._copy_system_to_clipboard(target_sys, gm) if target_sys else False
-            return {
+            out = {
                 **res,
                 "ext_action": action,
                 "copied_system": target_sys,
                 "clipboard_copied": copied,
             }
+            active_run = res.get("active_smuggling_run")
+            plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+            if plotter is not None and isinstance(active_run, dict) and active_run.get("run_type") == "shadow_run" and hasattr(plotter, "set_shadow_route"):
+                plotter.set_shadow_route(active_run, set_active=True)
+                p_snap = plotter.get_snapshot()
+                out["plotter"] = p_snap
+                out["broadcast_event"] = "ed_plotter_update"
+                ge = engine or (getattr(gm, "_game_engine", None) if gm is not None else None)
+                if ge and callable(getattr(ge, "on_notify", None)):
+                    try:
+                        ge.on_notify("ed_plotter_update", {"success": True, **p_snap})
+                    except Exception:
+                        pass
+            return out
 
         if action == "piracy_continue_shadow_run":
             ctx = self._get_live_underworld_context(gm, explicit_reference_system=str(data.get("reference_system") or "").strip())
@@ -3443,17 +3788,44 @@ class EliteDangerousExtension(GameExtension):
             res = uw.continue_shadow_run(extra_hops=extra, current_system=ctx["system_name"])
             target_sys = str(res.get("target_system") or "").strip()
             copied = self._copy_system_to_clipboard(target_sys, gm) if target_sys else False
-            return {
+            out = {
                 **res,
                 "ext_action": action,
                 "copied_system": target_sys,
                 "clipboard_copied": copied,
             }
+            active_run = res.get("active_smuggling_run")
+            plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+            if plotter is not None and isinstance(active_run, dict) and active_run.get("run_type") == "shadow_run" and hasattr(plotter, "set_shadow_route"):
+                plotter.set_shadow_route(active_run, set_active=True)
+                p_snap = plotter.get_snapshot()
+                out["plotter"] = p_snap
+                out["broadcast_event"] = "ed_plotter_update"
+                ge = engine or (getattr(gm, "_game_engine", None) if gm is not None else None)
+                if ge and callable(getattr(ge, "on_notify", None)):
+                    try:
+                        ge.on_notify("ed_plotter_update", {"success": True, **p_snap})
+                    except Exception:
+                        pass
+            return out
 
         if action == "piracy_clear_run":
             uw = self._ensure_underworld(gm)
             res = uw.clear_run()
-            return {**res, "ext_action": action}
+            out = {**res, "ext_action": action}
+            plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+            if plotter is not None and hasattr(plotter, "clear_route"):
+                plotter.clear_route("shadow")
+                p_snap = plotter.get_snapshot()
+                out["plotter"] = p_snap
+                out["broadcast_event"] = "ed_plotter_update"
+                ge = engine or (getattr(gm, "_game_engine", None) if gm is not None else None)
+                if ge and callable(getattr(ge, "on_notify", None)):
+                    try:
+                        ge.on_notify("ed_plotter_update", {"success": True, **p_snap})
+                    except Exception:
+                        pass
+            return out
 
         if action == "piracy_copy_system":
             sys_name = str(data.get("system") or data.get("system_name") or "").strip()

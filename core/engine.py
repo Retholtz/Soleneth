@@ -4716,7 +4716,7 @@ class SolenethEngine:
                 self.notify("status", {"state": "transcribing", "message": "Transcribing speech..."})
         elif state in ("speech_idle", "speech_discarded"):
             self.is_audio_streaming = False
-            self._is_transcribing = False
+            self._clear_transcribing_state()
             self._in_active_turn = False
             if self.is_speaking:
                 return
@@ -4729,6 +4729,11 @@ class SolenethEngine:
                     self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
             else:
                 self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
+
+    def _clear_transcribing_state(self) -> None:
+        """Clears the transcribing state and watchdog timer immediately."""
+        self._is_transcribing = False
+        self._transcribing_start_time = 0.0
 
     async def send_text(self, text: str, display_text: Optional[str] = None):
         """Queues a typed message to be sent into the active Gemini Live session."""
@@ -5244,6 +5249,12 @@ class SolenethEngine:
                         "name": "Game Macro",
                         "content": intercept.user_message
                     })
+                    macro_st = str((intercept.details or {}).get("status") or "").strip().lower()
+                    if intercept.tts_message and macro_st in (
+                        "condition_skipped", "failed", "denied", "unconfirmed",
+                        "incomplete", "cannot_complete", "element_not_found", "aborted", "aborted_user_active",
+                    ):
+                        await self._speak_feedback(intercept.tts_message)
                 elif intercept.action_type == "game_telemetry_pop":
                     details = intercept.details or {}
                     pop_model = self._get_tier1_fast_model(prefer_fast=True)
@@ -6352,6 +6363,18 @@ class SolenethEngine:
                 tier1_thinking_budget = int(cfg.get("tier1_thinking_budget", 0))
             except Exception:
                 tier1_thinking_budget = 0
+            gm_chat_on = bool(
+                self.is_game_economy_mode_active()
+                or (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
+                or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
+            )
+            init_think_model = cortex_profile
+            init_think_lvl = cortex_thinking_level
+            init_think_budget = tier1_thinking_budget
+            if gm_chat_on:
+                init_think_model, _ = resolve_model_profile(cortex_profile, default_model="gemini-3.8-flash")
+                init_think_lvl = "none"
+                init_think_budget = 0
             new_chat = client.chats.create(
                 model=cortex_model,
                 config=types.GenerateContentConfig(
@@ -6367,9 +6390,9 @@ class SolenethEngine:
                     safety_settings=get_permissive_safety_settings(),
                     temperature=temperature,
                     thinking_config=build_thinking_config(
-                        cortex_profile,
-                        thinking_level=cortex_thinking_level,
-                        thinking_budget=tier1_thinking_budget,
+                        init_think_model,
+                        thinking_level=init_think_lvl,
+                        thinking_budget=init_think_budget,
                     )
                 )
             )
@@ -6602,6 +6625,8 @@ class SolenethEngine:
 
                     t_turn_start = time.perf_counter()
                     if not is_wake_idle:
+                        self._is_transcribing = True
+                        self._transcribing_start_time = time.time()
                         self.notify("status", {"state": "transcribing", "message": f"Transcribing speech ({preferred_language})..."})
                     t_stt_0 = time.perf_counter()
                     try:
@@ -6704,6 +6729,8 @@ class SolenethEngine:
                                 raw_stt_text = user_prompt
                                 user_prompt = self._apply_active_game_stt_corrections(user_prompt, record_utterance=False)
                         logger.info(f"[STT RESULT] Raw transcribed text: '{user_prompt}'")
+                        # Clear transcribing state/timer immediately once STT completes so local exits never trip the 10s watchdog
+                        self._clear_transcribing_state()
 
                         # Language / Script validation filter
                         if user_prompt:
@@ -6811,6 +6838,8 @@ class SolenethEngine:
                                         pass
                                 self.game_mgr.set_last_voice_utterance(raw_post_wake)
                     except Exception as stt_err:
+                        self._clear_transcribing_state()
+                        self._in_active_turn = False
                         stt_ms = (time.perf_counter() - t_stt_0) * 1000
                         logger.error(f"[STT TRANSCRIPTION ERROR] ({stt_ms:.1f}ms) {stt_err}")
                         if not is_wake_idle:
@@ -6819,6 +6848,8 @@ class SolenethEngine:
                         continue
 
                 if not user_prompt:
+                    self._clear_transcribing_state()
+                    self._in_active_turn = False
                     if not (
                         self.audio
                         and getattr(self.audio, "wake_detector", None)
@@ -7018,6 +7049,8 @@ class SolenethEngine:
                             )
 
                         if intercept.skip_llm:
+                            self._clear_transcribing_state()
+                            self._in_active_turn = False
                             if not is_wake_idle:
                                 self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
                             continue
@@ -7254,6 +7287,12 @@ class SolenethEngine:
                         pass
                 if extra_blocks:
                     turn_payload = f"{turn_payload}\n\n" + "\n\n".join(extra_blocks)
+                if bool(
+                    self.is_game_economy_mode_active()
+                    or (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
+                    or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
+                ):
+                    self._trim_game_mode_chat_history(chat)
                 try:
                     response, ft_ms = await self._stream_chat_message_resilient(
                         chat,
@@ -8444,15 +8483,62 @@ class SolenethEngine:
 
         return declarations
 
+    GAME_MODE_MAX_HISTORY_TURNS: int = 16
+
+    @staticmethod
+    def _trim_game_mode_chat_history(chat_obj: Any, max_turns: int = 16) -> int:
+        """
+        Caps retained Game Mode conversation history at `max_turns` entries on a clean
+        non-function-response user turn boundary so live voice copilot turns stay low-latency.
+        """
+        if chat_obj is None:
+            return 0
+        cap = max(2, int(max_turns or 16))
+        trimmed_total = 0
+
+        def _is_clean_user_turn(entry: Any) -> bool:
+            role = (
+                entry.get("role") if isinstance(entry, dict) else getattr(entry, "role", None)
+            )
+            if str(role or "").lower().strip() != "user":
+                return False
+            parts = (
+                entry.get("parts") if isinstance(entry, dict) else getattr(entry, "parts", None)
+            ) or []
+            for p in parts:
+                fr = p.get("function_response") if isinstance(p, dict) else getattr(p, "function_response", None)
+                if fr:
+                    return False
+            return True
+
+        for attr in ("_curated_history", "_comprehensive_history", "history"):
+            hist = getattr(chat_obj, attr, None)
+            if not isinstance(hist, list) or len(hist) <= cap:
+                continue
+            start_min = max(0, len(hist) - cap)
+            cut_idx = start_min
+            while cut_idx < len(hist) and not _is_clean_user_turn(hist[cut_idx]):
+                cut_idx += 1
+            if cut_idx >= len(hist):
+                # Look backward from start_min to avoid splitting a function call/response pair
+                back_idx = start_min
+                while back_idx > 0 and not _is_clean_user_turn(hist[back_idx]):
+                    back_idx -= 1
+                cut_idx = back_idx if _is_clean_user_turn(hist[back_idx]) else start_min
+            if cut_idx > 0:
+                trimmed_total += cut_idx
+                del hist[:cut_idx]
+        return trimmed_total
+
     def _resolve_dynamic_thinking_budget(self, prompt_text: str = "") -> Tuple[str, int]:
         """
-        Dynamic Thinking Flex (LOW -> MEDIUM -> HIGH) for Game Mode voice turns.
-        - Routine turns default to LOW (128 tokens) for crisp 1.5-3s cockpit latency.
-        - Pushes up to MEDIUM (512) on analytical queries or a user pushback/double-down.
-        - Escalates to HIGH (1536) on a 2nd consecutive pushback or explicit deep-analysis cue.
-        - Decays cleanly back to LOW on the next routine turn or after >90s idle.
+        Dynamic Thinking Flex (NONE -> LOW -> MEDIUM) for Game Mode voice turns.
+        - Routine turns default to NONE (0 thinking tokens) for minimum cockpit latency.
+        - Pushes to LOW (256) on explicit analytical queries or user pushback.
+        - Escalates to MEDIUM (768) only on 2nd consecutive pushback or explicit deep-analysis cue.
+        - Decays back to NONE on the next routine turn or after >90s idle.
         """
-        tiers = (("low", 128), ("medium", 512), ("high", 1536))
+        tiers = (("none", 0), ("low", 256), ("medium", 768))
         now = time.time()
         cur_tier = int(getattr(self, "_game_thinking_flex_tier", 0) or 0)
         last_ts = float(getattr(self, "_game_thinking_flex_ts", 0.0) or 0.0)
@@ -8534,7 +8620,7 @@ class SolenethEngine:
             self._frozen_economy_sys_inst = ""
             turn_sys_inst = self._build_system_instruction()
 
-        from core.model_discovery import build_thinking_config
+        from core.model_discovery import build_thinking_config, resolve_model_profile
         game_mode_on = bool(
             econ_active
             or (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
@@ -8542,8 +8628,10 @@ class SolenethEngine:
         )
         turn_thinking_level: Optional[str] = None
         turn_thinking_budget = tier1_thinking_budget
+        think_target_profile: Optional[str] = active_primary
         if game_mode_on:
             turn_thinking_level, turn_thinking_budget = self._resolve_dynamic_thinking_budget(user_prompt)
+            think_target_profile, _ = resolve_model_profile(active_primary, default_model="gemini-3.8-flash")
 
         # 2. Build GenerationConfig with filtered tool set
         config = types.GenerateContentConfig(
@@ -8559,7 +8647,7 @@ class SolenethEngine:
             system_instruction=turn_sys_inst,
             temperature=temperature,
             thinking_config=build_thinking_config(
-                active_primary,
+                think_target_profile,
                 thinking_level=turn_thinking_level,
                 thinking_budget=turn_thinking_budget,
             )
@@ -8657,6 +8745,8 @@ class SolenethEngine:
             def _pump_stream():
                 from core.api_telemetry import api_feature_context, scrub_chat_history_images
                 feat_tag = _resolve_chat_feature_tag()
+                if feat_tag == "game_ptt_copilot":
+                    self._trim_game_mode_chat_history(chat)
                 try:
                     with api_feature_context(feat_tag, "chat_stream", keep_latest_images=1):
                         stream = (
@@ -10616,10 +10706,19 @@ class SolenethEngine:
                     continue
 
                 if not self._should_use_local_game_stt(require_ptt=True):
+                    if getattr(self, "_is_transcribing", False):
+                        self._clear_transcribing_state()
+                        self._in_active_turn = False
                     continue
                 if not wav_bytes or len(wav_bytes) < 1000:
+                    if getattr(self, "_is_transcribing", False):
+                        self._clear_transcribing_state()
+                        self._in_active_turn = False
+                        self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
                     continue
 
+                self._is_transcribing = True
+                self._transcribing_start_time = time.time()
                 self.notify("status", {"state": "transcribing", "message": "Transcribing command locally..."})
                 loc_engine = get_local_game_stt()
                 transcript, stt_ms = await asyncio.to_thread(loc_engine.transcribe_wav_bytes, wav_bytes)
@@ -10655,7 +10754,7 @@ class SolenethEngine:
                         except Exception as fb_err:
                             logger.warning(f"[LOCAL GAME PTT] Cloud STT fallback failed: {fb_err}")
                 # Clear transcribing flag so the Live watchdog never triggers false timeout rotations
-                self._is_transcribing = False
+                self._clear_transcribing_state()
                 if not transcript:
                     self._in_active_turn = False
                     self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
@@ -10752,6 +10851,10 @@ class SolenethEngine:
                                 self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
 
                 if handled_locally:
+                    self._clear_transcribing_state()
+                    self._in_active_turn = False
+                    if not getattr(intercept, "tts_message", None):
+                        self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
                     continue
 
                 # 2. Conversational / complex tool turn -> forward clean text directly to Gemini Live WebSocket!

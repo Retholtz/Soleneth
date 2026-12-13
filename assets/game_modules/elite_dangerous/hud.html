@@ -969,7 +969,8 @@
           cargo: "📦 Cargo",
           xeno: "🧬 Xeno",
           carrier: "🛸 Carrier",
-          riches: "💎 Riches",
+          riches: "💎 Cartography",
+          shadow: "🕶️ SHADOW RUN",
         };
 
         const activeRoute = spanshRoute || userRoute;
@@ -1002,15 +1003,29 @@
         const destSys = activeRoute.destination_system || (hops[hops.length - 1] && hops[hops.length - 1].system) || "Destination";
         const remLy = activeRoute.remaining_ly != null ? `${Number(activeRoute.remaining_ly).toFixed(1)} LY` : "";
 
-        remPill.textContent = `${stats.remJumps} / ${stats.totalJumps} JUMPS`;
-        const nextTxt = immediateNext ? `Next: <strong>${esc(immediateNext.system || "")}</strong>` : `<strong>Route Complete</strong>`;
-        stripEl.innerHTML = `
-          <span class="summary-metric"><strong>${esc(startSys)}</strong> → <strong>${esc(destSys)}</strong></span>
-          ${remLy ? `<span class="summary-metric">Rem: <strong>${esc(remLy)}</strong></span>` : ""}
-          <span class="summary-metric">${nextTxt}</span>
-        `;
-
         const remainingHops = hops.slice(Math.max(0, curIdx));
+        const isShadow = isSpansh && activeSpanshType === "shadow";
+        remPill.textContent = isShadow
+          ? `${remainingHops.length} / ${hops.length} STOPS`
+          : `${stats.remJumps} / ${stats.totalJumps} JUMPS`;
+        const nextTxt = immediateNext ? `Next: <strong>${esc(immediateNext.system || "")}</strong>` : `<strong>Route Complete</strong>`;
+        if (isShadow && nextHop) {
+          const curStn = nextHop.station ? `${nextHop.system || ""} (${nextHop.station})` : (nextHop.system || "—");
+          const instrParts = [nextHop.sell_hint, nextHop.buy_hint].filter(Boolean).map(esc);
+          const destPart = nextHop.destination_system ? ` → <strong>${esc(nextHop.destination_system)}</strong>` : "";
+          const instrTxt = instrParts.length ? `${instrParts.join(" • ")}${destPart}` : "Proceed to stop";
+          stripEl.innerHTML = `
+            <span class="summary-metric">Stop: <strong>${esc(curStn)}</strong></span>
+            <span class="summary-metric">${instrTxt}</span>
+            <span class="summary-metric">${remainingHops.length} stops left • ${nextTxt}</span>
+          `;
+        } else {
+          stripEl.innerHTML = `
+            <span class="summary-metric"><strong>${esc(startSys)}</strong> → <strong>${esc(destSys)}</strong></span>
+            ${remLy ? `<span class="summary-metric">Rem: <strong>${esc(remLy)}</strong></span>` : ""}
+            <span class="summary-metric">${nextTxt}</span>
+          `;
+        }
         if (!remainingHops.length && !(matchInfo && matchInfo.isDetour && matchInfo.subHops.length)) {
           listEl.innerHTML = `<div class="empty-state">Route complete!</div>`;
           return;
@@ -1036,19 +1051,40 @@
           const isCur = relIdx === 0;
           const rowCls = hasNestedChildren ? "current-parent" : (isCur ? "current" : "");
           const prefix = isCur && !hasNestedChildren ? "▶" : `#${absIdx + 1}`;
-          const badges = buildHudStarBadge(h);
-          const jStep = hasNestedChildren ? matchInfo.remUserJumps : Number(h.jumps_to_next || 0);
-          const jTag = jStep > 1 || (hasNestedChildren && jStep >= 1) ? `${jStep}j • ` : "";
-          const distStr = h.distance_ly != null ? `${jTag}${Number(h.distance_ly).toFixed(1)} ly` : (jStep >= 1 ? `${jStep}j` : "");
-          htmlParts.push(`
-            <div class="item-row ${rowCls}">
-              <div class="item-left">
-                <div class="item-title">${prefix} ${esc(h.system || "")}</div>
-                ${badges.length ? `<div class="item-sub">${badges.join("")}</div>` : ""}
+          if (isShadow) {
+            const stnTxt = h.station ? ` • ${h.station}` : "";
+            const legTag = h.is_final_destination
+              ? `<span class="badge badge-hold">🏁 FINAL SELL</span>`
+              : (h.leg_type === "illegal"
+                ? `<span class="badge badge-hold">🔴 SMUGGLE</span>`
+                : `<span class="badge">🟢 BACKHAUL</span>`);
+            const instr = [h.sell_hint, h.buy_hint].filter(Boolean).map(esc).join(" • ");
+            const dest = h.destination_system ? ` → ${esc(h.destination_system)}` : "";
+            const prof = h.est_profit_label ? esc(h.est_profit_label) : (h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)} ly` : "");
+            htmlParts.push(`
+              <div class="item-row ${rowCls}">
+                <div class="item-left">
+                  <div class="item-title">${prefix} ${esc(h.system || "")}${esc(stnTxt)}</div>
+                  <div class="item-sub">${legTag}${instr || dest ? ` <span>${instr}${dest}</span>` : ""}</div>
+                </div>
+                <div class="qty-col">${prof}</div>
               </div>
-              <div class="qty-col">${esc(distStr)}</div>
-            </div>
-          `);
+            `);
+          } else {
+            const badges = buildHudStarBadge(h);
+            const jStep = hasNestedChildren ? matchInfo.remUserJumps : Number(h.jumps_to_next || 0);
+            const jTag = jStep > 1 || (hasNestedChildren && jStep >= 1) ? `${jStep}j • ` : "";
+            const distStr = h.distance_ly != null ? `${jTag}${Number(h.distance_ly).toFixed(1)} ly` : (jStep >= 1 ? `${jStep}j` : "");
+            htmlParts.push(`
+              <div class="item-row ${rowCls}">
+                <div class="item-left">
+                  <div class="item-title">${prefix} ${esc(h.system || "")}</div>
+                  ${badges.length ? `<div class="item-sub">${badges.join("")}</div>` : ""}
+                </div>
+                <div class="qty-col">${esc(distStr)}</div>
+              </div>
+            `);
+          }
           if (hasNestedChildren) {
             htmlParts.push(renderHudSubHopList(matchInfo.subHops));
           }

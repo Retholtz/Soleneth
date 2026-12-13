@@ -1538,6 +1538,10 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             instant_cleanup_before_verify=tel_cfg["instant_cleanup_before_verify"],
             instant_post_keys=tel_cfg["instant_post_keys"],
             verify_event_wait_ms=tel_cfg["verify_event_wait_ms"],
+            no_retry_on_failure=bool(tel_cfg.get("no_retry_on_failure")),
+            max_attempts=tel_cfg.get("max_attempts"),
+            failure_callout=tel_cfg.get("failure_callout") or None,
+            deny_callout=tel_cfg.get("deny_callout") or None,
         )
         # Self-learning cache: persist newly discovered winning key/click recipe for 5x faster future runs
         save_gid = nav_gid or active_id

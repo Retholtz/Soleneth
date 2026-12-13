@@ -365,6 +365,45 @@ class TestHudTabsSystem(unittest.TestCase):
             self.assertIn("hud construction", reset_res["voice_commands"]["construction"])
             self.assertIsNone(ge.match_hud_tab_voice_command("open colony build", agent_name="Soleneth"))
 
+    def test_documents_excluded_from_game_mode_hud_and_tab_data(self):
+        """Documents tab and global Desktop dossiers/files must never appear in Game Mode HUD."""
+        from core.game_modules import sanitize_companion_tabs, sanitize_hud_tabs
+        from core.gui_bridge import GuiBridge
+
+        # 1. sanitize_hud_tabs & sanitize_companion_tabs strip 'documents' even if persisted/configured
+        cleaned_hud = sanitize_hud_tabs([
+            {"id": "route", "label": "Route", "hide_chat_input": True},
+            {"id": "documents", "label": "Documents", "hide_chat_input": False},
+        ])
+        self.assertEqual([t["id"] for t in cleaned_hud], ["route"])
+
+        cleaned_comp = sanitize_companion_tabs([
+            {"id": "documents", "label": "Documents", "widget": "documents", "source": "documents"},
+            {"id": "controls", "label": "Controls", "widget": "controls", "source": "quick_controls"},
+        ])
+        self.assertEqual([t["id"] for t in cleaned_comp], ["controls"])
+
+        # 2. GuiBridge._build_companion_tab_data never queries get_documents() in Game Mode
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge.game_mgr = MagicMock()
+        bridge.game_mgr.game_mode_enabled = True
+        bridge._engine = MagicMock(active_workspace_type="game")
+        bridge._engine.is_ttrpg_session_active.return_value = False
+        bridge.get_documents = MagicMock(return_value={"success": True, "documents": [{"filename": "secret.md"}]})
+
+        tabs = [
+            {"id": "hud", "label": "HUD", "widget": "hud", "source": "live_hud"},
+            {"id": "documents", "label": "Documents", "widget": "documents", "source": "documents"},
+        ]
+        tab_data = bridge._build_companion_tab_data(tabs, "elite_dangerous", mode="game")
+        self.assertNotIn("documents", tab_data)
+        bridge.get_documents.assert_not_called()
+
+        # 3. Chat mode still allows documents tab data
+        chat_data = bridge._build_companion_tab_data(tabs, "", mode="chat")
+        self.assertIn("documents", chat_data)
+        bridge.get_documents.assert_called_once_with("dossiers")
+
 
 if __name__ == "__main__":
     unittest.main()

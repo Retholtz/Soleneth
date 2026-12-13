@@ -14,7 +14,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from core.game_extensions import load_bundled_submodule
 
@@ -253,7 +253,7 @@ class TestElitePiracyAndSmuggling(unittest.TestCase):
                     filters = payload.get("filters") or {}
                     if "services" in filters:
                         svcs = filters["services"]
-                        if any(s.get("name") == "Black Market" for s in svcs):
+                        if any(isinstance(s, dict) and s.get("name") == "Black Market" for s in svcs):
                             return {
                                 "results": [
                                     {
@@ -264,6 +264,7 @@ class TestElitePiracyAndSmuggling(unittest.TestCase):
                                         "system_government": "Corporate",
                                         "system_security": "Low",
                                         "max_landing_pad_size": "M",
+                                        "services": [{"name": "Black Market"}],
                                         "distance": 12.0,
                                         "distance_to_arrival": 400,
                                         "updated_at": "2026-11-15T00:00:00Z",
@@ -276,6 +277,7 @@ class TestElitePiracyAndSmuggling(unittest.TestCase):
                                         "system_government": "Democracy",
                                         "system_security": "Medium",
                                         "has_large_pad": True,
+                                        "services": [{"name": "Black Market"}],
                                         "distance": 18.0,
                                         "distance_to_arrival": 120,
                                         "updated_at": "2026-12-10T18:00:00Z",
@@ -288,6 +290,7 @@ class TestElitePiracyAndSmuggling(unittest.TestCase):
                                         "system_government": "Democracy",
                                         "system_security": "Low",
                                         "max_landing_pad_size": "S",
+                                        "services": [{"name": "Black Market"}],
                                         "distance": 5.0,
                                         "distance_to_arrival": 50,
                                         "updated_at": "2026-12-10T19:00:00Z",
@@ -485,7 +488,7 @@ class TestElitePiracyAndSmuggling(unittest.TestCase):
             self.assertIn("/* === PIRACY TAB === */", html)
             self.assertIn("/* === CONTROLS REWORK === */", html)
             self.assertIn("Pilots' Fed Bounties (PFBs)", html)
-            self.assertIn("Start Run", html)
+            self.assertIn("Start Shadow Run", html)
             self.assertIn("Plan Shadow Run", html)
             for bad in _FORBIDDEN_CSP_PATTERNS:
                 self.assertNotIn(bad, html)
@@ -497,18 +500,22 @@ class TestElitePiracyAndSmuggling(unittest.TestCase):
         self.assertEqual(p_tabs[-3:], ["bgs_pp", "piracy", "career"])
         self.assertEqual(c_tabs[-4:], ["bgs_pp", "piracy", "career", "chatter"])
 
-        # Button ordering in A -> B cards: Copy Source | Copy Drop | Start Run
+        # Button ordering in A -> B cards: Copy Source | Copy Drop | Plot Source | Plot Drop
         p_src_pos = panel_html.index(">Copy Source<")
         p_drop_pos = panel_html.index(">Copy Drop<", p_src_pos)
-        p_start_pos = panel_html.index(">Start Run<", p_drop_pos)
+        p_psrc_pos = panel_html.index(">Plot Source<", p_drop_pos)
+        p_pdrop_pos = panel_html.index(">Plot Drop<", p_psrc_pos)
         self.assertLess(p_src_pos, p_drop_pos)
-        self.assertLess(p_drop_pos, p_start_pos)
+        self.assertLess(p_drop_pos, p_psrc_pos)
+        self.assertLess(p_psrc_pos, p_pdrop_pos)
 
         c_src_pos = comp_html.index(">Copy Source<")
         c_drop_pos = comp_html.index(">Copy Drop<", c_src_pos)
-        c_start_pos = comp_html.index(">Start Run<", c_drop_pos)
+        c_psrc_pos = comp_html.index(">Plot Source<", c_drop_pos)
+        c_pdrop_pos = comp_html.index(">Plot Drop<", c_psrc_pos)
         self.assertLess(c_src_pos, c_drop_pos)
-        self.assertLess(c_drop_pos, c_start_pos)
+        self.assertLess(c_drop_pos, c_psrc_pos)
+        self.assertLess(c_psrc_pos, c_pdrop_pos)
 
         # Road to Riches Stops selector (1-100) present on both panels
         self.assertIn('id="plotFormRichesStops"', panel_html)
@@ -621,7 +628,7 @@ class TestElitePiracyAndSmuggling(unittest.TestCase):
                 def _mock_stations(payload, _t):
                     filters = payload.get("filters") or {}
                     if "services" in filters:
-                        svcs = [s.get("name") for s in (filters.get("services") or [])]
+                        svcs = [s.get("name") for s in (filters.get("services") or []) if isinstance(s, dict)]
                         seen_service_filters.append(svcs)
                         if "UnderworldContact" in svcs:
                             return {"results": [
@@ -629,16 +636,16 @@ class TestElitePiracyAndSmuggling(unittest.TestCase):
                             ]}
                         if "Black Market" in svcs:
                             return {"results": [
-                                {"name": "Carrier X8G-29Z", "system_name": "Sol", "type": "Drake-Class Carrier", "government": "Private Ownership", "has_large_pad": True, "distance": 1.0},
-                                {"name": "Rescue Ship Cornwallis", "system_name": "Sol", "type": "Rescue Ship", "government": "Independent", "has_large_pad": True, "distance": 2.0},
-                                {"name": "Abraham Lincoln", "system_name": "Sol", "type": "Orbis Starport", "government": "Democracy", "has_large_pad": True, "distance": 10.0, "distance_to_arrival": 500, "updated_at": "2026-12-10T19:00:00Z", "prohibited_commodities": [{"name": "Slaves"}]},
-                                {"name": "Mistae Terminal", "system_name": "Mistae", "type": "Coriolis Starport", "government": "Democracy", "has_large_pad": True, "distance": 12.0, "distance_to_arrival": 180, "updated_at": "2026-12-10T19:00:00Z", "prohibited_commodities": [{"name": "Battle Weapons"}], "system_x": 10.0, "system_y": 0.0, "system_z": 0.0},
-                                {"name": "Cleve Hub", "system_name": "Eravate", "type": "Coriolis Starport", "government": "Democracy", "has_large_pad": True, "distance": 14.0, "distance_to_arrival": 210, "updated_at": "2026-12-10T19:00:00Z", "prohibited_commodities": [{"name": "Narcotics"}], "system_x": 18.0, "system_y": 2.0, "system_z": 0.0},
-                                {"name": "Dalton Gateway", "system_name": "LHS 3447", "type": "Coriolis Starport", "government": "Corporate", "has_large_pad": True, "distance": 16.0, "distance_to_arrival": 300, "updated_at": "2026-12-10T19:00:00Z", "prohibited_commodities": [{"name": "Battle Weapons"}], "system_x": 24.0, "system_y": 4.0, "system_z": 0.0},
-                                {"name": "Serebrov Station", "system_name": "Yakabugai", "type": "Outpost", "government": "Corporate", "max_landing_pad_size": "M", "distance": 19.0, "distance_to_arrival": 150, "updated_at": "2026-12-10T19:00:00Z", "prohibited_commodities": [{"name": "Narcotics"}], "system_x": 30.0, "system_y": 1.0, "system_z": 0.0},
-                                {"name": "Hahn Relay", "system_name": "Potriti", "type": "Orbis Starport", "government": "Corporate", "has_large_pad": True, "distance": 23.0, "distance_to_arrival": 400, "updated_at": "2026-12-10T19:00:00Z", "prohibited_commodities": [{"name": "Battle Weapons"}], "system_x": 36.0, "system_y": -2.0, "system_z": 0.0},
-                                {"name": "George Lucas", "system_name": "Leesti", "type": "Coriolis Starport", "government": "Corporate", "has_large_pad": True, "distance": 27.0, "distance_to_arrival": 250, "updated_at": "2026-12-10T19:00:00Z", "prohibited_commodities": [{"name": "Narcotics"}], "system_x": 42.0, "system_y": 2.0, "system_z": 0.0},
-                                {"name": "Lave Station", "system_name": "Lave", "type": "Coriolis Starport", "government": "Democracy", "has_large_pad": True, "distance": 31.0, "distance_to_arrival": 300, "updated_at": "2026-12-10T19:00:00Z", "prohibited_commodities": [{"name": "Battle Weapons"}], "system_x": 46.0, "system_y": 1.0, "system_z": 0.0},
+                                {"name": "Carrier X8G-29Z", "system_name": "Sol", "type": "Drake-Class Carrier", "government": "Private Ownership", "has_large_pad": True, "distance": 1.0, "services": [{"name": "Black Market"}]},
+                                {"name": "Rescue Ship Cornwallis", "system_name": "Sol", "type": "Rescue Ship", "government": "Independent", "has_large_pad": True, "distance": 2.0, "services": [{"name": "Black Market"}]},
+                                {"name": "Abraham Lincoln", "system_name": "Sol", "type": "Orbis Starport", "government": "Democracy", "has_large_pad": True, "distance": 10.0, "distance_to_arrival": 500, "updated_at": "2026-12-10T19:00:00Z", "services": [{"name": "Black Market"}], "prohibited_commodities": [{"name": "Slaves"}]},
+                                {"name": "Mistae Terminal", "system_name": "Mistae", "type": "Coriolis Starport", "government": "Democracy", "has_large_pad": True, "distance": 12.0, "distance_to_arrival": 180, "updated_at": "2026-12-10T19:00:00Z", "services": [{"name": "Black Market"}], "prohibited_commodities": [{"name": "Battle Weapons"}], "system_x": 10.0, "system_y": 0.0, "system_z": 0.0},
+                                {"name": "Cleve Hub", "system_name": "Eravate", "type": "Coriolis Starport", "government": "Democracy", "has_large_pad": True, "distance": 14.0, "distance_to_arrival": 210, "updated_at": "2026-12-10T19:00:00Z", "services": [{"name": "Black Market"}], "prohibited_commodities": [{"name": "Narcotics"}], "system_x": 18.0, "system_y": 2.0, "system_z": 0.0},
+                                {"name": "Dalton Gateway", "system_name": "LHS 3447", "type": "Coriolis Starport", "government": "Corporate", "has_large_pad": True, "distance": 16.0, "distance_to_arrival": 300, "updated_at": "2026-12-10T19:00:00Z", "services": [{"name": "Black Market"}], "prohibited_commodities": [{"name": "Battle Weapons"}], "system_x": 24.0, "system_y": 4.0, "system_z": 0.0},
+                                {"name": "Serebrov Station", "system_name": "Yakabugai", "type": "Outpost", "government": "Corporate", "max_landing_pad_size": "M", "distance": 19.0, "distance_to_arrival": 150, "updated_at": "2026-12-10T19:00:00Z", "services": [{"name": "Black Market"}], "prohibited_commodities": [{"name": "Narcotics"}], "system_x": 30.0, "system_y": 1.0, "system_z": 0.0},
+                                {"name": "Hahn Relay", "system_name": "Potriti", "type": "Orbis Starport", "government": "Corporate", "has_large_pad": True, "distance": 23.0, "distance_to_arrival": 400, "updated_at": "2026-12-10T19:00:00Z", "services": [{"name": "Black Market"}], "prohibited_commodities": [{"name": "Battle Weapons"}], "system_x": 36.0, "system_y": -2.0, "system_z": 0.0},
+                                {"name": "George Lucas", "system_name": "Leesti", "type": "Coriolis Starport", "government": "Corporate", "has_large_pad": True, "distance": 27.0, "distance_to_arrival": 250, "updated_at": "2026-12-10T19:00:00Z", "services": [{"name": "Black Market"}], "prohibited_commodities": [{"name": "Narcotics"}], "system_x": 42.0, "system_y": 2.0, "system_z": 0.0},
+                                {"name": "Lave Station", "system_name": "Lave", "type": "Coriolis Starport", "government": "Democracy", "has_large_pad": True, "distance": 31.0, "distance_to_arrival": 300, "updated_at": "2026-12-10T19:00:00Z", "services": [{"name": "Black Market"}], "prohibited_commodities": [{"name": "Battle Weapons"}], "system_x": 46.0, "system_y": 1.0, "system_z": 0.0},
                             ]}
                     if "government" in filters:
                         sample_market = [
@@ -714,11 +721,14 @@ class TestElitePiracyAndSmuggling(unittest.TestCase):
                 self.assertEqual(start_res["active_smuggling_run"]["total_stops"], 10)
                 self.assertEqual(copied_calls[-1], start_res["copied_system"])
 
-                # FSDJump matching active leg advances + copies next target
+                # Shadow Run station-targeted leg must NOT advance on FSDJump; advances on Docked + copies next target
                 before_idx = start_res["active_smuggling_run"]["current_leg_index"]
                 leg0_sys = start_res["active_smuggling_run"]["current_leg"]["system"]
+                leg0_stn = start_res["active_smuggling_run"]["current_leg"]["station"]
                 leg1_sys = start_res["active_smuggling_run"]["next_leg"]["system"]
                 ext.on_telemetry_event("elite_dangerous", "FSDJump", {"event": "FSDJump", "StarSystem": leg0_sys}, {})
+                self.assertEqual(uw.get_active_run()["current_leg_index"], before_idx)
+                ext.on_telemetry_event("elite_dangerous", "Docked", {"event": "Docked", "StarSystem": leg0_sys, "StationName": leg0_stn}, {})
                 self.assertEqual(uw.get_active_run()["current_leg_index"], before_idx + 1)
                 self.assertEqual(copied_calls[-1], leg1_sys)
 
@@ -837,7 +847,9 @@ class TestElitePiracyAndSmuggling(unittest.TestCase):
         panel_html = (_ED_DIR / "panel.html").read_text(encoding="utf-8")
         comp_html = (_ED_DIR / "companion.html").read_text(encoding="utf-8")
         for html in (panel_html, comp_html):
-            self.assertEqual(html.count("data-pir-plot="), 2)
+            self.assertEqual(html.count("data-pir-plot="), 4)
+            self.assertIn("Plot Source", html)
+            self.assertIn("Plot Drop", html)
             self.assertIn("Plot Course", html)
             self.assertIn("piracy_plot_course", html)
             for bad in _FORBIDDEN_CSP_PATTERNS:
@@ -914,6 +926,192 @@ class TestElitePiracyAndSmuggling(unittest.TestCase):
             self.assertIn(key, panel_html)
             self.assertIn(key, comp_html)
 
+    def test_hybrid_shadow_run_backhaul_and_plotter_sync(self):
+        import tempfile
+        from assets.game_modules.elite_dangerous.plotter import ElitePlotterManager
+        from assets.game_modules.elite_dangerous.underworld import UnderworldManager
+
+        def _fake_stations(payload, _t):
+            filters = (payload or {}).get("filters") or {}
+            if "services" in filters:
+                return {"results": [
+                    {
+                        "name": "Lawful Beta",
+                        "system_name": "Sys Law B",
+                        "type": "Coriolis Starport",
+                        "government": "Corporate",
+                        "max_landing_pad_size": "M",
+                        "services": [{"name": "Black Market"}],
+                        "distance": 18.0,
+                        "distance_to_arrival": 220,
+                        "system_x": 18.0,
+                        "system_y": 0.0,
+                        "system_z": 0.0,
+                        "updated_at": "2026-12-10T19:00:00Z",
+                        "prohibited_commodities": [{"name": "Battle Weapons"}],
+                        "market": [
+                            {"commodity": "Palladium", "supply": 500, "buy_price": 12000, "mean_price": 15000},
+                        ],
+                    },
+                    {
+                        "name": "Lawful Zeta",
+                        "system_name": "Sys Law Z",
+                        "type": "Coriolis Starport",
+                        "government": "Patronage",
+                        "max_landing_pad_size": "M",
+                        "services": [{"name": "Black Market"}],
+                        "distance": 32.0,
+                        "distance_to_arrival": 300,
+                        "system_x": 32.0,
+                        "system_y": 0.0,
+                        "system_z": 0.0,
+                        "updated_at": "2026-12-10T19:00:00Z",
+                        "prohibited_commodities": [{"name": "Narcotics"}],
+                    },
+                ]}
+            if "government" in filters:
+                return {"results": [
+                    {
+                        "name": "Crim Alpha",
+                        "system_name": "Sys Crim A",
+                        "type": "Coriolis Starport",
+                        "government": "Anarchy",
+                        "max_landing_pad_size": "M",
+                        "distance": 10.0,
+                        "distance_to_arrival": 120,
+                        "system_x": 10.0,
+                        "system_y": 0.0,
+                        "system_z": 0.0,
+                        "updated_at": "2026-12-10T19:00:00Z",
+                        "market": [
+                            {"commodity": "Battle Weapons", "supply": 300, "buy_price": 5000, "sell_price": 4800, "category": "Weapons"},
+                        ],
+                    },
+                    {
+                        "name": "Crim Gamma",
+                        "system_name": "Sys Crim C",
+                        "type": "Outpost",
+                        "government": "Anarchy",
+                        "max_landing_pad_size": "M",
+                        "distance": 25.0,
+                        "distance_to_arrival": 150,
+                        "system_x": 25.0,
+                        "system_y": 0.0,
+                        "system_z": 0.0,
+                        "updated_at": "2026-12-10T19:00:00Z",
+                        "market": [
+                            {"commodity": "Narcotics", "supply": 400, "buy_price": 8000, "sell_price": 7800, "category": "Legal Drugs"},
+                            {"commodity": "Palladium", "demand": 600, "sell_price": 16500},
+                        ],
+                    },
+                ]}
+            return {"results": []}
+
+        uw = UnderworldManager(
+            stations_fetcher=_fake_stations,
+            systems_fetcher=lambda *_a, **_kw: {"results": []},
+            services_values_fetcher=lambda _t: {"values": {"name": ["Black Market"]}},
+        )
+        sr = uw.plan_shadow_run("Sol", hops=2, cargo_capacity=100, reference_pos=[0.0, 0.0, 0.0])
+        self.assertTrue(sr["success"])
+        self.assertEqual(sr["total_hops"], 2)
+        self.assertIn("legal_backhaul", sr["hops"][0])
+        self.assertEqual(sr["hops"][0]["legal_backhaul"]["name"], "Palladium")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            copied_plotter = []
+            pm = ElitePlotterManager(
+                state_path=os.path.join(tmp, "plotter.json"),
+                clipboard_fn=lambda s: (copied_plotter.append(s) or True),
+            )
+            notified = []
+            gm = _FakeGM()
+            gm.ed_underworld = uw
+            gm.ed_plotter = pm
+
+            class _FakeEngine:
+                def on_notify(self, ev, data):
+                    notified.append((ev, data))
+
+            gm._game_engine = _FakeEngine()
+            ext = _ext_mod.EliteDangerousExtension()
+            ext.game_manager = gm
+            ext.plotter = pm
+            ext._copy_system_to_clipboard = lambda s, _gm=None: True
+
+            start_res = ext.handle_bridge_action("piracy_start_run", {"run": sr}, game_manager=gm)
+            self.assertTrue(start_res["success"])
+            self.assertEqual(start_res["plotter"]["active_route_type"], "shadow")
+            self.assertTrue(any(ev == "ed_plotter_update" for ev, _ in notified))
+
+            legs = start_res["active_smuggling_run"]["legs"]
+            self.assertEqual(legs[0]["leg_type"], "illegal")
+            self.assertEqual(legs[0]["sell_hint"], "")
+            self.assertTrue(legs[0]["buy_hint"].startswith("Buy "))
+            self.assertEqual(legs[1]["leg_type"], "legal")
+            self.assertIn("(Black Market)", legs[1]["sell_hint"])
+            self.assertEqual(legs[1]["buy_hint"], "Buy Palladium")
+            self.assertEqual(legs[2]["leg_type"], "illegal")
+            self.assertEqual(legs[2]["sell_hint"], "Sell Palladium")
+            self.assertEqual(legs[3]["leg_type"], "final_sell")
+            self.assertTrue(legs[3]["is_final_destination"])
+
+            adv = pm.handle_journal_event(
+                "Docked",
+                {"StarSystem": legs[0]["system"], "StationName": legs[0]["station"]},
+                {},
+            )
+            self.assertIn("shadow", adv["advanced"])
+            self.assertEqual(copied_plotter[-1], legs[1]["system"])
+
+
+    def test_macro_runner_temporary_flag_guard(self):
+        from unittest.mock import patch
+        from core.game_macro_runner import MacroRunner
+
+        profile = {
+            "module_id": "elite_dangerous",
+            "keybinds": {
+                "fire scan neutraliser": {"phrase": "fire scan neutraliser", "key": "m", "modifiers": []},
+                "deploy hardpoints": {"phrase": "deploy hardpoints", "key": "u", "modifiers": [], "action_id": "DeployHardpointToggle"},
+            },
+            "sequences": {
+                "block scan": {
+                    "sync": True,
+                    "temporary_flag_guard": {
+                        "flag": "hardpoints_deployed",
+                        "toggle_action": "DeployHardpointToggle",
+                        "settle_sec": 0.01,
+                    },
+                    "steps": [{"action": "trigger_bind", "phrase": "fire scan neutraliser", "hold_ms": 3000, "delay_ms": 0}],
+                }
+            },
+        }
+        runner = MacroRunner()
+
+        class _FakeAdapter:
+            def __init__(self, deployed):
+                self._deployed = deployed
+            def get_live_state(self):
+                return {}
+            def get_state_flags(self):
+                return {"hardpoints_deployed": self._deployed}
+
+        # Case 1: flag starts False -> deploy (u), hold 3.0s (m), auto-retract (u)
+        with patch("core.game_macro_runner.os_controls.send_directinput_key", return_value=True) as mock_key:
+            res_false = runner.execute_action("block scan", profile, _FakeAdapter(False))
+            self.assertEqual(res_false["status"], "executed")
+            calls = [(c.args[0], c.kwargs.get("duration_sec")) for c in mock_key.call_args_list]
+            self.assertEqual(calls, [("u", None), ("m", 3.0), ("u", None)])
+
+        # Case 2: flag starts True -> hold 3.0s (m) with NO deploy/retract
+        with patch("core.game_macro_runner.os_controls.send_directinput_key", return_value=True) as mock_key2:
+            res_true = runner.execute_action("block scan", profile, _FakeAdapter(True))
+            self.assertEqual(res_true["status"], "executed")
+            calls2 = [(c.args[0], c.kwargs.get("duration_sec")) for c in mock_key2.call_args_list]
+            self.assertEqual(calls2, [("m", 3.0)])
+
+
         with tempfile.TemporaryDirectory() as tmpdir:
             jdir = Path(tmpdir)
             (jdir / "ModulesInfo.json").write_text(
@@ -950,6 +1148,666 @@ class TestElitePiracyAndSmuggling(unittest.TestCase):
                 self.assertTrue(live_enriched["has_scan_neutraliser"])
             finally:
                 idx.stop()
+
+    def test_spansh_filter_format_no_cache_poisoning_and_panel_tab_switch(self):
+        captured_payloads = []
+        calls = {"n": 0}
+
+        def _mock_stations_flaky(payload, _timeout):
+            captured_payloads.append(payload)
+            filters = payload.get("filters") or {}
+            if "services" in filters:
+                self.assertIsInstance(filters["services"], list)
+                self.assertTrue(all(isinstance(s, dict) and "name" in s for s in filters["services"]))
+                type_vals = (filters.get("type") or {}).get("value") or []
+                self.assertNotIn("Surface Port", type_vals)
+                return {"results": []}
+            if "has_market" in filters:
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise RuntimeError("HTTP 400 Bad Request")
+                return {
+                    "results": [
+                        {
+                            "name": "Fung Orbital",
+                            "system_name": "Lan Wang",
+                            "type": "Orbis Starport",
+                            "government": "Anarchy",
+                            "has_large_pad": True,
+                            "distance": 24.5,
+                            "distance_to_arrival": 120,
+                            "updated_at": "2026-12-10T18:00:00Z",
+                        }
+                    ]
+                }
+            return {"results": []}
+
+        uw = _underworld.UnderworldManager(
+            stations_fetcher=_mock_stations_flaky,
+            services_values_fetcher=lambda _t: ["Black Market", "UnderworldContact"],
+        )
+        uw.find_lawful_black_markets("Sol", radius_ly=60, min_pad="M")
+        self.assertTrue(any("services" in (p.get("filters") or {}) for p in captured_payloads))
+
+        # First call errors -> must NOT cache empty list
+        rows1, err1 = uw._find_criminal_markets_with_status("Sol", radius_ly=80, min_pad="M")
+        self.assertEqual(rows1, [])
+        self.assertIn("400", err1)
+
+        # Second call retries Spansh instead of returning poisoned cache
+        rows2, err2 = uw._find_criminal_markets_with_status("Sol", radius_ly=80, min_pad="M")
+        self.assertEqual(err2, "")
+        self.assertEqual(len(rows2), 1)
+        self.assertEqual(rows2[0]["name"], "Fung Orbital")
+
+        panel_html = (_ED_DIR / "panel.html").read_text(encoding="utf-8")
+        switch_fn = panel_html.split("function switchPanelTab(", 1)[1].split("function ", 1)[0]
+        self.assertNotIn("if ('active_smuggling_run' in t)", switch_fn)
+        self.assertNotIn("renderBridgeTab(latestStateMsg)", panel_html)
+
+    def test_task_b_ui_hud_neutraliser_and_shadow_docked_lockstep(self):
+        panel_html = (_ED_DIR / "panel.html").read_text(encoding="utf-8")
+        comp_html = (_ED_DIR / "companion.html").read_text(encoding="utf-8")
+        hud_html = (_ED_DIR / "hud.html").read_text(encoding="utf-8")
+        mod = json.loads((_ED_DIR / "module.json").read_text(encoding="utf-8"))
+
+        # 1. panel.html & companion.html UI assertions
+        for html in (panel_html, comp_html):
+            self.assertIn("Plot Source", html)
+            self.assertIn("Plot Drop", html)
+            self.assertIn("Cartography", html)
+            self.assertIn("Cartography Run", html)
+            self.assertIn("Shadow", html)
+            self.assertIn("A ↔ B Loop", html)
+            self.assertIn("Multi-Hop", html)
+            self.assertIn("set_cargo_route_mode", html)
+            self.assertIn("cargo_route_mode", html)
+        self.assertIn('data-bridge-route="shadow"', panel_html)
+        self.assertIn('data-route="shadow"', comp_html)
+
+        # 2. hud.html Shadow Run support
+        self.assertIn("SHADOW RUN", hud_html)
+        self.assertIn('activeSpanshType === "shadow"', hud_html)
+        self.assertIn("sell_hint", hud_html)
+        self.assertIn("buy_hint", hud_html)
+
+        # 3. module.json TriggerScanNeutraliser <-> block scan wiring
+        trig = mod["binds_scanner"]["actions"]["TriggerScanNeutraliser"]
+        self.assertEqual(trig["phrase"], "fire scan neutraliser")
+        self.assertEqual(trig["hold_ms"], 3000)
+        self.assertIn("block scan", [a.lower() for a in trig.get("aliases", [])])
+        seq = mod["sequences"]["block scan"]
+        self.assertEqual(seq["steps"][0]["phrase"], "fire scan neutraliser")
+        self.assertEqual(seq["steps"][0]["hold_ms"], 3000)
+
+        # 4. UnderworldManager.handle_live_event() Docked-only lockstep for station-targeted shadow_run
+        uw = _underworld.UnderworldManager()
+        start_uw = uw.start_run({
+            "hops": [
+                {
+                    "hop_index": 1,
+                    "source_system": "Lave",
+                    "source_station": "Lave Station",
+                    "drop_system": "Leesti",
+                    "drop_station": "George Lucas",
+                    "leg_type": "illegal",
+                }
+            ],
+        })
+        self.assertTrue(start_uw["success"])
+        # FSDJump to Lave while in supercruise must NOT advance station-targeted shadow_run leg
+        jump_res = uw.handle_live_event("FSDJump", {"StarSystem": "Lave"})
+        self.assertIsNone(jump_res)
+        self.assertEqual(uw.get_active_run()["current_leg_index"], 0)
+        # Docked at Lave Station advances cleanly
+        dock_res = uw.handle_live_event("Docked", {"StarSystem": "Lave", "StationName": "Lave Station"})
+        self.assertIsNotNone(dock_res)
+        self.assertTrue(dock_res["advanced"])
+        self.assertEqual(dock_res["next_system"], "Leesti")
+        self.assertEqual(uw.get_active_run()["current_leg_index"], 1)
+
+    def test_underworld_pad_normalization_black_market_verification_and_power_exclusions(self):
+        # 1. _normalize_pad maps ambiguous Odyssey Settlement / Settlement to "S", never "M"
+        self.assertEqual(_underworld._normalize_pad("", station_type="Odyssey Settlement"), "S")
+        self.assertEqual(_underworld._normalize_pad("M", station_type="Odyssey Settlement"), "S")
+        self.assertEqual(
+            _underworld._normalize_pad("", station_type="Odyssey Settlement", medium_pads=1),
+            "M",
+        )
+        self.assertEqual(
+            _underworld._normalize_pad("", station_type="Odyssey Settlement", large_pads=1),
+            "L",
+        )
+        self.assertEqual(_underworld._normalize_pad("", station_type="Coriolis Starport"), "L")
+        self.assertEqual(_underworld._normalize_pad("", station_type="Outpost"), "M")
+
+        # 2. find_lawful_black_markets rejects missing Black Market service and closed Powerplay systems
+        def _mock_stations(payload, _timeout):
+            filters = payload.get("filters") or {}
+            if "services" in filters:
+                return {
+                    "results": [
+                        {
+                            "name": "Missing Service Port",
+                            "system_name": "Lave",
+                            "type": "Coriolis Starport",
+                            "government": "Democracy",
+                            "has_large_pad": True,
+                            "services": [{"name": "Market"}, {"name": "Contacts"}],
+                            "distance": 5.0,
+                            "updated_at": "2026-12-10T10:00:00Z",
+                        },
+                        {
+                            "name": "ALD Closed Port",
+                            "system_name": "Kamadhenu",
+                            "type": "Orbis Starport",
+                            "government": "Patronage",
+                            "has_large_pad": True,
+                            "services": [{"name": "Market"}, {"name": "Black Market"}],
+                            "distance": 8.0,
+                            "updated_at": "2026-12-01T10:00:00Z",
+                        },
+                        {
+                            "name": "Pranav Closed Port",
+                            "system_name": "Polevnic",
+                            "type": "Coriolis Starport",
+                            "government": "Cooperative",
+                            "has_large_pad": True,
+                            "services": [{"name": "Market"}, {"name": "Black Market"}],
+                            "distance": 9.0,
+                            "updated_at": "2026-12-02T10:00:00Z",
+                        },
+                        {
+                            "name": "Archer Closed Port",
+                            "system_name": "Nanomam",
+                            "type": "Coriolis Starport",
+                            "government": "Corporate",
+                            "has_large_pad": True,
+                            "services": [{"name": "Market"}, {"name": "Black Market"}],
+                            "distance": 10.0,
+                            "updated_at": "2026-12-03T10:00:00Z",
+                        },
+                        {
+                            "name": "Post-4.5 Override Port",
+                            "system_name": "Guathiti",
+                            "type": "Orbis Starport",
+                            "government": "Patronage",
+                            "has_large_pad": True,
+                            "services": [{"name": "Market"}, {"name": "Black Market"}],
+                            "distance": 14.0,
+                            "updated_at": "2026-12-10T12:00:00Z",
+                        },
+                        {
+                            "name": "Open Lawful Hub",
+                            "system_name": "Leesti",
+                            "type": "Coriolis Starport",
+                            "government": "Corporate",
+                            "has_large_pad": True,
+                            "services": [{"name": "Market"}, {"name": "Black Market"}],
+                            "distance": 12.0,
+                            "updated_at": "2026-12-10T12:00:00Z",
+                        },
+                    ]
+                }
+            return {"results": []}
+
+        def _mock_systems(payload, _timeout):
+            return {
+                "results": [
+                    {"name": "Lave", "security": "Medium", "government": "Democracy", "controlling_power": "Edmund Mahon"},
+                    {"name": "Kamadhenu", "security": "High", "government": "Patronage", "controlling_power": "Arissa Lavigny-Duval"},
+                    {"name": "Polevnic", "security": "High", "government": "Cooperative", "controlling_power": "Pranav Antal"},
+                    {"name": "Nanomam", "security": "Medium", "government": "Corporate", "controlling_power": "Jerome Archer"},
+                    {"name": "Guathiti", "security": "High", "government": "Patronage", "controlling_power": "Arissa Lavigny-Duval"},
+                    {"name": "Leesti", "security": "Medium", "government": "Corporate", "controlling_power": "Li Yong-Rui"},
+                ]
+            }
+
+        uw = _underworld.UnderworldManager(
+            stations_fetcher=_mock_stations,
+            systems_fetcher=_mock_systems,
+        )
+        bm_res = uw.find_lawful_black_markets("Sol", radius_ly=60, min_pad="M")
+        names = [s["name"] for s in bm_res["stations"]]
+        self.assertNotIn("Missing Service Port", names)
+        self.assertNotIn("ALD Closed Port", names)
+        self.assertNotIn("Pranav Closed Port", names)
+        self.assertNotIn("Archer Closed Port", names)
+        self.assertEqual(names, ["Open Lawful Hub", "Post-4.5 Override Port"])
+        self.assertNotIn("Odyssey Settlement", _underworld.PERMANENT_NPC_STATION_TYPES)
+        self.assertNotIn("Settlement", _underworld.PERMANENT_NPC_STATION_TYPES)
+
+    def test_request_docking_fail_fast_preconditions_and_single_attempt_callout(self):
+        from core.game_engine import GameEngine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ge = GameEngine(profiles_path=os.path.join(tmp, "games.json"))
+            try:
+                ge.manager.add_game("Elite Dangerous", process_name="EliteDangerous64.exe")
+                ge.manager.data["profiles"]["elite_dangerous"]["module_id"] = "elite_dangerous"
+                ge.manager.data["profiles"]["elite_dangerous"]["keybinds"] = {
+                    "nav panel": {"key": "1", "modifiers": []},
+                }
+                ge.manager.set_active_profile("elite_dangerous")
+                ge.manager.set_game_mode(True, user_explicit=True)
+
+                class _FakeAdapter:
+                    def __init__(self, st):
+                        self._st = st
+
+                    def get_live_state(self):
+                        return dict(self._st)
+
+                    def get_state_flags(self):
+                        return dict(self._st)
+
+                # Supercruise precondition skips without pressing keys
+                ge.manager.active_telemetry_adapter = _FakeAdapter({"supercruise": True, "docked": False})
+                res_sc = ge.intercept_voice_turn("request docking")
+                self.assertTrue(res_sc.handled)
+                self.assertTrue(res_sc.skip_llm)
+                self.assertEqual(res_sc.tts_message, "Cannot request docking while in supercruise.")
+
+                # Already docked precondition skips without pressing keys
+                ge.manager.active_telemetry_adapter = _FakeAdapter({"supercruise": False, "docked": True})
+                res_docked = ge.intercept_voice_turn("request docking")
+                self.assertTrue(res_docked.handled)
+                self.assertTrue(res_docked.skip_llm)
+                self.assertEqual(res_docked.tts_message, "Ship is already docked.")
+
+                # Single failed attempt aborts without retry loop and emits crew failure callout
+                ge.manager.active_telemetry_adapter = _FakeAdapter({"supercruise": False, "docked": False})
+                ge.manager.data["profiles"]["elite_dangerous"]["learned_ui_recipes"] = {
+                    "request docking": {"actions": [{"action": "KEYS", "keys": ["space"]}], "cleanup_keys": ["1"]}
+                }
+                mock_vis = MagicMock()
+                mock_resp = MagicMock()
+                mock_resp.text = '{"completed": false, "observation": "Out of range"}'
+                mock_vis.models.generate_content.return_value = mock_resp
+                ge.manager.vision_client = mock_vis
+                with patch("core.game_nav.send_directinput_key", return_value=True), \
+                     patch("tools.os_controls.focus_window", return_value=True), \
+                     patch("core.game_nav.UniversalGameNavigator.capture_viewport", return_value=(b"\xff\xd8fake", 1280, 720)):
+                    res_fail = ge.intercept_voice_turn("request docking")
+                self.assertTrue(res_fail.handled)
+                self.assertTrue(res_fail.skip_llm)
+                self.assertEqual(
+                    res_fail.tts_message,
+                    "Docking request failed, Commander — check range and request manually.",
+                )
+            finally:
+                ge.stop()
+
+    def test_backhaul_clamp_synced_plotter_prefs_inline_controls_and_settings_shadow_ui(self):
+        # 1. _match_legal_backhaul ignores demand==0 and clamps extreme outlier prices
+        from_lawful = {
+            "market": [
+                {"commodity": "ZeroDemandOutlier", "supply": 500, "buy_price": 1000, "mean_price": 900_000_000},
+                {"commodity": "Gold", "supply": 300, "buy_price": 10_000, "mean_price": 45_000},
+                {"commodity": "Silver", "supply": 300, "buy_price": 5_000, "mean_price": 7_000},
+            ]
+        }
+        to_criminal = {
+            "market": [
+                {"commodity": "ZeroDemandOutlier", "demand": 0, "sell_price": 900_000_000},
+                {"commodity": "Gold", "demand": 250, "sell_price": 2_000_000},
+            ]
+        }
+        bh_matched = _underworld._match_legal_backhaul(from_lawful, to_criminal, cargo_capacity=256)
+        self.assertEqual(bh_matched["name"], "Gold")
+        self.assertLessEqual(bh_matched["est_profit_high"], 38_500 * 256)
+
+        bh_fallback = _underworld._match_legal_backhaul(
+            {"market": [{"commodity": "Gold", "supply": 300, "buy_price": 10_000, "mean_price": 900_000}]},
+            {"market": [{"commodity": "Gold", "demand": 0, "sell_price": 900_000}]},
+            cargo_capacity=256,
+        )
+        self.assertEqual(bh_fallback["name"], "Gold")
+        self.assertLessEqual(bh_fallback["est_profit_high"], 18_000 * 256)
+
+        # 2. ElitePlotterManager cargo_max_hops default == 10 & update_ui_prefs() clamping
+        _plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_path = os.path.join(tmpdir, "plotter_state.json")
+            pm = _plotter_mod.ElitePlotterManager(state_path=state_path, clipboard_fn=lambda _s: True)
+            ui_init = pm.get_snapshot()["ui_state"]
+            self.assertEqual(ui_init["cargo_max_hops"], 10)
+            self.assertEqual(ui_init["shadow_hops"], 5)
+
+            pref_res = pm.update_ui_prefs({
+                "cargo_route_mode": "multi_hop",
+                "cargo_max_hops": 99,
+                "xeno_radius": 999,
+                "riches_stops": 250,
+                "riches_radius": 2,
+                "riches_min_value": 750_000,
+                "shadow_hops": 1,
+                "shadow_max_leg_ly": 500,
+            })
+            self.assertTrue(pref_res["success"])
+            ui_upd = pref_res["ui_state"]
+            self.assertEqual(ui_upd["cargo_max_hops"], 20)
+            self.assertEqual(ui_upd["xeno_radius"], 250)
+            self.assertEqual(ui_upd["riches_stops"], 100)
+            self.assertEqual(ui_upd["riches_radius"], 5)
+            self.assertEqual(ui_upd["riches_min_value"], 750_000)
+            self.assertEqual(ui_upd["shadow_hops"], 2)
+            self.assertEqual(ui_upd["shadow_max_leg_ly"], 180)
+
+            # 3. extension.handle_bridge_action("set_plotter_prefs") & ("plot_spansh_route", shadow)
+            gm = _FakeGM()
+            gm.ed_plotter = pm
+            ext = _ext_mod.EliteDangerousExtension()
+            res_prefs = ext.handle_bridge_action(
+                "set_plotter_prefs",
+                {"cargo_max_hops": 12, "shadow_hops": 6},
+                game_manager=gm,
+            )
+            self.assertTrue(res_prefs["success"])
+            self.assertEqual(res_prefs.get("broadcast_event"), "ed_plotter_update")
+            self.assertEqual(pm.get_snapshot()["ui_state"]["cargo_max_hops"], 12)
+            self.assertEqual(pm.get_snapshot()["ui_state"]["shadow_hops"], 6)
+
+            fake_shadow = {
+                "success": True,
+                "reference_system": "LP 45-128",
+                "total_hops": 1,
+                "total_stops": 2,
+                "total_ly": 12.5,
+                "total_est_profit_label": "Est. 700k–900k Cr",
+                "hops": [
+                    {
+                        "hop_index": 1,
+                        "source_system": "LP 45-128",
+                        "source_station": "Marusek Hub",
+                        "drop_system": "Sol",
+                        "drop_station": "Abraham Lincoln",
+                        "drop_security": "High Security",
+                        "risk_level": "high",
+                        "recommended_cargo": {"name": "Slaves"},
+                        "est_profit_label": "Est. 700k–900k Cr",
+                    }
+                ],
+                "legs": [
+                    {
+                        "stop_index": 0,
+                        "hop_index": 1,
+                        "action": "buy",
+                        "leg_type": "illegal",
+                        "system": "LP 45-128",
+                        "station": "Marusek Hub",
+                        "buy_hint": "Buy Slaves",
+                    },
+                    {
+                        "stop_index": 1,
+                        "hop_index": 1,
+                        "action": "sell",
+                        "leg_type": "legal",
+                        "system": "Sol",
+                        "station": "Abraham Lincoln",
+                        "sell_hint": "Sell Slaves",
+                    },
+                ],
+            }
+            fake_started = {
+                "success": True,
+                "active_smuggling_run": {
+                    "run_id": "shadow-1",
+                    "mode": "shadow_run",
+                    "legs": fake_shadow["legs"],
+                    "hops": fake_shadow["hops"],
+                    "total_hops": 1,
+                    "current_leg_index": 0,
+                    "reference_system": "LP 45-128",
+                    "est_total_profit_label": "Est. 700k–900k Cr",
+                },
+            }
+            uw_mock = MagicMock()
+            uw_mock.plan_shadow_run.return_value = fake_shadow
+            uw_mock.start_run.return_value = fake_started
+            uw_mock.get_active_run.return_value = fake_started["active_smuggling_run"]
+            ext._underworld = uw_mock
+            with patch.object(ext, "_copy_system_to_clipboard", return_value=True):
+                res_sh = ext.handle_bridge_action(
+                    "plot_spansh_route",
+                    {"route_type": "shadow", "hops": 4, "max_leg_ly": 50},
+                    game_manager=gm,
+                )
+            self.assertTrue(res_sh["success"])
+            self.assertEqual(res_sh.get("route_type"), "shadow")
+            self.assertEqual(res_sh.get("broadcast_event"), "ed_plotter_update")
+            self.assertEqual(pm.get_snapshot()["ui_state"]["shadow_hops"], 4)
+
+        # 4. Structural UI checks across Bridge Panel, Phone Companion & Settings Plotter
+        root_dir = Path(__file__).resolve().parent.parent
+        panel_html = (_ED_DIR / "panel.html").read_text(encoding="utf-8")
+        comp_html = (_ED_DIR / "companion.html").read_text(encoding="utf-8")
+        settings_html = (root_dir / "ui" / "static" / "index.html").read_text(encoding="utf-8")
+        settings_js = (root_dir / "ui" / "static" / "games_tab.js").read_text(encoding="utf-8")
+
+        self.assertNotIn("routePlotFormDetails", panel_html)
+        self.assertNotIn("phoneRoutePlotFormDetails", comp_html)
+
+        for mode in ("neutron", "cargo", "xeno", "carrier", "riches", "shadow"):
+            self.assertIn(f'data-inline-plot-btn="{mode}"', panel_html)
+            self.assertIn(f'data-phone-inline-plot="{mode}"', comp_html)
+            self.assertIn(f'id="btn-settings-plot-{mode}"', settings_html)
+
+        for txt in ("A ↔ B Loop (Trade Route)", "Multi-Hop Trade Route", 'value="10"'):
+            self.assertIn(txt, panel_html)
+            self.assertIn(txt, comp_html)
+            self.assertIn(txt, settings_html)
+
+        self.assertIn("CARTOGRAPHY RUN", settings_html)
+        self.assertIn("Cartography Run", settings_html)
+        self.assertIn("Cartography Run", settings_js)
+        self.assertNotIn("ROAD TO RICHES", settings_html)
+        self.assertNotIn("Road to Riches", settings_html)
+        self.assertNotIn("Road to Riches", settings_js)
+        self.assertIn('id="plotter-card-shadow"', settings_html)
+        self.assertIn("function renderShadowTable(", settings_js)
+
+        for html in (panel_html, comp_html):
+            self.assertIn("Legal Backhaul:", html)
+            self.assertLess(len(html.encode("utf-8")), 1_048_576)
+            self.assertEqual(
+                len(re.findall(r"\son(?:click|change|input|submit)\s*=", html, re.I)),
+                0,
+            )
+
+    def test_cargo_loop_multihop_fallback_and_carrier_poi_wiring(self):
+        _plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
+        fake_stations = [
+            {
+                "system_name": "Alpha",
+                "name": "Alpha Dock",
+                "type": "Coriolis Starport",
+                "is_planetary": False,
+                "large_pads": 2,
+                "medium_pads": 4,
+                "distance": 0.0,
+                "distance_to_arrival": 120,
+                "system_x": 0.0,
+                "system_y": 0.0,
+                "system_z": 0.0,
+                "market": [
+                    {"commodity": "Gold", "buy_price": 10000, "sell_price": 9000, "supply": 500, "demand": 0},
+                    {"commodity": "Consumer Technology", "buy_price": 6000, "sell_price": 7500, "supply": 0, "demand": 400},
+                ],
+            },
+            {
+                "system_name": "Beta",
+                "name": "Beta Hub",
+                "type": "Outpost",
+                "is_planetary": False,
+                "large_pads": 0,
+                "medium_pads": 2,
+                "distance": 12.0,
+                "distance_to_arrival": 250,
+                "system_x": 12.0,
+                "system_y": 0.0,
+                "system_z": 0.0,
+                "market": [
+                    {"commodity": "Gold", "buy_price": 18000, "sell_price": 16000, "supply": 0, "demand": 600},
+                    {"commodity": "Consumer Technology", "buy_price": 5000, "sell_price": 4500, "supply": 500, "demand": 0},
+                ],
+            },
+            {
+                "system_name": "Gamma Carrier [A1B-2C3]",
+                "name": "Gamma [A1B-2C3]",
+                "type": "Drake-Class Carrier",
+                "is_planetary": False,
+                "large_pads": 8,
+                "distance": 5.0,
+                "distance_to_arrival": 50,
+                "system_x": 5.0,
+                "system_y": 0.0,
+                "system_z": 0.0,
+                "market": [{"commodity": "Gold", "buy_price": 1000, "sell_price": 50000, "supply": 999, "demand": 999}],
+            },
+            {
+                "system_name": "Delta Surface",
+                "name": "Delta Plant",
+                "type": "Odyssey Settlement",
+                "is_planetary": True,
+                "small_pads": 1,
+                "distance": 6.0,
+                "distance_to_arrival": 100,
+                "system_x": 6.0,
+                "system_y": 0.0,
+                "system_z": 0.0,
+                "market": [{"commodity": "Gold", "buy_price": 1000, "sell_price": 45000, "supply": 999, "demand": 999}],
+            },
+        ]
+        # Add 9 extra unique orbital stations for 10-hop chain test
+        for idx in range(2, 12):
+            prev_c = f"Item{idx-1}"
+            next_c = f"Item{idx}"
+            fake_stations.append({
+                "system_name": f"ChainSys{idx}",
+                "name": f"ChainPort{idx}",
+                "type": "Coriolis Starport",
+                "is_planetary": False,
+                "large_pads": 1,
+                "medium_pads": 2,
+                "distance": float(idx * 2),
+                "distance_to_arrival": 150,
+                "system_x": float(idx * 3),
+                "system_y": 0.0,
+                "system_z": 0.0,
+                "market": [
+                    {"commodity": prev_c, "buy_price": 5000, "sell_price": 8000, "supply": 0, "demand": 500},
+                    {"commodity": next_c, "buy_price": 2000, "sell_price": 1800, "supply": 500, "demand": 0},
+                ],
+            })
+        # Wire Alpha Dock -> ChainPort2 with Item1
+        fake_stations[0]["market"].append({"commodity": "Item1", "buy_price": 2000, "sell_price": 1800, "supply": 500, "demand": 0})
+
+        def _fake_http(method, url, data=None, timeout_sec=15.0):
+            if url.endswith("/stations/search"):
+                return 200, {"results": fake_stations}
+            if url.endswith("/trade/route"):
+                raise TimeoutError("Simulated Spansh trade/route timeout")
+            if url.endswith("/fleetcarrier/route"):
+                return 200, {
+                    "status": "ok",
+                    "result": {
+                        "distance": 450.0,
+                        "jumps": [
+                            {"name": "Col 285 Sector SJ-Q d5-68", "distance": 0.0, "fuel_used": 0, "fuel_in_tank": 1000},
+                            {"name": "81 Cancri", "distance": 450.0, "fuel_used": 120, "fuel_in_tank": 880},
+                        ],
+                    },
+                }
+            return 404, {"error": "not found"}
+
+        with tempfile.TemporaryDirectory() as td:
+            pm = _plotter_mod.ElitePlotterManager(
+                state_path=os.path.join(td, "plotter.json"),
+                clipboard_fn=lambda _s: True,
+                http_fn=_fake_http,
+                poll_interval_sec=0.01,
+            )
+            # 1. A <-> B Loop produces 3 rows: A -> B -> A and excludes Carrier/Settlement on ports_only
+            loop_res = pm.plot_cargo_vector(
+                source_system="Alpha",
+                source_station="Alpha Dock",
+                jump_range=35.0,
+                cargo_capacity=200,
+                pad_size="M",
+                facility_filter="ports_only",
+                allow_loop=True,
+            )
+            self.assertTrue(loop_res["success"])
+            loop_hops = loop_res["route"]["hops"]
+            self.assertEqual(len(loop_hops), 3)
+            self.assertEqual(loop_hops[0]["system"], "Alpha")
+            self.assertEqual(loop_hops[1]["system"], "Beta")
+            self.assertEqual(loop_hops[2]["system"], "Alpha")
+            self.assertGreater(loop_res["est_total_profit"], 0)
+            for h in loop_hops:
+                self.assertNotIn("Gamma", h["station"])
+                self.assertNotIn("Delta", h["station"])
+
+            # 2. Multi-Hop (10 hops) falls back to stations/search when /trade/route times out
+            mh_res = pm.plot_cargo_vector(
+                source_system="Alpha",
+                source_station="Alpha Dock",
+                max_hops=10,
+                jump_range=25.0,
+                cargo_capacity=200,
+                pad_size="M",
+                facility_filter="ports_only",
+                allow_loop=False,
+            )
+            self.assertTrue(mh_res["success"])
+            self.assertEqual(len(mh_res["route"]["hops"]), 11)
+            self.assertGreater(mh_res["est_total_profit"], 0)
+
+            # 3. Carrier POI resolution & default source in extension.py
+            class _ProfGM(_FakeGM):
+                def __init__(self, edp):
+                    super().__init__()
+                    self.ed_plotter = edp
+
+                def get_profile(self, gid):
+                    return {
+                        "module_id": "elite_dangerous",
+                        "fleet_carrier_identifier": "Lone Wolf (T9J-44F)",
+                        "known_pois": {
+                            "fleet_carrier": {
+                                "id": "fleet_carrier",
+                                "name": "LONE WOLF",
+                                "system": "Col 285 Sector SJ-Q d5-68",
+                                "callsign": "T9J-44F",
+                                "aliases": ["my carrier", "fleet carrier"],
+                                "source": "telemetry",
+                            },
+                            "colonia": {"id": "colonia", "name": "Colonia", "system": "Colonia", "source": "module"},
+                        },
+                    }
+
+            gm = _ProfGM(pm)
+            ext = _ext_mod.EliteDangerousExtension()
+            prof = gm.get_profile("elite_dangerous")
+            c_info = ext._resolve_carrier_poi_info(prof, {})
+            self.assertEqual(c_info["system"], "Col 285 Sector SJ-Q d5-68")
+            self.assertEqual(ext._resolve_poi_system_name("my carrier", prof, {}), "Col 285 Sector SJ-Q d5-68")
+            self.assertEqual(ext._resolve_poi_system_name("Lone Wolf", prof, {}), "Col 285 Sector SJ-Q d5-68")
+            res_car = ext.handle_bridge_action(
+                "plot_spansh_route",
+                {"route_type": "carrier", "source": "", "destination": "81 Cancri"},
+                game_manager=gm,
+            )
+            self.assertTrue(res_car["success"])
+            self.assertEqual(res_car["start_system"], "Col 285 Sector SJ-Q d5-68")
+            self.assertEqual(res_car["destination_system"], "81 Cancri")
+
+        # 4. Structural UI check for POI datalists across all 3 surfaces
+        root_dir = Path(__file__).resolve().parent.parent
+        self.assertIn('id="edPoiDatalist"', (_ED_DIR / "panel.html").read_text(encoding="utf-8"))
+        self.assertIn('id="phoneEdPoiDatalist"', (_ED_DIR / "companion.html").read_text(encoding="utf-8"))
+        self.assertIn('id="settingsEdPoiDatalist"', (root_dir / "ui" / "static" / "index.html").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -1516,79 +1516,182 @@
         <button type="button" class="route-pill" data-route="cargo">Cargo Vector</button>
         <button type="button" class="route-pill" data-route="xeno">Xeno-Survey</button>
         <button type="button" class="route-pill hidden" id="btnPhoneRouteCarrier" data-route="carrier">Carrier</button>
-        <button type="button" class="route-pill" data-route="riches">Riches</button>
+        <button type="button" class="route-pill" data-route="riches">Cartography</button>
+        <button type="button" class="route-pill" id="btnPhoneRouteShadow" data-route="shadow">Shadow</button>
       </div>
       <!-- === ROUTE PLOTTER FORM === -->
-      <details id="phoneRoutePlotFormDetails" class="card phone-accordion">
-        <summary>
-          <span>🛰️ Plot Spansh Route</span>
-          <span style="font-size:0.68rem;color:var(--dim);">Expand</span>
-        </summary>
-        <div class="phone-acc-body">
-          <div class="plot-form-grid">
-            <label class="plot-field full">
-              <span>Mode</span>
-              <select id="phonePlotModeSelect" class="plot-input">
-                <option value="neutron">Neutron Highway</option>
-                <option value="cargo">Cargo Vector</option>
-                <option value="xeno">Xeno-Survey (Exobiology)</option>
-                <option value="carrier">Fleet Carrier</option>
-                <option value="riches">Road to Riches</option>
-              </select>
-            </label>
-            <label class="plot-field">
-              <span>Source System</span>
-              <input type="text" id="phonePlotSourceInput" class="plot-input" placeholder="Current system" />
-            </label>
-            <label class="plot-field" data-plot-modes="neutron,xeno,carrier,riches">
-              <span>Destination</span>
-              <input type="text" id="phonePlotDestInput" class="plot-input" placeholder="Target (or blank for loop)" />
-            </label>
-            <label class="plot-field" data-plot-modes="neutron,cargo,xeno,riches">
-              <span>Jump Range (LY)</span>
-              <input type="number" step="0.1" id="phonePlotJumpInput" class="plot-input" placeholder="Ship LY" />
-            </label>
-            <label class="plot-field" data-plot-modes="cargo,xeno,riches">
-              <span>Radius / Max Ls</span>
-              <input type="number" step="1" id="phonePlotRadiusInput" class="plot-input" placeholder="50" />
-            </label>
-            <label class="plot-field" data-plot-modes="cargo,xeno,riches">
-              <span id="phonePlotMaxHopsLabel">Max Hops / Stops</span>
-              <input type="number" step="1" min="1" max="100" id="phonePlotMaxHopsInput" class="plot-input" placeholder="25" />
-            </label>
-            <div class="plot-field full" data-plot-modes="riches" id="phoneRichesPresetsRow">
-              <span>Stops Presets (1–100)</span>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
-                <button type="button" class="pir-pill-btn" data-phone-riches-stops="10">10</button>
-                <button type="button" class="pir-pill-btn active" data-phone-riches-stops="25">25</button>
-                <button type="button" class="pir-pill-btn" data-phone-riches-stops="50">50</button>
-                <button type="button" class="pir-pill-btn" data-phone-riches-stops="100">100</button>
-              </div>
+      <div id="phoneInlinePlotCard" class="card hidden" style="margin-bottom:8px;">
+        <datalist id="phoneEdPoiDatalist"></datalist>
+        <div class="plot-form-grid" data-phone-plot-mode="neutron">
+          <label class="plot-field">
+            <span>Source System</span>
+            <input type="text" id="phonePlotSourceInput" class="plot-input" placeholder="Current system" />
+          </label>
+          <label class="plot-field">
+            <span>Destination</span>
+            <input type="text" id="phonePlotDestInput" class="plot-input" list="phoneEdPoiDatalist" placeholder="e.g. Colonia or POI" />
+          </label>
+          <label class="plot-field">
+            <span>Jump Range (LY)</span>
+            <input type="number" step="0.1" id="phonePlotJumpInput" class="plot-input" placeholder="Ship LY" />
+          </label>
+          <label class="plot-field">
+            <span>Efficiency (%)</span>
+            <input type="number" step="1" min="10" max="100" id="phonePlotExtraInput" class="plot-input" value="60" placeholder="60" />
+          </label>
+          <div class="plot-field full" style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn-action primary" data-phone-inline-plot="neutron">Plan Route</button>
+          </div>
+        </div>
+
+        <div class="plot-form-grid hidden" data-phone-plot-mode="cargo">
+          <div class="plot-field full" id="phoneCargoModeRow">
+            <span>Cargo Route Mode</span>
+            <div id="phonePlotCargoModeToggle" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
+              <button type="button" class="pir-pill-btn" data-phone-cargo-mode="loop">A ↔ B Loop (Trade Route)</button>
+              <button type="button" class="pir-pill-btn active" data-phone-cargo-mode="multi_hop">Multi-Hop Trade Route</button>
             </div>
-            <label class="plot-field" data-plot-modes="cargo">
-              <span>Cargo Capacity (t)</span>
-              <input type="number" step="1" id="phonePlotCargoInput" class="plot-input" placeholder="Ship cargo" />
-            </label>
-            <label class="plot-field" data-plot-modes="neutron,riches">
-              <span id="phonePlotExtraLabel">Efficiency (%)</span>
-              <input type="number" step="1" id="phonePlotExtraInput" class="plot-input" placeholder="60" />
-            </label>
-            <label class="plot-field hidden" data-plot-modes="carrier">
-              <span>Tritium Fuel (t)</span>
-              <input type="number" step="1" id="phonePlotTritiumInput" class="plot-input" placeholder="1000" />
-            </label>
-            <label class="plot-field hidden" data-plot-modes="carrier">
-              <span>Carrier Used Cap (t)</span>
-              <input type="number" step="1" id="phonePlotCapUsedInput" class="plot-input" placeholder="1000" />
-            </label>
           </div>
-          <div class="route-actions">
-            <button type="button" class="btn-action primary" id="btnPhonePlotRoute">🚀 Plot Route</button>
-            <button type="button" class="btn-action" id="btnPhoneClearRoute">Clear Route</button>
+          <div class="plot-field full" id="phoneCargoHopsRow">
+            <span>Hops (1–20)</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:2px;">
+              <input type="number" step="1" min="1" max="20" id="phonePlotCargoHopsInput" class="plot-input" value="10" style="width:68px;" />
+              <button type="button" class="pir-pill-btn" data-phone-cargo-hops="5">5</button>
+              <button type="button" class="pir-pill-btn active" data-phone-cargo-hops="10">10</button>
+              <button type="button" class="pir-pill-btn" data-phone-cargo-hops="15">15</button>
+              <button type="button" class="pir-pill-btn" data-phone-cargo-hops="20">20</button>
+            </div>
           </div>
+          <div class="plot-field full">
+            <span>Facility Filter</span>
+            <div id="phonePlotCargoFacilityToggle" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
+              <button type="button" class="pir-pill-btn" data-phone-cargo-filter="ports_only">Ports Only</button>
+              <button type="button" class="pir-pill-btn active" data-phone-cargo-filter="ports_and_settlements">Ports &amp; Settlements</button>
+              <button type="button" class="pir-pill-btn" data-phone-cargo-filter="settlements_only">Settlements Only</button>
+            </div>
+          </div>
+          <label class="plot-field">
+            <span>Source System</span>
+            <input type="text" id="phonePlotCargoSourceInput" class="plot-input" placeholder="Current system" />
+          </label>
+          <label class="plot-field">
+            <span>Jump Range (LY)</span>
+            <input type="number" step="0.1" id="phonePlotCargoJumpInput" class="plot-input" placeholder="Ship LY" />
+          </label>
+          <label class="plot-field">
+            <span>Cargo Capacity (t)</span>
+            <input type="number" step="1" id="phonePlotCargoInput" class="plot-input" placeholder="Ship cargo" />
+          </label>
+          <div class="plot-field" style="display:flex;align-items:flex-end;justify-content:flex-end;">
+            <button type="button" class="btn-action primary" data-phone-inline-plot="cargo">Plan Route</button>
+          </div>
+        </div>
+
+        <div class="plot-form-grid hidden" data-phone-plot-mode="xeno">
+          <label class="plot-field">
+            <span>Source System</span>
+            <input type="text" id="phonePlotXenoSourceInput" class="plot-input" placeholder="Current system" />
+          </label>
+          <label class="plot-field">
+            <span>Destination (optional)</span>
+            <input type="text" id="phonePlotXenoDestInput" class="plot-input" placeholder="Blank for loop" />
+          </label>
+          <label class="plot-field">
+            <span>Search Radius (LY)</span>
+            <input type="number" step="1" min="5" max="250" id="phonePlotXenoRadiusInput" class="plot-input" value="50" />
+          </label>
+          <label class="plot-field">
+            <span>Jump Range (LY)</span>
+            <input type="number" step="0.1" id="phonePlotXenoJumpInput" class="plot-input" placeholder="Ship LY" />
+          </label>
+          <label class="plot-field full" style="display:flex;flex-direction:row;align-items:center;gap:6px;">
+            <input type="checkbox" id="chkPhonePlotXenoHighPayout" checked />
+            <span>High Payout Only (&ge; 7M Cr)</span>
+          </label>
+          <div class="plot-field full" style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn-action primary" data-phone-inline-plot="xeno">Plan Route</button>
+          </div>
+        </div>
+
+        <div class="plot-form-grid hidden" data-phone-plot-mode="carrier">
+          <label class="plot-field">
+            <span>Source System</span>
+            <input type="text" id="phonePlotCarrierSourceInput" class="plot-input" placeholder="Current system" />
+          </label>
+          <label class="plot-field">
+            <span>Destination</span>
+            <input type="text" id="phonePlotCarrierDestInput" class="plot-input" list="phoneEdPoiDatalist" placeholder="Target system or POI (e.g. current ship, Colonia)" />
+          </label>
+          <label class="plot-field">
+            <span>Tritium Fuel (t)</span>
+            <input type="number" step="1" id="phonePlotTritiumInput" class="plot-input" placeholder="1000" />
+          </label>
+          <label class="plot-field">
+            <span>Carrier Used Cap (t)</span>
+            <input type="number" step="1" id="phonePlotCapUsedInput" class="plot-input" placeholder="1000" />
+          </label>
+          <div class="plot-field full" style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn-action primary" data-phone-inline-plot="carrier">Plan Route</button>
+          </div>
+        </div>
+
+        <div class="plot-form-grid hidden" data-phone-plot-mode="riches">
+          <label class="plot-field">
+            <span>Source System</span>
+            <input type="text" id="phonePlotRichesSourceInput" class="plot-input" placeholder="Current system" />
+          </label>
+          <label class="plot-field">
+            <span>Destination (optional)</span>
+            <input type="text" id="phonePlotRichesDestInput" class="plot-input" placeholder="Blank for loop" />
+          </label>
+          <label class="plot-field">
+            <span>Search Radius (LY)</span>
+            <input type="number" step="1" min="5" max="250" id="phonePlotRadiusInput" class="plot-input" value="25" />
+          </label>
+          <label class="plot-field">
+            <span>Min Body Value (Cr)</span>
+            <input type="number" step="50000" min="0" id="phonePlotRichesMinValInput" class="plot-input" value="500000" />
+          </label>
+          <div class="plot-field full" id="phoneRichesPresetsRow">
+            <span>Stops (1–100)</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:2px;">
+              <input type="number" step="1" min="1" max="100" id="phonePlotMaxHopsInput" class="plot-input" value="25" style="width:68px;" />
+              <button type="button" class="pir-pill-btn" data-phone-riches-stops="10">10</button>
+              <button type="button" class="pir-pill-btn active" data-phone-riches-stops="25">25</button>
+              <button type="button" class="pir-pill-btn" data-phone-riches-stops="50">50</button>
+              <button type="button" class="pir-pill-btn" data-phone-riches-stops="100">100</button>
+            </div>
+          </div>
+          <div class="plot-field full" style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn-action primary" data-phone-inline-plot="riches">Plan Cartography Run</button>
+          </div>
+        </div>
+
+        <div class="plot-form-grid hidden" data-phone-plot-mode="shadow">
+          <div class="plot-field full">
+            <span>Shadow Hops (2–20)</span>
+            <div id="phonePlotShadowHopsRow" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:2px;">
+              <input type="number" step="1" min="2" max="20" id="phonePlotShadowHopsInput" class="plot-input" value="5" style="width:68px;" />
+              <button type="button" class="pir-pill-btn" data-phone-shadow-hops="3">3</button>
+              <button type="button" class="pir-pill-btn active" data-phone-shadow-hops="5">5</button>
+              <button type="button" class="pir-pill-btn" data-phone-shadow-hops="10">10</button>
+              <button type="button" class="pir-pill-btn" data-phone-shadow-hops="20">20</button>
+            </div>
+          </div>
+          <label class="plot-field">
+            <span>Max Leg (LY)</span>
+            <input type="number" step="1" min="15" max="120" id="phonePlotShadowLegInput" class="plot-input" value="45" />
+          </label>
+          <div class="plot-field" style="display:flex;align-items:flex-end;justify-content:flex-end;">
+            <button type="button" class="btn-action primary" data-phone-inline-plot="shadow">Plan &amp; Start Shadow Run</button>
+          </div>
+        </div>
+
+        <div class="route-actions" style="margin-top:8px;justify-content:space-between;align-items:center;">
+          <button type="button" class="btn-action" id="btnPhoneClearRoute">Clear Mode Route</button>
           <div id="phonePlotFormStatus" class="hidden" style="font-size:0.72rem;color:var(--cyan);"></div>
         </div>
-      </details>
+      </div>
       <!-- === END ROUTE PLOTTER FORM === -->
       <div id="routeNextCard" class="card"></div>
       <div id="routeSummary" style="font-size:0.76rem;color:var(--dim);padding:0 2px;"></div>
@@ -2686,7 +2789,7 @@
         const activeType = plotter.active_route_type || null;
         const routeOrder = [];
         if (activeType) routeOrder.push(activeType);
-        ['neutron', 'cargo', 'xeno', 'carrier', 'riches'].forEach((rt) => {
+        ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow'].forEach((rt) => {
           if (!routeOrder.includes(rt)) routeOrder.push(rt);
         });
         let matchedSpanshType = null;
@@ -2727,10 +2830,11 @@
         const sumEl = document.getElementById('routeSummary');
         const hopsEl = document.getElementById('routeHops');
         const isUserMode = deckState.selectedRouteType === 'user';
+        syncPhonePlotFormFields(t);
         const route = isUserMode ? userRoute : routes[deckState.selectedRouteType];
         if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
           if (nextCard) {
-            nextCard.innerHTML = `<div class="empty-state">${isUserMode ? 'No in-game route plotted in Galaxy Map.' : 'No plotted route in this mode.'}</div>`;
+            nextCard.innerHTML = `<div class="empty-state">${isUserMode ? 'No in-game route plotted in Galaxy Map.' : 'No plotted route in this mode. Use Plan Route above or ask Soleneth.'}</div>`;
           }
           if (sumEl) sumEl.textContent = '';
           if (hopsEl) hopsEl.innerHTML = '';
@@ -2754,6 +2858,8 @@
           sumExtra = ` • ${Number(route.total_tritium_used).toLocaleString()}t Tritium`;
         } else if (deckState.selectedRouteType === 'riches' && route.est_total_value != null) {
           sumExtra = ` • ~${Math.round(Number(route.est_total_value) / 1e6)}M Cr`;
+        } else if (deckState.selectedRouteType === 'shadow' && route.est_total_profit_label) {
+          sumExtra = ` • ${route.est_total_profit_label}`;
         } else if (routeStats.isMultiJump) {
           sumExtra = ` • ${routeStats.remWaypoints} waypoints`;
         }
@@ -2778,6 +2884,11 @@
               const rBodies = Array.isArray(nextHop.bodies) ? nextHop.bodies : [];
               if (rBodies.length) extraMeta.push(`${rBodies.length} target${rBodies.length > 1 ? 's' : ''}`);
               if (nextHop.est_system_value != null) extraMeta.push(`~${Math.round(Number(nextHop.est_system_value) / 1000).toLocaleString()}k Cr`);
+            } else if (deckState.selectedRouteType === 'shadow') {
+              if (nextHop.station) extraMeta.push(nextHop.station);
+              if (nextHop.sell_hint) extraMeta.push(nextHop.sell_hint);
+              if (nextHop.buy_hint) extraMeta.push(nextHop.buy_hint);
+              if (nextHop.destination_system) extraMeta.push(`→ ${nextHop.destination_system}`);
             }
             const meta = [
               starLbl,
@@ -2843,6 +2954,33 @@
               const valStr = h.est_system_value != null ? `${Math.round(Number(h.est_system_value) / 1000).toLocaleString()}k Cr` : '';
               const bTxt = rBodies.length ? `${rBodies.length}b` : '';
               hopHtmlParts.push(`<div class="hop-row ${cls}"><span>${idx + 1}. ${esc(h.system || '')}</span><span style="color:var(--dim);font-size:0.74rem;">${esc([bTxt, valStr].filter(Boolean).join(' • '))}</span></div>`);
+            } else if (deckState.selectedRouteType === 'shadow') {
+              const isPast = idx < curIdx || h.status === 'completed' || h.status === 'passed';
+              const isCur = !isPast && (idx === curIdx || h.status === 'current');
+              const stTag = isPast ? '✓ DONE' : (isCur ? '▶ CURRENT' : `#${idx + 1}`);
+              const legTag = h.is_final_destination
+                ? '🏁 FINAL SELL'
+                : (h.leg_type === 'illegal' ? '🔴 SMUGGLE' : '🟢 LEGAL BACKHAUL');
+              const secTxt = h.drop_security || h.risk_level || '';
+              const padTxt = h.pad_size || 'M';
+              const distTxt = h.distance_ls != null ? ` · ${Math.round(Number(h.distance_ls)).toLocaleString()} Ls` : '';
+              const hints = [h.sell_hint, h.buy_hint].filter(Boolean).map(esc).join(' • ');
+              const destTxt = h.destination_system
+                ? ` → ${esc(h.destination_system)}${h.destination_station ? ` (${esc(h.destination_station)})` : ''}`
+                : '';
+              hopHtmlParts.push(`
+                <div class="hop-row ${cls}" style="flex-direction:column;align-items:stretch;gap:3px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span><strong>${stTag}</strong> ${esc(h.system || '')}${h.station ? ` (${esc(h.station)})` : ''}</span>
+                    <span style="display:inline-flex;gap:4px;align-items:center;">
+                      <span style="font-size:0.7rem;color:var(--tone-emerald-text);">${esc(h.est_profit_label || '')}</span>
+                      <button type="button" class="btn-sm" data-pir-copy="${esc(h.system || '')}">Copy</button>
+                    </span>
+                  </div>
+                  <div style="font-size:0.7rem;color:var(--dim);">${legTag}${secTxt ? ` • ${esc(secTxt)}` : ''} • Pad ${esc(padTxt)}${esc(distTxt)}</div>
+                  ${hints || destTxt ? `<div style="font-size:0.71rem;color:var(--tone-amber-text);">${hints}${destTxt}</div>` : ''}
+                </div>
+              `);
             } else {
               const dist = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)} ly` : '';
               const sc = String(h.star_class || '').trim();
@@ -2862,40 +3000,12 @@
 
       /* === ROUTE PLOTTER FORM === */
       function updatePhonePlotFormVisibility() {
-        const modeSel = document.getElementById('phonePlotModeSelect');
-        if (!modeSel) return;
-        const mode = modeSel.value || 'neutron';
-        document.querySelectorAll('#phoneRoutePlotFormDetails [data-plot-modes]').forEach((el) => {
-          const allowed = String(el.getAttribute('data-plot-modes') || '').split(',');
-          el.classList.toggle('hidden', !allowed.includes(mode));
+        const mode = deckState.selectedRouteType || 'user';
+        const inlineCard = document.getElementById('phoneInlinePlotCard');
+        if (inlineCard) inlineCard.classList.toggle('hidden', mode === 'user');
+        document.querySelectorAll('#phoneInlinePlotCard [data-phone-plot-mode]').forEach((el) => {
+          el.classList.toggle('hidden', el.getAttribute('data-phone-plot-mode') !== mode);
         });
-        const maxLbl = document.getElementById('phonePlotMaxHopsLabel');
-        const maxInp = document.getElementById('phonePlotMaxHopsInput');
-        if (maxLbl && maxInp) {
-          if (mode === 'riches') {
-            maxLbl.textContent = 'Stops (1–100)';
-            maxInp.min = '1';
-            maxInp.max = '100';
-            maxInp.placeholder = '25';
-            if (!deckState.plotFormDirty.has('phonePlotMaxHopsInput') && !maxInp.value) {
-              maxInp.value = '25';
-            }
-          } else {
-            maxLbl.textContent = 'Max Hops / Results';
-            maxInp.placeholder = '30';
-          }
-        }
-        const extraLbl = document.getElementById('phonePlotExtraLabel');
-        const extraInp = document.getElementById('phonePlotExtraInput');
-        if (extraLbl && extraInp) {
-          if (mode === 'riches') {
-            extraLbl.textContent = 'Min Body Value (Cr)';
-            extraInp.placeholder = '500000';
-          } else {
-            extraLbl.textContent = 'Efficiency (%)';
-            extraInp.placeholder = '60';
-          }
-        }
       }
 
       function syncPhonePlotFormFields(t) {
@@ -2905,17 +3015,73 @@
           if (!el || deckState.plotFormDirty.has(id) || document.activeElement === el) return;
           if (val != null && String(val).trim() !== '' && !el.value) el.value = String(val);
         };
-        setIfClean('phonePlotSourceInput', tel.star_system || '');
-        const mode = document.getElementById('phonePlotModeSelect')?.value || 'neutron';
-        const jrEl = document.getElementById('phonePlotJumpInput');
-        if (jrEl && !deckState.plotFormDirty.has('phonePlotJumpInput') && document.activeElement !== jrEl) {
-          const maxJr = Number(tel.max_jump_range || 0);
-          const curJr = Number(tel.current_jump_range || 0);
-          const ladenJr = Number(tel.laden_jump_range || 0);
-          const prefJr = mode === 'cargo' ? (ladenJr || curJr || maxJr) : (curJr || maxJr);
-          if (prefJr > 0) jrEl.value = prefJr.toFixed(2);
+        const setSyncedVal = (id, val) => {
+          const el = document.getElementById(id);
+          if (!el || deckState.plotFormDirty.has(id) || document.activeElement === el) return;
+          if (val != null && String(val).trim() !== '') el.value = String(val);
+        };
+        const curSys = tel.star_system || '';
+        const tabDataPre = (deckState.latestMsg && deckState.latestMsg.tab_data) || {};
+        const plotterPre = tabDataPre.plotter || tel.plotter || {};
+        const carrierSysVal = String(
+          (tel.carrier_poi && tel.carrier_poi.system)
+          || (tel.ed_carrier && tel.ed_carrier.current_system)
+          || (plotterPre && plotterPre.telemetry && plotterPre.telemetry.carrier_poi_system)
+          || ''
+        ).trim();
+        ['phonePlotSourceInput', 'phonePlotCargoSourceInput', 'phonePlotXenoSourceInput',
+          'phonePlotRichesSourceInput'].forEach((id) => setIfClean(id, curSys));
+        const pCarSrc = document.getElementById('phonePlotCarrierSourceInput');
+        if (pCarSrc) {
+          pCarSrc.placeholder = carrierSysVal ? `Carrier POI: ${carrierSysVal}` : 'Current system';
+          if (!deckState.plotFormDirty.has('phonePlotCarrierSourceInput') && document.activeElement !== pCarSrc) {
+            if (carrierSysVal) pCarSrc.value = carrierSysVal;
+            else if (curSys && !pCarSrc.value) pCarSrc.value = curSys;
+          }
         }
+        const pCarDest = document.getElementById('phonePlotCarrierDestInput');
+        if (pCarDest) {
+          pCarDest.placeholder = 'Target system or POI (e.g. current ship, Colonia)';
+        }
+        const phonePoiDl = document.getElementById('phoneEdPoiDatalist');
+        if (phonePoiDl) {
+          const pois = (Array.isArray(tel.known_pois) && tel.known_pois.length)
+            ? tel.known_pois
+            : ((plotterPre && plotterPre.telemetry && Array.isArray(plotterPre.telemetry.known_pois)) ? plotterPre.telemetry.known_pois : []);
+          const opts = [];
+          const seenOpt = new Set();
+          if (curSys) {
+            seenOpt.add(curSys.toLowerCase());
+            opts.push(`<option value="${esc(curSys)}">Current Ship System</option>`);
+          }
+          if (carrierSysVal && !seenOpt.has(carrierSysVal.toLowerCase())) {
+            seenOpt.add(carrierSysVal.toLowerCase());
+            const cLbl = (tel.carrier_poi && tel.carrier_poi.name) ? `${tel.carrier_poi.name} (Carrier POI)` : 'Fleet Carrier POI';
+            opts.push(`<option value="${esc(carrierSysVal)}">${esc(cLbl)}</option>`);
+          }
+          pois.forEach((p) => {
+            if (!p || !p.system) return;
+            const psys = String(p.system).trim();
+            if (!psys || seenOpt.has(psys.toLowerCase())) return;
+            seenOpt.add(psys.toLowerCase());
+            const lbl = p.name ? `${p.name} (${psys})` : psys;
+            opts.push(`<option value="${esc(psys)}">${esc(lbl)}</option>`);
+          });
+          phonePoiDl.innerHTML = opts.join('');
+        }
+
+        const maxJr = Number(tel.max_jump_range || 0);
+        const curJr = Number(tel.current_jump_range || 0);
+        const ladenJr = Number(tel.laden_jump_range || 0);
+        const unladenJr = curJr || maxJr;
+        const cargoJr = ladenJr || curJr || maxJr;
+        if (unladenJr > 0) {
+          setSyncedVal('phonePlotJumpInput', unladenJr.toFixed(2));
+          setSyncedVal('phonePlotXenoJumpInput', unladenJr.toFixed(2));
+        }
+        if (cargoJr > 0) setSyncedVal('phonePlotCargoJumpInput', cargoJr.toFixed(2));
         if (Number(tel.cargo_capacity || 0) > 0) setIfClean('phonePlotCargoInput', tel.cargo_capacity);
+
         const fc = tel.ed_carrier || {};
         if (fc.fuel_level != null) setIfClean('phonePlotTritiumInput', fc.fuel_level);
         if (fc.space_usage && typeof fc.space_usage === 'object') {
@@ -2923,6 +3089,60 @@
           const capUsed = Number(u.cargo || 0) + Number(u.crew || 0) + Number(u.ship_packs || 0) + Number(u.module_packs || 0);
           if (capUsed > 0) setIfClean('phonePlotCapUsedInput', capUsed);
         }
+
+        const tabData = (deckState.latestMsg && deckState.latestMsg.tab_data) || {};
+        const plotter = tabData.plotter || tel.plotter || {};
+        const uiState = (plotter && plotter.ui_state) || {};
+
+        const cargoMode = uiState.cargo_route_mode || 'multi_hop';
+        document.querySelectorAll('#phonePlotCargoModeToggle [data-phone-cargo-mode]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-phone-cargo-mode') === cargoMode);
+        });
+        const cargoHopsVal = Math.max(1, Math.min(20, Number(uiState.cargo_max_hops || 10) || 10));
+        setSyncedVal('phonePlotCargoHopsInput', cargoHopsVal);
+        document.querySelectorAll('#phoneCargoHopsRow [data-phone-cargo-hops]').forEach((b) => {
+          b.classList.toggle('active', Number(b.getAttribute('data-phone-cargo-hops')) === cargoHopsVal);
+        });
+        const cargoHopsRow = document.getElementById('phoneCargoHopsRow');
+        if (cargoHopsRow) cargoHopsRow.classList.toggle('hidden', cargoMode === 'loop');
+
+        const cargoFilter = uiState.cargo_facility_filter || 'ports_and_settlements';
+        document.querySelectorAll('#phonePlotCargoFacilityToggle [data-phone-cargo-filter]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-phone-cargo-filter') === cargoFilter);
+        });
+
+        const chkXeno = document.getElementById('chkPhonePlotXenoHighPayout');
+        if (chkXeno && typeof uiState.xeno_high_payout_only === 'boolean') {
+          chkXeno.checked = uiState.xeno_high_payout_only;
+        }
+        if (uiState.xeno_radius != null) setSyncedVal('phonePlotXenoRadiusInput', uiState.xeno_radius);
+
+        const rStops = Math.max(1, Math.min(100, Number(uiState.riches_stops || 25) || 25));
+        setSyncedVal('phonePlotMaxHopsInput', rStops);
+        document.querySelectorAll('#phoneRichesPresetsRow [data-phone-riches-stops]').forEach((b) => {
+          b.classList.toggle('active', Number(b.getAttribute('data-phone-riches-stops')) === rStops);
+        });
+        if (uiState.riches_radius != null) setSyncedVal('phonePlotRadiusInput', uiState.riches_radius);
+        if (uiState.riches_min_value != null) setSyncedVal('phonePlotRichesMinValInput', uiState.riches_min_value);
+
+        const sHops = Math.max(2, Math.min(20, Number(uiState.shadow_hops || 5) || 5));
+        const sLeg = Math.max(15, Math.min(120, Number(uiState.shadow_max_leg_ly || 45) || 45));
+        setSyncedVal('phonePlotShadowHopsInput', sHops);
+        setSyncedVal('phonePlotShadowLegInput', sLeg);
+        document.querySelectorAll('#phonePlotShadowHopsRow [data-phone-shadow-hops]').forEach((b) => {
+          b.classList.toggle('active', Number(b.getAttribute('data-phone-shadow-hops')) === sHops);
+        });
+        const pirShadowHops = document.getElementById('inpPhoneShadowHops');
+        if (pirShadowHops && !deckState.plotFormDirty.has('inpPhoneShadowHops') && document.activeElement !== pirShadowHops) {
+          pirShadowHops.value = String(sHops);
+        }
+        const pirShadowLeg = document.getElementById('inpPhoneShadowLegLy');
+        if (pirShadowLeg && !deckState.plotFormDirty.has('inpPhoneShadowLegLy') && document.activeElement !== pirShadowLeg) {
+          pirShadowLeg.value = String(sLeg);
+        }
+        document.querySelectorAll('#phoneShadowHopsPresets [data-phone-shadow-hops]').forEach((b) => {
+          b.classList.toggle('active', Number(b.getAttribute('data-phone-shadow-hops')) === sHops);
+        });
         updatePhonePlotFormVisibility();
       }
       /* === END ROUTE PLOTTER FORM === */
@@ -3821,17 +4041,56 @@
         renderPhonePiracyCatalog(deckState.piracyTierFilter || 'all');
       }
 
+      const _phonePiracyBusyTimers = {};
+      function setPhonePiracyButtonBusy(btnId, busy, busyLabel) {
+        const btn = document.getElementById(btnId);
+        if (!btn) return;
+        if (_phonePiracyBusyTimers[btnId]) {
+          clearTimeout(_phonePiracyBusyTimers[btnId]);
+          delete _phonePiracyBusyTimers[btnId];
+        }
+        if (busy) {
+          if (!btn.dataset.origText) btn.dataset.origText = btn.textContent;
+          btn.disabled = true;
+          if (busyLabel) btn.textContent = busyLabel;
+          _phonePiracyBusyTimers[btnId] = setTimeout(() => {
+            btn.disabled = false;
+            if (btn.dataset.origText) btn.textContent = btn.dataset.origText;
+            delete _phonePiracyBusyTimers[btnId];
+          }, 15000);
+        } else {
+          btn.disabled = false;
+          if (btn.dataset.origText) btn.textContent = btn.dataset.origText;
+        }
+      }
+
+      function renderPhonePiracyAlertBanner(res) {
+        if (!res) return '';
+        if (res.error) {
+          return `<div class="empty-state" style="color:var(--tone-crimson-text);margin-bottom:6px;">${esc(res.error)}</div>`;
+        }
+        if (res.warning) {
+          return `<div class="empty-state" style="color:var(--tone-amber-text);margin-bottom:6px;">${esc(res.warning)}</div>`;
+        }
+        if (res.ok === false && res.message) {
+          return `<div class="empty-state" style="color:var(--tone-crimson-text);margin-bottom:6px;">${esc(res.message)}</div>`;
+        }
+        return '';
+      }
+
       function renderPhonePiracyCorridors(res) {
+        setPhonePiracyButtonBusy('btnPhonePlanCorridor', false);
         const body = document.getElementById('phonePiracyCorridorBody');
         if (!body) return;
         if (res && res.reference_system) updatePhonePiracyRefBadge(res.reference_system);
+        const banner = renderPhonePiracyAlertBanner(res);
         const rows = Array.isArray(res && res.corridors) ? res.corridors : [];
         deckState.piracyCorridors = rows;
         if (!rows.length) {
-          body.innerHTML = `<div class="empty-state">${esc((res && res.message) || 'No 2-leg corridors found in range.')}</div>`;
+          body.innerHTML = banner || `<div class="empty-state">${esc((res && res.message) || 'No 2-leg corridors found in range.')}</div>`;
           return;
         }
-        body.innerHTML = rows.map((c, idx) => {
+        body.innerHTML = banner + rows.map((c, idx) => {
           const rc = c.recommended_cargo || {};
           const cargoLine = rc.name
             ? `Buy ${rc.name} • ${Number(rc.buy_price || 0).toLocaleString()} Cr${rc.stock ? ` • ${Number(rc.stock).toLocaleString()}t` : ''} • ${c.prohibited_confirmed ? 'Prohibited Confirmed' : 'Verify prohibition'}`
@@ -3854,32 +4113,40 @@
               <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
                 <button type="button" class="btn-sm" data-pir-copy="${esc(c.source_system)}">Copy Source</button>
                 <button type="button" class="btn-sm" data-pir-copy="${esc(c.drop_system)}">Copy Drop</button>
-                <button type="button" class="btn-sm" data-pir-start-corridor="${idx}">Start Run</button>
+                <button type="button" class="btn-sm" data-pir-plot="${esc(c.source_system)}">Plot Source</button>
+                <button type="button" class="btn-sm" data-pir-plot="${esc(c.drop_system)}">Plot Drop</button>
               </div>
             </div>`;
         }).join('');
       }
 
       function renderPhonePiracyShadowRun(res) {
+        setPhonePiracyButtonBusy('btnPhonePlanShadow', false);
         const sumEl = document.getElementById('phonePiracyShadowSummary');
         const body = document.getElementById('phonePiracyShadowBody');
         const startBtn = document.getElementById('btnPhoneStartShadow');
         if (!sumEl || !body) return;
         if (res && res.reference_system) updatePhonePiracyRefBadge(res.reference_system);
         const hops = Array.isArray(res && res.hops) ? res.hops : [];
-        if (!res || !res.success || !hops.length) {
+        if (!res || !res.success || res.ok === false || !hops.length) {
           deckState.piracyShadowRun = null;
           if (startBtn) startBtn.classList.add('hidden');
-          sumEl.innerHTML = `<span style="color:var(--tone-crimson-text);">${esc((res && (res.error || res.message)) || 'Unable to plan Shadow Run.')}</span>`;
+          sumEl.innerHTML = `<span style="color:var(--tone-crimson-text);">${esc((res && (res.error || res.warning || res.message)) || 'Unable to plan Shadow Run.')}</span>`;
           body.innerHTML = '';
           return;
         }
         deckState.piracyShadowRun = res;
         if (startBtn) startBtn.classList.remove('hidden');
-        sumEl.innerHTML = `<strong>${Number(res.total_hops || hops.length)} Hops (${Number(res.total_stops || hops.length * 2)} Stops)</strong> • ${Number(res.total_ly || 0).toFixed(1)} LY • <strong style="color:var(--tone-emerald-text);">${esc(res.total_est_profit_label || '')}</strong>`;
-        body.innerHTML = hops.map((h) => {
+        const warnLine = res.warning ? `<div style="font-size:0.68rem;color:var(--tone-amber-text);margin-top:4px;">${esc(res.warning)}</div>` : '';
+        sumEl.innerHTML = `<strong>${Number(res.total_hops || hops.length)} Hops (${Number(res.total_stops || hops.length * 2)} Stops)</strong> • ${Number(res.total_ly || 0).toFixed(1)} LY • <strong style="color:var(--tone-emerald-text);">${esc(res.total_est_profit_label || '')}</strong>${warnLine}`;
+        body.innerHTML = hops.map((h, idx) => {
           const rc = h.recommended_cargo || {};
+          const bh = h.legal_backhaul || null;
+          const nextH = hops[idx + 1] || null;
           const riskCls = h.risk_level === 'high' ? 'pir-risk-high' : (h.risk_level === 'low' ? 'pir-risk-low' : 'pir-risk-medium');
+          const backhaulRow = (bh && nextH)
+            ? `<div style="font-size:0.68rem;color:var(--tone-cyan-bright);margin-top:2px;">↳ Legal Backhaul: Buy ${esc(bh.name || 'Cargo')} → ${esc(nextH.source_system || '')}${nextH.source_station ? ` (${esc(nextH.source_station)})` : ''} • ${esc(bh.est_profit_label || '')}</div>`
+            : '';
           return `
             <div class="pir-row">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -3889,24 +4156,27 @@
               <div style="font-size:0.68rem;color:var(--dim);">
                 ${esc(h.source_station)} → ${esc(h.drop_station)} • Buy ${esc(rc.name || 'Contraband')} • <span style="color:var(--tone-emerald-text);">${esc(h.est_profit_label || '')}</span>
               </div>
+              ${backhaulRow}
             </div>`;
         }).join('');
       }
 
       function renderPhonePiracyFinderResults(mode, res) {
+        setPhonePiracyButtonBusy('btnPhonePirRunFinder', false);
         if (!deckState.piracyFinderCache) deckState.piracyFinderCache = {};
         if (res) deckState.piracyFinderCache[mode] = res;
         if ((deckState.piracyFinderMode || 'cleaners') !== mode) return;
         const body = document.getElementById('phonePiracyFinderBody');
         if (!body) return;
         if (res && res.reference_system) updatePhonePiracyRefBadge(res.reference_system);
+        const banner = renderPhonePiracyAlertBanner(res);
         if (mode === 'criminal_systems') {
           const list = Array.isArray(res && res.systems) ? res.systems : [];
           if (!list.length) {
-            body.innerHTML = '<div class="empty-state">No Criminal systems found in radius.</div>';
+            body.innerHTML = banner || '<div class="empty-state">No Criminal systems found in radius.</div>';
             return;
           }
-          body.innerHTML = list.map((s) => `
+          body.innerHTML = banner + list.map((s) => `
             <div class="pir-row">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                 <strong>${esc(s.name)}</strong>
@@ -3924,10 +4194,10 @@
         }
         const stns = Array.isArray(res && res.stations) ? res.stations : [];
         if (!stns.length) {
-          body.innerHTML = '<div class="empty-state">No matching stations found.</div>';
+          body.innerHTML = banner || '<div class="empty-state">No matching stations found.</div>';
           return;
         }
-        body.innerHTML = stns.map((st) => {
+        body.innerHTML = banner + stns.map((st) => {
           const statusBadge = mode === 'cleaners'
             ? `<span class="pir-tier-pill ${st.cleaner_status === 'candidate' ? 'pir-candidate-badge' : 'pir-confirmed-badge'}">${esc(st.cleaner_status_label || (st.cleaner_status === 'candidate' ? 'Candidate Cleaner' : 'Confirmed Cleaner'))}</span>`
             : '';
@@ -4272,12 +4542,17 @@
       /* === END SURFACE NAV & EXOBIO RADAR === */
 
       /* === ROUTE PLOTTER FORM === */
-      document.getElementById('phonePlotModeSelect')?.addEventListener('change', () => {
-        syncPhonePlotFormFields((deckState.latestMsg && deckState.latestMsg.telemetry) || {});
-      });
-      ['phonePlotSourceInput', 'phonePlotDestInput', 'phonePlotJumpInput', 'phonePlotRadiusInput',
-        'phonePlotMaxHopsInput', 'phonePlotCargoInput', 'phonePlotExtraInput', 'phonePlotTritiumInput',
-        'phonePlotCapUsedInput'].forEach((id) => {
+      function pushPhonePlotterPrefs(prefs) {
+        const gid = deckState.latestMsg.game_id || 'elite_dangerous';
+        sendAction('extension_action', { game_id: gid, ext_action: 'set_plotter_prefs', data: prefs });
+      }
+      ['phonePlotSourceInput', 'phonePlotDestInput', 'phonePlotJumpInput', 'phonePlotExtraInput',
+        'phonePlotCargoSourceInput', 'phonePlotCargoJumpInput', 'phonePlotCargoInput', 'phonePlotCargoHopsInput',
+        'phonePlotXenoSourceInput', 'phonePlotXenoDestInput', 'phonePlotXenoRadiusInput', 'phonePlotXenoJumpInput',
+        'phonePlotCarrierSourceInput', 'phonePlotCarrierDestInput', 'phonePlotTritiumInput', 'phonePlotCapUsedInput',
+        'phonePlotRichesSourceInput', 'phonePlotRichesDestInput', 'phonePlotRadiusInput', 'phonePlotRichesMinValInput',
+        'phonePlotMaxHopsInput', 'phonePlotShadowHopsInput', 'phonePlotShadowLegInput',
+        'inpPhoneShadowHops', 'inpPhoneShadowLegLy'].forEach((id) => {
         document.getElementById(id)?.addEventListener('input', () => {
           deckState.plotFormDirty.add(id);
         });
@@ -4286,54 +4561,176 @@
         pill.addEventListener('click', () => {
           const val = Math.max(1, Math.min(100, Number(pill.getAttribute('data-phone-riches-stops') || 25) || 25));
           const inp = document.getElementById('phonePlotMaxHopsInput');
-          if (inp) inp.value = String(val);
+          if (inp) { inp.value = String(val); deckState.plotFormDirty.delete('phonePlotMaxHopsInput'); }
           document.querySelectorAll('#phoneRichesPresetsRow [data-phone-riches-stops]').forEach((b) => {
             b.classList.toggle('active', b === pill);
           });
+          pushPhonePlotterPrefs({ riches_stops: val });
         });
       });
-      document.getElementById('phonePlotMaxHopsInput')?.addEventListener('input', (ev) => {
-        const val = Number(ev.target && ev.target.value);
+      document.getElementById('phonePlotMaxHopsInput')?.addEventListener('change', (ev) => {
+        const val = Math.max(1, Math.min(100, Number(ev.target && ev.target.value) || 25));
+        deckState.plotFormDirty.delete('phonePlotMaxHopsInput');
         document.querySelectorAll('#phoneRichesPresetsRow [data-phone-riches-stops]').forEach((b) => {
           b.classList.toggle('active', Number(b.getAttribute('data-phone-riches-stops')) === val);
         });
+        pushPhonePlotterPrefs({ riches_stops: val });
       });
-      document.getElementById('btnPhonePlotRoute')?.addEventListener('click', () => {
-        const mode = document.getElementById('phonePlotModeSelect')?.value || 'neutron';
-        const val = (id) => String(document.getElementById(id)?.value || '').trim();
-        const numOrNull = (id) => { const s = val(id); return s ? Number(s) : null; };
-        const payload = {
-          route_type: mode,
-          source: val('phonePlotSourceInput') || null,
-          destination: val('phonePlotDestInput') || null,
-          jump_range: numOrNull('phonePlotJumpInput'),
-        };
-        if (mode === 'neutron') {
-          payload.efficiency = numOrNull('phonePlotExtraInput') || 60;
-        } else if (mode === 'cargo') {
-          payload.max_hops = numOrNull('phonePlotMaxHopsInput') || 5;
-          payload.cargo_capacity = numOrNull('phonePlotCargoInput');
-          payload.max_ls = numOrNull('phonePlotRadiusInput') || 5000;
-        } else if (mode === 'xeno') {
-          payload.radius = numOrNull('phonePlotRadiusInput') || 50;
-          payload.max_systems = numOrNull('phonePlotMaxHopsInput') || 30;
-        } else if (mode === 'carrier') {
-          payload.tritium_fuel = numOrNull('phonePlotTritiumInput');
-          payload.capacity_used = numOrNull('phonePlotCapUsedInput');
-        } else if (mode === 'riches') {
-          payload.radius = numOrNull('phonePlotRadiusInput') || 25;
-          const rawRes = numOrNull('phonePlotMaxHopsInput');
-          payload.max_results = Math.max(1, Math.min(100, rawRes != null ? Math.round(rawRes) : 25));
-          payload.min_value = numOrNull('phonePlotExtraInput') || 500000;
-        }
-        const stEl = document.getElementById('phonePlotFormStatus');
-        if (stEl) { stEl.textContent = 'Plotting via Spansh…'; stEl.classList.remove('hidden'); }
+      document.getElementById('phonePlotRadiusInput')?.addEventListener('change', (ev) => {
+        const val = Math.max(5, Math.min(250, Number(ev.target && ev.target.value) || 25));
+        deckState.plotFormDirty.delete('phonePlotRadiusInput');
+        pushPhonePlotterPrefs({ riches_radius: val });
+      });
+      document.getElementById('phonePlotRichesMinValInput')?.addEventListener('change', (ev) => {
+        const val = Math.max(0, Number(ev.target && ev.target.value) || 500000);
+        deckState.plotFormDirty.delete('phonePlotRichesMinValInput');
+        pushPhonePlotterPrefs({ riches_min_value: val });
+      });
+      document.querySelectorAll('#phonePlotCargoModeToggle [data-phone-cargo-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const cmode = btn.getAttribute('data-phone-cargo-mode') || 'multi_hop';
+          document.querySelectorAll('#phonePlotCargoModeToggle [data-phone-cargo-mode]').forEach((b) => {
+            b.classList.toggle('active', b === btn);
+          });
+          const hopsRow = document.getElementById('phoneCargoHopsRow');
+          if (hopsRow) hopsRow.classList.toggle('hidden', cmode === 'loop');
+          const gid = deckState.latestMsg.game_id || 'elite_dangerous';
+          sendAction('extension_action', { game_id: gid, ext_action: 'set_cargo_route_mode', data: { mode: cmode } });
+        });
+      });
+      document.querySelectorAll('#phoneCargoHopsRow [data-phone-cargo-hops]').forEach((pill) => {
+        pill.addEventListener('click', () => {
+          const val = Math.max(1, Math.min(20, Number(pill.getAttribute('data-phone-cargo-hops') || 10) || 10));
+          const inp = document.getElementById('phonePlotCargoHopsInput');
+          if (inp) { inp.value = String(val); deckState.plotFormDirty.delete('phonePlotCargoHopsInput'); }
+          document.querySelectorAll('#phoneCargoHopsRow [data-phone-cargo-hops]').forEach((b) => {
+            b.classList.toggle('active', b === pill);
+          });
+          pushPhonePlotterPrefs({ cargo_max_hops: val });
+        });
+      });
+      document.getElementById('phonePlotCargoHopsInput')?.addEventListener('change', (ev) => {
+        const val = Math.max(1, Math.min(20, Number(ev.target && ev.target.value) || 10));
+        deckState.plotFormDirty.delete('phonePlotCargoHopsInput');
+        document.querySelectorAll('#phoneCargoHopsRow [data-phone-cargo-hops]').forEach((b) => {
+          b.classList.toggle('active', Number(b.getAttribute('data-phone-cargo-hops')) === val);
+        });
+        pushPhonePlotterPrefs({ cargo_max_hops: val });
+      });
+      document.querySelectorAll('#phonePlotCargoFacilityToggle [data-phone-cargo-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const ff = btn.getAttribute('data-phone-cargo-filter') || 'ports_and_settlements';
+          document.querySelectorAll('#phonePlotCargoFacilityToggle [data-phone-cargo-filter]').forEach((b) => {
+            b.classList.toggle('active', b === btn);
+          });
+          const gid = deckState.latestMsg.game_id || 'elite_dangerous';
+          sendAction('extension_action', { game_id: gid, ext_action: 'set_cargo_facility_filter', data: { facility_filter: ff } });
+        });
+      });
+      document.getElementById('chkPhonePlotXenoHighPayout')?.addEventListener('change', (ev) => {
         const gid = deckState.latestMsg.game_id || 'elite_dangerous';
-        sendAction('extension_action', { game_id: gid, ext_action: 'plot_spansh_route', data: payload });
+        sendAction('extension_action', { game_id: gid, ext_action: 'set_xeno_high_payout', data: { enabled: Boolean(ev.target && ev.target.checked) } });
+      });
+      document.getElementById('phonePlotXenoRadiusInput')?.addEventListener('change', (ev) => {
+        const val = Math.max(5, Math.min(250, Number(ev.target && ev.target.value) || 50));
+        deckState.plotFormDirty.delete('phonePlotXenoRadiusInput');
+        pushPhonePlotterPrefs({ xeno_radius: val });
+      });
+      document.querySelectorAll('#phonePlotShadowHopsRow [data-phone-shadow-hops]').forEach((pill) => {
+        pill.addEventListener('click', () => {
+          const val = Math.max(2, Math.min(20, Number(pill.getAttribute('data-phone-shadow-hops') || 5) || 5));
+          const inp = document.getElementById('phonePlotShadowHopsInput');
+          if (inp) { inp.value = String(val); deckState.plotFormDirty.delete('phonePlotShadowHopsInput'); }
+          document.querySelectorAll('#phonePlotShadowHopsRow [data-phone-shadow-hops]').forEach((b) => {
+            b.classList.toggle('active', b === pill);
+          });
+          pushPhonePlotterPrefs({ shadow_hops: val });
+        });
+      });
+      document.getElementById('phonePlotShadowHopsInput')?.addEventListener('change', (ev) => {
+        const val = Math.max(2, Math.min(20, Number(ev.target && ev.target.value) || 5));
+        deckState.plotFormDirty.delete('phonePlotShadowHopsInput');
+        pushPhonePlotterPrefs({ shadow_hops: val });
+      });
+      document.getElementById('phonePlotShadowLegInput')?.addEventListener('change', (ev) => {
+        const val = Math.max(15, Math.min(120, Number(ev.target && ev.target.value) || 45));
+        deckState.plotFormDirty.delete('phonePlotShadowLegInput');
+        pushPhonePlotterPrefs({ shadow_max_leg_ly: val });
+      });
+      document.querySelectorAll('#phoneInlinePlotCard [data-phone-inline-plot]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-phone-inline-plot') || 'neutron';
+          const val = (id) => String(document.getElementById(id)?.value || '').trim();
+          const numOrNull = (id) => { const s = val(id); return s ? Number(s) : null; };
+          const payload = { route_type: mode };
+          if (mode === 'neutron') {
+            payload.source = val('phonePlotSourceInput') || null;
+            payload.destination = val('phonePlotDestInput') || null;
+            payload.jump_range = numOrNull('phonePlotJumpInput');
+            payload.efficiency = numOrNull('phonePlotExtraInput') || 60;
+          } else if (mode === 'cargo') {
+            const activeCargoBtn = document.querySelector('#phonePlotCargoModeToggle [data-phone-cargo-mode].active');
+            const cargoRouteMode = (activeCargoBtn && activeCargoBtn.getAttribute('data-phone-cargo-mode')) || 'multi_hop';
+            const activeFacBtn = document.querySelector('#phonePlotCargoFacilityToggle [data-phone-cargo-filter].active');
+            payload.source = val('phonePlotCargoSourceInput') || null;
+            payload.jump_range = numOrNull('phonePlotCargoJumpInput');
+            payload.cargo_capacity = numOrNull('phonePlotCargoInput');
+            payload.cargo_route_mode = cargoRouteMode;
+            payload.allow_loop = cargoRouteMode === 'loop';
+            payload.max_hops = cargoRouteMode === 'loop' ? 2 : Math.max(1, Math.min(20, numOrNull('phonePlotCargoHopsInput') || 10));
+            payload.facility_filter = (activeFacBtn && activeFacBtn.getAttribute('data-phone-cargo-filter')) || 'ports_and_settlements';
+          } else if (mode === 'xeno') {
+            payload.source = val('phonePlotXenoSourceInput') || null;
+            payload.destination = val('phonePlotXenoDestInput') || null;
+            payload.jump_range = numOrNull('phonePlotXenoJumpInput');
+            payload.radius = numOrNull('phonePlotXenoRadiusInput') || 50;
+            payload.high_payout_only = Boolean(document.getElementById('chkPhonePlotXenoHighPayout')?.checked);
+          } else if (mode === 'carrier') {
+            payload.source = val('phonePlotCarrierSourceInput') || null;
+            payload.destination = val('phonePlotCarrierDestInput') || null;
+            payload.tritium_fuel = numOrNull('phonePlotTritiumInput');
+            payload.capacity_used = numOrNull('phonePlotCapUsedInput');
+          } else if (mode === 'riches') {
+            payload.source = val('phonePlotRichesSourceInput') || null;
+            payload.destination = val('phonePlotRichesDestInput') || null;
+            payload.radius = numOrNull('phonePlotRadiusInput') || 25;
+            const rawRes = numOrNull('phonePlotMaxHopsInput');
+            payload.max_results = Math.max(1, Math.min(100, rawRes != null ? Math.round(rawRes) : 25));
+            payload.min_value = numOrNull('phonePlotRichesMinValInput') || 500000;
+          } else if (mode === 'shadow') {
+            payload.hops = Math.max(2, Math.min(20, numOrNull('phonePlotShadowHopsInput') || 5));
+            payload.max_leg_ly = Math.max(15, Math.min(120, numOrNull('phonePlotShadowLegInput') || 45));
+          }
+          if (!btn.dataset.origText) btn.dataset.origText = btn.textContent;
+          if (btn._plotTimeoutId) clearTimeout(btn._plotTimeoutId);
+          btn.disabled = true;
+          btn.textContent = mode === 'shadow' ? 'Planning...' : 'Plotting...';
+          const stEl = document.getElementById('phonePlotFormStatus');
+          if (stEl) { stEl.textContent = mode === 'shadow' ? 'Planning Shadow Run…' : 'Plotting via Spansh…'; stEl.classList.remove('hidden'); }
+          btn._plotTimeoutId = setTimeout(() => {
+            if (btn.disabled) {
+              btn.disabled = false;
+              if (btn.dataset.origText) btn.textContent = btn.dataset.origText;
+              if (stEl && (stEl.textContent === 'Plotting via Spansh…' || stEl.textContent === 'Planning Shadow Run…')) {
+                stEl.textContent = 'Request timed out — please retry.';
+              }
+            }
+          }, 35000);
+          const gid = deckState.latestMsg.game_id || 'elite_dangerous';
+          sendAction('extension_action', { game_id: gid, ext_action: 'plot_spansh_route', data: payload });
+        });
       });
       document.getElementById('btnPhoneClearRoute')?.addEventListener('click', () => {
         const gid = deckState.latestMsg.game_id || 'elite_dangerous';
         sendAction('extension_action', { game_id: gid, ext_action: 'clear_active_route', data: { route_type: deckState.selectedRouteType } });
+      });
+      document.getElementById('routeHops')?.addEventListener('click', (ev) => {
+        const btn = ev.target && ev.target.closest ? ev.target.closest('[data-pir-copy]') : null;
+        if (!btn) return;
+        const sysName = btn.getAttribute('data-pir-copy') || '';
+        if (sysName) {
+          sendAction('copy_next_system', { system_name: sysName, route_type: deckState.selectedRouteType });
+        }
       });
       /* === END ROUTE PLOTTER FORM === */
 
@@ -4724,6 +5121,13 @@
               snavSt.classList.remove('hidden');
             }
           } else if (extAct === 'plot_spansh_route' || extAct === 'clear_active_route') {
+            document.querySelectorAll('#phoneInlinePlotCard [data-phone-inline-plot]').forEach((b) => {
+              b.disabled = false;
+              if (b.dataset.origText) b.textContent = b.dataset.origText;
+            });
+            if (res.active_smuggling_run !== undefined) {
+              renderPhonePiracyActiveRun(res.active_smuggling_run);
+            }
             if (res.plotter) {
               if (!deckState.latestMsg.tab_data) deckState.latestMsg.tab_data = {};
               deckState.latestMsg.tab_data.plotter = res.plotter;
@@ -4735,7 +5139,13 @@
             }
             const pSt = document.getElementById('phonePlotFormStatus');
             if (pSt) {
-              pSt.textContent = res.success ? (extAct === 'plot_spansh_route' ? `Route plotted (${res.total_hops || 0} hops).` : 'Route cleared.') : (res.error || 'Plot failed.');
+              if (res.success) {
+                if (extAct === 'clear_active_route') pSt.textContent = 'Route cleared.';
+                else if (res.route_type === 'shadow') pSt.textContent = 'Shadow Run planned & active.';
+                else pSt.textContent = `Route plotted (${res.total_hops || 0} hops).`;
+              } else {
+                pSt.textContent = res.error || 'Plot failed.';
+              }
               pSt.classList.remove('hidden');
             }
           } else if (extAct === 'clear_massacre_stack') {
@@ -4756,6 +5166,22 @@
             if ('active_smuggling_run' in res) {
               renderPhonePiracyActiveRun(res.active_smuggling_run);
             }
+            if (res.plotter) {
+              if (!deckState.latestMsg) deckState.latestMsg = {};
+              if (!deckState.latestMsg.tab_data) deckState.latestMsg.tab_data = {};
+              deckState.latestMsg.tab_data.plotter = res.plotter;
+              if (extAct === 'piracy_start_run' && res.plotter.active_route_type === 'shadow') {
+                deckState.selectedRouteType = 'shadow';
+                deckState.routeUserPicked = true;
+              }
+              if (deckState.activeTab === 'route') renderRoute();
+            }
+          } else if ((extAct === 'set_cargo_route_mode' || extAct === 'set_plotter_prefs' || extAct === 'set_cargo_facility_filter' || extAct === 'set_xeno_high_payout') && res.plotter) {
+            if (!deckState.latestMsg) deckState.latestMsg = {};
+            if (!deckState.latestMsg.tab_data) deckState.latestMsg.tab_data = {};
+            deckState.latestMsg.tab_data.plotter = res.plotter;
+            syncPhonePlotFormFields((deckState.latestMsg && deckState.latestMsg.telemetry) || {});
+            if (deckState.activeTab === 'route') renderRoute();
           } else if (extAct === 'piracy_find_record_cleaners') {
             renderPhonePiracyFinderResults('cleaners', res);
           } else if (extAct === 'piracy_find_black_markets') {
@@ -4779,8 +5205,9 @@
           black_markets: 'Lawful Black Markets',
           criminal_systems: 'Criminal Systems',
         };
+        setPhonePiracyButtonBusy('btnPhonePirRunFinder', true, 'Searching...');
         if (body && !(opts && opts.keepExisting)) {
-          body.innerHTML = `<div class="empty-state">Searching ${esc(labelMap[mode] || mode)}…</div>`;
+          body.innerHTML = `<div class="empty-state">Searching Spansh for ${esc(labelMap[mode] || mode)}…</div>`;
         }
         const highOnly = Boolean(document.getElementById('chkPhonePirHighCrimOnly')?.checked);
         const verOnly = Boolean(document.getElementById('chkPhonePirVerifiedOnly')?.checked);
@@ -4797,6 +5224,9 @@
         requestPhonePiracyOverview();
       });
       document.getElementById('btnPhonePlanCorridor')?.addEventListener('click', () => {
+        setPhonePiracyButtonBusy('btnPhonePlanCorridor', true, 'Planning...');
+        const body = document.getElementById('phonePiracyCorridorBody');
+        if (body) body.innerHTML = '<div class="empty-state">Planning corridors via Spansh…</div>';
         const gid = deckState.latestMsg.game_id || 'elite_dangerous';
         const srcRad = Number(document.getElementById('inpPhonePirSrcRad')?.value || 40);
         const dropRad = Number(document.getElementById('inpPhonePirDropRad')?.value || 45);
@@ -4855,6 +5285,11 @@
         });
       });
       document.getElementById('btnPhonePlanShadow')?.addEventListener('click', () => {
+        setPhonePiracyButtonBusy('btnPhonePlanShadow', true, 'Planning...');
+        const sumEl = document.getElementById('phonePiracyShadowSummary');
+        const body = document.getElementById('phonePiracyShadowBody');
+        if (sumEl) sumEl.textContent = 'Planning Shadow Run via Spansh…';
+        if (body) body.innerHTML = '';
         const gid = deckState.latestMsg.game_id || 'elite_dangerous';
         const hops = Math.max(2, Math.min(20, parseInt(document.getElementById('inpPhoneShadowHops')?.value || '5', 10) || 5));
         const maxLeg = Number(document.getElementById('inpPhoneShadowLegLy')?.value || 45);

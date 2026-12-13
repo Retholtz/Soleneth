@@ -351,6 +351,21 @@ class TestElitePlotterSpanshAndJournal(unittest.TestCase):
             unfiltered = plotter.set_xeno_high_payout_only(False)
             self.assertEqual(len(unfiltered["routes"]["xeno"]["hops"]), 3)
 
+    def test_cartography_label_and_cargo_route_mode_toggle(self):
+        from assets.game_modules.elite_dangerous.plotter import ROUTE_LABELS
+
+        self.assertEqual(ROUTE_LABELS["riches"], "Cartography Run")
+        self.assertEqual(ROUTE_LABELS["shadow"], "Shadow Run")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plotter = self._make_plotter(tmpdir, http_fn=lambda *_a, **_kw: (200, {}))
+            self.assertEqual(plotter.get_snapshot()["ui_state"]["cargo_route_mode"], "multi_hop")
+            res_loop = plotter.set_cargo_route_mode("loop")
+            self.assertTrue(res_loop["success"])
+            self.assertEqual(res_loop["ui_state"]["cargo_route_mode"], "loop")
+            res_mh = plotter.set_cargo_route_mode("multi_hop")
+            self.assertTrue(res_mh["success"])
+            self.assertEqual(res_mh["ui_state"]["cargo_route_mode"], "multi_hop")
+
 
 class TestEddnSyncAndConflictGuard(unittest.TestCase):
     def _make_fake_gm(self, profile):

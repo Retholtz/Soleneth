@@ -1970,6 +1970,11 @@
     "block scan": {
       "description": "Hold Manifest Scan Neutraliser for 3.0 seconds",
       "ack": "Manifest scan neutraliser engaged.",
+      "temporary_flag_guard": {
+        "flag": "hardpoints_deployed",
+        "toggle_action": "DeployHardpointToggle",
+        "settle_sec": 0.8
+      },
       "aliases": [
         "fire scan neutraliser",
         "scan neutraliser",
@@ -2235,6 +2240,16 @@
     "request docking": {
       "description": "Open the Left Panel, switch to Contacts, select the station/carrier, and request docking clearance (automatically zeros throttle at the end if Autodock Enabled is checked)",
       "condition": "!state.docked and !state.supercruise",
+      "condition_checks": [
+        {
+          "when": "state.docked",
+          "message": "Ship is already docked."
+        },
+        {
+          "when": "state.supercruise",
+          "message": "Cannot request docking while in supercruise."
+        }
+      ],
       "condition_skip_ack": "We need to be in normal space near a station or carrier (not docked or in supercruise) to request docking.",
       "ack": "Transmitting docking request now, Commander.",
       "aliases": [
@@ -2250,7 +2265,11 @@
           "goal": "Request Docking",
           "preferred_input": "keyboard",
           "max_steps": 5,
+          "max_attempts": 1,
+          "no_retry_on_failure": true,
           "abort_if_not_found": true,
+          "failure_callout": "Docking request failed, Commander — check range and request manually.",
+          "deny_callout": "Docking denied, Commander.",
           "verify_on_events": [
             "DockingGranted",
             "DockingRequested"
@@ -2325,6 +2344,18 @@
       "default_location": "Sol",
       "timeout_sec": 12.0,
       "max_results": 5,
+      "enforce_pad_filter": true,
+      "default_exclude_station_types": [
+        "Odyssey Settlement",
+        "Settlement",
+        "Surface Settlement"
+      ],
+      "allow_excluded_if_query_mentions": [
+        "settlement",
+        "odyssey",
+        "on-foot",
+        "surface settlement"
+      ],
       "fallback_to_web_search": true,
       "value_resolver": {
         "url": "https://spansh.co.uk/api/stations/field_values/market",
@@ -2359,7 +2390,7 @@
             }
           }
         ],
-        "size": 5
+        "size": 25
       },
       "results_path": "results",
       "result_fields": {
@@ -2411,6 +2442,18 @@
       "default_location": "Sol",
       "timeout_sec": 12.0,
       "max_results": 5,
+      "enforce_pad_filter": true,
+      "default_exclude_station_types": [
+        "Odyssey Settlement",
+        "Settlement",
+        "Surface Settlement"
+      ],
+      "allow_excluded_if_query_mentions": [
+        "settlement",
+        "odyssey",
+        "on-foot",
+        "surface settlement"
+      ],
       "fallback_to_web_search": true,
       "results_path": "results",
       "market_list_path": "market",
@@ -2455,6 +2498,18 @@
       "default_location": "Sol",
       "timeout_sec": 12.0,
       "max_results": 5,
+      "enforce_pad_filter": true,
+      "default_exclude_station_types": [
+        "Odyssey Settlement",
+        "Settlement",
+        "Surface Settlement"
+      ],
+      "allow_excluded_if_query_mentions": [
+        "settlement",
+        "odyssey",
+        "on-foot",
+        "surface settlement"
+      ],
       "fallback_to_web_search": true,
       "value_resolver": {
         "url": "https://spansh.co.uk/api/stations/field_values/modules",
@@ -2482,7 +2537,7 @@
             }
           }
         ],
-        "size": 5
+        "size": 25
       },
       "results_path": "results",
       "result_fields": {
@@ -2502,6 +2557,18 @@
       "default_location": "Sol",
       "timeout_sec": 12.0,
       "max_results": 5,
+      "enforce_pad_filter": true,
+      "default_exclude_station_types": [
+        "Odyssey Settlement",
+        "Settlement",
+        "Surface Settlement"
+      ],
+      "allow_excluded_if_query_mentions": [
+        "settlement",
+        "odyssey",
+        "on-foot",
+        "surface settlement"
+      ],
       "fallback_to_web_search": true,
       "value_resolver": {
         "url": "https://spansh.co.uk/api/stations/field_values/services",
@@ -2529,7 +2596,7 @@
             }
           }
         ],
-        "size": 5
+        "size": 25
       },
       "results_path": "results",
       "result_fields": {

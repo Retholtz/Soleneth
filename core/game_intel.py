@@ -447,25 +447,54 @@ def _load_local_origin_market(
     }
 
 
-def _station_supports_pad(rec: Dict[str, Any], needs_large_pad: bool) -> bool:
-    """Enforces landing-pad compatibility so Large ships (e.g. Panther Clipper) never get routed to Outposts."""
-    if not needs_large_pad:
-        return True
+_INTEL_PAD_RANK: Dict[str, int] = {"S": 1, "M": 2, "L": 3}
+
+
+def _resolve_requested_pad(telemetry_state: Optional[Dict[str, Any]]) -> str:
+    tel = telemetry_state if isinstance(telemetry_state, dict) else {}
+    if bool(tel.get("needs_large_pad")):
+        return "L"
+    pad = str(tel.get("ship_pad_size") or tel.get("pad_size") or "").strip().upper()
+    if pad in _INTEL_PAD_RANK:
+        return pad
+    return ""
+
+
+def _resolve_station_pad(rec: Dict[str, Any]) -> str:
     lp = rec.get("large_pads")
-    if lp is not None:
-        try:
-            return int(lp) > 0
-        except (TypeError, ValueError):
-            pass
-    stype = str(rec.get("type") or "").strip().lower()
-    if stype == "outpost" or "settlement" in stype:
-        return False
-    return any(
+    mp = rec.get("medium_pads")
+    sp = rec.get("small_pads")
+    try:
+        lp_i = int(lp or 0)
+    except (TypeError, ValueError):
+        lp_i = 0
+    try:
+        mp_i = int(mp or 0)
+    except (TypeError, ValueError):
+        mp_i = 0
+    try:
+        sp_i = int(sp or 0)
+    except (TypeError, ValueError):
+        sp_i = 0
+    if lp_i > 0 or bool(rec.get("has_large_pad") is True):
+        return "L"
+    if mp_i > 0:
+        return "M"
+    stype = str(rec.get("type") or rec.get("station_type") or "").strip().lower()
+    if "settlement" in stype and lp_i <= 0 and mp_i <= 0:
+        return "S"
+    raw_pad = str(rec.get("max_landing_pad_size") or rec.get("max_pad") or "").strip().upper()
+    if raw_pad in _INTEL_PAD_RANK:
+        return raw_pad
+    if sp_i > 0:
+        return "S"
+    if any(
         tok in stype
         for tok in (
             "coriolis",
             "orbis",
             "ocellus",
+            "dodec",
             "mega ship",
             "megaship",
             "asteroid",
@@ -473,7 +502,23 @@ def _station_supports_pad(rec: Dict[str, Any], needs_large_pad: bool) -> bool:
             "planetary outpost",
             "carrier",
         )
-    )
+    ):
+        return "L"
+    if "outpost" in stype:
+        return "M"
+    return "M"
+
+
+def _station_supports_pad(rec: Dict[str, Any], required_pad: Any) -> bool:
+    """Enforces landing-pad compatibility across S / M / L vessels."""
+    if isinstance(required_pad, bool):
+        req = "L" if required_pad else ""
+    else:
+        req = str(required_pad or "").strip().upper()
+    if req not in _INTEL_PAD_RANK:
+        return True
+    have = _resolve_station_pad(rec)
+    return _INTEL_PAD_RANK.get(have, 2) >= _INTEL_PAD_RANK.get(req, 1)
 
 
 def _classify_station_bucket(rec: Dict[str, Any]) -> str:
@@ -751,7 +796,8 @@ def _query_declarative_trade_pair(
     url = str(endpoint_spec["url"])
     is_spansh = "spansh.co.uk" in url.lower()
     tel = dict(telemetry_state or {})
-    needs_large_pad = bool(tel.get("needs_large_pad")) or str(tel.get("ship_pad_size") or "").strip().upper() == "L"
+    req_pad = _resolve_requested_pad(tel)
+    needs_large_pad = req_pad == "L"
 
     raw_q = str(query or "").strip()
     origin_station = str(origin_station_arg or "").strip()
@@ -1035,7 +1081,8 @@ def _query_declarative_trade_pair(
         }
 
     # Mode 2: System-wide destination -> pad-filtered, Profit-Gated 3-bucket ranking
-    pad_ok_recs = [r for r in dest_recs if _station_supports_pad(r, needs_large_pad)]
+    pad_filter_arg: Any = req_pad or needs_large_pad
+    pad_ok_recs = [r for r in dest_recs if _station_supports_pad(r, pad_filter_arg)]
     if not pad_ok_recs:
         pad_note = " with a Large landing pad" if needs_large_pad else ""
         return {
@@ -1318,6 +1365,12 @@ def _query_declarative_shopping_list(
     buy_f = str(endpoint_spec.get("buy_price_field") or "buy_price")
     supply_f = str(endpoint_spec.get("supply_field") or "supply")
     exclude_types = {str(t).strip().lower() for t in (endpoint_spec.get("exclude_station_types") or [])}
+    default_excl_types = [str(t).strip().lower() for t in (endpoint_spec.get("default_exclude_station_types") or []) if str(t).strip()]
+    allow_mentions = [str(t).strip().lower() for t in (endpoint_spec.get("allow_excluded_if_query_mentions") or []) if str(t).strip()]
+    q_low_sl = str(query or "").lower()
+    if default_excl_types and not (allow_mentions and any(m in q_low_sl for m in allow_mentions)):
+        exclude_types.update(default_excl_types)
+    sl_req_pad = _resolve_requested_pad(tel)
 
     scored: List[Dict[str, Any]] = []
     total_needed_kinds = len(needed_items)
@@ -1325,7 +1378,10 @@ def _query_declarative_shopping_list(
         if not isinstance(stn, dict):
             continue
         stype = str(stn.get("type") or "").strip()
-        if stype and stype.lower() in exclude_types:
+        stype_low = stype.lower()
+        if stype_low and (stype_low in exclude_types or any(ex in stype_low for ex in exclude_types)):
+            continue
+        if sl_req_pad and not _station_supports_pad(stn, sl_req_pad):
             continue
         mkt = _get_nested_path(stn, market_path) or []
         if not isinstance(mkt, list) or not mkt:
@@ -1539,15 +1595,38 @@ def query_declarative_intel(
     field_map = endpoint_spec.get("result_fields") if isinstance(endpoint_spec.get("result_fields"), dict) else None
     strip_html = bool(endpoint_spec.get("strip_html", False))
     max_field_chars = max(0, int(endpoint_spec.get("max_field_chars") or 0))
+    enforce_pad = bool(endpoint_spec.get("enforce_pad_filter", False))
+    req_pad = _resolve_requested_pad(tel)
+    def_excl = [str(t).strip().lower() for t in (endpoint_spec.get("default_exclude_station_types") or []) if str(t).strip()]
+    allow_mentions = [str(t).strip().lower() for t in (endpoint_spec.get("allow_excluded_if_query_mentions") or []) if str(t).strip()]
+    q_low = str(query or "").lower()
+    active_excl = [] if (allow_mentions and any(tok in q_low for tok in allow_mentions)) else def_excl
+
+    filtered_items: List[Dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            filtered_items.append(item)
+            continue
+        stype_low = str(item.get("type") or item.get("station_type") or "").strip().lower()
+        if active_excl and stype_low and any(ex in stype_low for ex in active_excl):
+            continue
+        is_station_row = bool(stype_low or "large_pads" in item or "medium_pads" in item or "has_large_pad" in item)
+        if is_station_row and (enforce_pad or req_pad == "L") and req_pad:
+            if not _station_supports_pad(item, req_pad):
+                continue
+        filtered_items.append(item)
 
     extracted_items: List[Dict[str, Any]] = []
-    for item in raw_items[:max_results]:
+    for item in filtered_items[:max_results]:
         if field_map:
             row: Dict[str, Any] = {}
             for out_key, path_expr in field_map.items():
                 val = _get_nested_path(item, str(path_expr), ctx=ctx)
                 if val is not None:
                     row[out_key] = _clean_intel_field(val, strip_html=strip_html, max_chars=max_field_chars)
+            if isinstance(item, dict) and (enforce_pad or req_pad) and ("type" in item or "station_type" in item or "large_pads" in item):
+                if "pad_size" not in row:
+                    row["pad_size"] = _resolve_station_pad(item)
             extracted_items.append(row)
         elif isinstance(item, dict):
             extracted_items.append(item)

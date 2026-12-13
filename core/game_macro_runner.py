@@ -460,6 +460,10 @@ def resolve_ui_task_telemetry_config(
         "instant_cleanup_before_verify": False,
         "verify_event_wait_ms": 1800,
         "instant_post_keys": None,
+        "no_retry_on_failure": False,
+        "max_attempts": None,
+        "failure_callout": "",
+        "deny_callout": "",
     }
     if not isinstance(target_step, dict):
         return out
@@ -490,6 +494,15 @@ def resolve_ui_task_telemetry_config(
         if raw_ck:
             cleanup_keys = raw_ck
     out["default_cleanup_keys"] = cleanup_keys
+
+    out["no_retry_on_failure"] = bool(target_step.get("no_retry_on_failure", False))
+    try:
+        raw_ma = target_step.get("max_attempts")
+        out["max_attempts"] = int(raw_ma) if raw_ma is not None else None
+    except (TypeError, ValueError):
+        out["max_attempts"] = None
+    out["failure_callout"] = str(target_step.get("failure_callout") or "").strip()
+    out["deny_callout"] = str(target_step.get("deny_callout") or "").strip()
 
     instant_before = bool(target_step.get("instant_cleanup_before_verify", False))
     out["instant_cleanup_before_verify"] = instant_before
@@ -856,6 +869,10 @@ class MacroRunner:
                     instant_cleanup_before_verify=tel_cfg["instant_cleanup_before_verify"],
                     instant_post_keys=tel_cfg["instant_post_keys"],
                     verify_event_wait_ms=tel_cfg["verify_event_wait_ms"],
+                    no_retry_on_failure=bool(tel_cfg.get("no_retry_on_failure")),
+                    max_attempts=tel_cfg.get("max_attempts"),
+                    failure_callout=tel_cfg.get("failure_callout") or None,
+                    deny_callout=tel_cfg.get("deny_callout") or None,
                 )
                 if seq_ctx is not None and isinstance(ui_res, dict):
                     if ui_res.get("instant_post_keys_ran"):
@@ -892,6 +909,10 @@ class MacroRunner:
                         }
                         if isinstance(ui_res, dict) and ui_res.get("deny_reason"):
                             err_out["deny_reason"] = ui_res["deny_reason"]
+                        if isinstance(ui_res, dict) and ui_res.get("callout"):
+                            err_out["callout"] = ui_res["callout"]
+                        elif tel_cfg.get("failure_callout"):
+                            err_out["callout"] = tel_cfg["failure_callout"]
                         return err_out
 
         elif action_type == "vision_click":
@@ -978,6 +999,15 @@ class MacroRunner:
     ) -> Dict[str, Any]:
         """Runs a multi-step macro sequence with timing, vision verification, and abort safety."""
         if isinstance(seq_def, dict):
+            cond_checks = seq_def.get("condition_checks")
+            if isinstance(cond_checks, list):
+                for chk in cond_checks:
+                    if not isinstance(chk, dict):
+                        continue
+                    chk_expr = str(chk.get("when") or "").strip()
+                    if chk_expr and evaluate_condition(chk_expr, state_flags):
+                        chk_msg = str(chk.get("message") or seq_def.get("condition_skip_ack") or f"Sequence '{name}' skipped.").strip()
+                        return {"status": "condition_skipped", "action": name, "ack": chk_msg, "message": chk_msg}
             condition = seq_def.get("condition")
             if condition and not evaluate_condition(condition, state_flags):
                 skip_ack = seq_def.get("condition_skip_ack") or f"Sequence '{name}' skipped (condition not met)."
@@ -985,12 +1015,44 @@ class MacroRunner:
             steps = seq_def.get("steps", [])
             ack = seq_def.get("ack", f"Executing sequence {name}.")
             explicit_sync = seq_def.get("sync")
+            temp_guard = seq_def.get("temporary_flag_guard") if isinstance(seq_def.get("temporary_flag_guard"), dict) else None
         elif isinstance(seq_def, list):
             steps = seq_def
             ack = f"Executing sequence {name}."
             explicit_sync = None
+            temp_guard = None
         else:
             return {"status": "error", "message": "Invalid sequence format."}
+
+        guard_flag_name = str(temp_guard.get("flag") or "").strip() if temp_guard else ""
+        guard_toggle_action = str(temp_guard.get("toggle_action") or "").strip() if temp_guard else ""
+        guard_settle_sec = max(0.0, float(temp_guard.get("settle_sec") if temp_guard and temp_guard.get("settle_sec") is not None else 0.8))
+        need_temp_toggle = False
+        if guard_flag_name and guard_toggle_action and _resolve_bind_entry(guard_toggle_action, profile) is not None:
+            cur_flag_val = False
+            if isinstance(state_flags, dict) and guard_flag_name in state_flags:
+                cur_flag_val = bool(state_flags.get(guard_flag_name))
+            elif telemetry_adapter is not None:
+                try:
+                    tf = telemetry_adapter.get_state_flags() if hasattr(telemetry_adapter, "get_state_flags") else {}
+                    if isinstance(tf, dict) and guard_flag_name in tf:
+                        cur_flag_val = bool(tf.get(guard_flag_name))
+                    else:
+                        ls = telemetry_adapter.get_live_state() if hasattr(telemetry_adapter, "get_live_state") else {}
+                        if isinstance(ls, dict):
+                            cur_flag_val = bool(ls.get(guard_flag_name))
+                except Exception:
+                    cur_flag_val = False
+            need_temp_toggle = not cur_flag_val
+
+        def _fire_guard_toggle() -> Optional[Dict[str, Any]]:
+            return self._execute_single_step(
+                {"action": "trigger_bind", "phrase": guard_toggle_action, "delay_ms": 0},
+                profile,
+                vision_client=vision_client,
+                model_endpoint=model_endpoint,
+                telemetry_adapter=telemetry_adapter,
+            )
 
         has_vision_step = any(
             isinstance(s, dict) and str(s.get("action") or "").lower().strip() == "vision_click"
@@ -1008,31 +1070,49 @@ class MacroRunner:
 
         if run_sync:
             seq_ctx: Dict[str, Any] = {}
-            for step in steps:
-                if self._abort_event.is_set():
-                    return {"status": "aborted", "action": name, "message": f"Sequence '{name}' aborted."}
-                if not isinstance(step, dict):
-                    continue
-                req_flag = step.get("if_profile_flag")
-                if req_flag and not bool(profile.get(str(req_flag))):
-                    continue
-                err = self._execute_single_step(
-                    step,
-                    profile,
-                    vision_client=vision_client,
-                    model_endpoint=model_endpoint,
-                    telemetry_adapter=telemetry_adapter,
-                    seq_ctx=seq_ctx,
-                )
-                if err is not None:
-                    err_res = {
-                        "status": err.get("status", "failed"),
-                        "action": name,
-                        "message": err.get("message", f"Sequence '{name}' failed."),
-                    }
-                    if err.get("deny_reason"):
-                        err_res["deny_reason"] = err["deny_reason"]
-                    return err_res
+            toggled_on = False
+            try:
+                if need_temp_toggle:
+                    g_err = _fire_guard_toggle()
+                    if g_err is not None:
+                        return {
+                            "status": g_err.get("status", "failed"),
+                            "action": name,
+                            "message": g_err.get("message", f"Sequence '{name}' guard toggle failed."),
+                        }
+                    toggled_on = True
+                    if guard_settle_sec > 0 and self._abort_event.wait(guard_settle_sec):
+                        return {"status": "aborted", "action": name, "message": f"Sequence '{name}' aborted."}
+                for step in steps:
+                    if self._abort_event.is_set():
+                        return {"status": "aborted", "action": name, "message": f"Sequence '{name}' aborted."}
+                    if not isinstance(step, dict):
+                        continue
+                    req_flag = step.get("if_profile_flag")
+                    if req_flag and not bool(profile.get(str(req_flag))):
+                        continue
+                    err = self._execute_single_step(
+                        step,
+                        profile,
+                        vision_client=vision_client,
+                        model_endpoint=model_endpoint,
+                        telemetry_adapter=telemetry_adapter,
+                        seq_ctx=seq_ctx,
+                    )
+                    if err is not None:
+                        err_res = {
+                            "status": err.get("status", "failed"),
+                            "action": name,
+                            "message": err.get("message", f"Sequence '{name}' failed."),
+                        }
+                        if err.get("deny_reason"):
+                            err_res["deny_reason"] = err["deny_reason"]
+                        if err.get("callout"):
+                            err_res["callout"] = err["callout"]
+                        return err_res
+            finally:
+                if toggled_on:
+                    _fire_guard_toggle()
             return {
                 "status": "executed",
                 "action": name,
@@ -1042,22 +1122,36 @@ class MacroRunner:
             }
 
         def step_worker():
-            for step in steps:
-                if self._abort_event.is_set():
-                    logger.info(f"Sequence '{name}' aborted by user.")
-                    break
-                if not isinstance(step, dict):
-                    continue
-                err = self._execute_single_step(
-                    step,
-                    profile,
-                    vision_client=vision_client,
-                    model_endpoint=model_endpoint,
-                    telemetry_adapter=telemetry_adapter,
-                )
-                if err is not None:
-                    logger.warning(f"Sequence '{name}' stopped on step error: {err.get('message')}")
-                    break
+            toggled_on = False
+            try:
+                if need_temp_toggle:
+                    g_err = _fire_guard_toggle()
+                    if g_err is not None:
+                        logger.warning(f"Sequence '{name}' guard toggle failed: {g_err.get('message')}")
+                        return
+                    toggled_on = True
+                    if guard_settle_sec > 0 and self._abort_event.wait(guard_settle_sec):
+                        logger.info(f"Sequence '{name}' aborted during guard settle.")
+                        return
+                for step in steps:
+                    if self._abort_event.is_set():
+                        logger.info(f"Sequence '{name}' aborted by user.")
+                        break
+                    if not isinstance(step, dict):
+                        continue
+                    err = self._execute_single_step(
+                        step,
+                        profile,
+                        vision_client=vision_client,
+                        model_endpoint=model_endpoint,
+                        telemetry_adapter=telemetry_adapter,
+                    )
+                    if err is not None:
+                        logger.warning(f"Sequence '{name}' stopped on step error: {err.get('message')}")
+                        break
+            finally:
+                if toggled_on:
+                    _fire_guard_toggle()
 
         thread = threading.Thread(target=step_worker, daemon=True, name=f"SeqRunner_{name}")
         thread.start()

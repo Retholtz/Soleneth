@@ -100,7 +100,7 @@ class UniversalGameNavigator:
         """Returns a low-latency JSON GenerateContentConfig (temperature=0.0, minimal/zero thinking)."""
         try:
             from google.genai import types
-            from core.model_discovery import build_thinking_config
+            from core.model_discovery import build_thinking_config, resolve_model_profile
 
             cfg_kwargs: Dict[str, Any] = {
                 "response_mime_type": "application/json",
@@ -109,7 +109,10 @@ class UniversalGameNavigator:
             }
             # Always disable thinking on structured UI vision JSON steps so thinking tokens
             # never truncate the JSON response (and keep vision steps fast & cheap).
-            think_cfg = build_thinking_config(self.model_endpoint, thinking_level="none")
+            base_ep, _ = resolve_model_profile(self.model_endpoint, default_model="gemini-3.8-flash")
+            think_cfg = build_thinking_config(base_ep, thinking_level="none", thinking_budget=0)
+            if think_cfg is None and hasattr(types, "ThinkingConfig"):
+                think_cfg = types.ThinkingConfig(thinking_budget=0)
             if think_cfg is not None:
                 cfg_kwargs["thinking_config"] = think_cfg
             return types.GenerateContentConfig(**cfg_kwargs)
@@ -1061,6 +1064,10 @@ If the element is not visible on screen, return {{"found": false}}.
         deny_event_check: Optional[Callable[[float], Any]] = None,
         instant_cleanup_before_verify: bool = False,
         instant_post_keys: Optional[List[str]] = None,
+        no_retry_on_failure: bool = False,
+        max_attempts: Optional[int] = None,
+        failure_callout: Optional[str] = None,
+        deny_callout: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Universal Closed-Loop Vision UI/Menu Navigator (100% game-agnostic).
@@ -1076,6 +1083,17 @@ If the element is not visible on screen, return {{"found": false}}.
           via `cleanup_keys` so the player's view returns cleanly to gameplay.
         """
         from tools.os_controls import focus_window, nudge_mouse_relative
+
+        fail_fast = bool(no_retry_on_failure) or (max_attempts is not None and int(max_attempts) <= 1)
+        clean_failure_callout = str(failure_callout or "").strip()
+        clean_deny_callout = str(deny_callout or "").strip()
+
+        def _cleanup_default_panels() -> List[str]:
+            if default_cleanup_keys:
+                return _run_cleanup_keys(default_cleanup_keys)
+            if isinstance(learned_recipe, dict) and learned_recipe.get("cleanup_keys"):
+                return _run_cleanup_keys(learned_recipe.get("cleanup_keys"))
+            return []
 
         clean_goal = str(goal or "").strip()
         if not clean_goal:
@@ -1359,10 +1377,11 @@ If the element is not visible on screen, return {{"found": false}}.
                         "goal": clean_goal,
                         "steps_executed": len(replay_acts),
                         "cleanup_keys": ran_cleanup,
-                        "observation": f"Docking refused{stn_txt}: {reason}.",
+                        "callout": clean_deny_callout or f"Request refused{stn_txt}: {reason}.",
+                        "observation": f"Request refused{stn_txt}: {reason}.",
                         "message": (
-                            f"Docking request was refused{stn_txt} (Reason: {reason}). "
-                            f"Explain the refusal reason to the Commander and ask if they want to try again or investigate."
+                            clean_deny_callout
+                            or f"Request was refused{stn_txt} (Reason: {reason})."
                         ),
                     }
                 if outcome == "requested":
@@ -1376,10 +1395,10 @@ If the element is not visible on screen, return {{"found": false}}.
                         "goal": clean_goal,
                         "steps_executed": len(replay_acts),
                         "cleanup_keys": ran_cleanup,
-                        "observation": "Docking request transmitted (awaiting pad assignment).",
+                        "observation": "Request transmitted (awaiting confirmation).",
                         "message": (
-                            f"Docking request transmitted via {ev_name}. "
-                            f"{'Throttle zeroed for autodock. ' if ran_post else ''}"
+                            f"Request transmitted via {ev_name}. "
+                            f"{'Throttle zeroed. ' if ran_post else ''}"
                             f"Confirm briefly that the request was sent."
                         ),
                     }
@@ -1392,10 +1411,11 @@ If the element is not visible on screen, return {{"found": false}}.
                     "goal": clean_goal,
                     "steps_executed": len(replay_acts),
                     "cleanup_keys": ran_cleanup,
-                    "observation": "No DockingGranted or DockingDenied response received from Flight Control.",
+                    "callout": clean_failure_callout or f"'{clean_goal}' did not confirm in range — no retry attempted.",
+                    "observation": "No confirmation or denial event received.",
                     "message": (
-                        "Pressed Request Docking and recentered the cockpit, but Flight Control did not respond "
-                        "(no DockingGranted or DockingDenied event received). Ask the Commander if they want to retry or check Contacts."
+                        clean_failure_callout
+                        or f"Executed '{clean_goal}', but received no confirmation or denial event."
                     ),
                 }
             matched_replay_ev = _check_telemetry_verified(replay_start_mono)
@@ -1456,6 +1476,21 @@ Return ONLY JSON:
                         f"Completed '{clean_goal}' just now via learned fast replay: {obs} "
                         f"(Confirm naturally that it just succeeded — do NOT say it was 'already' done.)"
                     ),
+                }
+            if fail_fast:
+                ran_cleanup = _cleanup_default_panels()
+                fail_obs = str(replay_check.get("observation") or "No confirmation").strip()
+                return {
+                    "status": "failed",
+                    "verified": False,
+                    "just_executed": False,
+                    "replayed_recipe": True,
+                    "goal": clean_goal,
+                    "steps_executed": len(replay_acts),
+                    "cleanup_keys": ran_cleanup,
+                    "callout": clean_failure_callout or f"'{clean_goal}' failed ({fail_obs}).",
+                    "observation": fail_obs,
+                    "message": clean_failure_callout or f"'{clean_goal}' did not confirm ({fail_obs}).",
                 }
             history.append(
                 f"Fast replay did not confirm completion ({replay_check.get('observation') or 'adapting from current screen'})"
@@ -1605,16 +1640,21 @@ Return ONLY valid JSON:
                 }
 
             if action == "CANNOT_COMPLETE":
+                ran_cleanup = _cleanup_default_panels() if recorded_actions else []
                 reason = str(decision.get("reason") or obs or f"Cannot complete '{clean_goal}' from current screen.").strip()
-                return {
+                out_cc = {
                     "status": "cannot_complete",
                     "verified": False,
                     "goal": clean_goal,
                     "steps_executed": len(recorded_actions),
+                    "cleanup_keys": ran_cleanup,
                     "history": history,
                     "observation": obs,
-                    "message": reason,
+                    "message": clean_failure_callout or reason,
                 }
+                if clean_failure_callout:
+                    out_cc["callout"] = clean_failure_callout
+                return out_cc
 
             wait_ms = max(180, min(1400, int(decision.get("wait_ms") or 380)))
             wait_sec = wait_ms / 1000.0
@@ -1663,6 +1703,25 @@ Return ONLY valid JSON:
                             f"(Confirm naturally that it just succeeded — do NOT say it was 'already' done.)"
                         ),
                     }
+                if callable(deny_event_check):
+                    d_ev, d_pl = _unpack_ev(deny_event_check(step_action_mono))
+                    if d_ev:
+                        ran_cleanup = _cleanup_default_panels()
+                        reason = str(d_pl.get("Reason") or "Unknown").strip()
+                        return {
+                            "status": "denied",
+                            "verified": False,
+                            "just_executed": True,
+                            "denied_by_telemetry": d_ev,
+                            "deny_reason": reason,
+                            "goal": clean_goal,
+                            "steps_executed": len(recorded_actions),
+                            "cleanup_keys": ran_cleanup,
+                            "history": history,
+                            "callout": clean_deny_callout or f"Request refused: {reason}.",
+                            "observation": f"Request refused: {reason}.",
+                            "message": clean_deny_callout or f"Request refused (Reason: {reason}).",
+                        }
                 elapsed_ms = (time.monotonic() - step_action_mono) * 1000.0
                 rem_wait_s = max(0.0, (wait_ms - elapsed_ms) / 1000.0) if callable(verify_event_check) else wait_sec
                 if rem_wait_s > 0.0:
@@ -1713,6 +1772,25 @@ Return ONLY valid JSON:
                             f"(Confirm naturally that it just succeeded — do NOT say it was 'already' done.)"
                         ),
                     }
+                if callable(deny_event_check):
+                    d_ev, d_pl = _unpack_ev(deny_event_check(step_action_mono))
+                    if d_ev:
+                        ran_cleanup = _cleanup_default_panels()
+                        reason = str(d_pl.get("Reason") or "Unknown").strip()
+                        return {
+                            "status": "denied",
+                            "verified": False,
+                            "just_executed": True,
+                            "denied_by_telemetry": d_ev,
+                            "deny_reason": reason,
+                            "goal": clean_goal,
+                            "steps_executed": len(recorded_actions),
+                            "cleanup_keys": ran_cleanup,
+                            "history": history,
+                            "callout": clean_deny_callout or f"Request refused: {reason}.",
+                            "observation": f"Request refused: {reason}.",
+                            "message": clean_deny_callout or f"Request refused (Reason: {reason}).",
+                        }
                 elapsed_ms = (time.monotonic() - step_action_mono) * 1000.0
                 rem_wait_s = max(0.0, (wait_ms - elapsed_ms) / 1000.0) if callable(verify_event_check) else wait_sec
                 if rem_wait_s > 0.0:
@@ -1765,18 +1843,24 @@ Return ONLY JSON:
                 out["learned_recipe"] = learned
             return out
 
-        return {
+        ran_cleanup = _cleanup_default_panels() if (fail_fast or recorded_actions) else []
+        fail_obs = str(final_check.get("observation") or "no visual confirmation")
+        out_inc = {
             "status": "incomplete",
             "verified": False,
             "goal": clean_goal,
             "steps_executed": len(recorded_actions),
+            "cleanup_keys": ran_cleanup,
             "history": history,
             "observation": str(final_check.get("observation") or ""),
-            "message": (
+            "message": clean_failure_callout or (
                 f"Executed {len(recorded_actions)} adaptive UI steps for '{clean_goal}', "
-                f"but could not visually confirm completion: {final_check.get('observation') or 'no visual confirmation'}."
+                f"but could not visually confirm completion: {fail_obs}."
             ),
         }
+        if clean_failure_callout:
+            out_inc["callout"] = clean_failure_callout
+        return out_inc
 
     def route_to_map_bookmark(
         self,

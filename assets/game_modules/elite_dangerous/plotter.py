@@ -13,6 +13,7 @@ import copy
 import csv
 import io
 import json
+import math
 import os
 import re
 import threading
@@ -31,18 +32,37 @@ logger = get_logger("ElitePlotter")
 SPANSH_BASE_URL = "https://spansh.co.uk/api"
 KGBFOAM_CLASSES = {"K", "G", "B", "F", "O", "A", "M"}
 DEFAULT_XENO_MIN_PAYOUT_CR = 7_000_000
-VALID_ROUTE_TYPES = ("neutron", "cargo", "xeno", "carrier", "riches")
+VALID_ROUTE_TYPES = ("neutron", "cargo", "xeno", "carrier", "riches", "shadow")
 VALID_CARGO_FILTERS = ("ports_only", "ports_and_settlements", "settlements_only")
+VALID_CARGO_ROUTE_MODES = ("loop", "multi_hop")
 ROUTE_LABELS = {
     "neutron": "Neutron Superhighway",
     "cargo": "Cargo Vector",
     "xeno": "Xeno-Survey",
     "carrier": "Fleet Carrier Router",
-    "riches": "Road to Riches",
+    "riches": "Cartography Run",
+    "shadow": "Shadow Run",
 }
 
 _ELITE_GAME_IDS = {"elite_dangerous", "elite_dangerous_64"}
 _ELITE_EXECUTABLES = {"elitedangerous64.exe"}
+_TRADE_CARRIER_CALLSIGN_RE = re.compile(r"\b[A-Z0-9]{3}-[A-Z0-9]{3}\b")
+_ILLEGAL_TRADE_KEYS = frozenset({
+    "slaves",
+    "imperial slaves",
+    "narcotics",
+    "battle weapons",
+    "personal weapons",
+    "nerve agents",
+    "landmines",
+    "combat stabilisers",
+    "bootleg liquor",
+    "tobacco",
+    "onionhead",
+    "onionhead alpha strain",
+    "onionhead beta strain",
+    "onionhead gamma strain",
+})
 
 # Standard approximate values for common high-value exobiology species if Spansh omits per-landmark payout
 _DEFAULT_BIO_PAYOUTS = {
@@ -107,12 +127,16 @@ def _default_spansh_http(
         if qs:
             req_url = f"{url}?{qs}"
     elif m_up == "POST" and data is not None:
-        encoded = urllib.parse.urlencode(
-            [(k, int(v) if isinstance(v, bool) else v) for k, v in data.items() if v is not None and v != ""],
-            doseq=True,
-        )
-        body_bytes = encoded.encode("utf-8")
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        if parsed.path.rstrip("/").endswith("/search"):
+            body_bytes = json.dumps(data).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        else:
+            encoded = urllib.parse.urlencode(
+                [(k, int(v) if isinstance(v, bool) else v) for k, v in data.items() if v is not None and v != ""],
+                doseq=True,
+            )
+            body_bytes = encoded.encode("utf-8")
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
 
     req = urllib.request.Request(req_url, data=body_bytes, headers=headers, method=m_up)
     try:
@@ -392,10 +416,18 @@ class ElitePlotterManager:
         return {
             "active_route_type": None,
             "ui_state": {
-                "collapsed": {"neutron": False, "cargo": False, "xeno": False, "carrier": False, "riches": False},
+                "collapsed": {"neutron": False, "cargo": False, "xeno": False, "carrier": False, "riches": False, "shadow": False},
                 "cargo_facility_filter": "ports_and_settlements",
+                "cargo_route_mode": "multi_hop",
+                "cargo_max_hops": 10,
                 "xeno_high_payout_only": True,
                 "xeno_min_payout_cr": DEFAULT_XENO_MIN_PAYOUT_CR,
+                "xeno_radius": 50,
+                "riches_stops": 25,
+                "riches_radius": 25,
+                "riches_min_value": 500_000,
+                "shadow_hops": 5,
+                "shadow_max_leg_ly": 45,
             },
             "telemetry": {
                 "star_system": None,
@@ -424,6 +456,7 @@ class ElitePlotterManager:
                 "xeno": None,
                 "carrier": None,
                 "riches": None,
+                "shadow": None,
             },
         }
 
@@ -443,6 +476,23 @@ class ElitePlotterManager:
                                 base["ui_state"]["collapsed"][k] = bool(ui["collapsed"].get(k, False))
                         if ui.get("cargo_facility_filter") in VALID_CARGO_FILTERS:
                             base["ui_state"]["cargo_facility_filter"] = ui["cargo_facility_filter"]
+                        if ui.get("cargo_route_mode") in VALID_CARGO_ROUTE_MODES:
+                            base["ui_state"]["cargo_route_mode"] = ui["cargo_route_mode"]
+                        for key_clamp in (
+                            ("cargo_max_hops", 1, 20),
+                            ("xeno_radius", 5, 250),
+                            ("riches_stops", 1, 100),
+                            ("riches_radius", 5, 250),
+                            ("riches_min_value", 0, 10_000_000),
+                            ("shadow_hops", 2, 20),
+                            ("shadow_max_leg_ly", 10, 180),
+                        ):
+                            k_name, lo, hi = key_clamp
+                            if ui.get(k_name) is not None:
+                                try:
+                                    base["ui_state"][k_name] = max(lo, min(hi, int(ui[k_name])))
+                                except (TypeError, ValueError):
+                                    pass
                         if "xeno_high_payout_only" in ui:
                             base["ui_state"]["xeno_high_payout_only"] = bool(ui["xeno_high_payout_only"])
                         if ui.get("xeno_min_payout_cr") is not None:
@@ -609,6 +659,12 @@ class ElitePlotterManager:
                     t["credits"] = max(0, int(tel_state["credits"]))
                 except (TypeError, ValueError):
                     pass
+            if tel_state.get("carrier_poi_system"):
+                t["carrier_poi_system"] = str(tel_state["carrier_poi_system"]).strip()
+            if tel_state.get("carrier_poi_name"):
+                t["carrier_poi_name"] = str(tel_state["carrier_poi_name"]).strip()
+            if isinstance(tel_state.get("known_pois"), list):
+                t["known_pois"] = list(tel_state["known_pois"])
 
     def _get_current_hop(self, route: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         if not isinstance(route, dict):
@@ -768,6 +824,8 @@ class ElitePlotterManager:
             res = self._submit_and_poll_spansh(endpoint_path, params, timeout_sec=timeout_sec)
             return res, orig_source
         except Exception as exc:
+            if isinstance(exc, TimeoutError):
+                raise
             star_pos = self.telemetry.get("star_pos")
             if isinstance(star_pos, list) and len(star_pos) == 3:
                 nearest = self.resolve_nearest_system(star_pos)
@@ -1085,11 +1143,599 @@ class ElitePlotterManager:
             h["index"] = idx + 1
         return filtered
 
+    @staticmethod
+    def _is_trade_station_allowed(
+        stn: Dict[str, Any],
+        ship_pad: str,
+        facility_filter: str,
+        max_ls: int,
+    ) -> bool:
+        if not isinstance(stn, dict):
+            return False
+        sys_name = str(stn.get("system_name") or "").strip()
+        stn_name = str(stn.get("name") or "").strip()
+        if not sys_name or not stn_name:
+            return False
+        raw_mkt = stn.get("market")
+        if not isinstance(raw_mkt, list) or not raw_mkt:
+            return False
+        stype = str(stn.get("type") or "").strip()
+        stype_low = stype.lower()
+        name_low = stn_name.lower()
+        if any(tok in stype_low for tok in ("carrier", "megaship", "mega ship", "rescue ship")):
+            return False
+        if name_low.startswith("rescue ship") or _TRADE_CARRIER_CALLSIGN_RE.search(stn_name):
+            return False
+        ls_raw = stn.get("distance_to_arrival")
+        try:
+            ls_val = float(ls_raw) if ls_raw is not None else 0.0
+        except (TypeError, ValueError):
+            ls_val = 0.0
+        if ls_val > 0 and max_ls > 0 and ls_val > float(max_ls):
+            return False
+
+        is_plan = bool(stn.get("is_planetary"))
+        f_type, _ = _classify_facility(stype, is_plan)
+        is_surface = is_plan or f_type == "settlement" or any(tok in stype_low for tok in ("settlement", "planetary", "surface"))
+        if facility_filter == "ports_only" and is_surface:
+            return False
+        if facility_filter == "settlements_only" and not is_surface:
+            return False
+
+        large_pads = int(stn.get("large_pads") or 0)
+        med_pads = int(stn.get("medium_pads") or 0)
+        if large_pads > 0 or stn.get("has_large_pad") is True:
+            pad = "L"
+        elif med_pads > 0:
+            pad = "M"
+        elif is_surface:
+            pad = "S"
+        else:
+            pad = "M"
+
+        req_pad = _normalize_pad_size(ship_pad or "M")
+        if req_pad == "L" and pad != "L":
+            return False
+        if req_pad == "M" and pad not in ("M", "L"):
+            return False
+        return True
+
+    @staticmethod
+    def _normalize_trade_station(stn: Dict[str, Any], default_pad: str = "M") -> Dict[str, Any]:
+        sys_name = str(stn.get("system_name") or "").strip()
+        stn_name = str(stn.get("name") or "").strip()
+        stype = str(stn.get("type") or "").strip()
+        is_plan = bool(stn.get("is_planetary"))
+        f_type, stn_label = _classify_facility(stype, is_plan)
+        large_pads = int(stn.get("large_pads") or 0)
+        med_pads = int(stn.get("medium_pads") or 0)
+        if large_pads > 0 or stn.get("has_large_pad") is True:
+            pad = "L"
+        elif med_pads > 0:
+            pad = "M"
+        elif is_plan or f_type == "settlement" or any(tok in stype.lower() for tok in ("settlement", "planetary", "surface")):
+            pad = "S"
+        else:
+            pad = _normalize_pad_size(default_pad)
+
+        coords: Optional[Tuple[float, float, float]] = None
+        try:
+            if stn.get("system_x") is not None and stn.get("system_y") is not None and stn.get("system_z") is not None:
+                coords = (float(stn["system_x"]), float(stn["system_y"]), float(stn["system_z"]))
+        except (TypeError, ValueError):
+            coords = None
+
+        proh_raw = stn.get("prohibited_commodities") or []
+        prohibited = {str(p or "").strip().lower() for p in proh_raw if str(p or "").strip()}
+        mkt_map: Dict[str, Dict[str, Any]] = {}
+        for row in (stn.get("market") or []):
+            if not isinstance(row, dict):
+                continue
+            cname = str(row.get("commodity") or row.get("name") or "").strip()
+            if not cname:
+                continue
+            ckey = cname.lower()
+            try:
+                bp = int(row.get("buy_price") or 0)
+                sp = int(row.get("sell_price") or 0)
+                sup = int(row.get("supply") or 0)
+                dem = int(row.get("demand") or 0)
+            except (TypeError, ValueError):
+                continue
+            mkt_map[ckey] = {
+                "name": cname,
+                "buy_price": bp,
+                "sell_price": sp,
+                "supply": sup,
+                "demand": dem,
+            }
+
+        return {
+            "key": (sys_name.lower(), stn_name.lower()),
+            "system": sys_name,
+            "station": stn_name,
+            "coords": coords,
+            "distance_ref": float(stn.get("distance") or 0.0),
+            "distance_ls": int(round(float(stn.get("distance_to_arrival") or 0.0))),
+            "facility_type": f_type,
+            "station_type_label": stn_label,
+            "pad_size": pad,
+            "prohibited": prohibited,
+            "market_by_key": mkt_map,
+        }
+
+    @staticmethod
+    def _station_distance_ly(stn_a: Dict[str, Any], stn_b: Dict[str, Any]) -> float:
+        ca = stn_a.get("coords")
+        cb = stn_b.get("coords")
+        if ca and cb:
+            return math.sqrt((ca[0] - cb[0]) ** 2 + (ca[1] - cb[1]) ** 2 + (ca[2] - cb[2]) ** 2)
+        return abs(float(stn_a.get("distance_ref") or 0.0) - float(stn_b.get("distance_ref") or 0.0))
+
+    def _fetch_trade_market_stations(
+        self,
+        reference_system: str,
+        max_distance_ly: float,
+        max_ls: int,
+        ship_pad: str,
+        facility_filter: str,
+        pages: int = 1,
+    ) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        seen_keys = set()
+        req_pad = _normalize_pad_size(ship_pad or "M")
+        for page_idx in range(max(1, int(pages))):
+            filters: Dict[str, Any] = {
+                "distance": {"min": 0, "max": round(float(max_distance_ly), 2)},
+                "distance_to_arrival": {"min": 0, "max": max(100, int(max_ls or 5000))},
+                "has_market": {"value": True},
+            }
+            if req_pad == "L":
+                filters["has_large_pad"] = {"value": True}
+            payload = {
+                "filters": filters,
+                "sort": [{"distance": {"direction": "asc"}}],
+                "size": 80,
+                "page": page_idx,
+                "reference_system": reference_system,
+            }
+            try:
+                code, body = self._http_fn("POST", f"{SPANSH_BASE_URL}/stations/search", payload, 15.0)
+            except Exception as exc:
+                logger.warning("Spansh /stations/search trade fetch failed for '%s': %s", reference_system, exc)
+                break
+            if code >= 400 or not isinstance(body, dict):
+                break
+            results = body.get("results") or []
+            if not isinstance(results, list) or not results:
+                break
+            for raw in results:
+                if not self._is_trade_station_allowed(raw, req_pad, facility_filter, max_ls):
+                    continue
+                norm = self._normalize_trade_station(raw, default_pad=req_pad)
+                if norm["key"] in seen_keys:
+                    continue
+                seen_keys.add(norm["key"])
+                out.append(norm)
+            if len(results) < 80:
+                break
+        return out
+
+    @staticmethod
+    def _best_trade_leg(
+        stn_a: Dict[str, Any],
+        stn_b: Dict[str, Any],
+        cap: int,
+        capital: int,
+        allow_zero_demand_fallback: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        mkt_a = stn_a.get("market_by_key") or {}
+        mkt_b = stn_b.get("market_by_key") or {}
+        proh_b = stn_b.get("prohibited") or set()
+        best: Optional[Dict[str, Any]] = None
+        for ckey, src_item in mkt_a.items():
+            if ckey in _ILLEGAL_TRADE_KEYS or ckey in proh_b:
+                continue
+            sup = int(src_item.get("supply") or 0)
+            bp = int(src_item.get("buy_price") or 0)
+            if sup < 1 or bp <= 0:
+                continue
+            dst_item = mkt_b.get(ckey)
+            if not dst_item:
+                continue
+            sp = int(dst_item.get("sell_price") or 0)
+            dem = int(dst_item.get("demand") or 0)
+            if sp <= bp:
+                continue
+            if dem <= 0 and not allow_zero_demand_fallback:
+                continue
+            max_afford = max(0, int(capital) // bp)
+            dem_cap = dem if dem > 0 else cap
+            tons = min(int(cap), sup, dem_cap, max_afford)
+            if tons <= 0:
+                continue
+            profit = (sp - bp) * tons
+            if profit <= 0:
+                continue
+            if best is None or profit > best["profit"]:
+                best = {
+                    "commodity": src_item["name"],
+                    "amount": tons,
+                    "buy_price": bp,
+                    "sell_price": sp,
+                    "profit": profit,
+                }
+        return best
+
+    def _finalize_cargo_route(
+        self,
+        raw_hops: List[Dict[str, Any]],
+        chosen_filter: str,
+        cargo_route_mode: str,
+        resolved_source: str,
+        src_stn: str,
+        total_distance: float,
+        total_profit: int,
+        params: Dict[str, Any],
+        set_active: bool = True,
+        dest_sys_override: Optional[str] = None,
+        dest_stn_override: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        hops = self._filter_cargo_hops(raw_hops, chosen_filter)
+        if not hops and raw_hops:
+            hops = [copy.deepcopy(h) for h in raw_hops]
+            for idx, h in enumerate(hops):
+                h["index"] = idx + 1
+        running_rem = 0.0
+        for h in reversed(hops):
+            h["remaining_ly"] = round(running_rem, 2)
+            running_rem += float(h.get("distance_ly") or 0.0)
+
+        start_sys = hops[0]["system"] if hops else resolved_source
+        start_stn = hops[0]["station"] if hops else src_stn
+        dest_sys = dest_sys_override if dest_sys_override is not None else (hops[-1]["system"] if hops else "")
+        dest_stn = dest_stn_override if dest_stn_override is not None else (hops[-1]["station"] if hops else "")
+
+        route_obj = {
+            "route_type": "cargo",
+            "cargo_route_mode": cargo_route_mode,
+            "start_system": start_sys,
+            "start_station": start_stn,
+            "destination_system": dest_sys,
+            "destination_station": dest_stn,
+            "total_hops": len(hops),
+            "total_distance_ly": round(total_distance, 2),
+            "remaining_ly": round(total_distance, 2),
+            "est_total_profit": total_profit,
+            "facility_filter": chosen_filter,
+            "query_params": params,
+            "updated_at": time.time(),
+            "raw_hops": raw_hops,
+            "hops": hops,
+        }
+        self._recompute_route_progress(route_obj)
+
+        copied_sys = None
+        with self._lock:
+            self._state["ui_state"]["cargo_facility_filter"] = chosen_filter
+            self._state["ui_state"]["cargo_route_mode"] = cargo_route_mode
+            self._state["routes"]["cargo"] = route_obj
+            if set_active:
+                self._state["active_route_type"] = "cargo"
+            self._save_state()
+        if set_active:
+            copied_sys = self._push_hop_to_clipboard("cargo")
+
+        cur_hop = self._get_current_hop(route_obj)
+        return {
+            "success": True,
+            "route_type": "cargo",
+            "cargo_route_mode": cargo_route_mode,
+            "start_system": start_sys,
+            "start_station": start_stn,
+            "destination_system": dest_sys,
+            "destination_station": dest_stn,
+            "total_hops": len(hops),
+            "est_total_profit": total_profit,
+            "facility_filter": chosen_filter,
+            "next_hop": cur_hop["system"] if cur_hop else None,
+            "clipboard_copied": bool(copied_sys),
+            "route": route_obj,
+        }
+
+    def _plot_cargo_ab_loop(
+        self,
+        src_sys: str,
+        src_stn: str,
+        rng: float,
+        cap: int,
+        capital: int,
+        ship_pad: str,
+        chosen_filter: str,
+        max_ls: int,
+        params: Dict[str, Any],
+        set_active: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        search_rad = max(25.0, min(75.0, float(rng) * 1.4))
+        pool = self._fetch_trade_market_stations(src_sys, search_rad, max_ls, ship_pad, chosen_filter, pages=1)
+        if len(pool) < 2:
+            return None
+        pool = pool[:45]
+
+        best_pair: Optional[Tuple[float, Dict[str, Any], Dict[str, Any], Dict[str, Any], Dict[str, Any], float]] = None
+        src_stn_low = str(src_stn or "").strip().lower()
+        for max_pair_dist in (float(rng), float(rng) * 1.75):
+            for i in range(len(pool)):
+                a = pool[i]
+                for j in range(i + 1, len(pool)):
+                    b = pool[j]
+                    if a["key"] == b["key"]:
+                        continue
+                    d_ab = self._station_distance_ly(a, b)
+                    if d_ab > max_pair_dist:
+                        continue
+                    leg1 = self._best_trade_leg(a, b, cap, capital, allow_zero_demand_fallback=False)
+                    if not leg1:
+                        continue
+                    leg2 = self._best_trade_leg(b, a, cap, capital + leg1["profit"], allow_zero_demand_fallback=True)
+                    if not leg2:
+                        continue
+                    # Also check reverse direction B->A first in case starting at B yields better round trip
+                    rt_profit = int(leg1["profit"]) + int(leg2["profit"])
+                    avg_ref = (float(a["distance_ref"]) + float(b["distance_ref"])) / 2.0
+                    docked_bonus = 1.08 if (src_stn_low and (a["station"].lower() == src_stn_low or b["station"].lower() == src_stn_low)) else 1.0
+                    score = (rt_profit * docked_bonus) / (1.0 + avg_ref * 0.015)
+                    if best_pair is None or score > best_pair[0]:
+                        best_pair = (score, a, b, leg1, leg2, d_ab)
+            if best_pair is not None:
+                break
+
+        if best_pair is None:
+            return None
+
+        _, stn_a, stn_b, leg1, leg2, d_ab = best_pair
+        # Ensure Station A is the docked station if present, else closer to reference system
+        if src_stn_low and stn_b["station"].lower() == src_stn_low and stn_a["station"].lower() != src_stn_low:
+            stn_a, stn_b = stn_b, stn_a
+            leg1_swap = self._best_trade_leg(stn_a, stn_b, cap, capital, allow_zero_demand_fallback=True)
+            leg2_swap = self._best_trade_leg(stn_b, stn_a, cap, capital + (leg1_swap["profit"] if leg1_swap else 0), allow_zero_demand_fallback=True)
+            if leg1_swap and leg2_swap:
+                leg1, leg2 = leg1_swap, leg2_swap
+        elif stn_b["distance_ref"] < stn_a["distance_ref"] and not (src_stn_low and stn_a["station"].lower() == src_stn_low):
+            stn_a, stn_b = stn_b, stn_a
+            leg1_swap = self._best_trade_leg(stn_a, stn_b, cap, capital, allow_zero_demand_fallback=True)
+            leg2_swap = self._best_trade_leg(stn_b, stn_a, cap, capital + (leg1_swap["profit"] if leg1_swap else 0), allow_zero_demand_fallback=True)
+            if leg1_swap and leg2_swap:
+                leg1, leg2 = leg1_swap, leg2_swap
+
+        leg_ly = round(d_ab, 2)
+        total_profit = int(leg1["profit"]) + int(leg2["profit"])
+        raw_hops = [
+            {
+                "index": 1,
+                "system": stn_a["system"],
+                "station": stn_a["station"],
+                "facility_type": stn_a["facility_type"],
+                "station_type_label": stn_a["station_type_label"],
+                "pad_size": stn_a["pad_size"],
+                "distance_ls": stn_a["distance_ls"],
+                "distance_ly": leg_ly,
+                "remaining_ly": 0.0,
+                "buy_manifest": [leg1],
+                "buy_manifest_text": f"Buy {leg1['amount']}t {leg1['commodity']} → {stn_b['station']}",
+                "is_final_destination": False,
+                "est_profit": int(leg1["profit"]),
+                "status": "pending",
+            },
+            {
+                "index": 2,
+                "system": stn_b["system"],
+                "station": stn_b["station"],
+                "facility_type": stn_b["facility_type"],
+                "station_type_label": stn_b["station_type_label"],
+                "pad_size": stn_b["pad_size"],
+                "distance_ls": stn_b["distance_ls"],
+                "distance_ly": leg_ly,
+                "remaining_ly": 0.0,
+                "buy_manifest": [leg2],
+                "buy_manifest_text": f"Sell {leg1['commodity']} · Buy {leg2['amount']}t {leg2['commodity']} → {stn_a['station']}",
+                "is_final_destination": False,
+                "est_profit": int(leg2["profit"]),
+                "status": "pending",
+            },
+            {
+                "index": 3,
+                "system": stn_a["system"],
+                "station": stn_a["station"],
+                "facility_type": stn_a["facility_type"],
+                "station_type_label": stn_a["station_type_label"],
+                "pad_size": stn_a["pad_size"],
+                "distance_ls": stn_a["distance_ls"],
+                "distance_ly": 0.0,
+                "remaining_ly": 0.0,
+                "buy_manifest": [],
+                "buy_manifest_text": f"SELL {leg2['commodity']} & Repeat Loop (A ↔ B)",
+                "is_final_destination": True,
+                "est_profit": 0,
+                "status": "pending",
+            },
+        ]
+        dest_label = f"{stn_a['system']} (↔ {stn_b['system']} Loop)"
+        return self._finalize_cargo_route(
+            raw_hops=raw_hops,
+            chosen_filter=chosen_filter,
+            cargo_route_mode="loop",
+            resolved_source=stn_a["system"],
+            src_stn=stn_a["station"],
+            total_distance=round(leg_ly * 2.0, 2),
+            total_profit=total_profit,
+            params=params,
+            set_active=set_active,
+            dest_sys_override=dest_label,
+            dest_stn_override=stn_a["station"],
+        )
+
+    def _plot_cargo_multihop_via_stations(
+        self,
+        src_sys: str,
+        src_stn: str,
+        max_hops: int,
+        rng: float,
+        cap: int,
+        capital: int,
+        ship_pad: str,
+        chosen_filter: str,
+        max_ls: int,
+        params: Dict[str, Any],
+        set_active: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        search_rad = max(30.0, min(80.0, float(rng) * 1.5))
+        pages = 2 if max_hops >= 8 else 1
+        pool = self._fetch_trade_market_stations(src_sys, search_rad, max_ls, ship_pad, chosen_filter, pages=pages)
+        if len(pool) < 2:
+            return None
+
+        src_sys_low = src_sys.strip().lower()
+        src_stn_low = str(src_stn or "").strip().lower()
+        pool_map: Dict[Tuple[str, str], Dict[str, Any]] = {s["key"]: s for s in pool}
+
+        start_node: Optional[Dict[str, Any]] = None
+        if src_stn_low and (src_sys_low, src_stn_low) in pool_map:
+            cand = pool_map[(src_sys_low, src_stn_low)]
+            if any(
+                self._station_distance_ly(cand, other) <= rng * 1.5
+                and self._best_trade_leg(cand, other, cap, capital, allow_zero_demand_fallback=False) is not None
+                for other in pool
+                if other["key"] != cand["key"]
+            ):
+                start_node = cand
+
+        if start_node is None:
+            best_start_score = -1.0
+            for cand in pool[:25]:
+                for other in pool[:40]:
+                    if other["key"] == cand["key"]:
+                        continue
+                    if self._station_distance_ly(cand, other) > rng * 1.5:
+                        continue
+                    leg = self._best_trade_leg(cand, other, cap, capital, allow_zero_demand_fallback=False)
+                    if not leg:
+                        continue
+                    score = float(leg["profit"]) / (1.0 + float(cand["distance_ref"]) * 0.05)
+                    if score > best_start_score:
+                        best_start_score = score
+                        start_node = cand
+
+        if start_node is None:
+            return None
+
+        visited_keys = {start_node["key"]}
+        cur = start_node
+        running_capital = int(capital)
+        legs_out: List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any], float]] = []
+        expanded_systems = {src_sys_low}
+
+        for _ in range(max(1, int(max_hops))):
+            def _find_next_from(node: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], Dict[str, Any], float]]:
+                best_choice: Optional[Tuple[float, Dict[str, Any], Dict[str, Any], float]] = None
+                for max_d in (float(rng), float(rng) * 1.65):
+                    for allow_zd in (False, True):
+                        for cand in pool:
+                            if cand["key"] in visited_keys:
+                                continue
+                            d = self._station_distance_ly(node, cand)
+                            if d > max_d:
+                                continue
+                            leg = self._best_trade_leg(node, cand, cap, running_capital, allow_zero_demand_fallback=allow_zd)
+                            if not leg:
+                                continue
+                            score = float(leg["profit"]) / (1.0 + d * 0.02)
+                            if best_choice is None or score > best_choice[0]:
+                                best_choice = (score, cand, leg, d)
+                        if best_choice is not None:
+                            return best_choice[1], best_choice[2], best_choice[3]
+                return None
+
+            picked = _find_next_from(cur)
+            if picked is None and cur["system"].lower() not in expanded_systems:
+                expanded_systems.add(cur["system"].lower())
+                extra = self._fetch_trade_market_stations(cur["system"], search_rad, max_ls, ship_pad, chosen_filter, pages=1)
+                for ex in extra:
+                    if ex["key"] not in pool_map:
+                        pool_map[ex["key"]] = ex
+                        pool.append(ex)
+                picked = _find_next_from(cur)
+
+            if picked is None:
+                break
+
+            nxt, leg, d_ly = picked
+            legs_out.append((cur, nxt, leg, d_ly))
+            visited_keys.add(nxt["key"])
+            running_capital += int(leg["profit"])
+            cur = nxt
+
+        if not legs_out:
+            return None
+
+        raw_hops: List[Dict[str, Any]] = []
+        total_profit = 0
+        total_distance = 0.0
+        for idx, (s_node, d_node, leg, d_ly) in enumerate(legs_out):
+            leg_ly = round(d_ly, 2)
+            total_profit += int(leg["profit"])
+            total_distance += d_ly
+            raw_hops.append({
+                "index": len(raw_hops) + 1,
+                "system": s_node["system"],
+                "station": s_node["station"],
+                "facility_type": s_node["facility_type"],
+                "station_type_label": s_node["station_type_label"],
+                "pad_size": s_node["pad_size"],
+                "distance_ls": s_node["distance_ls"],
+                "distance_ly": leg_ly,
+                "remaining_ly": 0.0,
+                "buy_manifest": [leg],
+                "buy_manifest_text": f"Buy {leg['amount']}t {leg['commodity']}",
+                "is_final_destination": False,
+                "est_profit": int(leg["profit"]),
+                "status": "pending",
+            })
+            if idx == len(legs_out) - 1:
+                raw_hops.append({
+                    "index": len(raw_hops) + 1,
+                    "system": d_node["system"],
+                    "station": d_node["station"],
+                    "facility_type": d_node["facility_type"],
+                    "station_type_label": d_node["station_type_label"],
+                    "pad_size": d_node["pad_size"],
+                    "distance_ls": d_node["distance_ls"],
+                    "distance_ly": 0.0,
+                    "remaining_ly": 0.0,
+                    "buy_manifest": [],
+                    "buy_manifest_text": "SELL ALL (Final Destination)",
+                    "is_final_destination": True,
+                    "est_profit": 0,
+                    "status": "pending",
+                })
+
+        return self._finalize_cargo_route(
+            raw_hops=raw_hops,
+            chosen_filter=chosen_filter,
+            cargo_route_mode="multi_hop",
+            resolved_source=raw_hops[0]["system"],
+            src_stn=raw_hops[0]["station"],
+            total_distance=round(total_distance, 2),
+            total_profit=total_profit,
+            params=params,
+            set_active=set_active,
+        )
+
     def plot_cargo_vector(
         self,
         source_system: Optional[str] = None,
         source_station: Optional[str] = None,
-        max_hops: int = 5,
+        max_hops: Optional[int] = None,
         jump_range: Optional[float] = None,
         cargo_capacity: Optional[int] = None,
         starting_capital: Optional[int] = None,
@@ -1102,6 +1748,13 @@ class ElitePlotterManager:
         with self._lock:
             tel = dict(self._state["telemetry"])
             pref_filter = self._state["ui_state"].get("cargo_facility_filter", "ports_and_settlements")
+            pref_hops = int(self._state["ui_state"].get("cargo_max_hops") or 10)
+
+        resolved_max_hops = (
+            max(1, min(20, int(max_hops)))
+            if max_hops is not None
+            else (2 if allow_loop else max(1, min(20, pref_hops)))
+        )
 
         chosen_filter = facility_filter if facility_filter in VALID_CARGO_FILTERS else pref_filter
         src_sys = str(source_system or tel.get("star_system") or "").strip()
@@ -1122,7 +1775,7 @@ class ElitePlotterManager:
 
         params: Dict[str, Any] = {
             "system": src_sys,
-            "max_hops": max(1, min(20, int(max_hops or 5))),
+            "max_hops": resolved_max_hops,
             "max_hop_distance": round(rng, 2),
             "max_cargo": cap,
             "starting_capital": capital,
@@ -1139,13 +1792,98 @@ class ElitePlotterManager:
         if allow_loop:
             params["loop"] = 1
 
+        if allow_loop:
+            loop_res = self._plot_cargo_ab_loop(
+                src_sys=src_sys,
+                src_stn=src_stn,
+                rng=rng,
+                cap=cap,
+                capital=capital,
+                ship_pad=ship_pad,
+                chosen_filter=chosen_filter,
+                max_ls=max_ls,
+                params=params,
+                set_active=set_active,
+            )
+            if isinstance(loop_res, dict) and loop_res.get("success"):
+                return loop_res
+        elif self._http_fn is _default_spansh_http and resolved_max_hops >= 4:
+            fast_res = self._plot_cargo_multihop_via_stations(
+                src_sys=src_sys,
+                src_stn=src_stn,
+                max_hops=resolved_max_hops,
+                rng=rng,
+                cap=cap,
+                capital=capital,
+                ship_pad=ship_pad,
+                chosen_filter=chosen_filter,
+                max_ls=max_ls,
+                params=params,
+                set_active=set_active,
+            )
+            if isinstance(fast_res, dict) and fast_res.get("success"):
+                return fast_res
+
+        trade_timeout = 10.0 if (self._http_fn is _default_spansh_http) else 30.0
         try:
-            result, resolved_source = self._query_spansh_with_nearest_fallback("trade/route", params, source_param_key="system")
+            result, resolved_source = self._query_spansh_with_nearest_fallback(
+                "trade/route",
+                params,
+                source_param_key="system",
+                timeout_sec=trade_timeout,
+            )
         except Exception as exc:
+            if allow_loop:
+                loop_fb = self._plot_cargo_ab_loop(
+                    src_sys=src_sys,
+                    src_stn=src_stn,
+                    rng=rng,
+                    cap=cap,
+                    capital=capital,
+                    ship_pad=ship_pad,
+                    chosen_filter=chosen_filter,
+                    max_ls=max_ls,
+                    params=params,
+                    set_active=set_active,
+                )
+                if isinstance(loop_fb, dict) and loop_fb.get("success"):
+                    return loop_fb
+            else:
+                multi_fb = self._plot_cargo_multihop_via_stations(
+                    src_sys=src_sys,
+                    src_stn=src_stn,
+                    max_hops=resolved_max_hops,
+                    rng=rng,
+                    cap=cap,
+                    capital=capital,
+                    ship_pad=ship_pad,
+                    chosen_filter=chosen_filter,
+                    max_ls=max_ls,
+                    params=params,
+                    set_active=set_active,
+                )
+                if isinstance(multi_fb, dict) and multi_fb.get("success"):
+                    return multi_fb
             return {"success": False, "error": f"Spansh Cargo Vector error: {exc}"}
 
         raw_legs = result.get("result") if isinstance(result.get("result"), list) else (result.get("route") or result.get("hops") or [])
         if not isinstance(raw_legs, list) or not raw_legs:
+            if not allow_loop:
+                multi_fb = self._plot_cargo_multihop_via_stations(
+                    src_sys=src_sys,
+                    src_stn=src_stn,
+                    max_hops=resolved_max_hops,
+                    rng=rng,
+                    cap=cap,
+                    capital=capital,
+                    ship_pad=ship_pad,
+                    chosen_filter=chosen_filter,
+                    max_ls=max_ls,
+                    params=params,
+                    set_active=set_active,
+                )
+                if isinstance(multi_fb, dict) and multi_fb.get("success"):
+                    return multi_fb
             return {"success": False, "error": "Spansh returned no trade stops for those parameters."}
 
         raw_hops: List[Dict[str, Any]] = []
@@ -1286,61 +2024,17 @@ class ElitePlotterManager:
         if not raw_hops:
             return {"success": False, "error": "Could not parse trade stops from Spansh response."}
 
-        hops = self._filter_cargo_hops(raw_hops, chosen_filter)
-        # Compute remaining LY backwards
-        running_rem = 0.0
-        for h in reversed(hops):
-            h["remaining_ly"] = round(running_rem, 2)
-            running_rem += float(h.get("distance_ly") or 0.0)
-
-        start_sys = hops[0]["system"] if hops else resolved_source
-        start_stn = hops[0]["station"] if hops else src_stn
-        dest_sys = hops[-1]["system"] if hops else ""
-        dest_stn = hops[-1]["station"] if hops else ""
-
-        route_obj = {
-            "route_type": "cargo",
-            "start_system": start_sys,
-            "start_station": start_stn,
-            "destination_system": dest_sys,
-            "destination_station": dest_stn,
-            "total_hops": len(hops),
-            "total_distance_ly": round(total_distance, 2),
-            "remaining_ly": round(total_distance, 2),
-            "est_total_profit": total_profit,
-            "facility_filter": chosen_filter,
-            "query_params": params,
-            "updated_at": time.time(),
-            "raw_hops": raw_hops,
-            "hops": hops,
-        }
-        self._recompute_route_progress(route_obj)
-
-        copied_sys = None
-        with self._lock:
-            self._state["ui_state"]["cargo_facility_filter"] = chosen_filter
-            self._state["routes"]["cargo"] = route_obj
-            if set_active:
-                self._state["active_route_type"] = "cargo"
-            self._save_state()
-        if set_active:
-            copied_sys = self._push_hop_to_clipboard("cargo")
-
-        cur_hop = self._get_current_hop(route_obj)
-        return {
-            "success": True,
-            "route_type": "cargo",
-            "start_system": start_sys,
-            "start_station": start_stn,
-            "destination_system": dest_sys,
-            "destination_station": dest_stn,
-            "total_hops": len(hops),
-            "est_total_profit": total_profit,
-            "facility_filter": chosen_filter,
-            "next_hop": cur_hop["system"] if cur_hop else None,
-            "clipboard_copied": bool(copied_sys),
-            "route": route_obj,
-        }
+        return self._finalize_cargo_route(
+            raw_hops=raw_hops,
+            chosen_filter=chosen_filter,
+            cargo_route_mode=("loop" if allow_loop else "multi_hop"),
+            resolved_source=resolved_source,
+            src_stn=src_stn,
+            total_distance=total_distance,
+            total_profit=total_profit,
+            params=params,
+            set_active=set_active,
+        )
 
     # --- Plotter 3: Xeno-Survey (Exobiology Plotter) ---
 
@@ -1557,7 +2251,7 @@ class ElitePlotterManager:
 
         with self._lock:
             tel = dict(self._state["telemetry"])
-        src_clean = str(source or tel.get("star_system") or "").strip()
+        src_clean = str(source or tel.get("carrier_poi_system") or tel.get("star_system") or "").strip()
         if not src_clean and isinstance(tel.get("star_pos"), list) and len(tel["star_pos"]) == 3:
             src_clean = self.resolve_nearest_system(tel["star_pos"]) or ""
         if not src_clean:
@@ -1702,7 +2396,7 @@ class ElitePlotterManager:
     ) -> Dict[str, Any]:
         with self._lock:
             tel = dict(self._state["telemetry"])
-        src_clean = str(source or tel.get("star_system") or "").strip()
+        src_clean = str(source or tel.get("carrier_poi_system") or tel.get("star_system") or "").strip()
         if not src_clean and isinstance(tel.get("star_pos"), list) and len(tel["star_pos"]) == 3:
             src_clean = self.resolve_nearest_system(tel["star_pos"]) or ""
         if not src_clean:
@@ -1945,6 +2639,27 @@ class ElitePlotterManager:
                         self._recompute_route_progress(c_route)
                         changed = True
                         advanced_types.append("cargo")
+
+                # Advance Shadow Run on matching Docked stop
+                s_route = self._state["routes"].get("shadow")
+                if isinstance(s_route, dict) and s_route.get("hops") and ev_sys:
+                    ev_sys_low = ev_sys.lower()
+                    ev_stn_low = ev_stn.lower()
+                    matched_idx = None
+                    for idx, h in enumerate(s_route["hops"]):
+                        if h.get("status") == "completed":
+                            continue
+                        h_sys = str(h.get("system") or "").strip().lower()
+                        h_stn = str(h.get("station") or "").strip().lower()
+                        if h_sys == ev_sys_low and (not h_stn or not ev_stn_low or h_stn == ev_stn_low):
+                            matched_idx = idx
+                            break
+                    if matched_idx is not None:
+                        for i in range(matched_idx + 1):
+                            s_route["hops"][i]["status"] = "completed"
+                        self._recompute_route_progress(s_route)
+                        changed = True
+                        advanced_types.append("shadow")
 
             elif ev_name == "Undocked":
                 tel["docked"] = False
@@ -2206,6 +2921,159 @@ class ElitePlotterManager:
         with self._lock:
             self._save_state()
         return {"success": True, **self.get_snapshot()}
+
+    def update_ui_prefs(self, prefs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if not isinstance(prefs, dict):
+            return {"success": True, **self.get_snapshot()}
+        replot_xeno = False
+        replot_cargo_filter = False
+        with self._lock:
+            ui = self._state["ui_state"]
+            if prefs.get("cargo_route_mode") in VALID_CARGO_ROUTE_MODES:
+                ui["cargo_route_mode"] = str(prefs["cargo_route_mode"]).strip().lower()
+            if prefs.get("cargo_facility_filter") in VALID_CARGO_FILTERS:
+                ff = str(prefs["cargo_facility_filter"]).strip().lower()
+                if ff != ui.get("cargo_facility_filter"):
+                    ui["cargo_facility_filter"] = ff
+                    replot_cargo_filter = True
+            for k_name, lo, hi in (
+                ("cargo_max_hops", 1, 20),
+                ("xeno_radius", 5, 250),
+                ("riches_stops", 1, 100),
+                ("riches_radius", 5, 250),
+                ("riches_min_value", 0, 10_000_000),
+                ("shadow_hops", 2, 20),
+                ("shadow_max_leg_ly", 10, 180),
+            ):
+                if prefs.get(k_name) not in (None, ""):
+                    try:
+                        ui[k_name] = max(lo, min(hi, int(round(float(prefs[k_name])))))
+                    except (TypeError, ValueError):
+                        pass
+            if "xeno_high_payout_only" in prefs and prefs["xeno_high_payout_only"] is not None:
+                hp = bool(prefs["xeno_high_payout_only"])
+                if hp != bool(ui.get("xeno_high_payout_only", True)):
+                    ui["xeno_high_payout_only"] = hp
+                    replot_xeno = True
+            if replot_cargo_filter:
+                c_route = self._state["routes"].get("cargo")
+                if isinstance(c_route, dict):
+                    raw_hops = c_route.get("raw_hops") or c_route.get("hops") or []
+                    c_route["hops"] = self._filter_cargo_hops(raw_hops, ui["cargo_facility_filter"])
+                    c_route["facility_filter"] = ui["cargo_facility_filter"]
+                    self._recompute_route_progress(c_route)
+            if replot_xeno:
+                x_route = self._state["routes"].get("xeno")
+                if isinstance(x_route, dict):
+                    raw_hops = x_route.get("raw_hops") or x_route.get("hops") or []
+                    min_cr = int(ui.get("xeno_min_payout_cr") or DEFAULT_XENO_MIN_PAYOUT_CR)
+                    hops, total_val = self._filter_xeno_hops(raw_hops, ui["xeno_high_payout_only"], min_cr)
+                    x_route["hops"] = hops
+                    x_route["est_survey_value"] = total_val
+                    x_route["high_payout_only"] = ui["xeno_high_payout_only"]
+                    self._recompute_route_progress(x_route)
+            self._save_state()
+        return {"success": True, **self.get_snapshot()}
+
+    def set_cargo_route_mode(self, mode: str) -> Dict[str, Any]:
+        m = str(mode or "").strip().lower()
+        if m not in VALID_CARGO_ROUTE_MODES:
+            return {"success": False, "error": f"Invalid cargo route mode '{mode}'. Use 'loop' or 'multi_hop'."}
+        with self._lock:
+            self._state["ui_state"]["cargo_route_mode"] = m
+            self._save_state()
+        return {"success": True, "cargo_route_mode": m, **self.get_snapshot()}
+
+    def set_shadow_route(self, run_snapshot: Dict[str, Any], set_active: bool = True) -> Dict[str, Any]:
+        if not isinstance(run_snapshot, dict):
+            return {"success": False, "error": "Invalid Shadow Run snapshot."}
+        legs = run_snapshot.get("legs") or []
+        if not isinstance(legs, list) or not legs:
+            return {"success": False, "error": "Shadow Run has no legs."}
+
+        cur_leg_idx = int(run_snapshot.get("current_leg_index") or 0)
+        raw_hops = run_snapshot.get("hops") if isinstance(run_snapshot.get("hops"), list) else []
+        hop_jumps_map: Dict[int, int] = {}
+        for rh in raw_hops:
+            if isinstance(rh, dict) and rh.get("hop_index") is not None:
+                hop_jumps_map[int(rh["hop_index"])] = int(rh.get("jumps") or 1)
+
+        total_dist_ly = 0.0
+        for leg in legs:
+            if isinstance(leg, dict) and isinstance(leg.get("distance_ly"), (int, float)):
+                total_dist_ly += float(leg["distance_ly"])
+        if total_dist_ly <= 0.0 and isinstance(run_snapshot.get("total_ly"), (int, float)):
+            total_dist_ly = float(run_snapshot["total_ly"])
+
+        running_remaining = total_dist_ly
+        hops_out: List[Dict[str, Any]] = []
+        for idx, leg in enumerate(legs):
+            if not isinstance(leg, dict):
+                continue
+            status = "completed" if idx < cur_leg_idx else ("current" if idx == cur_leg_idx else "pending")
+            d_ly = float(leg.get("distance_ly") or 0.0)
+            hop_rem = max(0.0, running_remaining)
+            running_remaining = max(0.0, running_remaining - d_ly)
+            hops_out.append({
+                "index": len(hops_out) + 1,
+                "system": str(leg.get("system") or "").strip(),
+                "station": str(leg.get("station") or "").strip(),
+                "status": status,
+                "leg_type": str(leg.get("leg_type") or ("illegal" if leg.get("action") == "buy" else "sell")),
+                "action": str(leg.get("action") or ""),
+                "sell_hint": str(leg.get("sell_hint") or ""),
+                "buy_hint": str(leg.get("buy_hint") or ""),
+                "cargo_hint": str(leg.get("cargo_hint") or ""),
+                "destination_system": str(leg.get("destination_system") or ""),
+                "destination_station": str(leg.get("destination_station") or ""),
+                "pad_size": str(leg.get("pad") or "M").strip(),
+                "distance_ls": leg.get("distance_ls"),
+                "distance_ly": round(d_ly, 2),
+                "remaining_ly": round(hop_rem, 2),
+                "risk_level": str(leg.get("risk_level") or "medium"),
+                "drop_security": str(leg.get("drop_security") or ""),
+                "est_profit_label": str(leg.get("est_profit_label") or ""),
+                "is_final_destination": bool(leg.get("is_final_destination")),
+            })
+
+        if not hops_out:
+            return {"success": False, "error": "Shadow Run contains no navigable stops."}
+
+        total_jumps = sum(hop_jumps_map.values()) if hop_jumps_map else len(hops_out)
+        route_obj = {
+            "route_type": "shadow",
+            "start_system": hops_out[0]["system"],
+            "destination_system": hops_out[-1]["system"],
+            "total_hops": len(hops_out),
+            "total_jumps": total_jumps,
+            "total_distance_ly": round(total_dist_ly, 2),
+            "remaining_ly": round(total_dist_ly, 2),
+            "est_total_profit_label": str(run_snapshot.get("total_est_profit_label") or ""),
+            "hops": hops_out,
+        }
+        self._recompute_route_progress(route_obj)
+        with self._lock:
+            self._state["routes"]["shadow"] = route_obj
+            if run_snapshot.get("requested_hops") is not None:
+                try:
+                    self._state["ui_state"]["shadow_hops"] = max(2, min(20, int(run_snapshot["requested_hops"])))
+                except (TypeError, ValueError):
+                    pass
+            elif run_snapshot.get("total_hops") is not None:
+                try:
+                    self._state["ui_state"]["shadow_hops"] = max(2, min(20, int(run_snapshot["total_hops"])))
+                except (TypeError, ValueError):
+                    pass
+            if run_snapshot.get("max_leg_ly") is not None:
+                try:
+                    self._state["ui_state"]["shadow_max_leg_ly"] = max(10, min(180, int(round(float(run_snapshot["max_leg_ly"])))))
+                except (TypeError, ValueError):
+                    pass
+            if set_active:
+                self._state["active_route_type"] = "shadow"
+            self._save_state()
+        copied = self._push_hop_to_clipboard("shadow")
+        return {"success": True, "clipboard_copied": copied, **self.get_snapshot()}
 
     def set_xeno_high_payout_only(
         self,

@@ -5616,7 +5616,7 @@ function renderCargoTable(route, telemetry, uiState, userRoute = null, isActive 
 
     if (!tbody) return;
     if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
-        if (metaEl) metaEl.innerHTML = '<span>No Cargo Vector trade route plotted. Ask Soleneth: <em>"Plot a 5-hop cargo trade route"</em>.</span>';
+        if (metaEl) metaEl.innerHTML = '<span>No Cargo Vector trade route plotted. Ask Soleneth: <em>"Plot a cargo trade route"</em>.</span>';
         tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No trade route plotted yet.</td></tr>';
         return;
     }
@@ -5858,8 +5858,8 @@ function renderRichesTable(route, telemetry, userRoute = null, isActive = false)
     const tbody = document.getElementById('tbody-plotter-riches');
     if (!tbody) return;
     if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
-        if (metaEl) metaEl.innerHTML = '<span>No Road to Riches route plotted. Ask Soleneth: <em>"Plot a Road to Riches route"</em>.</span>';
-        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No Road to Riches route plotted yet.</td></tr>';
+        if (metaEl) metaEl.innerHTML = '<span>No Cartography Run route plotted. Ask Soleneth: <em>"Plot a Cartography Run route"</em>.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No Cartography Run route plotted yet.</td></tr>';
         return;
     }
     const curLoc = telemetry?.star_system || 'Unknown';
@@ -5906,6 +5906,167 @@ function renderRichesTable(route, telemetry, userRoute = null, isActive = false)
     });
 }
 
+function renderShadowTable(route, telemetry, userRoute = null, isActive = false) {
+    const metaEl = document.getElementById('plotter-meta-shadow');
+    const tbody = document.getElementById('tbody-plotter-shadow');
+    if (!tbody) return;
+    if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
+        if (metaEl) metaEl.innerHTML = '<span>No Shadow Run plotted. Ask Soleneth: <em>"Plan a 5 hop shadow run"</em> or use Plan &amp; Start above.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No Shadow Run plotted yet.</td></tr>';
+        return;
+    }
+    const curLoc = telemetry?.star_system || 'Unknown';
+    if (metaEl) {
+        metaEl.innerHTML = `
+            <span class="plotter-meta-item">Start: <strong>${escapeGameHtml(route.start_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Current: <strong>${escapeGameHtml(curLoc)}</strong></span>
+            <span class="plotter-meta-item">Legs: <strong>${route.hops.length}</strong></span>
+            ${route.est_total_profit_label ? `<span class="plotter-meta-item">Est. Profit: <strong>${escapeGameHtml(route.est_total_profit_label)}</strong></span>` : ''}
+        `;
+    }
+    const curIdx = resolveSettingsRouteCurIdx(route);
+    const matchInfo = userRoute ? matchUserRouteToSpansh(route, curIdx, userRoute) : null;
+    tbody.innerHTML = '';
+    if (isActive && matchInfo && matchInfo.isDetour) {
+        prependDetourSubRows(tbody, matchInfo, 'shadow');
+    }
+    route.hops.forEach((hop, idx) => {
+        const tr = document.createElement('tr');
+        const st = hop.status || 'pending';
+        tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
+        const legTag = hop.is_final_destination
+            ? '🏁 Final Sell'
+            : (hop.leg_type === 'illegal' ? '🔴 Smuggle' : '🟢 Legal Backhaul');
+        const secTxt = hop.drop_security || hop.risk_level || '';
+        const stnTxt = hop.station ? ` — ${hop.station}` : '';
+        const padTxt = hop.pad_size ? ` (Pad ${hop.pad_size})` : '';
+        const hintParts = [hop.sell_hint, hop.buy_hint].filter(Boolean).map(escapeGameHtml);
+        if (hop.destination_system) {
+            hintParts.push(`→ ${escapeGameHtml(hop.destination_system)}${hop.destination_station ? ` (${escapeGameHtml(hop.destination_station)})` : ''}`);
+        }
+        tr.innerHTML = `
+            <td>${renderStatusCell(hop)}</td>
+            <td class="shadow-sys-cell"></td>
+            <td><strong>${legTag}</strong>${secTxt ? `<div style="font-size:0.74rem;color:var(--text-muted);">${escapeGameHtml(secTxt)}</div>` : ''}</td>
+            <td>${hintParts.join(' · ') || '—'}</td>
+            <td><strong>${escapeGameHtml(hop.est_profit_label || '—')}</strong></td>
+        `;
+        const sysCell = tr.querySelector('.shadow-sys-cell');
+        if (sysCell) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'plotter-copy-btn plotter-target-text';
+            btn.title = 'Click to copy system name';
+            btn.innerHTML = `<span>${escapeGameHtml(hop.system || '')}</span><span style="opacity:0.6;font-size:0.74rem;">📋</span>`;
+            btn.onclick = () => copyTextWithFeedback(hop.system || '', btn);
+            sysCell.appendChild(btn);
+            if (stnTxt || padTxt) {
+                const sub = document.createElement('div');
+                sub.style.cssText = 'font-size:0.74rem;color:var(--text-muted);margin-top:2px;';
+                sub.textContent = `${hop.station || ''}${padTxt}`;
+                sysCell.appendChild(sub);
+            }
+        }
+        tbody.appendChild(tr);
+        if (matchInfo && !matchInfo.isDetour && matchInfo.matchedAbsIdx === idx && matchInfo.subHops.length) {
+            appendNestedInGameSubRows(tbody, matchInfo.subHops, 'shadow');
+        }
+    });
+}
+
+function syncSettingsPlotterFormInputs(data) {
+    const tel = (data && data.telemetry) || {};
+    const uiState = (data && data.ui_state) || {};
+    const setValIfIdle = (id, v, onlyWhenEmpty = false) => {
+        const el = document.getElementById(id);
+        if (!el || document.activeElement === el) return;
+        if (v == null || String(v).trim() === '') return;
+        if (onlyWhenEmpty && String(el.value || '').trim() !== '') return;
+        el.value = String(v);
+    };
+
+    const sys = tel.star_system || '';
+    ['inp-settings-neutron-src', 'inp-settings-cargo-src', 'inp-settings-xeno-src',
+        'inp-settings-riches-src'].forEach(id => setValIfIdle(id, sys, true));
+
+    const carrierSys = String(tel.carrier_poi_system || (tel.carrier_poi && tel.carrier_poi.system) || '').trim();
+    const carrierSrcEl = document.getElementById('inp-settings-carrier-src');
+    if (carrierSrcEl) {
+        if (carrierSys) carrierSrcEl.placeholder = `Carrier POI: ${carrierSys}`;
+        setValIfIdle('inp-settings-carrier-src', carrierSys || sys, true);
+    }
+    const poiDl = document.getElementById('settingsEdPoiDatalist');
+    if (poiDl) {
+        const pois = Array.isArray(tel.known_pois) ? tel.known_pois : [];
+        const opts = [];
+        const seen = new Set();
+        if (sys) {
+            seen.add(sys.toLowerCase());
+            opts.push(`<option value="${escapeGameHtml(sys)}">Current Ship System</option>`);
+        }
+        if (carrierSys && !seen.has(carrierSys.toLowerCase())) {
+            seen.add(carrierSys.toLowerCase());
+            const lbl = tel.carrier_poi_name ? `${tel.carrier_poi_name} (Carrier POI)` : 'Fleet Carrier POI';
+            opts.push(`<option value="${escapeGameHtml(carrierSys)}">${escapeGameHtml(lbl)}</option>`);
+        }
+        pois.forEach(p => {
+            if (!p || !p.system) return;
+            const psys = String(p.system).trim();
+            if (!psys || seen.has(psys.toLowerCase())) return;
+            seen.add(psys.toLowerCase());
+            const lbl = p.name ? `${p.name} (${psys})` : psys;
+            opts.push(`<option value="${escapeGameHtml(psys)}">${escapeGameHtml(lbl)}</option>`);
+        });
+        poiDl.innerHTML = opts.join('');
+    }
+
+    const maxJr = Number(tel.max_jump_range || 0);
+    const curJr = Number(tel.current_jump_range || 0);
+    const ladenJr = Number(tel.laden_jump_range || 0);
+    const unladen = curJr || maxJr;
+    const cargoJr = ladenJr || curJr || maxJr;
+    if (unladen > 0) {
+        setValIfIdle('inp-settings-neutron-jr', unladen.toFixed(2), true);
+        setValIfIdle('inp-settings-xeno-jr', unladen.toFixed(2), true);
+    }
+    if (cargoJr > 0) setValIfIdle('inp-settings-cargo-jr', cargoJr.toFixed(2), true);
+    if (Number(tel.cargo_capacity || 0) > 0) setValIfIdle('inp-settings-cargo-cap', tel.cargo_capacity, true);
+
+    const cargoMode = uiState.cargo_route_mode || 'multi_hop';
+    document.querySelectorAll('#cargo-route-mode-group .plotter-seg-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.cargoMode === cargoMode);
+    });
+    const cargoHops = Math.max(1, Math.min(20, Number(uiState.cargo_max_hops || 10) || 10));
+    setValIfIdle('inp-settings-cargo-hops', cargoHops, false);
+    document.querySelectorAll('#cargo-hops-presets-group [data-settings-cargo-hops]').forEach(btn => {
+        btn.classList.toggle('active', Number(btn.dataset.settingsCargoHops) === cargoHops);
+    });
+    const cargoHopsWrap = document.getElementById('settings-cargo-hops-wrap');
+    if (cargoHopsWrap) cargoHopsWrap.classList.toggle('hidden', cargoMode === 'loop');
+
+    const chkXeno = document.getElementById('chk-xeno-high-payout');
+    if (chkXeno && typeof uiState.xeno_high_payout_only === 'boolean') {
+        chkXeno.checked = uiState.xeno_high_payout_only;
+    }
+    if (uiState.xeno_radius != null) setValIfIdle('inp-settings-xeno-radius', uiState.xeno_radius, false);
+
+    const rStops = Math.max(1, Math.min(100, Number(uiState.riches_stops || 25) || 25));
+    setValIfIdle('inp-settings-riches-stops', rStops, false);
+    document.querySelectorAll('#riches-stops-presets-group [data-settings-riches-stops]').forEach(btn => {
+        btn.classList.toggle('active', Number(btn.dataset.settingsRichesStops) === rStops);
+    });
+    if (uiState.riches_radius != null) setValIfIdle('inp-settings-riches-radius', uiState.riches_radius, false);
+    if (uiState.riches_min_value != null) setValIfIdle('inp-settings-riches-minval', uiState.riches_min_value, false);
+
+    const sHops = Math.max(2, Math.min(20, Number(uiState.shadow_hops || 5) || 5));
+    const sLeg = Math.max(15, Math.min(120, Number(uiState.shadow_max_leg_ly || 45) || 45));
+    setValIfIdle('inp-settings-shadow-hops', sHops, false);
+    setValIfIdle('inp-settings-shadow-leg', sLeg, false);
+    document.querySelectorAll('#shadow-hops-presets-group [data-settings-shadow-hops]').forEach(btn => {
+        btn.classList.toggle('active', Number(btn.dataset.settingsShadowHops) === sHops);
+    });
+}
+
 function renderPlotterNextHopBind(bindData) {
     const keyDisp = document.getElementById('plotter-next-hop-key-display');
     const ctrlDisp = document.getElementById('plotter-next-hop-ctrl-display');
@@ -5934,7 +6095,7 @@ function renderEdPlotterState(data) {
         : null;
     const userRemJumps = userRoute ? Math.max(0, userRoute.hops.length - Math.max(0, Number(userRoute.current_hop_index || 0))) : 0;
     const hasUserRoute = Boolean(userRoute && userRemJumps > 0);
-    const isUserNested = hasUserRoute && ['neutron', 'cargo', 'xeno', 'carrier', 'riches'].some(rt => {
+    const isUserNested = hasUserRoute && ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow'].some(rt => {
         const cand = routes[rt];
         if (!cand || !Array.isArray(cand.hops) || !cand.hops.length) return false;
         const m = matchUserRouteToSpansh(cand, resolveSettingsRouteCurIdx(cand), userRoute);
@@ -5988,10 +6149,11 @@ function renderEdPlotterState(data) {
 
     // Apply persisted collapsed states & show/hide Fleet Carrier / In-Game sections dynamically
     const collapsed = uiState.collapsed || {};
-    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'user'].forEach(sec => {
+    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'user'].forEach(sec => {
         const card = document.getElementById(`plotter-card-${sec}`);
         if (card) card.classList.toggle('collapsed', Boolean(collapsed[sec]));
     });
+    syncSettingsPlotterFormInputs(data);
     const carrierCard = document.getElementById('plotter-card-carrier');
     if (carrierCard) {
         const showCarrier = Boolean(data.has_carrier_poi || (routes.carrier && Array.isArray(routes.carrier.hops) && routes.carrier.hops.length > 0));
@@ -6045,6 +6207,15 @@ function renderEdPlotterState(data) {
         userRoute
     );
     renderRichesTable(routes.riches, tel, userRoute, activeRt === 'riches');
+
+    renderEdPlotterAccordionHeader(
+        'shadow',
+        routes.shadow,
+        activeRt,
+        routes.shadow?.est_total_profit_label || '',
+        userRoute
+    );
+    renderShadowTable(routes.shadow, tel, userRoute, activeRt === 'shadow');
 }
 
 async function refreshEdPlotterState() {
@@ -6242,7 +6413,7 @@ function initEdPlotterAndEddnEvents() {
     });
 
     // 3. Collapsible Route Accordions + Set Active / Clear buttons
-    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'user'].forEach(sec => {
+    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'user'].forEach(sec => {
         const header = document.getElementById(`plotter-header-${sec}`);
         const card = document.getElementById(`plotter-card-${sec}`);
         const toggleSec = async () => {
@@ -6335,6 +6506,163 @@ function initEdPlotterAndEddnEvents() {
         const res = await window.pywebview.api.ed_plotter_set_xeno_high_payout(Boolean(e.target.checked));
         if (res && res.success) renderEdPlotterState(res);
     });
+
+    // 6. Cross-Surface Synced Route Preferences & Inline Plan Route Buttons
+    const callSettingsPlotterExt = async (extAction, payload) => {
+        if (!window.pywebview?.api?.dispatch_game_extension_action) return null;
+        const gid = activeGameId || 'elite_dangerous';
+        const res = await window.pywebview.api.dispatch_game_extension_action(gid, extAction, payload || {});
+        await refreshEdPlotterState();
+        return res;
+    };
+
+    document.querySelectorAll('#cargo-route-mode-group [data-cargo-mode]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            const cmode = btn.dataset.cargoMode || 'multi_hop';
+            document.querySelectorAll('#cargo-route-mode-group [data-cargo-mode]').forEach(b => b.classList.toggle('active', b === btn));
+            const hopsWrap = document.getElementById('settings-cargo-hops-wrap');
+            if (hopsWrap) hopsWrap.classList.toggle('hidden', cmode === 'loop');
+            await callSettingsPlotterExt('set_cargo_route_mode', { mode: cmode });
+        });
+    });
+
+    document.querySelectorAll('#cargo-hops-presets-group [data-settings-cargo-hops]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            const val = Math.max(1, Math.min(20, Number(btn.dataset.settingsCargoHops || 10) || 10));
+            const inp = document.getElementById('inp-settings-cargo-hops');
+            if (inp) inp.value = String(val);
+            await callSettingsPlotterExt('set_plotter_prefs', { cargo_max_hops: val });
+        });
+    });
+    document.getElementById('inp-settings-cargo-hops')?.addEventListener('change', async (e) => {
+        const val = Math.max(1, Math.min(20, Number(e.target?.value || 10) || 10));
+        await callSettingsPlotterExt('set_plotter_prefs', { cargo_max_hops: val });
+    });
+
+    document.getElementById('inp-settings-xeno-radius')?.addEventListener('change', async (e) => {
+        const val = Math.max(5, Math.min(250, Number(e.target?.value || 50) || 50));
+        await callSettingsPlotterExt('set_plotter_prefs', { xeno_radius: val });
+    });
+
+    document.querySelectorAll('#riches-stops-presets-group [data-settings-riches-stops]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            const val = Math.max(1, Math.min(100, Number(btn.dataset.settingsRichesStops || 25) || 25));
+            const inp = document.getElementById('inp-settings-riches-stops');
+            if (inp) inp.value = String(val);
+            await callSettingsPlotterExt('set_plotter_prefs', { riches_stops: val });
+        });
+    });
+    document.getElementById('inp-settings-riches-stops')?.addEventListener('change', async (e) => {
+        const val = Math.max(1, Math.min(100, Number(e.target?.value || 25) || 25));
+        await callSettingsPlotterExt('set_plotter_prefs', { riches_stops: val });
+    });
+    document.getElementById('inp-settings-riches-radius')?.addEventListener('change', async (e) => {
+        const val = Math.max(5, Math.min(250, Number(e.target?.value || 25) || 25));
+        await callSettingsPlotterExt('set_plotter_prefs', { riches_radius: val });
+    });
+    document.getElementById('inp-settings-riches-minval')?.addEventListener('change', async (e) => {
+        const val = Math.max(0, Number(e.target?.value || 500000) || 500000);
+        await callSettingsPlotterExt('set_plotter_prefs', { riches_min_value: val });
+    });
+
+    document.querySelectorAll('#shadow-hops-presets-group [data-settings-shadow-hops]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            const val = Math.max(2, Math.min(20, Number(btn.dataset.settingsShadowHops || 5) || 5));
+            const inp = document.getElementById('inp-settings-shadow-hops');
+            if (inp) inp.value = String(val);
+            await callSettingsPlotterExt('set_plotter_prefs', { shadow_hops: val });
+        });
+    });
+    document.getElementById('inp-settings-shadow-hops')?.addEventListener('change', async (e) => {
+        const val = Math.max(2, Math.min(20, Number(e.target?.value || 5) || 5));
+        await callSettingsPlotterExt('set_plotter_prefs', { shadow_hops: val });
+    });
+    document.getElementById('inp-settings-shadow-leg')?.addEventListener('change', async (e) => {
+        const val = Math.max(15, Math.min(120, Number(e.target?.value || 45) || 45));
+        await callSettingsPlotterExt('set_plotter_prefs', { shadow_max_leg_ly: val });
+    });
+
+    const wireSettingsPlanBtn = (btnId, statusId, buildPayload) => {
+        document.getElementById(btnId)?.addEventListener('click', async () => {
+            const btn = document.getElementById(btnId);
+            const stEl = document.getElementById(statusId);
+            const origText = btn ? btn.textContent : 'Plan Route';
+            if (btn) { btn.disabled = true; btn.textContent = 'Planning...'; }
+            if (stEl) stEl.textContent = 'Querying Spansh...';
+            try {
+                const payload = buildPayload();
+                const res = await callSettingsPlotterExt('plot_spansh_route', payload);
+                if (stEl) {
+                    stEl.textContent = (res && res.success)
+                        ? `Ready (${res.total_hops || 0} hops).`
+                        : ((res && (res.error || res.warning)) || 'Planning failed.');
+                }
+            } catch (err) {
+                if (stEl) stEl.textContent = `Error: ${err?.message || err}`;
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = origText; }
+            }
+        });
+    };
+    const strOrNull = (id) => {
+        const s = String(document.getElementById(id)?.value || '').trim();
+        return s || null;
+    };
+    const numOrNull = (id) => {
+        const s = String(document.getElementById(id)?.value || '').trim();
+        return s ? Number(s) : null;
+    };
+
+    wireSettingsPlanBtn('btn-settings-plot-neutron', 'status-settings-plot-neutron', () => ({
+        route_type: 'neutron',
+        source: strOrNull('inp-settings-neutron-src'),
+        destination: strOrNull('inp-settings-neutron-dest'),
+        jump_range: numOrNull('inp-settings-neutron-jr'),
+        efficiency: numOrNull('inp-settings-neutron-eff') || 60,
+    }));
+    wireSettingsPlanBtn('btn-settings-plot-cargo', 'status-settings-plot-cargo', () => {
+        const activeModeBtn = document.querySelector('#cargo-route-mode-group [data-cargo-mode].active');
+        const cargoRouteMode = (activeModeBtn && activeModeBtn.dataset.cargoMode) || 'multi_hop';
+        const activeFacBtn = document.querySelector('#cargo-facility-filter-group [data-cargo-filter].active');
+        return {
+            route_type: 'cargo',
+            source: strOrNull('inp-settings-cargo-src'),
+            cargo_capacity: numOrNull('inp-settings-cargo-cap'),
+            jump_range: numOrNull('inp-settings-cargo-jr'),
+            cargo_route_mode: cargoRouteMode,
+            allow_loop: cargoRouteMode === 'loop',
+            max_hops: cargoRouteMode === 'loop' ? 2 : Math.max(1, Math.min(20, numOrNull('inp-settings-cargo-hops') || 10)),
+            facility_filter: (activeFacBtn && activeFacBtn.dataset.cargoFilter) || 'ports_and_settlements',
+        };
+    });
+    wireSettingsPlanBtn('btn-settings-plot-xeno', 'status-settings-plot-xeno', () => ({
+        route_type: 'xeno',
+        source: strOrNull('inp-settings-xeno-src'),
+        destination: strOrNull('inp-settings-xeno-dest'),
+        radius: numOrNull('inp-settings-xeno-radius') || 50,
+        jump_range: numOrNull('inp-settings-xeno-jr'),
+        high_payout_only: Boolean(document.getElementById('chk-xeno-high-payout')?.checked),
+    }));
+    wireSettingsPlanBtn('btn-settings-plot-carrier', 'status-settings-plot-carrier', () => ({
+        route_type: 'carrier',
+        source: strOrNull('inp-settings-carrier-src'),
+        destination: strOrNull('inp-settings-carrier-dest'),
+        tritium_fuel: numOrNull('inp-settings-carrier-fuel'),
+        capacity_used: numOrNull('inp-settings-carrier-used'),
+    }));
+    wireSettingsPlanBtn('btn-settings-plot-riches', 'status-settings-plot-riches', () => ({
+        route_type: 'riches',
+        source: strOrNull('inp-settings-riches-src'),
+        destination: strOrNull('inp-settings-riches-dest'),
+        radius: numOrNull('inp-settings-riches-radius') || 25,
+        max_results: Math.max(1, Math.min(100, Math.round(numOrNull('inp-settings-riches-stops') || 25))),
+        min_value: numOrNull('inp-settings-riches-minval') || 500000,
+    }));
+    wireSettingsPlanBtn('btn-settings-plot-shadow', 'status-settings-plot-shadow', () => ({
+        route_type: 'shadow',
+        hops: Math.max(2, Math.min(20, Math.round(numOrNull('inp-settings-shadow-hops') || 5))),
+        max_leg_ly: Math.max(15, Math.min(120, Math.round(numOrNull('inp-settings-shadow-leg') || 45))),
+    }));
 }
 
 window.refreshEdPlotterState = refreshEdPlotterState;

@@ -52,7 +52,7 @@ def sanitize_companion_tabs(raw_tabs: Any) -> List[Dict[str, str]]:
     if not isinstance(raw_tabs, list):
         return []
     clean: List[Dict[str, str]] = []
-    seen_ids = {"hud"}
+    seen_ids = {"hud", "documents"}
     for item in raw_tabs:
         if not isinstance(item, dict):
             continue
@@ -62,6 +62,8 @@ def sanitize_companion_tabs(raw_tabs: Any) -> List[Dict[str, str]]:
         icon = str(item.get("icon") or "").strip() or "📋"
         source = str(item.get("source") or "").strip()
         if not tab_id or tab_id in seen_ids:
+            continue
+        if widget == "documents" or source.lower() == "documents":
             continue
         if widget not in VALID_COMPANION_WIDGETS:
             continue
@@ -357,7 +359,7 @@ def sanitize_hud_tabs(raw_tabs: Any) -> List[Dict[str, Any]]:
     if not isinstance(raw_tabs, list):
         return []
     clean: List[Dict[str, Any]] = []
-    seen_ids: Set[str] = {"chat"}
+    seen_ids: Set[str] = {"chat", "documents"}
     for item in raw_tabs:
         if not isinstance(item, dict):
             continue

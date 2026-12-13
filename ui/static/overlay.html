@@ -2515,7 +2515,8 @@
             : "";
           if (curLive !== liveGame) return;
 
-          const tabs = Array.isArray(info?.hud_tabs) ? info.hud_tabs : [];
+          const tabs = (Array.isArray(info?.hud_tabs) ? info.hud_tabs : [])
+            .filter((t) => String(t?.id || "").trim().toLowerCase() !== "documents");
           if (!info?.has_panel || !info?.html || !tabs.length) {
             unmountHudPanel();
             return;

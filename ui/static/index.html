@@ -773,6 +773,7 @@
               <!-- SUB-TAB: ELITE DANGEROUS PLOTTER (STRICTLY SCOPED)        -->
               <!-- ========================================================= -->
               <div id="game-subtab-plotter" class="game-subtab-pane hidden">
+                <datalist id="settingsEdPoiDatalist"></datalist>
                 <!-- Shared Plotter Header & Route State Bar -->
                 <section class="game-card plotter-status-bar" id="card-plotter-status">
                   <div class="plotter-status-grid">
@@ -837,6 +838,20 @@
                     </div>
                   </div>
                   <div class="plotter-accordion-body" id="plotter-body-neutron">
+                    <div class="plotter-toolbar" id="settings-toolbar-neutron">
+                      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                        <input type="text" id="inp-settings-neutron-src" placeholder="Source (current)" style="width:145px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-neutron-dest" list="settingsEdPoiDatalist" placeholder="Destination (e.g. Colonia or POI)" style="width:165px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="number" step="0.1" min="5" id="inp-settings-neutron-jr" placeholder="Jump LY" style="width:82px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Eff %
+                          <input type="number" step="1" min="10" max="100" id="inp-settings-neutron-eff" value="60" style="width:58px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:8px;">
+                        <span id="status-settings-plot-neutron" style="font-size:0.74rem;color:var(--text-muted);"></span>
+                        <button type="button" class="btn-primary-sm" id="btn-settings-plot-neutron">Plan Route</button>
+                      </div>
+                    </div>
                     <div class="plotter-meta-strip" id="plotter-meta-neutron">
                       <span>No Neutron Superhighway route plotted. Ask Soleneth: <em>"Plot a neutron route to Colonia"</em>.</span>
                     </div>
@@ -877,15 +892,38 @@
                     </div>
                   </div>
                   <div class="plotter-accordion-body" id="plotter-body-cargo">
-                    <div class="plotter-toolbar">
-                      <div class="plotter-segmented-group" id="cargo-facility-filter-group" role="radiogroup" aria-label="Cargo Facility Filter">
-                        <button type="button" class="plotter-seg-btn" data-cargo-filter="ports_only">Ports Only</button>
-                        <button type="button" class="plotter-seg-btn active" data-cargo-filter="ports_and_settlements">Ports &amp; Settlements</button>
-                        <button type="button" class="plotter-seg-btn" data-cargo-filter="settlements_only">Settlements Only</button>
+                    <div class="plotter-toolbar" id="settings-toolbar-cargo" style="gap:8px;">
+                      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                        <div class="plotter-segmented-group" id="cargo-route-mode-group" role="radiogroup" aria-label="Cargo Route Mode">
+                          <button type="button" class="plotter-seg-btn" data-cargo-mode="loop">A ↔ B Loop (Trade Route)</button>
+                          <button type="button" class="plotter-seg-btn active" data-cargo-mode="multi_hop">Multi-Hop Trade Route</button>
+                        </div>
+                        <div id="settings-cargo-hops-wrap" style="display:inline-flex;align-items:center;gap:4px;">
+                          <span style="font-size:0.75rem;color:var(--text-muted);">Hops</span>
+                          <input type="number" step="1" min="1" max="20" id="inp-settings-cargo-hops" value="10" style="width:54px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <div class="plotter-segmented-group" id="cargo-hops-presets-group">
+                            <button type="button" class="plotter-seg-btn" data-settings-cargo-hops="5">5</button>
+                            <button type="button" class="plotter-seg-btn active" data-settings-cargo-hops="10">10</button>
+                            <button type="button" class="plotter-seg-btn" data-settings-cargo-hops="15">15</button>
+                            <button type="button" class="plotter-seg-btn" data-settings-cargo-hops="20">20</button>
+                          </div>
+                        </div>
+                        <div class="plotter-segmented-group" id="cargo-facility-filter-group" role="radiogroup" aria-label="Cargo Facility Filter">
+                          <button type="button" class="plotter-seg-btn" data-cargo-filter="ports_only">Ports Only</button>
+                          <button type="button" class="plotter-seg-btn active" data-cargo-filter="ports_and_settlements">Ports &amp; Settlements</button>
+                          <button type="button" class="plotter-seg-btn" data-cargo-filter="settlements_only">Settlements Only</button>
+                        </div>
+                      </div>
+                      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                        <input type="text" id="inp-settings-cargo-src" placeholder="Source (current)" style="width:135px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="number" step="1" min="1" id="inp-settings-cargo-cap" placeholder="Cargo t" style="width:78px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="number" step="0.1" min="5" id="inp-settings-cargo-jr" placeholder="Jump LY" style="width:78px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <span id="status-settings-plot-cargo" style="font-size:0.74rem;color:var(--text-muted);"></span>
+                        <button type="button" class="btn-primary-sm" id="btn-settings-plot-cargo">Plan Route</button>
                       </div>
                     </div>
                     <div class="plotter-meta-strip" id="plotter-meta-cargo">
-                      <span>No Cargo Vector trade route plotted. Ask Soleneth: <em>"Plot a 5-hop cargo trade route"</em>.</span>
+                      <span>No Cargo Vector trade route plotted. Ask Soleneth: <em>"Plot a cargo trade route"</em>.</span>
                     </div>
                     <table class="game-table plotter-table" id="table-plotter-cargo">
                       <thead>
@@ -924,11 +962,23 @@
                     </div>
                   </div>
                   <div class="plotter-accordion-body" id="plotter-body-xeno">
-                    <div class="plotter-toolbar">
-                      <label class="game-multi-char-label" for="chk-xeno-high-payout" title="Filter out low-value biologicals below 7,000,000 Cr.">
-                        <input type="checkbox" id="chk-xeno-high-payout" checked />
-                        <span>High Payout Only (&ge; 7M Cr)</span>
-                      </label>
+                    <div class="plotter-toolbar" id="settings-toolbar-xeno">
+                      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                        <label class="game-multi-char-label" for="chk-xeno-high-payout" title="Filter out low-value biologicals below 7,000,000 Cr.">
+                          <input type="checkbox" id="chk-xeno-high-payout" checked />
+                          <span>High Payout Only (&ge; 7M Cr)</span>
+                        </label>
+                        <input type="text" id="inp-settings-xeno-src" placeholder="Source (current)" style="width:135px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-xeno-dest" placeholder="Dest (optional)" style="width:135px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Radius LY
+                          <input type="number" step="1" min="5" max="250" id="inp-settings-xeno-radius" value="50" style="width:62px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                        <input type="number" step="0.1" min="5" id="inp-settings-xeno-jr" placeholder="Jump LY" style="width:78px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                      </div>
+                      <div style="display:flex;align-items:center;gap:8px;">
+                        <span id="status-settings-plot-xeno" style="font-size:0.74rem;color:var(--text-muted);"></span>
+                        <button type="button" class="btn-primary-sm" id="btn-settings-plot-xeno">Plan Route</button>
+                      </div>
                     </div>
                     <div class="plotter-meta-strip" id="plotter-meta-xeno">
                       <span>No Xeno-Survey route plotted. Ask Soleneth: <em>"Plot an exobiology survey route"</em>.</span>
@@ -1008,6 +1058,22 @@
                     </div>
                   </div>
                   <div class="plotter-accordion-body" id="plotter-body-carrier">
+                    <div class="plotter-toolbar" id="settings-toolbar-carrier">
+                      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                        <input type="text" id="inp-settings-carrier-src" placeholder="Carrier POI / Source" style="width:155px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-carrier-dest" list="settingsEdPoiDatalist" placeholder="Destination or POI (e.g. Colonia)" style="width:185px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Tritium t
+                          <input type="number" step="1" min="0" id="inp-settings-carrier-fuel" value="1000" style="width:72px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Used Cap t
+                          <input type="number" step="1" min="0" id="inp-settings-carrier-used" value="1000" style="width:72px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:8px;">
+                        <span id="status-settings-plot-carrier" style="font-size:0.74rem;color:var(--text-muted);"></span>
+                        <button type="button" class="btn-primary-sm" id="btn-settings-plot-carrier">Plan Route</button>
+                      </div>
+                    </div>
                     <div class="plotter-meta-strip" id="plotter-meta-carrier">
                       <span>No Fleet Carrier route plotted. Ask Soleneth: <em>"Plot a carrier route to Colonia"</em>.</span>
                     </div>
@@ -1028,14 +1094,14 @@
                   </div>
                 </section>
 
-                <!-- Section F: ROAD TO RICHES -->
+                <!-- Section F: CARTOGRAPHY RUN -->
                 <section class="game-card plotter-accordion" id="plotter-card-riches" data-plotter-section="riches" style="margin-top: 14px;">
                   <div class="plotter-accordion-header" id="plotter-header-riches" role="button" tabindex="0" aria-expanded="true">
                     <div class="plotter-header-left">
                       <span class="plotter-accordion-chevron" id="plotter-chevron-riches">▾</span>
                       <div>
                         <div class="plotter-title-row">
-                          <h3>💎 ROAD TO RICHES</h3>
+                          <h3>💎 CARTOGRAPHY RUN</h3>
                           <span class="plotter-subtitle">High-value exploration &amp; mapping route</span>
                         </div>
                         <div class="plotter-summary-pill hidden" id="plotter-summary-riches"></div>
@@ -1048,8 +1114,34 @@
                     </div>
                   </div>
                   <div class="plotter-accordion-body" id="plotter-body-riches">
+                    <div class="plotter-toolbar" id="settings-toolbar-riches">
+                      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                        <input type="text" id="inp-settings-riches-src" placeholder="Source (current)" style="width:130px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-riches-dest" placeholder="Dest (optional)" style="width:130px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Radius LY
+                          <input type="number" step="1" min="5" max="250" id="inp-settings-riches-radius" value="25" style="width:58px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                        <div style="display:inline-flex;align-items:center;gap:4px;">
+                          <span style="font-size:0.75rem;color:var(--text-muted);">Stops</span>
+                          <input type="number" step="1" min="1" max="100" id="inp-settings-riches-stops" value="25" style="width:56px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <div class="plotter-segmented-group" id="riches-stops-presets-group">
+                            <button type="button" class="plotter-seg-btn" data-settings-riches-stops="10">10</button>
+                            <button type="button" class="plotter-seg-btn active" data-settings-riches-stops="25">25</button>
+                            <button type="button" class="plotter-seg-btn" data-settings-riches-stops="50">50</button>
+                            <button type="button" class="plotter-seg-btn" data-settings-riches-stops="100">100</button>
+                          </div>
+                        </div>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Min Cr
+                          <input type="number" step="50000" min="0" id="inp-settings-riches-minval" value="500000" style="width:82px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:8px;">
+                        <span id="status-settings-plot-riches" style="font-size:0.74rem;color:var(--text-muted);"></span>
+                        <button type="button" class="btn-primary-sm" id="btn-settings-plot-riches">Plan Route</button>
+                      </div>
+                    </div>
                     <div class="plotter-meta-strip" id="plotter-meta-riches">
-                      <span>No Road to Riches route plotted. Ask Soleneth: <em>"Plot a Road to Riches route"</em>.</span>
+                      <span>No Cartography Run route plotted. Ask Soleneth: <em>"Plot a Cartography Run route"</em>.</span>
                     </div>
                     <table class="game-table plotter-table" id="table-plotter-riches">
                       <thead>
@@ -1062,7 +1154,68 @@
                         </tr>
                       </thead>
                       <tbody id="tbody-plotter-riches">
-                        <tr><td colspan="5" class="plotter-empty-cell">No Road to Riches route plotted yet.</td></tr>
+                        <tr><td colspan="5" class="plotter-empty-cell">No Cartography Run route plotted yet.</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <!-- Section G: SHADOW RUN -->
+                <section class="game-card plotter-accordion" id="plotter-card-shadow" data-plotter-section="shadow" style="margin-top: 14px;">
+                  <div class="plotter-accordion-header" id="plotter-header-shadow" role="button" tabindex="0" aria-expanded="true">
+                    <div class="plotter-header-left">
+                      <span class="plotter-accordion-chevron" id="plotter-chevron-shadow">▾</span>
+                      <div>
+                        <div class="plotter-title-row">
+                          <h3>🕶️ SHADOW RUN</h3>
+                          <span class="plotter-subtitle">Hybrid smuggling &amp; legal backhaul circuit</span>
+                        </div>
+                        <div class="plotter-summary-pill hidden" id="plotter-summary-shadow"></div>
+                      </div>
+                    </div>
+                    <div class="plotter-header-actions" id="plotter-actions-shadow">
+                      <span class="plotter-active-badge hidden" id="plotter-badge-active-shadow">ACTIVE ROUTE</span>
+                      <button type="button" class="btn-secondary-sm hidden" id="btn-set-active-shadow">Set Active</button>
+                      <button type="button" class="btn-danger-sm hidden" id="btn-clear-shadow">Clear</button>
+                    </div>
+                  </div>
+                  <div class="plotter-accordion-body" id="plotter-body-shadow">
+                    <div class="plotter-toolbar" id="settings-toolbar-shadow">
+                      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                        <div style="display:inline-flex;align-items:center;gap:4px;">
+                          <span style="font-size:0.75rem;color:var(--text-muted);">Hops</span>
+                          <input type="number" step="1" min="2" max="20" id="inp-settings-shadow-hops" value="5" style="width:54px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <div class="plotter-segmented-group" id="shadow-hops-presets-group">
+                            <button type="button" class="plotter-seg-btn" data-settings-shadow-hops="3">3</button>
+                            <button type="button" class="plotter-seg-btn active" data-settings-shadow-hops="5">5</button>
+                            <button type="button" class="plotter-seg-btn" data-settings-shadow-hops="10">10</button>
+                            <button type="button" class="plotter-seg-btn" data-settings-shadow-hops="20">20</button>
+                          </div>
+                        </div>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Max Leg LY
+                          <input type="number" step="1" min="15" max="120" id="inp-settings-shadow-leg" value="45" style="width:62px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:8px;">
+                        <span id="status-settings-plot-shadow" style="font-size:0.74rem;color:var(--text-muted);"></span>
+                        <button type="button" class="btn-primary-sm" id="btn-settings-plot-shadow">Plan &amp; Start Shadow Run</button>
+                      </div>
+                    </div>
+                    <div class="plotter-meta-strip" id="plotter-meta-shadow">
+                      <span>No Shadow Run plotted. Ask Soleneth: <em>"Plan a 5 hop shadow run"</em> or use Plan &amp; Start above.</span>
+                    </div>
+                    <table class="game-table plotter-table" id="table-plotter-shadow">
+                      <thead>
+                        <tr>
+                          <th style="width: 82px;">Status</th>
+                          <th>System / Station</th>
+                          <th style="width: 170px;">Leg Type / Security</th>
+                          <th>Cargo / Next Leg</th>
+                          <th style="width: 135px;">Est. Profit</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-plotter-shadow">
+                        <tr><td colspan="5" class="plotter-empty-cell">No Shadow Run plotted yet.</td></tr>
                       </tbody>
                     </table>
                   </div>

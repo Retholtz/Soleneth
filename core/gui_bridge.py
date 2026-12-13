@@ -5090,6 +5090,16 @@ class GuiBridge:
             )
             if res is None:
                 return {"success": False, "error": f"Unsupported extension action '{action}'."}
+            if isinstance(res, dict) and res.get("broadcast_event"):
+                ev_name = str(res.get("broadcast_event") or "").strip()
+                ev_payload = res.get("broadcast_payload")
+                if ev_payload is None and isinstance(res.get("plotter"), dict):
+                    ev_payload = res["plotter"]
+                if ev_name and isinstance(ev_payload, dict):
+                    try:
+                        self._on_engine_event(ev_name, ev_payload)
+                    except Exception:
+                        pass
             return res
         except Exception as e:
             return {"success": False, "error": str(e)}
@@ -13255,7 +13265,14 @@ class GuiBridge:
 
         if getattr(self, "game_mgr", None) is not None and hasattr(self.game_mgr, "get_companion_tabs"):
             try:
-                return self.game_mgr.get_companion_tabs(game_id)
+                tabs = self.game_mgr.get_companion_tabs(game_id)
+                return [
+                    t for t in (tabs or [])
+                    if isinstance(t, dict)
+                    and str(t.get("id") or "").strip().lower() != "documents"
+                    and str(t.get("widget") or "").strip().lower() != "documents"
+                    and str(t.get("source") or "").strip().lower() != "documents"
+                ] or [hud_tab]
             except Exception:
                 pass
         return [hud_tab]
@@ -13265,9 +13282,11 @@ class GuiBridge:
         tabs: List[Dict[str, Any]],
         game_id: str,
         adapter_state: Optional[dict] = None,
+        mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         from core.companion_server import resolve_companion_tab_data
 
+        active_mode = str(mode if mode is not None else self._get_companion_mode() or "").strip().lower()
         tab_data: Dict[str, Any] = {}
         for tab in tabs:
             if not isinstance(tab, dict):
@@ -13275,6 +13294,12 @@ class GuiBridge:
             tid = str(tab.get("id") or "").strip()
             src = str(tab.get("source") or "").strip()
             if not tid or not src or src == "live_hud":
+                continue
+            if active_mode in ("game", "game_preview") and (
+                tid.lower() == "documents"
+                or src.lower() == "documents"
+                or str(tab.get("widget") or "").strip().lower() == "documents"
+            ):
                 continue
             tab_data[tid] = resolve_companion_tab_data(
                 src,
@@ -13290,10 +13315,18 @@ class GuiBridge:
         gid = str(game_id or "").strip()
         if not gid:
             return [hud_tab]
+        def _filter_game_tabs(raw_list: Any) -> List[Dict[str, Any]]:
+            return [
+                t for t in (raw_list or [])
+                if isinstance(t, dict)
+                and str(t.get("id") or "").strip().lower() != "documents"
+                and str(t.get("widget") or "").strip().lower() != "documents"
+                and str(t.get("source") or "").strip().lower() != "documents"
+            ]
         if getattr(self, "game_mgr", None) is not None and hasattr(self.game_mgr, "get_companion_tabs"):
             try:
-                tabs = self.game_mgr.get_companion_tabs(gid)
-                if isinstance(tabs, list) and len(tabs) > 1:
+                tabs = _filter_game_tabs(self.game_mgr.get_companion_tabs(gid))
+                if len(tabs) > 1:
                     return tabs
             except Exception:
                 pass
@@ -13302,7 +13335,7 @@ class GuiBridge:
             mod = mgr.get_local_module(gid) if mgr else None
             if isinstance(mod, dict):
                 schema = mod.get("hud_schema") if isinstance(mod.get("hud_schema"), dict) else {}
-                extra = schema.get("companion_tabs") if isinstance(schema.get("companion_tabs"), list) else []
+                extra = _filter_game_tabs(schema.get("companion_tabs") if isinstance(schema.get("companion_tabs"), list) else [])
                 if extra:
                     return [hud_tab, *extra]
         except Exception:
@@ -13401,7 +13434,7 @@ class GuiBridge:
             "active_game": active_game,
             "companion_tabs": tabs,
             "companion_panel": self._get_companion_panel_meta(gid, mode=str(active_game.get("mode") or "")),
-            "tab_data": self._build_companion_tab_data(tabs, gid, adapter_state=adapter_state),
+            "tab_data": self._build_companion_tab_data(tabs, gid, adapter_state=adapter_state, mode=str(active_game.get("mode") or "")),
             "game_telemetry": san["telemetry"],
             "game_flags": san["flags"],
             "game_status": san["status"],
@@ -13932,7 +13965,7 @@ class GuiBridge:
                     adapter_state = None
 
         transcript_list = list(getattr(self, "_companion_recent_transcript", []))[-15:]
-        tab_data = self._build_companion_tab_data(companion_tabs, gid, adapter_state=adapter_state)
+        tab_data = self._build_companion_tab_data(companion_tabs, gid, adapter_state=adapter_state, mode=str(active_game.get("mode") or ""))
         san = self._sanitize_companion_telemetry(adapter_state) if active_game.get("mode") in ("game", "game_preview") else {"telemetry": {}, "flags": {}, "status": "standby"}
         self._attach_companion_ed_system_intel(san, active_game, gid, adapter_state)
         if active_game.get("mode") in ("game", "game_preview"):
@@ -14270,6 +14303,13 @@ class GuiBridge:
                 focused,
                 status,
             )
+            if isinstance(res, dict) and status in (
+                "condition_skipped", "failed", "denied", "unconfirmed",
+                "incomplete", "cannot_complete", "aborted", "aborted_user_active",
+            ):
+                announce = str(res.get("callout") or res.get("ack") or res.get("message") or "").strip()
+                if announce:
+                    self.panel_speak_tts(announce)
             return {"ok": True, "focused": focused, "result": res}
         except Exception as exc:
             logger.warning("[PANEL] panel_trigger_bind failed for '%s': %s", clean_phrase, exc)

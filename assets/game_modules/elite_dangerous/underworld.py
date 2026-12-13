@@ -34,6 +34,8 @@ logger = get_logger("EDUnderworld")
 SPANSH_SYSTEMS_SEARCH_URL = "https://spansh.co.uk/api/systems/search"
 SPANSH_STATIONS_SEARCH_URL = "https://spansh.co.uk/api/stations/search"
 SPANSH_SERVICES_VALUES_URL = "https://spansh.co.uk/api/stations/field_values/services"
+SPANSH_STATION_GOV_VALUES_URL = "https://spansh.co.uk/api/stations/field_values/government"
+SPANSH_SYSTEM_GOV_VALUES_URL = "https://spansh.co.uk/api/systems/field_values/government"
 
 VERIFIED_45_CUTOFF = "2026-12-09T00:00:00Z"
 CACHE_TTL_SEC = 300.0
@@ -62,13 +64,19 @@ PERMANENT_NPC_STATION_TYPES: List[str] = [
     "Coriolis Starport",
     "Orbis Starport",
     "Ocellus Starport",
+    "Dodec Starport",
     "Outpost",
     "Asteroid base",
     "Planetary Outpost",
     "Planetary Port",
-    "Surface Port",
-    "Odyssey Settlement",
 ]
+
+BLACK_MARKET_CLOSING_POWERS: FrozenSet[str] = frozenset({
+    "arissa lavigny-duval",
+    "jerome archer",
+    "pranav antal",
+    "zachary hudson",
+})
 
 _CARRIER_CALLSIGN_RE = re.compile(r"\b[A-Z0-9]{3}-[A-Z0-9]{3}\b")
 
@@ -316,9 +324,24 @@ def _is_verified_45(updated_at: Any) -> bool:
     return bool(norm and norm >= VERIFIED_45_CUTOFF)
 
 
-def _normalize_pad(raw_pad: Any, station_type: str = "", has_large_pad: Any = None) -> str:
-    if isinstance(has_large_pad, bool) and has_large_pad:
+def _normalize_pad(
+    raw_pad: Any,
+    station_type: str = "",
+    has_large_pad: Any = None,
+    large_pads: Any = None,
+    medium_pads: Any = None,
+    small_pads: Any = None,
+) -> str:
+    lp = _safe_int(large_pads, 0) if large_pads is not None else 0
+    mp = _safe_int(medium_pads, 0) if medium_pads is not None else 0
+    sp = _safe_int(small_pads, 0) if small_pads is not None else 0
+    if lp > 0 or (isinstance(has_large_pad, bool) and has_large_pad):
         return "L"
+    if mp > 0:
+        return "M"
+    st_low = str(station_type or "").strip().lower()
+    if ("settlement" in st_low or "odyssey" in st_low) and lp <= 0 and mp <= 0:
+        return "S"
     p = str(raw_pad or "").strip().upper()
     if p in ("L", "LARGE"):
         return "L"
@@ -326,12 +349,42 @@ def _normalize_pad(raw_pad: Any, station_type: str = "", has_large_pad: Any = No
         return "M"
     if p in ("S", "SMALL"):
         return "S"
-    st_low = str(station_type or "").strip().lower()
-    if any(t in st_low for t in ("coriolis", "orbis", "ocellus", "asteroid", "planetary port")):
+    if sp > 0:
+        return "S"
+    if any(t in st_low for t in ("coriolis", "orbis", "ocellus", "dodec", "asteroid", "planetary port", "planetary outpost")):
         return "L"
     if "outpost" in st_low:
         return "M"
     return "M"
+
+
+def _has_confirmed_bm_service(st: Dict[str, Any]) -> bool:
+    svcs = st.get("services") or []
+    return any(str(s or "").strip().lower() == "black market" for s in svcs)
+
+
+def _extract_power_name(raw_power: Any) -> str:
+    if isinstance(raw_power, (list, tuple)):
+        return ", ".join(str(p).strip() for p in raw_power if str(p or "").strip())
+    return str(raw_power or "").strip()
+
+
+def _is_bm_closed_by_power_or_lockdown(st: Dict[str, Any]) -> bool:
+    """
+    Checks Powerplay Black Market closures (Arissa Lavigny-Duval, Jerome Archer,
+    Pranav Antal, Zachary Hudson) and Lockdown state, allowing an override only when
+    `verified_45` is True AND `"Black Market"` is explicitly confirmed in post-4.5 `services`.
+    """
+    if bool(st.get("verified_45")) and _has_confirmed_bm_service(st):
+        return False
+    power_txt = str(st.get("controlling_power") or "").strip().lower()
+    power_state = str(st.get("power_state") or "").strip().lower()
+    sys_state = str(st.get("system_state") or "").strip().lower()
+    if power_txt and any(p in power_txt for p in BLACK_MARKET_CLOSING_POWERS):
+        return True
+    if "lockdown" in power_state or "lockdown" in sys_state:
+        return True
+    return False
 
 
 def _pad_fits(station_pad: str, min_pad: str) -> bool:
@@ -784,6 +837,114 @@ def _match_contraband_and_profit(
     }
 
 
+def _match_legal_backhaul(
+    from_lawful_rec: Dict[str, Any],
+    to_criminal_rec: Dict[str, Any],
+    cargo_capacity: int = 256,
+) -> Dict[str, Any]:
+    """
+    Inspects `from_lawful_rec.get("market")` for stocked non-contraband legal commodities
+    to carry as a legal backhaul to `to_criminal_rec`, preferring items with demand at
+    `to_criminal_rec` or otherwise the highest-margin/highest-value stocked legal export.
+    """
+    cap = max(1, int(cargo_capacity or 256))
+    raw_from = from_lawful_rec.get("market") if isinstance(from_lawful_rec, dict) and isinstance(from_lawful_rec.get("market"), list) else []
+    raw_to = to_criminal_rec.get("market") if isinstance(to_criminal_rec, dict) and isinstance(to_criminal_rec.get("market"), list) else []
+
+    to_demand_map: Dict[str, Dict[str, int]] = {}
+    for row in raw_to:
+        if not isinstance(row, dict):
+            continue
+        cname = str(row.get("commodity") or row.get("name") or "").strip()
+        if not cname:
+            continue
+        demand = max(0, _safe_int(row.get("demand"), 0))
+        sell_price = max(0, _safe_int(row.get("sell_price") if row.get("sell_price") is not None else row.get("SellPrice"), 0))
+        if demand > 0 or sell_price > 0:
+            to_demand_map[cname.lower()] = {"demand": demand, "sell_price": sell_price}
+            to_demand_map[_clean_commodity_key(cname)] = {"demand": demand, "sell_price": sell_price}
+
+    candidates: List[Dict[str, Any]] = []
+    for row in raw_from:
+        if not isinstance(row, dict):
+            continue
+        cname = str(row.get("commodity") or row.get("name") or "").strip()
+        if not cname:
+            continue
+        stock = max(0, _safe_int(row.get("supply") if row.get("supply") is not None else row.get("stock"), 0))
+        buy_price = max(0, _safe_int(row.get("buy_price") if row.get("buy_price") is not None else row.get("BuyPrice"), 0))
+        if stock <= 0 or buy_price <= 0:
+            continue
+        cat_entry = _lookup_catalog_entry(cname, cname)
+        cat_text = str(row.get("category") or "").lower()
+        is_contraband = (
+            cat_entry is not None
+            or bool(row.get("illegal_elsewhere"))
+            or any(tok in cat_text for tok in ("weapons", "slaves", "narcotic", "drug"))
+        )
+        if is_contraband:
+            continue
+
+        ckey = _clean_commodity_key(cname)
+        dem_info = to_demand_map.get(cname.lower()) or to_demand_map.get(ckey)
+        dem_qty = int(dem_info.get("demand", 0)) if dem_info else 0
+        dem_sell = int(dem_info.get("sell_price", 0)) if dem_info else 0
+        has_demand = bool(dem_info and dem_qty > 0 and dem_sell > buy_price)
+        tons = max(1, min(cap, stock))
+        if has_demand:
+            raw_margin = dem_sell - buy_price
+            max_unit_margin = max(12_000, min(35_000, int(round(buy_price * 0.65))))
+            unit_margin = min(raw_margin, max_unit_margin)
+            est_low = max(250, int(round(unit_margin * 0.85))) * tons
+            est_high = max(est_low, int(round(unit_margin * 1.1)) * tons)
+        else:
+            mean_p = max(0, _safe_int(row.get("mean_price") or row.get("sell_price"), 0))
+            raw_fb = max(250, int(round(max(mean_p - buy_price, buy_price * 0.14))))
+            max_fb_margin = max(6_000, min(18_000, int(round(buy_price * 0.35))))
+            base_margin = min(raw_fb, max_fb_margin)
+            est_low = base_margin * tons
+            est_high = max(est_low, min(int(round(base_margin * 1.5)), max_fb_margin) * tons)
+
+        candidates.append({
+            "name": cname,
+            "buy_price": buy_price,
+            "stock": stock,
+            "has_demand": has_demand,
+            "est_profit_low": est_low,
+            "est_profit_high": est_high,
+            "est_profit_label": _format_profit_range(est_low, est_high, tons),
+            "from_live_market": True,
+        })
+
+    if candidates:
+        candidates.sort(
+            key=lambda c: (
+                0 if c["has_demand"] else 1,
+                -int((c["est_profit_low"] + c["est_profit_high"]) // 2),
+                -int(c["buy_price"]),
+                c["name"].lower(),
+            )
+        )
+        best = candidates[0]
+        return {
+            "name": best["name"],
+            "buy_price": best["buy_price"],
+            "est_profit_low": best["est_profit_low"],
+            "est_profit_high": best["est_profit_high"],
+            "est_profit_label": best["est_profit_label"],
+            "from_live_market": True,
+        }
+
+    return {
+        "name": "Legal Backhaul (Check Market)",
+        "buy_price": 0,
+        "est_profit_low": 0,
+        "est_profit_high": 0,
+        "est_profit_label": "Check local market",
+        "from_live_market": False,
+    }
+
+
 class UnderworldManager:
     """Thread-safe Spansh + local history.db query, corridor & Shadow Run planner."""
 
@@ -795,6 +956,7 @@ class UnderworldManager:
         services_values_fetcher: Optional[Callable[[float], Any]] = None,
     ) -> None:
         self.journal_indexer = journal_indexer
+        self._has_custom_fetchers = bool(systems_fetcher or stations_fetcher or services_values_fetcher)
         self._systems_fetcher = systems_fetcher or (
             lambda payload, timeout_sec: _default_spansh_post(SPANSH_SYSTEMS_SEARCH_URL, payload, timeout_sec)
         )
@@ -807,6 +969,7 @@ class UnderworldManager:
         self._lock = threading.RLock()
         self._cache: Dict[str, Dict[str, Any]] = {}
         self._services_cache: Optional[Dict[str, Any]] = None
+        self._gov_cache: Dict[str, Dict[str, Any]] = {}
         self._sys_sec_cache: Dict[str, Dict[str, Any]] = {}
         self._active_run: Optional[Dict[str, Any]] = None
 
@@ -862,6 +1025,42 @@ class UnderworldManager:
             self._services_cache = {"ts": time.monotonic(), "names": list(matched)}
         return matched
 
+    def _resolve_criminal_government_values(self, scope: str = "station") -> List[str]:
+        """
+        Validates `"Anarchy"` / `"Criminal"` against Spansh `field_values/government`
+        (cached 20 min). Falls back to `["Anarchy"]` if offline or mocked so invalid
+        enums never trigger HTTP 400.
+        """
+        now = time.monotonic()
+        with self._lock:
+            cached = self._gov_cache.get(scope)
+            if cached and (now - float(cached.get("ts") or 0.0)) < CACHE_TTL_SEC * 4:
+                return list(cached.get("values") or ["Anarchy"])
+
+        allowed = ["Anarchy"]
+        if not self._has_custom_fetchers:
+            url = SPANSH_SYSTEM_GOV_VALUES_URL if scope == "system" else SPANSH_STATION_GOV_VALUES_URL
+            try:
+                raw = _default_spansh_get(url, 6.0)
+                vals = raw.get("values") if isinstance(raw, dict) else []
+                entries: Iterable[Any]
+                if isinstance(vals, dict):
+                    entries = vals.get("name") if isinstance(vals.get("name"), list) else []
+                elif isinstance(vals, list):
+                    entries = vals
+                else:
+                    entries = []
+                names = [str(e.get("name") if isinstance(e, dict) else e or "").strip() for e in entries]
+                picked = [c for c in ("Anarchy", "Criminal") if c in names]
+                if picked:
+                    allowed = picked
+            except Exception as exc:
+                logger.debug("[UNDERWORLD] Spansh %s government field_values failed: %s", scope, exc)
+
+        with self._lock:
+            self._gov_cache[scope] = {"ts": time.monotonic(), "values": list(allowed)}
+        return list(allowed)
+
     @staticmethod
     def _build_station_record(st: Dict[str, Any], source: str = "spansh") -> Dict[str, Any]:
         name = str(st.get("name") or st.get("station_name") or "").strip()
@@ -871,6 +1070,9 @@ class UnderworldManager:
             st.get("max_landing_pad_size") or st.get("max_pad"),
             station_type=raw_type,
             has_large_pad=st.get("has_large_pad"),
+            large_pads=st.get("large_pads"),
+            medium_pads=st.get("medium_pads"),
+            small_pads=st.get("small_pads"),
         )
         upd = _normalize_iso_ts(st.get("updated_at"))
         dist_ly = _safe_float(st.get("distance") if st.get("distance") is not None else st.get("distance_ly"))
@@ -944,6 +1146,9 @@ class UnderworldManager:
             "updated_at": upd,
             "verified_45": bool(st.get("verified_45")) or _is_verified_45(upd),
             "coords": coords,
+            "controlling_power": _extract_power_name(st.get("controlling_power") or st.get("power")),
+            "power_state": str(st.get("power_state") or "").strip(),
+            "system_state": str(st.get("controlling_minor_faction_state") or st.get("state") or "").strip(),
             "source": source,
             "cleaner_status": str(st.get("cleaner_status") or "").strip(),
             "cleaner_status_label": str(st.get("cleaner_status_label") or "").strip(),
@@ -967,7 +1172,13 @@ class UnderworldManager:
                 if not sys_n:
                     continue
                 cur_sec = str(st.get("system_security") or "").strip()
-                if cur_sec and cur_sec != "Unknown" and st.get("security_canon") not in ("unknown", "anarchy"):
+                has_power = bool(st.get("controlling_power") or st.get("power_state"))
+                if (
+                    cur_sec
+                    and cur_sec != "Unknown"
+                    and st.get("security_canon") not in ("unknown", "anarchy")
+                    and has_power
+                ):
                     continue
                 low = sys_n.lower()
                 c_hit = self._sys_sec_cache.get(low)
@@ -983,13 +1194,19 @@ class UnderworldManager:
                 ts_now = time.monotonic()
                 with self._lock:
                     for k_low, val in (local_map or {}).items():
-                        if val.get("security"):
+                        if val.get("security") and k_low not in self._sys_sec_cache:
                             self._sys_sec_cache[k_low] = {
                                 "ts": ts_now,
                                 "security": val.get("security") or "",
                                 "government": val.get("government") or "",
+                                "controlling_power": "",
+                                "power_state": "",
+                                "system_state": "",
                             }
-                need_names = [n for n in need_names if n.lower() not in (local_map or {}) or not local_map[n.lower()].get("security")]
+                need_names = [
+                    n for n in need_names
+                    if not (local_map or {}).get(n.lower(), {}).get("security")
+                ]
             except Exception as exc:
                 logger.debug("[UNDERWORLD] local systems security lookup failed: %s", exc)
 
@@ -1012,10 +1229,14 @@ class UnderworldManager:
                                 continue
                             sname = str(row.get("name") or "").strip().lower()
                             if sname and sname in wanted:
+                                prev_local = self._sys_sec_cache.get(sname) or {}
                                 self._sys_sec_cache[sname] = {
                                     "ts": ts_now,
-                                    "security": str(row.get("security") or "").strip(),
-                                    "government": str(row.get("government") or "").strip(),
+                                    "security": str(row.get("security") or prev_local.get("security") or "").strip(),
+                                    "government": str(row.get("government") or prev_local.get("government") or "").strip(),
+                                    "controlling_power": _extract_power_name(row.get("controlling_power") or row.get("power")),
+                                    "power_state": str(row.get("power_state") or "").strip(),
+                                    "system_state": str(row.get("controlling_minor_faction_state") or row.get("state") or "").strip(),
                                 }
                 except Exception as exc:
                     logger.debug("[UNDERWORLD] batch systems security fetch failed: %s", exc)
@@ -1026,6 +1247,12 @@ class UnderworldManager:
                 meta = self._sys_sec_cache.get(sys_low)
                 if not meta:
                     continue
+                if meta.get("controlling_power") and not st.get("controlling_power"):
+                    st["controlling_power"] = meta["controlling_power"]
+                if meta.get("power_state") and not st.get("power_state"):
+                    st["power_state"] = meta["power_state"]
+                if meta.get("system_state") and not st.get("system_state"):
+                    st["system_state"] = meta["system_state"]
                 sys_sec_raw = meta.get("security") or ""
                 sys_gov_raw = meta.get("government") or st.get("system_government") or ""
                 if not sys_sec_raw and not sys_gov_raw:
@@ -1069,9 +1296,10 @@ class UnderworldManager:
         if merged is None:
             by_name: Dict[str, Dict[str, Any]] = {}
             if ref_sys and ref_sys.lower() not in ("unknown", "—", "none"):
+                gov_vals = self._resolve_criminal_government_values("system")
                 payload = {
                     "filters": {
-                        "government": {"value": ["Anarchy", "Criminal"]},
+                        "government": {"value": gov_vals},
                         "distance": {"min": "0", "max": str(int(round(rad)))},
                     },
                     "sort": [{"distance": {"direction": "asc"}}],
@@ -1107,7 +1335,7 @@ class UnderworldManager:
                         }
                 except Exception as exc:
                     spansh_error = str(exc)
-                    logger.debug("[UNDERWORLD] find_criminal_systems Spansh error: %s", exc)
+                    logger.warning("[UNDERWORLD] find_criminal_systems Spansh error: %s", exc)
 
             local = self._get_local_places(reference_pos=reference_pos, limit=60)
             for ls in local.get("criminal_systems") or []:
@@ -1201,7 +1429,7 @@ class UnderworldManager:
                         "distance": {"min": "0", "max": str(int(round(rad)))},
                     },
                     "sort": [{"distance": {"direction": "asc"}}],
-                    "size": 60,
+                    "size": 80,
                     "page": 0,
                     "reference_system": ref_sys,
                 }
@@ -1217,6 +1445,8 @@ class UnderworldManager:
                             continue
                         if is_excluded_station(rec["name"], rec["type"]):
                             continue
+                        if not _has_confirmed_bm_service(rec):
+                            continue
                         built.append(rec)
                     self._enrich_stations_with_system_security(built)
                     for rec in built:
@@ -1225,11 +1455,14 @@ class UnderworldManager:
                         gov_blob = f"{rec['government']} {rec['system_government']} {rec['system_security']}".lower()
                         if "anarchy" in gov_blob or "criminal" in gov_blob:
                             continue
+                        if _is_bm_closed_by_power_or_lockdown(rec):
+                            continue
+                        rec["bm_status_label"] = "Verified 4.5 BM" if rec.get("verified_45") else "Unverified Pre-4.5 BM"
                         skey = f"{rec['system'].lower()}::{rec['name'].lower()}"
                         by_key[skey] = rec
                 except Exception as exc:
                     spansh_error = str(exc)
-                    logger.debug("[UNDERWORLD] find_lawful_black_markets Spansh error: %s", exc)
+                    logger.warning("[UNDERWORLD] find_lawful_black_markets Spansh error: %s", exc)
 
             local = self._get_local_places(reference_pos=reference_pos, limit=60)
             for ls in local.get("black_markets") or []:
@@ -1243,10 +1476,14 @@ class UnderworldManager:
                 gov_blob = f"{rec['government']} {rec['system_government']} {rec['system_security']}".lower()
                 if "anarchy" in gov_blob or "criminal" in gov_blob:
                     continue
+                if _is_bm_closed_by_power_or_lockdown(rec):
+                    continue
+                rec["bm_status_label"] = "Verified 4.5 BM" if rec.get("verified_45") else "Unverified Pre-4.5 BM"
                 skey = f"{rec['system'].lower()}::{rec['name'].lower()}"
                 if skey in by_key:
                     if rec["verified_45"]:
                         by_key[skey]["verified_45"] = True
+                        by_key[skey]["bm_status_label"] = "Verified 4.5 BM"
                     by_key[skey]["source"] = "Spansh + Local"
                 else:
                     by_key[skey] = rec
@@ -1310,12 +1547,12 @@ class UnderworldManager:
             if cleaner_svcs and ref_sys and ref_sys.lower() not in ("unknown", "—", "none"):
                 payload = {
                     "filters": {
-                        "services": [{"name": svc_name} for svc_name in cleaner_svcs[:4]],
+                        "services": [{"name": s} for s in cleaner_svcs[:4]],
                         "type": {"value": PERMANENT_NPC_STATION_TYPES},
                         "distance": {"min": "0", "max": str(int(round(rad)))},
                     },
                     "sort": [{"distance": {"direction": "asc"}}],
-                    "size": 50,
+                    "size": 80,
                     "page": 0,
                     "reference_system": ref_sys,
                 }
@@ -1332,7 +1569,7 @@ class UnderworldManager:
                         spansh_rows.append(rec)
                 except Exception as exc:
                     spansh_error = str(exc)
-                    logger.debug("[UNDERWORLD] find_record_cleaners Spansh error: %s", exc)
+                    logger.warning("[UNDERWORLD] find_record_cleaners Spansh error: %s", exc)
 
             if spansh_rows:
                 self._enrich_stations_with_system_security(spansh_rows)
@@ -1374,13 +1611,15 @@ class UnderworldManager:
                 1 for st in by_key.values() if _pad_fits(st.get("max_pad", "M"), pad_req)
             )
             if confirmed_fitting < 5:
-                cand_pool = self._find_criminal_markets(
+                cand_pool, cand_err = self._find_criminal_markets_with_status(
                     ref_sys,
                     radius_ly=rad,
                     min_pad=pad_req,
                     reference_pos=reference_pos,
                     require_market=False,
                 )
+                if cand_err and not spansh_error:
+                    spansh_error = cand_err
                 self._enrich_stations_with_system_security(cand_pool)
                 added = 0
                 for cand in cand_pool:
@@ -1405,7 +1644,7 @@ class UnderworldManager:
                         c_copy["security_badge"] = c_copy.get("system_security") or "Anarchy (Pre-4.5)"
                     by_key[skey] = c_copy
                     added += 1
-                    if len(by_key) >= 10:
+                    if len(by_key) >= 15:
                         break
 
             merged = sorted(
@@ -1426,10 +1665,10 @@ class UnderworldManager:
             if _pad_fits(st.get("max_pad", "M"), pad_req)
             and (not high_criminal_only or bool(st.get("clears_pfb")))
         ]
-        # Keep all confirmed hits + backfill up to 10 total when candidates are included
+        # Keep all confirmed hits + backfill up to 15 total when candidates are included
         confirmed_rows = [st for st in filtered if st.get("cleaner_status") == "confirmed"]
         candidate_rows = [st for st in filtered if st.get("cleaner_status") != "confirmed"]
-        capped_rows = confirmed_rows + candidate_rows[: max(0, 10 - len(confirmed_rows))]
+        capped_rows = confirmed_rows + candidate_rows[: max(0, 15 - len(confirmed_rows))]
 
         return {
             "success": True,
@@ -1451,18 +1690,37 @@ class UnderworldManager:
         reference_pos: Any = None,
         require_market: bool = True,
     ) -> List[Dict[str, Any]]:
+        rows, _err = self._find_criminal_markets_with_status(
+            reference_system,
+            radius_ly=radius_ly,
+            min_pad=min_pad,
+            reference_pos=reference_pos,
+            require_market=require_market,
+        )
+        return rows
+
+    def _find_criminal_markets_with_status(
+        self,
+        reference_system: str,
+        radius_ly: float = 40.0,
+        min_pad: str = "M",
+        reference_pos: Any = None,
+        require_market: bool = True,
+    ) -> Tuple[List[Dict[str, Any]], str]:
         ref_sys = str(reference_system or "").strip()
         rad = max(5.0, min(250.0, float(radius_ly or 40.0)))
         pad_req = _normalize_pad(min_pad)
         cache_key = f"crim_mkts:{ref_sys.lower()}:{rad:.0f}:{'m' if require_market else 'any'}"
         cached = self._get_cached(cache_key)
         if cached is not None:
-            return [s for s in cached if _pad_fits(s.get("max_pad", "M"), pad_req)]
+            return [s for s in cached if _pad_fits(s.get("max_pad", "M"), pad_req)], ""
 
+        spansh_error = ""
         by_key: Dict[str, Dict[str, Any]] = {}
         if ref_sys and ref_sys.lower() not in ("unknown", "—", "none"):
+            gov_vals = self._resolve_criminal_government_values("station")
             filters: Dict[str, Any] = {
-                "government": {"value": ["Anarchy", "Criminal"]},
+                "government": {"value": gov_vals},
                 "type": {"value": PERMANENT_NPC_STATION_TYPES},
                 "distance": {"min": "0", "max": str(int(round(rad)))},
             }
@@ -1471,7 +1729,7 @@ class UnderworldManager:
             payload = {
                 "filters": filters,
                 "sort": [{"distance": {"direction": "asc"}}],
-                "size": 45,
+                "size": 80,
                 "page": 0,
                 "reference_system": ref_sys,
             }
@@ -1489,7 +1747,8 @@ class UnderworldManager:
                 for rec in built:
                     by_key[f"{rec['system'].lower()}::{rec['name'].lower()}"] = rec
             except Exception as exc:
-                logger.debug("[UNDERWORLD] _find_criminal_markets error: %s", exc)
+                spansh_error = str(exc)
+                logger.warning("[UNDERWORLD] _find_criminal_markets Spansh error: %s", exc)
 
         local = self._get_local_places(reference_pos=reference_pos, limit=40)
         for ls in local.get("criminal_ports") or []:
@@ -1520,8 +1779,9 @@ class UnderworldManager:
                 x["name"].lower(),
             ),
         )
-        self._set_cached(cache_key, out)
-        return [s for s in out if _pad_fits(s.get("max_pad", "M"), pad_req)]
+        if not spansh_error:
+            self._set_cached(cache_key, out)
+        return [s for s in out if _pad_fits(s.get("max_pad", "M"), pad_req)], spansh_error
 
     def plan_smuggling_corridor(
         self,
@@ -1562,12 +1822,31 @@ class UnderworldManager:
                 "source": "Docked Now",
             })
 
-        crim_mkts = self._find_criminal_markets(
+        warnings: List[str] = []
+        crim_mkts, crim_err = self._find_criminal_markets_with_status(
             ref_sys,
             radius_ly=src_rad,
             min_pad=pad_req,
             reference_pos=reference_pos,
         )
+        if crim_err:
+            warnings.append(crim_err)
+        effective_src_rad = src_rad
+        if not crim_mkts and not current_station_is_criminal and not crim_err:
+            expanded_rad = min(250.0, max(80.0, src_rad * 2.0))
+            if expanded_rad > src_rad:
+                crim_mkts, exp_err = self._find_criminal_markets_with_status(
+                    ref_sys,
+                    radius_ly=expanded_rad,
+                    min_pad=pad_req,
+                    reference_pos=reference_pos,
+                )
+                if exp_err:
+                    warnings.append(exp_err)
+                elif crim_mkts:
+                    effective_src_rad = expanded_rad
+                    warnings.append(f"Expanded source search from {src_rad:.0f} LY to {expanded_rad:.0f} LY.")
+
         seen_src = {f"{s['system'].lower()}::{s['name'].lower()}" for s in sources}
         for cm in crim_mkts:
             if is_excluded_station(cm.get("name"), cm.get("type")):
@@ -1587,7 +1866,9 @@ class UnderworldManager:
                 "cargo_capacity": cap,
                 "min_pad": pad_req,
                 "corridors": [],
-                "message": f"No Criminal commodity ports found within {src_rad:.0f} LY of {ref_sys or 'current system'}.",
+                "total": 0,
+                "warning": "; ".join(w for w in warnings if w),
+                "message": f"No Criminal commodity ports found within {effective_src_rad:.0f} LY of {ref_sys or 'current system'}.",
             }
 
         bm_candidates: List[Dict[str, Any]] = []
@@ -1607,6 +1888,8 @@ class UnderworldManager:
                 verified_only=False,
                 reference_pos=reference_pos,
             )
+            if bm_res.get("warning"):
+                warnings.append(str(bm_res["warning"]))
             for bm in bm_res.get("stations") or []:
                 if is_excluded_station(bm.get("name"), bm.get("type")):
                     continue
@@ -1647,7 +1930,8 @@ class UnderworldManager:
                 profit_mid = (match_info["est_profit_low"] + match_info["est_profit_high"]) / 2.0
                 profit_bonus = min(40.0, profit_mid / 25000.0)
                 confirm_bonus = 55.0 if match_info["prohibited_confirmed"] else 0.0
-                ver_bonus = 20.0 if verified_both else 0.0
+                ver_bonus = 45.0 if verified_both else 0.0
+                prohib_mismatch_pen = 120.0 if (bm.get("prohibited_commodities") and not match_info["prohibited_confirmed"]) else 0.0
                 risk_pen = 6.0 if risk_level == "high" else (2.0 if risk_level == "medium" else 0.0)
 
                 score = (
@@ -1656,6 +1940,7 @@ class UnderworldManager:
                     + (leg_b_ly * 0.25)
                     + ls_penalty
                     + risk_pen
+                    + prohib_mismatch_pen
                     - confirm_bonus
                     - profit_bonus
                     - ver_bonus
@@ -1673,6 +1958,7 @@ class UnderworldManager:
                     "drop_station_type": drop_stype,
                     "drop_pad": bm.get("max_pad", pad_req),
                     "drop_verified_45": bool(bm.get("verified_45")),
+                    "bm_status_label": "Verified 4.5 BM" if verified_both else "Unverified Pre-4.5 BM",
                     "drop_distance_ls": dist_ls_drop,
                     "drop_government": bm.get("system_government") or bm.get("government") or "",
                     "drop_security": drop_sec,
@@ -1714,6 +2000,7 @@ class UnderworldManager:
             "min_pad": pad_req,
             "corridors": dedup_corridors,
             "total": len(dedup_corridors),
+            "warning": "; ".join(dict.fromkeys(w for w in warnings if w)),
         }
 
     def plan_shadow_run(
@@ -1750,17 +2037,23 @@ class UnderworldManager:
         crim_pool: Dict[str, Dict[str, Any]] = {}
         bm_pool: Dict[str, Dict[str, Any]] = {}
         frontier_queries = 0
+        warnings: List[str] = []
 
         def _refresh_pools(anchor_sys: str, anchor_pos: Any = None) -> None:
             nonlocal frontier_queries
             if frontier_queries >= 4 or not anchor_sys or anchor_sys.lower() in ("unknown", "—", "none"):
                 return
             frontier_queries += 1
-            for cm in self._find_criminal_markets(anchor_sys, radius_ly=pool_rad, min_pad=pad_req, reference_pos=anchor_pos):
+            crim_rows, c_err = self._find_criminal_markets_with_status(anchor_sys, radius_ly=pool_rad, min_pad=pad_req, reference_pos=anchor_pos)
+            if c_err:
+                warnings.append(c_err)
+            for cm in crim_rows:
                 if is_excluded_station(cm.get("name"), cm.get("type")):
                     continue
                 crim_pool.setdefault(_stn_key(cm), cm)
             bm_res = self.find_lawful_black_markets(anchor_sys, radius_ly=pool_rad, min_pad=pad_req, verified_only=False, reference_pos=anchor_pos)
+            if bm_res.get("warning"):
+                warnings.append(str(bm_res["warning"]))
             for bm in (bm_res.get("stations") or []):
                 if is_excluded_station(bm.get("name"), bm.get("type")):
                     continue
@@ -1770,6 +2063,7 @@ class UnderworldManager:
 
         frontier_sys = ref_sys
         frontier_pos = reference_pos if isinstance(reference_pos, list) else None
+        prev_drop_rec: Optional[Dict[str, Any]] = None
         hop_list: List[Dict[str, Any]] = []
         total_ly = 0.0
         sum_low = 0
@@ -1798,10 +2092,16 @@ class UnderworldManager:
 
             unused_crim.sort(key=lambda s: (_dist_to_frontier(s), 0 if s.get("verified_45") else 1, s["name"].lower()))
 
+            verified_unused_bm = [
+                b for b in unused_bm
+                if b.get("verified_45") and (_has_confirmed_bm_service(b) or str(b.get("source") or "").startswith("Local"))
+            ]
+            bm_search_pool = verified_unused_bm if verified_unused_bm else unused_bm
+
             best_pair: Optional[Tuple[float, Dict[str, Any], Dict[str, Any], Dict[str, Any], float, float]] = None
             for src in unused_crim[:8]:
                 d_to_src = _dist_to_frontier(src)
-                for bm in unused_bm:
+                for bm in bm_search_pool:
                     if bm["system"].lower() == src["system"].lower():
                         continue
                     eu_leg = _euclidean_ly(src.get("coords"), bm.get("coords"))
@@ -1820,17 +2120,33 @@ class UnderworldManager:
                     risk_lvl = _compute_drop_risk(drop_sec, bm.get("type"))
                     mid_p = (match_info["est_profit_low"] + match_info["est_profit_high"]) / 2.0
                     ls_pen = (float(bm["distance_ls"]) / 2500.0) if isinstance(bm.get("distance_ls"), (int, float)) else 1.2
+                    prohib_mismatch_pen = 120.0 if (bm.get("prohibited_commodities") and not match_info["prohibited_confirmed"]) else 0.0
                     score = (
                         (d_to_src * 0.45)
                         + (leg_dist * 0.55)
                         + over_cap_pen
                         + ls_pen
-                        - (45.0 if match_info["prohibited_confirmed"] else 0.0)
+                        + prohib_mismatch_pen
+                        - (55.0 if match_info["prohibited_confirmed"] else 0.0)
                         - min(35.0, mid_p / 25000.0)
-                        - (15.0 if bm.get("verified_45") else 0.0)
+                        - (45.0 if bm.get("verified_45") else 0.0)
                     )
                     if best_pair is None or score < best_pair[0]:
                         best_pair = (score, src, bm, match_info, d_to_src, leg_dist)
+
+            if best_pair is None and bm_search_pool is verified_unused_bm and len(unused_bm) > len(verified_unused_bm):
+                for src in unused_crim[:8]:
+                    d_to_src = _dist_to_frontier(src)
+                    for bm in unused_bm:
+                        if bm["system"].lower() == src["system"].lower():
+                            continue
+                        eu_leg = _euclidean_ly(src.get("coords"), bm.get("coords"))
+                        leg_dist = eu_leg if eu_leg is not None else (float(bm["distance_ly"]) if isinstance(bm.get("distance_ly"), (int, float)) else 20.0)
+                        match_info = _match_contraband_and_profit(src, bm, cargo_capacity=cap)
+                        prohib_mismatch_pen = 120.0 if (bm.get("prohibited_commodities") and not match_info["prohibited_confirmed"]) else 0.0
+                        score = (d_to_src * 0.45) + (leg_dist * 0.55) + prohib_mismatch_pen - (55.0 if match_info["prohibited_confirmed"] else 0.0)
+                        if best_pair is None or score < best_pair[0]:
+                            best_pair = (score, src, bm, match_info, d_to_src, leg_dist)
 
             if best_pair is None:
                 break
@@ -1845,6 +2161,12 @@ class UnderworldManager:
             drop_sec = bm.get("system_security") or "Unknown"
             drop_stype = bm.get("type") or "Station"
             risk_lvl = _compute_drop_risk(drop_sec, drop_stype)
+
+            if hop_list and prev_drop_rec is not None:
+                legal_bh = _match_legal_backhaul(prev_drop_rec, src, cargo_capacity=cap)
+                hop_list[-1]["legal_backhaul"] = legal_bh
+                sum_low += int(legal_bh.get("est_profit_low") or 0)
+                sum_high += int(legal_bh.get("est_profit_high") or 0)
 
             hop_list.append({
                 "hop_index": len(hop_list) + 1,
@@ -1861,6 +2183,7 @@ class UnderworldManager:
                 "drop_security": drop_sec,
                 "risk_level": risk_lvl,
                 "verified_45": bool(bm.get("verified_45")),
+                "bm_status_label": "Verified 4.5 BM" if bool(bm.get("verified_45")) else "Unverified Pre-4.5 BM",
                 "leg_ly": round(leg_dist, 2),
                 "approach_ly": round(d_to_src, 2),
                 "hop_total_ly": hop_ly,
@@ -1877,8 +2200,10 @@ class UnderworldManager:
             sum_high += int(match_info["est_profit_high"])
             frontier_sys = bm["system"]
             frontier_pos = bm.get("coords") or frontier_pos
+            prev_drop_rec = bm
 
         if not hop_list:
+            warn_txt = "; ".join(dict.fromkeys(w for w in warnings if w))
             return {
                 "success": False,
                 "run_type": "shadow_run",
@@ -1895,7 +2220,8 @@ class UnderworldManager:
                 "total_est_profit_high": 0,
                 "total_est_profit_label": "Est. margin varies",
                 "hops": [],
-                "error": f"Insufficient Criminal Market -> Lawful Black Market pairs near {ref_sys or 'current system'}.",
+                "warning": warn_txt,
+                "error": warn_txt or f"Insufficient Criminal Market -> Lawful Black Market pairs near {ref_sys or 'current system'}.",
             }
 
         return {
@@ -1914,6 +2240,7 @@ class UnderworldManager:
             "total_est_profit_high": sum_high,
             "total_est_profit_label": _format_profit_range(sum_low, sum_high, cap),
             "hops": hop_list,
+            "warning": "; ".join(dict.fromkeys(w for w in warnings if w)),
         }
 
     # ------------------------------------------------------------------
@@ -1924,7 +2251,9 @@ class UnderworldManager:
     def _flatten_hops_to_legs(hops: List[Dict[str, Any]], start_stop_idx: int = 1) -> List[Dict[str, Any]]:
         legs: List[Dict[str, Any]] = []
         stop_counter = start_stop_idx
-        for h in hops:
+        prev_backhaul_name = ""
+        total_hops = len(hops)
+        for idx, h in enumerate(hops):
             h_idx = int(h.get("hop_index") or 1)
             rc = h.get("recommended_cargo") if isinstance(h.get("recommended_cargo"), dict) else {}
             cargo_name = str(rc.get("name") or h.get("cargo_hint") or "Contraband").strip()
@@ -1932,34 +2261,84 @@ class UnderworldManager:
             cargo_hint = f"{cargo_name} ({buy_cr:,} Cr)" if buy_cr > 0 else cargo_name
             profit_lbl = str(h.get("est_profit_label") or "")
             risk_lvl = str(h.get("risk_level") or "medium")
+            src_sys = str(h.get("source_system") or "").strip()
+            src_stn = str(h.get("source_station") or "").strip()
+            drop_sys = str(h.get("drop_system") or "").strip()
+            drop_stn = str(h.get("drop_station") or "").strip()
+            leg_ly = h.get("leg_ly")
+            next_hop = hops[idx + 1] if idx + 1 < total_hops else None
+
+            src_sell_hint = f"Sell {prev_backhaul_name}" if prev_backhaul_name else ""
+            src_buy_hint = f"Buy {cargo_name}"
             legs.append({
                 "stop_index": stop_counter,
                 "hop_index": h_idx,
                 "action": "buy",
-                "system": str(h.get("source_system") or "").strip(),
-                "station": str(h.get("source_station") or "").strip(),
+                "leg_type": "illegal",
+                "system": src_sys,
+                "station": src_stn,
                 "pad": str(h.get("source_pad") or "M").strip(),
                 "distance_ls": h.get("source_ls") if h.get("source_ls") is not None else h.get("source_distance_ls"),
+                "distance_ly": float(leg_ly) if isinstance(leg_ly, (int, float)) else 0.0,
                 "cargo_hint": cargo_hint,
+                "sell_hint": src_sell_hint,
+                "buy_hint": src_buy_hint,
+                "destination_system": drop_sys,
+                "destination_station": drop_stn,
                 "est_profit_label": profit_lbl,
                 "risk_level": "criminal",
                 "drop_security": "",
                 "prohibited_confirmed": bool(h.get("prohibited_confirmed")),
+                "is_final_destination": False,
             })
             stop_counter += 1
+
+            is_final = next_hop is None
+            if not is_final:
+                bh = h.get("legal_backhaul") if isinstance(h.get("legal_backhaul"), dict) else {}
+                bh_name = str(bh.get("name") or "Legal Backhaul (Check Market)").strip()
+                bh_profit_lbl = str(bh.get("est_profit_label") or "")
+                next_src_sys = str(next_hop.get("source_system") or "").strip()
+                next_src_stn = str(next_hop.get("source_station") or "").strip()
+                app_ly = next_hop.get("approach_ly")
+                drop_leg_type = "legal"
+                drop_sell_hint = f"Sell {cargo_name} (Black Market)"
+                drop_buy_hint = f"Buy {bh_name}"
+                drop_dest_sys = next_src_sys
+                drop_dest_stn = next_src_stn
+                drop_dist_ly = float(app_ly) if isinstance(app_ly, (int, float)) else 0.0
+                drop_profit_lbl = f"{profit_lbl} | Backhaul: {bh_profit_lbl}" if (profit_lbl and bh_profit_lbl) else (profit_lbl or bh_profit_lbl)
+                prev_backhaul_name = bh_name
+            else:
+                drop_leg_type = "final_sell"
+                drop_sell_hint = f"Sell {cargo_name} (Black Market)"
+                drop_buy_hint = ""
+                drop_dest_sys = ""
+                drop_dest_stn = ""
+                drop_dist_ly = 0.0
+                drop_profit_lbl = profit_lbl
+                prev_backhaul_name = ""
+
             legs.append({
                 "stop_index": stop_counter,
                 "hop_index": h_idx,
                 "action": "sell",
-                "system": str(h.get("drop_system") or "").strip(),
-                "station": str(h.get("drop_station") or "").strip(),
+                "leg_type": drop_leg_type,
+                "system": drop_sys,
+                "station": drop_stn,
                 "pad": str(h.get("drop_pad") or "M").strip(),
                 "distance_ls": h.get("drop_ls") if h.get("drop_ls") is not None else h.get("drop_distance_ls"),
+                "distance_ly": drop_dist_ly,
                 "cargo_hint": f"Sell {cargo_name} (Black Market)",
-                "est_profit_label": profit_lbl,
+                "sell_hint": drop_sell_hint,
+                "buy_hint": drop_buy_hint,
+                "destination_system": drop_dest_sys,
+                "destination_station": drop_dest_stn,
+                "est_profit_label": drop_profit_lbl,
                 "risk_level": risk_lvl,
                 "drop_security": str(h.get("drop_security") or "").strip(),
                 "prohibited_confirmed": bool(h.get("prohibited_confirmed")),
+                "is_final_destination": is_final,
             })
             stop_counter += 1
         return legs
@@ -2161,14 +2540,17 @@ class UnderworldManager:
             if self._active_run.get("last_auto_stop") == stop_idx:
                 return None
 
+            run_type = str(self._active_run.get("run_type") or "").strip().lower()
+            leg_station = str(leg.get("station") or "").strip().lower()
             matched = False
             if event_type == "Docked":
-                if ev_stn and ev_stn == str(leg.get("station") or "").strip().lower():
+                if ev_stn and ev_stn == leg_station:
                     if not ev_sys or ev_sys == str(leg.get("system") or "").strip().lower():
                         matched = True
             elif event_type == "FSDJump":
-                if ev_sys and ev_sys == str(leg.get("system") or "").strip().lower():
-                    matched = True
+                if not (run_type == "shadow_run" and leg_station):
+                    if ev_sys and ev_sys == str(leg.get("system") or "").strip().lower():
+                        matched = True
 
             if not matched:
                 return None

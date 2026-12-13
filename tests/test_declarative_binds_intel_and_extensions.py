@@ -2073,6 +2073,53 @@ class TestProjectTrackerConstructionPOIAndCargoManifest(unittest.TestCase):
         self.assertIn("Col 285 Sector FH-I b11-0", res["error"])
         self.assertIn("Do NOT claim the station has no commodities market", res["error"])
 
+    def test_market_intel_enforces_medium_pad_and_excludes_small_odyssey_settlements(self):
+        from core.game_intel import query_declarative_intel
+        from core.game_modules import get_module_for_game
+
+        mod = get_module_for_game("elite_dangerous")
+        market_ep = mod["intel_endpoints"]["market"]
+
+        def fake_http(url, method="POST", payload=None, timeout_sec=10.0, headers=None):
+            if "field_values/market" in url:
+                return {"values": ["Platinum", "Gold"]}
+            return {
+                "results": [
+                    {
+                        "name": "Tiny Odyssey Settlement",
+                        "system_name": "Sol",
+                        "type": "Odyssey Settlement",
+                        "distance": 1.2,
+                        "distance_to_arrival": 250,
+                        "large_pads": 0,
+                        "medium_pads": 0,
+                        "small_pads": 1,
+                        "market": [{"commodity": "Platinum", "buy_price": 45000, "supply": 120}],
+                    },
+                    {
+                        "name": "Daedalus Outpost",
+                        "system_name": "Sol",
+                        "type": "Outpost",
+                        "distance": 3.4,
+                        "distance_to_arrival": 520,
+                        "large_pads": 0,
+                        "medium_pads": 2,
+                        "small_pads": 2,
+                        "market": [{"commodity": "Platinum", "buy_price": 47000, "supply": 800}],
+                    },
+                ]
+            }
+
+        tel_med = {"star_system": "Sol", "ship_pad_size": "M", "needs_large_pad": False}
+        with patch("core.game_intel._http_json", side_effect=fake_http):
+            res = query_declarative_intel(market_ep, query="Platinum", location="Sol", telemetry_state=tel_med)
+
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["count"], 1)
+        self.assertEqual(res["results"][0]["station"], "Daedalus Outpost")
+        self.assertEqual(res["results"][0]["pad_size"], "M")
+        self.assertIn("pad_size: M", res["intel"])
+
 
 if __name__ == "__main__":
     unittest.main()

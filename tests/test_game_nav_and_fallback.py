@@ -671,6 +671,75 @@ class TestGameEngineCoreAndBridgeCRUD(unittest.TestCase):
         self.assertFalse(bridge.add_game_profile("   ")["success"])
         self.assertTrue(bridge.delete_game_profile("star_citizen")["success"])
 
+    def test_complete_ui_task_no_retry_and_game_mode_low_latency_thinking_and_history_cap(self):
+        from core.engine import Engine
+        from core.game_nav import UniversalGameNavigator
+
+        # 1. complete_ui_task fail-fast skips multi-step adaptive retry loop when no_retry_on_failure=True
+        vision_calls = []
+
+        class _FakeModels:
+            def generate_content(self, **kwargs):
+                vision_calls.append(kwargs)
+                r = MagicMock()
+                r.text = '{"completed": false, "observation": "Button unavailable"}'
+                return r
+
+        fake_client = MagicMock(models=_FakeModels())
+        nav = UniversalGameNavigator(client=fake_client, model_endpoint="gemini-3.8-flash:low")
+        nav.capture_viewport = lambda: (b"\xff\xd8fake", 1280, 720)
+        with patch("core.game_nav.send_directinput_key", return_value=True), \
+             patch("tools.os_controls.focus_window", return_value=True):
+            ui_res = nav.complete_ui_task(
+                goal="Request Clearance",
+                learned_recipe={"actions": [{"action": "KEYS", "keys": ["space"]}], "cleanup_keys": ["1"]},
+                default_cleanup_keys=["1"],
+                no_retry_on_failure=True,
+                max_attempts=1,
+                failure_callout="Request failed, no retry.",
+            )
+        self.assertEqual(ui_res["status"], "failed")
+        self.assertEqual(ui_res["callout"], "Request failed, no retry.")
+        self.assertEqual(len(vision_calls), 1)
+
+        # Vision JSON config enforces thinking_budget=0 even when :low suffix was passed
+        vcfg = nav._build_low_latency_json_config()
+        self.assertEqual(vcfg.thinking_config.thinking_budget, 0)
+
+        # 2. Game Mode disables thinking on routine turns & caps history at 16 entries
+        engine = Engine(config_getter=lambda: {
+            "primary_model_endpoint": "gemini-4-hydrogen:high",
+            "tier1_thinking_budget": 1024,
+            "api": {"system_instruction": "Desktop prompt"},
+        })
+        engine.game_mgr = self.mgr
+        if getattr(engine, "game_engine", None) is not None:
+            engine.game_engine.manager = self.mgr
+        self.mgr.add_game("Space Sim")
+        self.mgr.set_active_profile("space_sim")
+        self.mgr.set_game_mode(True, user_explicit=True)
+
+        gm_cfg = engine._execute_turn_modular("where can I buy fuel")
+        self.assertIsNotNone(gm_cfg.thinking_config)
+        self.assertEqual(gm_cfg.thinking_config.thinking_budget, 0)
+
+        # Verify Desktop mode leaves user's configured thinking untouched when Game Mode is off
+        self.mgr.set_game_mode(False, user_explicit=True)
+        desk_cfg = engine._execute_turn_modular("summarize this document")
+        self.assertIsNotNone(desk_cfg.thinking_config)
+        self.assertIsNotNone(desk_cfg.thinking_config.thinking_level)
+
+        # Verify Game Mode history trimmer keeps <= 16 entries on clean user boundary
+        fake_hist = []
+        for i in range(25):
+            fake_hist.append({"role": "user", "parts": [{"text": f"q{i}"}]})
+            fake_hist.append({"role": "model", "parts": [{"text": f"a{i}"}]})
+        fake_chat = MagicMock(_curated_history=list(fake_hist), _comprehensive_history=list(fake_hist))
+        Engine._trim_game_mode_chat_history(fake_chat, max_turns=16)
+        self.assertLessEqual(len(fake_chat._curated_history), 16)
+        self.assertEqual(fake_chat._curated_history[0]["role"], "user")
+        engine.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()
