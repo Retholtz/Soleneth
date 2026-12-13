@@ -547,6 +547,41 @@ class TestEliteWorkOrderC(unittest.TestCase):
             ):
                 self.assertNotIn(bad, html, f"Forbidden token {bad!r} in {label}")
 
+    def test_massacre_tracker_and_extension_ignore_magicmock_db_path(self):
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+        from assets.game_modules.elite_dangerous.extension import EliteDangerousExtension
+        from assets.game_modules.elite_dangerous import massacre_tracker as mt_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fallback_db = os.path.join(tmp, "fallback.db")
+            pathlike_db = Path(tmp) / "pathlike.db"
+            orig_cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                with patch.object(mt_mod, "default_history_db_path", return_value=fallback_db):
+                    # 1. Direct MagicMock passed to MassacreStackTracker
+                    tracker = mt_mod.MassacreStackTracker(db_path=MagicMock())
+                    self.assertEqual(os.path.abspath(tracker.db_path), os.path.abspath(fallback_db))
+
+                    # 2. MagicMock passed to rebind_db is ignored
+                    tracker.rebind_db(MagicMock())
+                    self.assertEqual(os.path.abspath(tracker.db_path), os.path.abspath(fallback_db))
+
+                    # 3. Unconfigured MagicMock game_manager in _ensure_massacre_tracker
+                    ext = EliteDangerousExtension()
+                    fake_gm = MagicMock()
+                    ensured = ext._ensure_massacre_tracker(fake_gm)
+                    self.assertEqual(os.path.abspath(ensured.db_path), os.path.abspath(fallback_db))
+
+                    # 4. Valid os.PathLike is accepted
+                    tracker.rebind_db(pathlike_db)
+                    self.assertEqual(os.path.abspath(tracker.db_path), os.path.abspath(pathlike_db))
+
+                    self.assertFalse(os.path.exists(os.path.join(tmp, "MagicMock")))
+            finally:
+                os.chdir(orig_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()

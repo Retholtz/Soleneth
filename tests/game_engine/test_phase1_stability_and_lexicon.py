@@ -37,6 +37,7 @@ class TestPhase1SilentBugs(unittest.TestCase):
         fake_gm.ed_plotter = MagicMock()
         fake_gm.eddn_worker = MagicMock()
         fake_gm.ed_journal_indexer = MagicMock()
+        fake_gm.ed_journal_indexer.db_path = ""
 
         with patch.object(ed_ext, "EliteCalloutsEngine") as mock_callouts_cls, \
              patch.object(ed_ext, "AmbientRadioEngine") as mock_radio_cls, \
