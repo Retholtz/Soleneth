@@ -5240,24 +5240,33 @@ class SolenethEngine:
                     if intercept.tts_message:
                         await self._speak_feedback(intercept.tts_message)
                 elif intercept.action_type == "fast_path_macro":
-                    self._macro_fired_in_current_turn = True
-                    self._last_fast_path_macro_ts = time.time()
-                    self._macro_suppressed_turn = True
-                    self._suppress_live_turn_audio = True
-                    self.kill_audio()
-                    if hasattr(self, "telemetry_service") and self.telemetry_service:
-                        self.telemetry_service.notify_ui_macro_triggered(clean_user_speech)
-                    self.notify("chat_event", {
-                        "type": "tool",
-                        "name": "Game Macro",
-                        "content": intercept.user_message
-                    })
-                    macro_st = str((intercept.details or {}).get("status") or "").strip().lower()
-                    if intercept.tts_message and macro_st in (
-                        "condition_skipped", "failed", "denied", "unconfirmed",
-                        "incomplete", "cannot_complete", "element_not_found", "aborted", "aborted_user_active",
-                    ):
-                        await self._speak_feedback(intercept.tts_message)
+                    if not intercept.skip_llm:
+                        if intercept.user_message:
+                            self.notify("chat_event", {
+                                "type": "tool",
+                                "name": "Game Macro",
+                                "content": intercept.user_message
+                            })
+                        handled_by_intercept = False
+                    else:
+                        self._macro_fired_in_current_turn = True
+                        self._last_fast_path_macro_ts = time.time()
+                        self._macro_suppressed_turn = True
+                        self._suppress_live_turn_audio = True
+                        self.kill_audio()
+                        if hasattr(self, "telemetry_service") and self.telemetry_service:
+                            self.telemetry_service.notify_ui_macro_triggered(clean_user_speech)
+                        self.notify("chat_event", {
+                            "type": "tool",
+                            "name": "Game Macro",
+                            "content": intercept.user_message
+                        })
+                        macro_st = str((intercept.details or {}).get("status") or "").strip().lower()
+                        if intercept.tts_message and macro_st in (
+                            "condition_skipped", "failed", "denied", "unconfirmed",
+                            "incomplete", "cannot_complete", "element_not_found", "aborted", "aborted_user_active",
+                        ):
+                            await self._speak_feedback(intercept.tts_message)
                 elif intercept.action_type == "game_telemetry_pop":
                     details = intercept.details or {}
                     pop_model = self._get_tier1_fast_model(prefer_fast=True)
@@ -7057,6 +7066,8 @@ class SolenethEngine:
                             if not is_wake_idle:
                                 self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
                             continue
+                        if getattr(intercept, "llm_prompt_context", ""):
+                            user_prompt = f"{user_prompt}\n\n{intercept.llm_prompt_context}"
 
                 # Ensure chat session matches current game mode & TTRPG/Primary Cortex state BEFORE TTRPG attribution or Cortex turn
                 current_gm_active = bool(
@@ -7865,9 +7876,10 @@ class SolenethEngine:
                                                 )
                                                 if not fired_parallel and hasattr(self, "game_engine") and self.game_engine:
                                                     p_intercept = await self.game_engine.intercept_voice_turn_async(int_text, agent_name=agent_name)
+                                                    queued_int_text = int_text
                                                     if p_intercept.handled and (
-                                                        p_intercept.action_type in (
-                                                            "fast_path_macro",
+                                                        (p_intercept.action_type == "fast_path_macro" and p_intercept.skip_llm)
+                                                        or p_intercept.action_type in (
                                                             "plot_next_hop",
                                                             "chitchat_toggle",
                                                             "chatter_setting_toggle",
@@ -7886,6 +7898,10 @@ class SolenethEngine:
                                                         logger.info(f"[PARALLEL PIPELINE] Executed '{int_text}' ({p_intercept.action_type}) without interrupting TTS!")
                                                         if p_intercept.user_message:
                                                             self.notify("chat_event", {"type": "system", "content": p_intercept.user_message, "source": "system"})
+                                                    elif p_intercept.handled and not p_intercept.skip_llm and getattr(p_intercept, "llm_prompt_context", ""):
+                                                        if p_intercept.user_message:
+                                                            self.notify("chat_event", {"type": "system", "content": p_intercept.user_message, "source": "system"})
+                                                        queued_int_text = f"{int_text}\n\n{p_intercept.llm_prompt_context}"
                                                 # 5b. Non-fast-path request -> queue cleanly to run right after current speech finishes
                                                 if not fired_parallel and (is_ptt_barge or len(int_text.split()) >= 2):
                                                     logger.info(f"[VOICE QUEUED] Queued '{int_text}' to run after current speech finishes.")
@@ -7894,7 +7910,7 @@ class SolenethEngine:
                                                         "content": int_text,
                                                         "source": "voice"
                                                     })
-                                                    barge_in_prompt = int_text
+                                                    barge_in_prompt = queued_int_text
                                 except Exception as int_err:
                                     logger.warning(f"[INTERRUPTION STT ERROR] {int_err}")
 
@@ -10792,14 +10808,18 @@ class SolenethEngine:
                             if intercept.tts_message:
                                 await self._speak_feedback(intercept.tts_message)
                         elif intercept.action_type == "fast_path_macro":
-                            handled_locally = True
-                            if hasattr(self, "telemetry_service") and self.telemetry_service:
-                                self.telemetry_service.notify_ui_macro_triggered(transcript)
-                            self.notify("chat_event", {"type": "tool", "name": "Game Macro", "content": intercept.user_message})
-                            if intercept.tts_message:
-                                await self._speak_feedback(intercept.tts_message)
+                            if intercept.skip_llm:
+                                handled_locally = True
+                                if hasattr(self, "telemetry_service") and self.telemetry_service:
+                                    self.telemetry_service.notify_ui_macro_triggered(transcript)
+                                self.notify("chat_event", {"type": "tool", "name": "Game Macro", "content": intercept.user_message})
+                                if intercept.tts_message:
+                                    await self._speak_feedback(intercept.tts_message)
+                                else:
+                                    self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
                             else:
-                                self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
+                                if intercept.user_message:
+                                    self.notify("chat_event", {"type": "tool", "name": "Game Macro", "content": intercept.user_message})
                         elif intercept.action_type.startswith("media_") and hasattr(self, "media_service") and self.media_service:
                             handled_locally = True
                             action = intercept.action_type.split("_")[1]
@@ -10863,7 +10883,10 @@ class SolenethEngine:
                 # 2. Conversational / complex tool turn -> forward clean text directly to Gemini Live WebSocket!
                 self.notify("chat_event", {"type": "user", "content": transcript, "source": "voice"})
                 self.notify("status", {"state": "thinking", "message": f"{agent_name} is thinking..."})
-                await self._text_queue.put(transcript)
+                queued_text = transcript
+                if intercept and intercept.handled and not intercept.skip_llm and getattr(intercept, "llm_prompt_context", ""):
+                    queued_text = f"{transcript}\n\n{intercept.llm_prompt_context}"
+                await self._text_queue.put(queued_text)
             except asyncio.CancelledError:
                 break
             except Exception as err:

@@ -8612,6 +8612,7 @@ const DESKTOP_PANEL_ALLOWED_ACTIONS = new Set([
     'exit_fullscreen',
     'fullscreen_inline_ack',
     'extension_action',
+    'set_ship_autodock',
 ]);
 
 window.addEventListener('message', async (event) => {
@@ -8688,7 +8689,7 @@ window.addEventListener('message', async (event) => {
             let res = { ok: false, status: 'unavailable', message: 'Desktop bridge unavailable.' };
             if (window.pywebview?.api?.panel_companion_action) {
                 res = await window.pywebview.api.panel_companion_action(action, payload);
-                if (['skip_plotter_hop', 'clear_plotter_route', 'set_active_plotter_route', 'toggle_chitchat', 'extension_action'].includes(action)) {
+                if (['skip_plotter_hop', 'clear_plotter_route', 'set_active_plotter_route', 'toggle_chitchat', 'extension_action', 'set_ship_autodock'].includes(action)) {
                     if (typeof renderEdPlotterState === 'function' && res?.plotter) {
                         renderEdPlotterState(res.plotter);
                     }

@@ -7533,6 +7533,10 @@ class GuiBridge:
             pass
         res["local_profile_panels"] = self._get_cached_panel_local_profile(active_id)
         try:
+            res["autodock_ship_overrides"] = self.game_mgr.get_ship_autodock_overrides(active_id) if active_id else {}
+        except Exception:
+            res["autodock_ship_overrides"] = {}
+        try:
             ext = self._get_active_extension_for_game(active_id)
             if ext is not None and hasattr(ext, "enrich_panel_telemetry"):
                 extra = ext.enrich_panel_telemetry(active_id, res, game_manager=self.game_mgr)
@@ -14421,7 +14425,7 @@ class GuiBridge:
                     **res,
                 }
             return {"ok": False, "status": "error", "message": "Extension action failed."}
-        if act in ("trigger_bind", "toggle_chitchat", "get_chatter_settings", "update_chatter_settings", "set_active_plotter_route", "copy_next_system", "skip_plotter_hop", "clear_plotter_route", "refresh_snapshot"):
+        if act in ("trigger_bind", "toggle_chitchat", "get_chatter_settings", "update_chatter_settings", "set_active_plotter_route", "copy_next_system", "skip_plotter_hop", "clear_plotter_route", "refresh_snapshot", "set_ship_autodock"):
             res = self._handle_companion_action(act, pl)
             if isinstance(res, dict):
                 ok = bool(res.get("ok"))
@@ -14974,6 +14978,17 @@ class GuiBridge:
             ok = bool(res.get("ok")) and status in ("executed", "condition_skipped")
             msg = inner.get("ack") or inner.get("message") or res.get("error") or f"Triggered '{phrase}'."
             return {"ok": ok, "status": status, "message": msg, "focused": res.get("focused", False), "result": inner}
+
+        if action == "set_ship_autodock":
+            if not getattr(self, "game_mgr", None):
+                return {"ok": False, "error": "GameManager unavailable."}
+            gid = str(payload.get("game_id") or self.game_mgr.data.get("active_profile") or "").strip()
+            if not gid:
+                return {"ok": False, "error": "No active game profile."}
+            ship_key = str(payload.get("ship_key") or "").strip()
+            enabled = bool(payload.get("enabled", True))
+            res = self.game_mgr.set_ship_autodock_override(gid, ship_key, enabled)
+            return {"ok": bool(res.get("success")), **res}
 
         if action == "toggle_chitchat":
             if not getattr(self, "game_mgr", None) or not hasattr(self.game_mgr, "set_chitchat_paused"):

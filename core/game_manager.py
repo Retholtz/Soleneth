@@ -2608,6 +2608,52 @@ class GameManager:
             self._save_profiles(self.data, target_game_id=game_id)
             return {"success": True, "game_id": game_id, "key": clean_key, "enabled": bool(enabled)}
 
+    def get_ship_autodock_overrides(self, game_id: str) -> Dict[str, bool]:
+        """Returns persisted per-ship Zero-Throttle-on-Dock overrides (`{ship_key: bool}`)."""
+        from core.game_macro_runner import normalize_ship_autodock_key
+
+        profile = self.get_profile(game_id)
+        if not isinstance(profile, dict):
+            return {}
+        raw = profile.get("autodock_ship_overrides")
+        if not isinstance(raw, dict):
+            return {}
+        cleaned: Dict[str, bool] = {}
+        for k, v in raw.items():
+            nk = normalize_ship_autodock_key(k)
+            if nk:
+                cleaned[nk] = bool(v)
+        return cleaned
+
+    def set_ship_autodock_override(self, game_id: str, ship_key: str, enabled: bool) -> Dict[str, Any]:
+        """Persists a per-ship Zero-Throttle-on-Dock override (`{ship_key: bool}`) on `game_id`."""
+        from core.game_macro_runner import normalize_ship_autodock_key
+
+        clean_key = normalize_ship_autodock_key(ship_key)
+        if not clean_key:
+            return {"success": False, "error": "Invalid ship identifier."}
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            raw_overrides = profile.get("autodock_ship_overrides")
+            overrides: Dict[str, bool] = {}
+            if isinstance(raw_overrides, dict):
+                for k, v in raw_overrides.items():
+                    nk = normalize_ship_autodock_key(k)
+                    if nk:
+                        overrides[nk] = bool(v)
+            overrides[clean_key] = bool(enabled)
+            profile["autodock_ship_overrides"] = overrides
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {
+                "success": True,
+                "game_id": game_id,
+                "ship_key": clean_key,
+                "enabled": bool(enabled),
+                "autodock_ship_overrides": dict(overrides),
+            }
+
     def get_game_memories(self, game_id: str) -> List[Dict[str, Any]]:
         """Returns the persisted cross-session memory facts for `game_id`."""
         profile = self.get_profile(game_id)

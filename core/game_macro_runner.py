@@ -404,6 +404,69 @@ def _format_bind_key_combo(entry: Optional[Dict[str, Any]]) -> Optional[str]:
     return "+".join([*mods, k]) if mods else k
 
 
+def normalize_ship_autodock_key(raw_name: Any) -> str:
+    """Normalizes a ship custom name or localized model label into a stable per-ship key."""
+    s = str(raw_name or "").strip().lower()
+    if not s or s in ("unknown", "none", "null", "—", "-"):
+        return ""
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\bmark\s+(i+|iv|v|vi+)\b", r"mk \1", s)
+    return s
+
+
+def resolve_active_ship_autodock_key(state_flags: Optional[Dict[str, Any]]) -> Tuple[str, str]:
+    """
+    Resolves `(canonical_key, display_label)` for the currently piloted ship from telemetry state.
+    Prefers custom `ship_name`, falling back to `ship_display_name` / `ship_type` / `ship`.
+    """
+    st = state_flags if isinstance(state_flags, dict) else {}
+    for field in ("ship_name", "ship_display_name", "ship_type", "ship"):
+        raw = str(st.get(field) or "").strip()
+        norm = normalize_ship_autodock_key(raw)
+        if norm:
+            return norm, raw
+    return "", ""
+
+
+def is_ship_autodock_enabled(
+    profile: Optional[Dict[str, Any]],
+    state_flags: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """
+    Returns True if Zero-Throttle-on-Dock is enabled for the active ship (defaults to True
+    unless explicitly disabled in `profile['autodock_ship_overrides']`).
+    """
+    prof = profile if isinstance(profile, dict) else {}
+    overrides = prof.get("autodock_ship_overrides")
+    if not isinstance(overrides, dict) or not overrides:
+        return True
+    st = state_flags if isinstance(state_flags, dict) else {}
+    candidates: List[str] = []
+    for field in ("ship_name", "ship_display_name", "ship_type", "ship"):
+        norm = normalize_ship_autodock_key(st.get(field))
+        if norm and norm not in candidates:
+            candidates.append(norm)
+    for key in candidates:
+        if key in overrides:
+            return bool(overrides[key])
+    # Fallback normalized key scan in case stored overrides had un-normalized casing/spacing
+    for raw_k, val in overrides.items():
+        if normalize_ship_autodock_key(raw_k) in candidates:
+            return bool(val)
+    return True
+
+
+def should_zero_throttle_on_dock(
+    profile: Optional[Dict[str, Any]],
+    state_flags: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Returns True only when the active ship has a Docking Computer (`has_autodock`) AND its toggle is ON."""
+    st = state_flags if isinstance(state_flags, dict) else {}
+    if not bool(st.get("has_autodock")):
+        return False
+    return is_ship_autodock_enabled(profile, st)
+
+
 def resolve_ui_task_telemetry_config(
     goal: str,
     profile: Optional[Dict[str, Any]],
@@ -511,7 +574,22 @@ def resolve_ui_task_telemetry_config(
     except (TypeError, ValueError):
         out["verify_event_wait_ms"] = 1800
 
-    if instant_before and "docking" in str(goal or "").lower() and bool(prof.get("autodock_enabled")):
+    live_flags: Dict[str, Any] = {}
+    if telemetry_adapter is not None:
+        try:
+            ls = telemetry_adapter.get_live_state() if hasattr(telemetry_adapter, "get_live_state") else {}
+            if isinstance(ls, dict):
+                live_flags.update(ls)
+        except Exception:
+            pass
+        try:
+            tf = telemetry_adapter.get_state_flags() if hasattr(telemetry_adapter, "get_state_flags") else {}
+            if isinstance(tf, dict):
+                live_flags.update(tf)
+        except Exception:
+            pass
+
+    if instant_before and "docking" in str(goal or "").lower() and should_zero_throttle_on_dock(prof, live_flags):
         stop_combo = _format_bind_key_combo(_resolve_bind_entry("all stop", prof))
         if stop_combo:
             out["instant_post_keys"] = [stop_combo]
@@ -584,6 +662,7 @@ class MacroRunner:
                     state_flags.update(fl)
             except Exception:
                 pass
+        state_flags["ship_autodock_enabled"] = is_ship_autodock_enabled(profile, state_flags)
 
         # Merge module default sequences with user profile sequences (profile wins; respect disabled defaults)
         disabled_seqs = {str(x).lower().strip() for x in (profile.get("disabled_module_sequences") or [])}
@@ -1006,6 +1085,18 @@ class MacroRunner:
                         continue
                     chk_expr = str(chk.get("when") or "").strip()
                     if chk_expr and evaluate_condition(chk_expr, state_flags):
+                        chk_reason = str(chk.get("reason") or chk.get("message") or "").strip()
+                        use_llm = bool(chk.get("llm_commentary") or seq_def.get("llm_commentary_on_skip"))
+                        if use_llm:
+                            reason_out = chk_reason or f"Sequence '{name}' blocked by ship state."
+                            return {
+                                "status": "condition_skipped",
+                                "action": name,
+                                "reason": reason_out,
+                                "ack": "",
+                                "message": f"Action '{name}' blocked: {reason_out}. Respond briefly in character without retrying.",
+                                "llm_commentary": True,
+                            }
                         chk_msg = str(chk.get("message") or seq_def.get("condition_skip_ack") or f"Sequence '{name}' skipped.").strip()
                         return {"status": "condition_skipped", "action": name, "ack": chk_msg, "message": chk_msg}
             condition = seq_def.get("condition")
@@ -1068,6 +1159,41 @@ class MacroRunner:
 
         self._abort_event.clear()
 
+        def _get_current_flags() -> Dict[str, Any]:
+            cur = dict(state_flags) if isinstance(state_flags, dict) else {}
+            if telemetry_adapter is not None:
+                try:
+                    ls = telemetry_adapter.get_live_state() if hasattr(telemetry_adapter, "get_live_state") else {}
+                    if isinstance(ls, dict):
+                        cur.update(ls)
+                except Exception:
+                    pass
+                try:
+                    tf = telemetry_adapter.get_state_flags() if hasattr(telemetry_adapter, "get_state_flags") else {}
+                    if isinstance(tf, dict):
+                        cur.update(tf)
+                except Exception:
+                    pass
+            return cur
+
+        def _wait_for_step_condition(step: Dict[str, Any]) -> None:
+            wait_cond = str(step.get("wait_until_condition") or "").strip()
+            if not wait_cond or telemetry_adapter is None:
+                return
+            try:
+                timeout_sec = max(0.2, float(step.get("wait_timeout_ms") or 2500) / 1000.0)
+            except (TypeError, ValueError):
+                timeout_sec = 2.5
+            deadline = time.monotonic() + timeout_sec
+            while not self._abort_event.is_set():
+                if evaluate_condition(wait_cond, _get_current_flags()):
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if self._abort_event.wait(min(0.1, remaining)):
+                    break
+
         if run_sync:
             seq_ctx: Dict[str, Any] = {}
             toggled_on = False
@@ -1091,6 +1217,9 @@ class MacroRunner:
                     req_flag = step.get("if_profile_flag")
                     if req_flag and not bool(profile.get(str(req_flag))):
                         continue
+                    if_cond = str(step.get("if_condition") or "").strip()
+                    if if_cond and not evaluate_condition(if_cond, _get_current_flags()):
+                        continue
                     err = self._execute_single_step(
                         step,
                         profile,
@@ -1110,6 +1239,7 @@ class MacroRunner:
                         if err.get("callout"):
                             err_res["callout"] = err["callout"]
                         return err_res
+                    _wait_for_step_condition(step)
             finally:
                 if toggled_on:
                     _fire_guard_toggle()
@@ -1139,6 +1269,12 @@ class MacroRunner:
                         break
                     if not isinstance(step, dict):
                         continue
+                    req_flag = step.get("if_profile_flag")
+                    if req_flag and not bool(profile.get(str(req_flag))):
+                        continue
+                    if_cond = str(step.get("if_condition") or "").strip()
+                    if if_cond and not evaluate_condition(if_cond, _get_current_flags()):
+                        continue
                     err = self._execute_single_step(
                         step,
                         profile,
@@ -1149,6 +1285,7 @@ class MacroRunner:
                     if err is not None:
                         logger.warning(f"Sequence '{name}' stopped on step error: {err.get('message')}")
                         break
+                    _wait_for_step_condition(step)
             finally:
                 if toggled_on:
                     _fire_guard_toggle()

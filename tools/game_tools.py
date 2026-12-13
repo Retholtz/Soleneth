@@ -1560,20 +1560,38 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             except Exception:
                 pass
         # Declarative Autodock post-action: if docking was requested via complete_game_ui_task
-        # and the user has `autodock_enabled` checked on this profile, zero throttle immediately!
+        # and the active ship has a Docking Computer (`has_autodock`) with Zero Throttle on Dock enabled,
+        # zero throttle immediately!
         if (
             isinstance(res, dict)
             and res.get("status") == "verified_done"
             and not res.get("instant_post_keys_ran")
             and "docking" in goal_key
             and isinstance(profile, dict)
-            and bool(profile.get("autodock_enabled"))
             and game_manager is not None
         ):
             try:
-                time.sleep(0.1)
-                stop_res = game_manager.trigger_action("all stop")
-                res["autodock_zero_throttle"] = stop_res.get("status") if isinstance(stop_res, dict) else "triggered"
+                from core.game_macro_runner import should_zero_throttle_on_dock
+
+                live_flags: Dict[str, Any] = {}
+                tel_adapter = getattr(game_manager, "active_telemetry_adapter", None)
+                if tel_adapter is not None:
+                    try:
+                        ls = tel_adapter.get_live_state() if hasattr(tel_adapter, "get_live_state") else {}
+                        if isinstance(ls, dict):
+                            live_flags.update(ls)
+                    except Exception:
+                        pass
+                    try:
+                        tf = tel_adapter.get_state_flags() if hasattr(tel_adapter, "get_state_flags") else {}
+                        if isinstance(tf, dict):
+                            live_flags.update(tf)
+                    except Exception:
+                        pass
+                if should_zero_throttle_on_dock(profile, live_flags):
+                    time.sleep(0.1)
+                    stop_res = game_manager.trigger_action("all stop")
+                    res["autodock_zero_throttle"] = stop_res.get("status") if isinstance(stop_res, dict) else "triggered"
             except Exception:
                 pass
         if (

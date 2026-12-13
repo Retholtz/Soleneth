@@ -30,6 +30,7 @@ class GameInterceptionResult:
     tts_message: Optional[str] = None  # Spoken voice text
     requires_context_reset: bool = False
     skip_llm: bool = False
+    llm_prompt_context: str = ""
     details: Optional[Dict[str, Any]] = None
 
 
@@ -983,6 +984,9 @@ class GameEngine:
             chatter_res = self._match_chatter_setting_voice_toggle(active_chatter_id, clean_voice_cmd)
             if chatter_res is not None:
                 return chatter_res
+            autodock_res = self._match_autodock_zero_throttle_voice_toggle(active_chatter_id, clean_voice_cmd)
+            if autodock_res is not None:
+                return autodock_res
 
         # 4.35. Agnostic Floating HUD Tab Switcher (runs BEFORE panel_tab_aliases & VR HUD presets)
         hud_match = self.match_hud_tab_voice_command(clean_voice_cmd, agent_name=agent_name)
@@ -1236,6 +1240,23 @@ class GameEngine:
                     details=macro_res
                 )
             elif status == "condition_skipped":
+                if macro_res.get("llm_commentary"):
+                    reason = str(macro_res.get("reason") or macro_res.get("message") or "precondition not met").strip()
+                    llm_ctx = (
+                        f"[SHIP TELEMETRY — ACTION BLOCKED: The user requested '{clean_macro}', "
+                        f"but it could not execute because: {reason}. "
+                        f"Do NOT call trigger_game_action; respond naturally in character in your own words.]"
+                    )
+                    return GameInterceptionResult(
+                        handled=True,
+                        action_type="fast_path_macro",
+                        user_message=f"⚡ [In-Game Macro Blocked] {reason}",
+                        tts_message=None,
+                        requires_context_reset=False,
+                        skip_llm=False,
+                        llm_prompt_context=llm_ctx,
+                        details=macro_res,
+                    )
                 skip_msg = macro_res.get("ack") or f"Skipped: {macro_res.get('action')}"
                 return GameInterceptionResult(
                     handled=True,
@@ -1259,6 +1280,121 @@ class GameEngine:
                 )
 
         return GameInterceptionResult(handled=False)
+
+    def _match_autodock_zero_throttle_voice_toggle(
+        self,
+        game_id: str,
+        clean_voice_cmd: str,
+    ) -> Optional[GameInterceptionResult]:
+        """
+        Zero-LLM voice fast-path for toggling per-ship Zero Throttle on Dock / Autodock
+        for the currently piloted ship.
+        """
+        cmd = re.sub(r"[.!?,;:]+$", "", str(clean_voice_cmd or "").strip().lower())
+        cmd = re.sub(r"^(?:please|can you|could you|would you)\s+", "", cmd).strip()
+        cmd = re.sub(r"\s+", " ", cmd)
+        if not cmd:
+            return None
+
+        off_prefixes = ("turn off", "switch off", "shut off", "disable")
+        on_prefixes = ("turn on", "switch on", "turn back on", "enable", "re-enable")
+        target_state: Optional[bool] = None
+        subject = ""
+
+        for p in sorted(off_prefixes, key=len, reverse=True):
+            if cmd.startswith(p + " "):
+                target_state = False
+                subject = cmd[len(p):].strip()
+                break
+        if target_state is None:
+            for p in sorted(on_prefixes, key=len, reverse=True):
+                if cmd.startswith(p + " "):
+                    target_state = True
+                    subject = cmd[len(p):].strip()
+                    break
+        if target_state is None:
+            m_suf = re.match(r"^(.+?)\s+(off|disabled?|on|back on|enabled?)$", cmd)
+            if m_suf:
+                subject = m_suf.group(1).strip()
+                word = m_suf.group(2)
+                target_state = word in ("on", "back on", "enable", "enabled")
+
+        if target_state is None or not subject:
+            return None
+
+        subject = re.sub(r"^(?:the|my)\s+", "", subject).strip()
+        subject = re.sub(r"\s+(?:please|now)$", "", subject).strip()
+        valid_subjects = {
+            "zero throttle on docking",
+            "zero throttle on dock",
+            "zero throttle docking",
+            "autodock zero throttle",
+            "auto dock zero throttle",
+            "autodock",
+            "auto dock",
+            "auto docking",
+            "autodocking",
+        }
+        if subject not in valid_subjects:
+            return None
+
+        from core.game_macro_runner import resolve_active_ship_autodock_key
+
+        live_flags: Dict[str, Any] = {}
+        adapter = getattr(self.manager, "active_telemetry_adapter", None)
+        if adapter is not None:
+            try:
+                ls = adapter.get_live_state() if hasattr(adapter, "get_live_state") else {}
+                if isinstance(ls, dict):
+                    live_flags.update(ls)
+            except Exception:
+                pass
+            try:
+                tf = adapter.get_state_flags() if hasattr(adapter, "get_state_flags") else {}
+                if isinstance(tf, dict):
+                    live_flags.update(tf)
+            except Exception:
+                pass
+
+        ship_key, ship_label = resolve_active_ship_autodock_key(live_flags)
+        if not ship_key:
+            msg = "No active ship detected yet in telemetry to update Zero Throttle on Dock."
+            return GameInterceptionResult(
+                handled=True,
+                action_type="chatter_setting_toggle",
+                user_message=f"⚓ {msg}",
+                tts_message=msg,
+                requires_context_reset=False,
+                skip_llm=True,
+                details={"category": "ship_autodock", "updated": False},
+            )
+
+        res = self.manager.set_ship_autodock_override(game_id, ship_key, bool(target_state))
+        verb_past = "enabled" if target_state else "disabled"
+        has_dc = bool(live_flags.get("has_autodock"))
+        if target_state and not has_dc:
+            msg = (
+                f"Zero throttle on docking enabled for {ship_label} — "
+                f"note that no Docking Computer is currently installed on this ship."
+            )
+        else:
+            msg = f"Zero throttle on docking {verb_past} for {ship_label}."
+
+        if self.engine is not None and callable(getattr(self.engine, "notify", None)):
+            try:
+                self.engine.notify("ship_autodock_updated", {"game_id": game_id, **res})
+            except Exception:
+                pass
+
+        return GameInterceptionResult(
+            handled=True,
+            action_type="chatter_setting_toggle",
+            user_message=f"⚓ {msg}",
+            tts_message=msg,
+            requires_context_reset=False,
+            skip_llm=True,
+            details={"category": "ship_autodock", "ship_key": ship_key, "enabled": bool(target_state), "result": res},
+        )
 
     def _match_chatter_setting_voice_toggle(
         self,
