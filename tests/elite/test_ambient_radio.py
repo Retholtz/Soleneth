@@ -1121,6 +1121,614 @@ class TestAmbientRadio(unittest.TestCase):
         # Immediately ran cleanup key ("1" to close Nav Panel and recenter)
         self.assertEqual(sent_keys, ["space", "1"])
 
+    def test_npc_system_body_bio_geo_grounding_and_hallucination_filter(self):
+        from unittest.mock import patch
+
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng)
+        self.gm.set_ambient_radio_settings(
+            "elite_dangerous_64",
+            frequency="moderate",
+            station_enabled=True,
+            npc_enabled=True,
+            carrier_enabled=True,
+            bandpass_filter=False,
+        )
+
+        llm_holder = {"line": ""}
+        spoken_calls = []
+
+        def _fake_llm(prompt, max_tokens):
+            return llm_holder["line"]
+
+        def _fake_tts(text, voice, accent, pace):
+            spoken_calls.append(text)
+            return _make_pcm_sine(440.0, duration_sec=0.05)
+
+        radio = AmbientRadioEngine(
+            game_manager=self.gm,
+            engine=fake_eng,
+            tts_manager=tts_mgr,
+            llm_generator=_fake_llm,
+            tts_synthesizer=_fake_tts,
+            start_loop=False,
+        )
+
+        sys_a = "Bleae Aewsy AB-C d1-2"
+        # 1. Live journal ingestion: Location + FSSDiscoveryScan + 1 Neutron Star + 1 HMC body + 0 bio/geo
+        radio.handle_telemetry_event("elite_dangerous_64", "Location", {"event": "Location", "StarSystem": sys_a})
+        radio.handle_telemetry_event("elite_dangerous_64", "FSSDiscoveryScan", {"event": "FSSDiscoveryScan", "BodyCount": 2})
+        radio.handle_telemetry_event(
+            "elite_dangerous_64",
+            "Scan",
+            {"event": "Scan", "StarSystem": sys_a, "BodyName": sys_a, "BodyID": 0, "StarType": "N"},
+        )
+        radio.handle_telemetry_event(
+            "elite_dangerous_64",
+            "Scan",
+            {
+                "event": "Scan",
+                "StarSystem": sys_a,
+                "BodyName": f"{sys_a} 1",
+                "BodyID": 1,
+                "PlanetClass": "High metal content body",
+                "Landable": True,
+                "TerraformState": "",
+            },
+        )
+        radio.handle_telemetry_event(
+            "elite_dangerous_64",
+            "FSSBodySignals",
+            {"event": "FSSBodySignals", "BodyName": f"{sys_a} 1", "BodyID": 1, "Signals": []},
+        )
+
+        # Isolate from real EDSM cache
+        sys_intel_mod = load_bundled_submodule("elite_dangerous", "system_intel")
+        with patch.object(sys_intel_mod, "get_ed_system_intel_manager") as mock_get_intel:
+            mock_intel = mock_get_intel.return_value
+            mock_intel.get_cached_system_intel.return_value = None
+            mock_intel.precache_system.return_value = False
+
+            ctx_a = radio._get_ctx("elite_dangerous_64")
+            sb_a = radio._get_established_system_bodies(sys_a, ctx=ctx_a)
+            self.assertEqual(sb_a["body_count"], 2)
+            self.assertEqual(len(sb_a["stars"]), 1)
+            self.assertEqual(len(sb_a["planets"]), 1)
+            self.assertEqual(sb_a["planet_class_counts"], {"hmc": 1})
+            self.assertEqual(sb_a["bio_bodies"], [])
+            self.assertEqual(sb_a["geo_bodies"], [])
+
+            # 2. Prompt grounding explicitly mentions 1 High metal content body and NONE for bio/geo
+            prompt_a = AmbientRadioEngine.build_npc_chatter_prompt(
+                {"pilot_name": "Scout ALP-12", "ship_type": "Caspian Explorer"},
+                {"star_system": sys_a, "known_facilities": [], "system_bodies": sb_a},
+            )
+            self.assertIn("1 High metal content body", prompt_a)
+            self.assertIn("Confirmed biological signals in this system: NONE", prompt_a)
+            self.assertIn("Confirmed geological signals in this system: NONE", prompt_a)
+            self.assertIn("STRICT SYSTEM DATA RULE", prompt_a)
+
+            # 3. synthesize_local_ship replaces incompatible bio/ring flavor hints in 0-bio/0-ring deep space
+            for _ in range(15):
+                synth = AmbientRadioEngine.synthesize_local_ship(
+                    {"economy": "", "security": "", "known_facilities": [], "system_bodies": sb_a}
+                )
+                hint_low = synth["topic_hint"].lower()
+                self.assertNotIn("stratum/bacterium", hint_low)
+                self.assertNotIn("uncharted rings", hint_low)
+
+            # 4. Hallucination filter drops bad planet designations, bio/geo hallucinations, and bad counts
+            self.assertIsNone(
+                AmbientRadioEngine._filter_hallucinated_system_bodies(
+                    f"Picking up biological signals on {sys_a} 4 a.",
+                    sb_a,
+                    star_system=sys_a,
+                )
+            )
+            self.assertIsNone(
+                AmbientRadioEngine._filter_hallucinated_system_bodies(
+                    "Sensors show 3 water worlds in this sector.",
+                    sb_a,
+                    star_system=sys_a,
+                )
+            )
+            self.assertIsNone(
+                AmbientRadioEngine._filter_hallucinated_system_bodies(
+                    "Found 3 high metal content worlds here.",
+                    sb_a,
+                    star_system=sys_a,
+                )
+            )
+            self.assertIsNone(
+                AmbientRadioEngine._filter_hallucinated_system_bodies(
+                    "Spotted fumaroles and geysers on planet 1.",
+                    sb_a,
+                    star_system=sys_a,
+                )
+            )
+            self.assertEqual(
+                AmbientRadioEngine._filter_hallucinated_system_bodies(
+                    f"Passing {sys_a} 1, lonely high metal content body out here.",
+                    sb_a,
+                    star_system=sys_a,
+                ),
+                f"Passing {sys_a} 1, lonely high metal content body out here.",
+            )
+            self.assertEqual(
+                AmbientRadioEngine._filter_hallucinated_system_bodies(
+                    "Fuel scoop running cool on this neutron transit, AFMU checks green.",
+                    sb_a,
+                    star_system=sys_a,
+                ),
+                "Fuel scoop running cool on this neutron transit, AFMU checks green.",
+            )
+
+            # 5. End-to-end trigger_ambient_tick drops hallucinated NPC chatter before TTS
+            llm_holder["line"] = f"Sensors show 3 water worlds and biologicals on planet 4 a!"
+            tick_res = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+            self.assertIsNotNone(tick_res)
+            self.assertEqual(tick_res.get("action"), "npc_skipped")
+            self.assertEqual(tick_res.get("reason"), "hallucinated_body_intel")
+            self.assertEqual(spoken_calls, [])
+
+            # 6. describe_chitchat_grounding includes system body ground truth when star_system is present
+            ext = load_bundled_extension("elite_dangerous")
+            ext.ambient_radio = radio
+            chitchat_rule = ext.describe_chitchat_grounding({"star_system": sys_a})
+            self.assertIn("1 High metal content body", chitchat_rule)
+            self.assertIn("Confirmed biological signals in this system: NONE", chitchat_rule)
+
+            # Subsequent FSDJump clears live_bodies from prior system
+            radio.handle_telemetry_event("elite_dangerous_64", "FSDJump", {"event": "FSDJump", "StarSystem": "System X"})
+            ctx_x = radio._get_ctx("elite_dangerous_64")
+            self.assertEqual(ctx_x.get("live_bodies"), {})
+
+            # Populate System X with real bio (2 a: Stratum, Bacterium), Water World (3), and geo (1 b)
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "Scan",
+                {"event": "Scan", "StarSystem": "System X", "BodyName": "System X 1 b", "BodyID": 2, "PlanetClass": "Rocky body", "Parents": [{"Planet": 1}]},
+            )
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "FSSBodySignals",
+                {"event": "FSSBodySignals", "BodyName": "System X 1 b", "BodyID": 2, "Signals": [{"Type": "$SAA_SignalType_Geological;", "Count": 2}]},
+            )
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "Scan",
+                {"event": "Scan", "StarSystem": "System X", "BodyName": "System X 2 a", "BodyID": 4, "PlanetClass": "High metal content body", "Parents": [{"Planet": 3}]},
+            )
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "SAASignalsFound",
+                {
+                    "event": "SAASignalsFound",
+                    "BodyName": "System X 2 a",
+                    "BodyID": 4,
+                    "Signals": [{"Type": "$SAA_SignalType_Biological;", "Count": 2}],
+                    "Genuses": [{"Name": "$Codex_Ent_Stratum_Genus_Name;"}, {"Name": "$Codex_Ent_Bacterium_Genus_Name;"}],
+                },
+            )
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "Scan",
+                {"event": "Scan", "StarSystem": "System X", "BodyName": "System X 3", "BodyID": 5, "PlanetClass": "Water world"},
+            )
+            sb_x = radio._get_established_system_bodies("System X", ctx=ctx_x)
+
+            # True bio & water world lines pass
+            self.assertEqual(
+                AmbientRadioEngine._filter_hallucinated_system_bodies(
+                    "Heading down to System X 2 a for Stratum biosignals.",
+                    sb_x,
+                    star_system="System X",
+                ),
+                "Heading down to System X 2 a for Stratum biosignals.",
+            )
+            self.assertEqual(
+                AmbientRadioEngine._filter_hallucinated_system_bodies(
+                    "Scanning the water world at System X 3.",
+                    sb_x,
+                    star_system="System X",
+                ),
+                "Scanning the water world at System X 3.",
+            )
+            # Bio claimed on non-bio body (System X 3) -> dropped
+            self.assertIsNone(
+                AmbientRadioEngine._filter_hallucinated_system_bodies(
+                    "Checking out biologicals on System X 3.",
+                    sb_x,
+                    star_system="System X",
+                )
+            )
+            # Genus not present on 2 a (Fonticulua) -> dropped
+            self.assertIsNone(
+                AmbientRadioEngine._filter_hallucinated_system_bodies(
+                    "Scanning Fonticulua on System X 2 a.",
+                    sb_x,
+                    star_system="System X",
+                )
+            )
+            # Inflated count (3 water worlds when only 1 exists) -> dropped
+            self.assertIsNone(
+                AmbientRadioEngine._filter_hallucinated_system_bodies(
+                    "Spotted 3 water worlds in System X.",
+                    sb_x,
+                    star_system="System X",
+                )
+            )
+
+    def test_pop_culture_cameo_gender_locked_voices_and_grounding(self):
+        from core.voice_catalog import STUDIO_CLASSIC_BY_ID, get_cached_voices_offline
+        from unittest.mock import patch
+
+        offline_by_id = {
+            str(v.get("id") or v.get("api_id") or "").strip().lower(): v
+            for v in (get_cached_voices_offline() or [])
+            if isinstance(v, dict)
+        }
+
+        def _assert_voice_gender(voice_name: str, expected_norm: str, label: str = "") -> None:
+            vk = str(voice_name or "").strip().lower()
+            raw_off = (offline_by_id.get(vk) or {}).get("gender") or ""
+            raw_cls = (STUDIO_CLASSIC_BY_ID.get(vk) or {}).get("gender") or ""
+            norm_g = (
+                AllegianceVoiceSelector._normalize_gender_filter(raw_off)
+                or AllegianceVoiceSelector._normalize_gender_filter(raw_cls)
+            )
+            self.assertEqual(
+                norm_g,
+                expected_norm,
+                f"{label or voice_name} expected {expected_norm}, got offline={raw_off!r} classic={raw_cls!r} ({voice_name})",
+            )
+
+        # 1. AllegianceVoiceSelector gender locking across STUDIO_CLASSIC_RAW fallback, offline catalog, AND Masculine/Feminine pools
+        male_icons = ("Captain Kirk", "C-3PO", "HAL 9000", "Han Solo")
+        female_icons = ("Princess Leia", "GLaDOS", "EDI", "Ellen Ripley")
+        with patch("core.tts_manager.get_cached_voices_offline", return_value=[]):
+            sel_classic = AllegianceVoiceSelector(voice_pool_loader=lambda: [])
+            for icon in male_icons:
+                v_name, _ = sel_classic.select_voice(icon, allegiance="Federation", gender="male")
+                _assert_voice_gender(v_name, "male", icon)
+            for icon in female_icons:
+                v_name, _ = sel_classic.select_voice(icon, allegiance="Empire", gender="female")
+                _assert_voice_gender(v_name, "female", icon)
+
+        # Normalized voice_catalog style entries using Masculine / Feminine
+        norm_pool = [
+            {"id": "Orus", "trait": "Firm", "styles": ["Firm"], "gender": "Masculine", "language_code": "en-US"},
+            {"id": "Kore", "trait": "Firm", "styles": ["Firm"], "gender": "Feminine", "language_code": "en-US"},
+        ]
+        sel_norm = AllegianceVoiceSelector(voice_pool_loader=lambda: norm_pool)
+        v_m, acc_m = sel_norm.select_voice("Montgomery Scott", allegiance="Alliance", gender="male", preferred_accent="scottish")
+        self.assertEqual(v_m, "Orus")
+        self.assertEqual(acc_m, "scottish")
+        v_f, _ = sel_norm.select_voice("GLaDOS", allegiance="Independent", gender="female")
+        self.assertEqual(v_f, "Kore")
+
+        # 2. JSON response parser validates strict male/female gender
+        parsed_fenced = AmbientRadioEngine.parse_pop_culture_cameo_response(
+            '```json\n{"speaker_name": "Han Solo", "gender": "male", "accent": "american", "line": "Made the approach in twelve parsecs."}\n```'
+        )
+        self.assertIsNotNone(parsed_fenced)
+        self.assertEqual(parsed_fenced["gender"], "male")
+        self.assertIsNone(
+            AmbientRadioEngine.parse_pop_culture_cameo_response(
+                '{"speaker_name": "Unknown", "gender": "unknown", "line": "Testing."}'
+            )
+        )
+        self.assertIsNone(
+            AmbientRadioEngine.parse_pop_culture_cameo_response(
+                '{"speaker_name": "MissingGender", "line": "Testing."}'
+            )
+        )
+
+        # 3. End-to-end trigger_ambient_tick with topic_pop_culture=True / False
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng)
+        tts_mgr.enqueue_ambient = lambda *a, **kw: True
+        self.gm.set_ambient_radio_settings(
+            "elite_dangerous_64",
+            frequency="moderate",
+            station_enabled=True,
+            npc_enabled=True,
+            carrier_enabled=True,
+            bandpass_filter=False,
+        )
+        llm_responses = []
+        spoken = []
+
+        def _fake_llm(prompt, max_tokens):
+            return llm_responses.pop(0) if llm_responses else "Routine transit check."
+
+        def _fake_tts(text, voice, accent, pace):
+            spoken.append((text, voice, accent))
+            return _make_pcm_sine(440.0, duration_sec=0.05)
+
+        radio = AmbientRadioEngine(
+            game_manager=self.gm,
+            engine=fake_eng,
+            tts_manager=tts_mgr,
+            llm_generator=_fake_llm,
+            tts_synthesizer=_fake_tts,
+            start_loop=False,
+        )
+        radio._pop_culture_cameo_prob = 1.0
+        radio._pop_culture_cameo_cooldown_sec = 0.0
+
+        sys_name = "Test Cameo Sys"
+        radio.handle_telemetry_event("elite_dangerous_64", "Location", {"event": "Location", "StarSystem": sys_name})
+        radio.handle_telemetry_event(
+            "elite_dangerous_64",
+            "Scan",
+            {"event": "Scan", "StarSystem": sys_name, "BodyName": f"{sys_name} 1", "BodyID": 1, "PlanetClass": "High metal content body"},
+        )
+
+        sys_intel_mod = load_bundled_submodule("elite_dangerous", "system_intel")
+        with patch.object(sys_intel_mod, "get_ed_system_intel_manager") as mock_get_intel:
+            mock_intel = mock_get_intel.return_value
+            mock_intel.get_cached_system_intel.return_value = None
+            mock_intel.precache_system.return_value = False
+
+            # Disabled -> never emits pop culture cameo
+            self.gm.set_chitchat_settings("elite_dangerous_64", topic_pop_culture=False)
+            llm_responses.append("Normal freighter check-in passing the star.")
+            r_off = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+            self.assertFalse(r_off.get("pop_culture_cameo", False))
+
+            # Enabled -> male cameo (Captain Kirk) gets male voice
+            self.gm.set_chitchat_settings("elite_dangerous_64", topic_pop_culture=True)
+            llm_responses.append(
+                '{"speaker_name": "Captain Kirk", "gender": "male", "accent": "american", "line": "Keep steady on that heading, Mr. Sulu, one high metal content rock off the bow."}'
+            )
+            r_kirk = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+            self.assertTrue(r_kirk.get("pop_culture_cameo"))
+            self.assertEqual(r_kirk["cameo_gender"], "male")
+            _assert_voice_gender(r_kirk["voice"], "male", "Captain Kirk")
+
+            # Enabled -> female AI cameo (GLaDOS) gets female voice
+            llm_responses.append(
+                '{"speaker_name": "GLaDOS", "gender": "female", "accent": "american", "line": "Congratulations on scanning that solitary high metal content body. Science is very proud of you."}'
+            )
+            r_glados = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+            self.assertTrue(r_glados.get("pop_culture_cameo"))
+            self.assertEqual(r_glados["cameo_gender"], "female")
+            _assert_voice_gender(r_glados["voice"], "female", "GLaDOS")
+
+            # Enabled -> Scottish accent respected for Montgomery Scott
+            llm_responses.append(
+                '{"speaker_name": "Montgomery Scott", "gender": "male", "accent": "scottish", "line": "She is giving you all the boost she has got, Captain!"}'
+            )
+            r_scotty = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+            self.assertEqual(r_scotty["accent"], "scottish")
+            _assert_voice_gender(r_scotty["voice"], "male", "Montgomery Scott")
+
+            # Hallucinated body telemetry inside cameo is STILL blocked before TTS
+            prev_spoken_count = len(spoken)
+            llm_responses.append(
+                '{"speaker_name": "Spock", "gender": "male", "accent": "american", "line": "Sensors indicate 3 water worlds in orbit ahead."}'
+            )
+            r_bad = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+            self.assertEqual(r_bad.get("action"), "npc_skipped")
+            self.assertEqual(r_bad.get("reason"), "hallucinated_body_intel")
+            self.assertEqual(len(spoken), prev_spoken_count)
+
+        # 4. UI & companion wiring markers present
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+        with open(os.path.join(repo_root, "ui", "static", "index.html"), "r", encoding="utf-8") as fh:
+            self.assertIn("chk-game-chitchat-pop-culture", fh.read())
+        with open(os.path.join(repo_root, "ui", "static", "games_tab.js"), "r", encoding="utf-8") as fh:
+            self.assertIn("chk-game-chitchat-pop-culture", fh.read())
+        with open(os.path.join(repo_root, "assets", "game_modules", "elite_dangerous", "companion.html"), "r", encoding="utf-8") as fh:
+            self.assertIn("topic_pop_culture", fh.read())
+
+    def test_no_npc_meta_terms_in_prompts_jokes_and_sanitizers(self):
+        sanitize_npc_meta_terms = _ambient_mod.sanitize_npc_meta_terms
+
+        # 1. Deterministic post-sanitizer rewrites meta "NPC" phrasing naturally
+        self.assertEqual(
+            sanitize_npc_meta_terms("Watch out for an NPC pirate demanding biowaste."),
+            "Watch out for a pirate demanding biowaste.",
+        )
+        self.assertEqual(
+            sanitize_npc_meta_terms("An NPC pirate dropped in."),
+            "A pirate dropped in.",
+        )
+        self.assertEqual(
+            sanitize_npc_meta_terms("Spotted an NPC authority vessel."),
+            "Spotted an authority vessel.",
+        )
+        out_plural_role = sanitize_npc_meta_terms("NPC pirates are prowling the belt.")
+        self.assertNotIn("npc", out_plural_role.lower())
+        self.assertIn("pirates are prowling the belt.", out_plural_role.lower())
+        self.assertEqual(
+            sanitize_npc_meta_terms("Too many NPCs crowding the pad."),
+            "Too many local pilots crowding the pad.",
+        )
+
+        # 2. module.json joke topics have no out-of-universe "NPC" token
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+        with open(os.path.join(repo_root, "assets", "game_modules", "elite_dangerous", "module.json"), "r", encoding="utf-8") as fh:
+            mod = json.load(fh)
+        for j in (mod.get("chitchat_joke_topics") or []):
+            self.assertNotIn("npc", str(j).lower())
+
+        # 3. Ambient radio prompts forbid using 'NPC' / 'NPCs'
+        p_npc = AmbientRadioEngine.build_npc_chatter_prompt(
+            {"pilot_name": "Trader ALP-42", "ship_type": "Type-8 Transporter"},
+            {"star_system": "Sol", "known_facilities": []},
+        )
+        p_stn = AmbientRadioEngine.build_station_chatter_prompt(
+            {"station_name": "Jameson Memorial", "station_type": "Orbis", "star_system": "Shinrarta Dezhra"}
+        )
+        p_car = AmbientRadioEngine.build_carrier_storytelling_prompt(
+            "fleet_carrier",
+            {"name": "Flight Control", "position": "Deck Officer"},
+            "Lone Wolf",
+            {},
+        )
+        p_pop = AmbientRadioEngine.build_pop_culture_cameo_prompt({"star_system": "Sol", "known_facilities": []})
+        for prompt in (p_npc, p_stn, p_car, p_pop):
+            self.assertIn("NEVER", prompt)
+            self.assertIn("'NPC'", prompt)
+
+        # 4. EliteDangerousExtension.sanitize_proactive_callout strips "an NPC pirate"
+        ext = load_bundled_extension("elite_dangerous")
+        self.assertEqual(
+            ext.sanitize_proactive_callout("Just dodged an NPC pirate, Commander."),
+            "Just dodged a pirate, Commander.",
+        )
+
+    def test_cross_system_station_bleed_blocked_in_deep_space(self):
+        from unittest.mock import patch
+
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng)
+        self.gm.set_ambient_radio_settings(
+            "elite_dangerous_64",
+            frequency="moderate",
+            station_enabled=True,
+            npc_enabled=True,
+            carrier_enabled=True,
+            bandpass_filter=False,
+        )
+
+        radio = AmbientRadioEngine(
+            game_manager=self.gm,
+            engine=fake_eng,
+            tts_manager=tts_mgr,
+            llm_generator=lambda p, max_tokens=200: "Flight Control, Explorer's Anchorage, clear for approach.",
+            tts_synthesizer=lambda *a: _make_pcm_sine(440.0, duration_sec=0.05),
+            start_loop=False,
+        )
+
+        # 1. Startup edge case: ReceiveText from Explorer's Anchorage arrives BEFORE any Location/FSDJump,
+        #    while state_snapshot supplies the actual starting star system (Stuemeae FG-Y d7561).
+        radio.handle_telemetry_event(
+            "elite_dangerous_64",
+            "ReceiveText",
+            {
+                "event": "ReceiveText",
+                "From": "Explorer's Anchorage",
+                "Message": "$STATION_NoFireZone_exited;",
+                "Channel": "npc",
+            },
+            state_snapshot={"star_system": "Stuemeae FG-Y d7561"},
+        )
+        # Also inject a corrupted/legacy empty-system carrier entry directly into _entity_registry
+        with radio._lock:
+            radio._entity_registry["ghost carrier x1y-2z3"] = {
+                "entity_name": "Ghost Carrier X1Y-2Z3",
+                "entity_type": "carrier",
+                "station_type": "FleetCarrier",
+                "star_system": "",
+                "market_id": None,
+            }
+
+        # Settle into Stuemeae FG-Y d7561 docked state first (Allegiance/Economy/Security set)
+        radio.handle_telemetry_event(
+            "elite_dangerous_64",
+            "Docked",
+            {"event": "Docked", "StationName": "Explorer's Anchorage", "StationType": "Ocellus"},
+            state_snapshot={"star_system": "Stuemeae FG-Y d7561"},
+        )
+        radio.handle_telemetry_event(
+            "elite_dangerous_64",
+            "Location",
+            {
+                "event": "Location",
+                "StarSystem": "Stuemeae FG-Y d7561",
+                "SystemAllegiance": "Independent",
+                "SystemEconomy_Localised": "Tourism",
+                "SystemSecurity_Localised": "Medium",
+                "StationName": "Explorer's Anchorage",
+                "StationType": "Ocellus",
+                "Docked": True,
+            },
+        )
+
+        # 2. Jump >1000 LY out into uninhabited deep space (empty allegiance/security, None economy)
+        radio.handle_telemetry_event(
+            "elite_dangerous_64",
+            "FSDJump",
+            {
+                "event": "FSDJump",
+                "StarSystem": "Byoomao JT-P d6-3225",
+                "SystemAllegiance": "",
+                "SystemEconomy_Localised": "None",
+                "SystemSecurity_Localised": "",
+            },
+        )
+        ctx = radio._get_ctx("elite_dangerous_64")
+        self.assertEqual(ctx["star_system"], "Byoomao JT-P d6-3225")
+        self.assertEqual(ctx["station_name"], "")
+        self.assertEqual(ctx["allegiance"], "")
+        self.assertEqual(ctx["economy"], "None")
+        self.assertEqual(ctx["security"], "")
+
+        sys_intel_mod = load_bundled_submodule("elite_dangerous", "system_intel")
+        with patch.object(sys_intel_mod, "get_ed_system_intel_manager") as mock_get_intel:
+            mock_intel = mock_get_intel.return_value
+            mock_intel.get_cached_system_intel.return_value = None
+            mock_intel.precache_system.return_value = False
+
+            known = radio._get_established_system_facilities("Byoomao JT-P d6-3225", ctx=ctx)
+            self.assertEqual(known, [])
+
+            foreign = radio._get_foreign_system_facilities("Byoomao JT-P d6-3225", known_facilities=known)
+            self.assertIn("Explorer's Anchorage", foreign)
+            self.assertIn("Ghost Carrier X1Y-2Z3", foreign)
+
+            # Deep-space trigger_ambient_tick must drop Explorer's Anchorage & empty-system station bleed!
+            tick_res = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+            self.assertIsNotNone(tick_res)
+            self.assertEqual(tick_res.get("action"), "npc_skipped")
+            self.assertEqual(tick_res.get("reason"), "hallucinated_facility")
+
+        # 3. Direct filter checks: foreign facility, Anchorage suffix, and Flight Control without known facilities
+        self.assertIsNone(
+            AmbientRadioEngine._filter_hallucinated_facilities(
+                "Explorer's Anchorage, all telemetry checks clean out here.",
+                known_facilities=[],
+                star_system="Byoomao JT-P d6-3225",
+                foreign_facilities=["Explorer's Anchorage"],
+            )
+        )
+        self.assertIsNone(
+            AmbientRadioEngine._filter_hallucinated_facilities(
+                "Heading back to Explorer's Anchorage after this scan.",
+                known_facilities=[],
+                star_system="Byoomao JT-P d6-3225",
+            )
+        )
+        self.assertIsNone(
+            AmbientRadioEngine._filter_hallucinated_facilities(
+                "Flight Control, just passing through the beacon.",
+                known_facilities=[],
+                star_system="Byoomao JT-P d6-3225",
+            )
+        )
+
+        # 4. Location event without StationName clears stale station context
+        with radio._lock:
+            ctx["station_name"] = "Explorer's Anchorage"
+            ctx["at_station_instance"] = True
+        radio.handle_telemetry_event(
+            "elite_dangerous_64",
+            "Location",
+            {
+                "event": "Location",
+                "StarSystem": "Byoomao JT-P d6-3225",
+                "Docked": False,
+                "SystemAllegiance": "",
+                "SystemEconomy_Localised": "None",
+            },
+        )
+        self.assertEqual(ctx["station_name"], "")
+        self.assertFalse(ctx["at_station_instance"])
+        tts_mgr.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

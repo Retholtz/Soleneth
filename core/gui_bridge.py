@@ -5584,6 +5584,7 @@ class GuiBridge:
         chat_player: Any = True,
         chat_translate: Any = True,
         ship_scan: Any = False,
+        topic_pop_culture: Any = False,
     ) -> dict:
         """Persists per-game Companion Chit-Chat frequency, behavior toggles, banter topics, and chat-channel filters."""
         return self.game_mgr.set_chitchat_settings(
@@ -5602,6 +5603,7 @@ class GuiBridge:
             chat_player=bool(chat_player),
             chat_translate=bool(chat_translate),
             ship_scan=bool(ship_scan),
+            topic_pop_culture=bool(topic_pop_culture),
         )
 
     def get_game_triggers(self, game_id: str) -> dict:
@@ -10493,7 +10495,8 @@ class GuiBridge:
         description: Optional[str] = None,
         custom_instructions: Optional[str] = None,
         sync_enabled: Optional[bool] = None,
-        notebook_id: Optional[str] = None
+        notebook_id: Optional[str] = None,
+        reasoning_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         res = self.project_service.update_project(
             project_id=project_id,
@@ -10501,7 +10504,8 @@ class GuiBridge:
             description=description,
             custom_instructions=custom_instructions,
             sync_enabled=sync_enabled,
-            notebook_id=notebook_id
+            notebook_id=notebook_id,
+            reasoning_mode=reasoning_mode,
         )
         if res.get("status") == "success" and sync_enabled:
             self.sync_project(project_id)
@@ -10640,6 +10644,106 @@ class GuiBridge:
             except Exception:
                 pass
         return {"status": "success" if ok else "error", "deleted": ok}
+
+    def pick_and_upload_project_files(self, project_id: str) -> Dict[str, Any]:
+        """Opens a native File Explorer picker to upload one or more documents into the active project."""
+        if not project_id or project_id not in self.project_service.data.get("projects", {}):
+            return {"status": "error", "message": "Please create or select a project first."}
+        try:
+            import webview
+            win = getattr(self, "_window", None)
+            if not win:
+                return {"status": "error", "message": "Main window not available for file picker."}
+            selected = win.create_file_dialog(
+                webview.OPEN_DIALOG,
+                allow_multiple=True,
+                file_types=(
+                    "Supported Documents (*.pdf;*.docx;*.doc;*.xlsx;*.xls;*.pptx;*.ppt;*.md;*.txt;*.csv;*.rtf;*.json;*.py;*.js;*.html)",
+                    "All files (*.*)",
+                ),
+            )
+            if not selected:
+                return {"status": "cancelled", "uploaded": []}
+            paths = list(selected) if isinstance(selected, (list, tuple)) else [str(selected)]
+            uploaded_metas: List[Dict[str, Any]] = []
+            for fp in paths:
+                if not fp or not os.path.isfile(fp):
+                    continue
+                with open(fp, "rb") as f:
+                    raw_bytes = f.read()
+                fname = os.path.basename(fp)
+                meta = self.project_service.add_file(project_id, fname, raw_bytes, source_type="upload")
+                uploaded_metas.append(meta)
+
+            if uploaded_metas:
+                p_data = self.project_service.data.get("projects", {}).get(project_id, {})
+                nb_cfg = p_data.get("notebooklm", {})
+                if nb_cfg.get("sync_enabled"):
+                    nb_id = self._ensure_project_cloud_store(project_id)
+                    if nb_id:
+                        try:
+                            p_dir = self.project_service.get_project_dir(project_id)
+                            sources = [
+                                {"displayName": m["filename"], "filePath": os.path.join(p_dir, m["filename"])}
+                                for m in uploaded_metas
+                                if os.path.exists(os.path.join(p_dir, m["filename"]))
+                            ]
+                            if sources:
+                                self._run_async_coro(
+                                    self.notebooklm_service.batch_create_sources(nb_id, sources),
+                                    close_services=(self.notebooklm_service,),
+                                )
+                        except Exception as e:
+                            logger.debug(f"[GUI_BRIDGE] Cloud picker sync warning: {e}")
+                try:
+                    self._on_engine_event("project_update", {"project_id": project_id})
+                    self._broadcast_companion_tabs_updated()
+                except Exception:
+                    pass
+            return {"status": "success", "uploaded": uploaded_metas, "count": len(uploaded_metas)}
+        except Exception as e:
+            logger.error(f"[GUI_BRIDGE] pick_and_upload_project_files error: {e}", exc_info=True)
+            return {"status": "error", "message": str(e)}
+
+    def get_project_file_preview(self, project_id: str, filename: str) -> Dict[str, Any]:
+        """Renders a local project file into print-ready HTML for the in-app Document Preview modal."""
+        try:
+            target = self.project_service.resolve_project_file_path(project_id, filename)
+        except PermissionError:
+            logger.warning(f"[GUI_BRIDGE SECURITY] Blocked path traversal in get_project_file_preview: {filename}")
+            return {"status": "error", "message": "Access denied: invalid project file path."}
+        if not os.path.exists(target):
+            return {"status": "error", "message": f"File '{filename}' does not exist on disk."}
+        try:
+            from core.document_viewer import render_file_preview
+            return render_file_preview(target, filename=os.path.basename(target))
+        except Exception as e:
+            logger.error(f"[GUI_BRIDGE] Failed previewing project file '{filename}': {e}")
+            return {"status": "error", "message": str(e)}
+
+    def copy_project_file_rich_html(self, project_id: str, filename: str) -> Dict[str, Any]:
+        """Copies a project Markdown/text file as rich CF_HTML + plain text for Word or Google Docs."""
+        try:
+            target = self.project_service.resolve_project_file_path(project_id, filename)
+        except PermissionError:
+            return {"status": "error", "message": "Access denied: invalid project file path."}
+        if not os.path.exists(target):
+            return {"status": "error", "message": f"File '{filename}' does not exist on disk."}
+        try:
+            from tools.clipboard import copy_markdown_as_rich_html, set_clipboard_text
+            ext = os.path.splitext(target)[1].lower()
+            if ext in (".md", ".markdown", ".txt"):
+                with open(target, "r", encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            else:
+                text = self.project_service.extract_file_text(target) or ""
+            ok = copy_markdown_as_rich_html(text) if ext in (".md", ".markdown") else False
+            if not ok:
+                ok = set_clipboard_text(text)
+            return {"success": bool(ok)}
+        except Exception as e:
+            logger.error(f"[GUI_BRIDGE] copy_project_file_rich_html error: {e}")
+            return {"success": False, "error": str(e)}
 
     def open_project_file(self, project_id: str, filename: str) -> Dict[str, Any]:
         """Opens a local project document using the operating system's default viewer."""
@@ -12279,7 +12383,14 @@ class GuiBridge:
             return {"status": "success", "session_id": sid}
         return {"status": "error", "message": "Engine not initialized"}
 
-    def send_workspace_message(self, workspace_type: str, context_id: str, text: str) -> Dict[str, Any]:
+    def send_workspace_message(
+        self,
+        workspace_type: str,
+        context_id: str,
+        text: str,
+        web_search: Optional[bool] = None,
+        reasoning_mode: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Sends a text message routed to a specific workspace context."""
         clean_text = (text or "").strip()
         if not clean_text:
@@ -12360,7 +12471,13 @@ class GuiBridge:
                         f"- Do NOT answer as a general desktop assistant.]"
                     )
 
-            coro = eng.send_text(prompt_to_send, display_text=display_text)
+            send_kwargs: Dict[str, Any] = {"display_text": display_text}
+            if workspace_type == "project":
+                if web_search is not None:
+                    send_kwargs["web_search_override"] = bool(web_search)
+                if reasoning_mode:
+                    send_kwargs["reasoning_mode_override"] = str(reasoning_mode).strip().lower()
+            coro = eng.send_text(prompt_to_send, **send_kwargs)
             asyncio.run_coroutine_threadsafe(coro, self._loop)
             return {"success": True, "session_id": sid}
         except Exception as e:
@@ -12613,9 +12730,6 @@ class GuiBridge:
             res = self.ttrpg_service.set_active_shop(
                 shop_name=shop_name,
                 location_name=location_name,
-                price_multiplier=float(price_multiplier or 1.0),
-                specialty=specialty,
-                description=description,
                 include_magic=bool(include_magic),
             )
             if res.get("status") == "success":
@@ -14162,10 +14276,20 @@ class GuiBridge:
             logger.debug(f"[PANEL] Window focus attempt failed for '{game_id}': {exc}")
         return False
 
+    @staticmethod
+    def _should_target_next_hop_instead_of_plot(hop_res: Any, telemetry_state: Optional[Dict[str, Any]] = None) -> bool:
+        """
+        Determines whether `ed_plotter_plot_next_hop` should click 'Set Target' directly
+        (single-jump hops, bypassing Elite's A* route solver & 3D camera pan) instead of
+        'Plot Route' (multi-jump legs, macro spines, carriers, or out-of-range off-route recovery).
+        """
+        from core.game_nav import should_target_next_hop_instead_of_plot
+        return should_target_next_hop_instead_of_plot(hop_res, telemetry_state)
+
     def ed_plotter_plot_next_hop(self, route_type: str = "", async_run: bool = True) -> dict:
         """
         Reads the next uncompleted hop from the active ED Plotter route, focuses Elite Dangerous,
-        and opens the Galaxy Map to plot the jump automatically.
+        and opens the Galaxy Map to plot the jump (or target directly when single-hop) automatically.
         """
         if not getattr(self, "game_mgr", None) or not getattr(self.game_mgr, "ed_plotter", None):
             return {"ok": False, "success": False, "status": "error", "message": "Elite Plotter unavailable."}
@@ -14180,6 +14304,11 @@ class GuiBridge:
         if not sys_name:
             err_msg = (hop_res.get("error") if isinstance(hop_res, dict) else None) or "No active route loaded in Plotter."
             return {"ok": False, "success": False, "status": "no_route", "message": err_msg}
+
+        tel_adapter = getattr(self.game_mgr, "active_telemetry_adapter", None) or getattr(self.game_mgr, "ed_watcher", None)
+        tel_state = tel_adapter.get_state() if (tel_adapter is not None and hasattr(tel_adapter, "get_state")) else None
+        use_target_mode = self._should_target_next_hop_instead_of_plot(hop_res, tel_state)
+        action_mode = "target" if use_target_mode else "plot"
 
         prof = self.game_mgr.get_profile(active_id) if active_id else None
         merged_map_controls: Dict[str, Any] = {}
@@ -14205,7 +14334,6 @@ class GuiBridge:
                 model_endpoint = eng._get_tier2_game_model() or model_endpoint
             except Exception:
                 pass
-        tel_adapter = getattr(self.game_mgr, "active_telemetry_adapter", None) or getattr(self.game_mgr, "ed_watcher", None)
 
         from core.game_nav import GameNavigator
         nav = GameNavigator(
@@ -14221,11 +14349,24 @@ class GuiBridge:
         def _do_plot():
             try:
                 self._focus_active_game_window(active_id)
-                res = nav.search_and_route_destination(destination_name=sys_name)
-                logger.info("[PLOTTER] Plot Next Jump '%s' -> %s", sys_name, res.get("status") if isinstance(res, dict) else res)
+                if use_target_mode:
+                    res = nav.search_and_route_destination(destination_name=sys_name, route_action="target")
+                else:
+                    res = nav.search_and_route_destination(destination_name=sys_name)
+                logger.info(
+                    "[PLOTTER] %s Next Jump '%s' -> %s",
+                    "Target" if use_target_mode else "Plot",
+                    sys_name,
+                    res.get("status") if isinstance(res, dict) else res,
+                )
                 return res
             except Exception as exc:
-                logger.warning("[PLOTTER] Plot Next Jump '%s' failed: %s", sys_name, exc)
+                logger.warning(
+                    "[PLOTTER] %s Next Jump '%s' failed: %s",
+                    "Target" if use_target_mode else "Plot",
+                    sys_name,
+                    exc,
+                )
                 return {"status": "error", "message": str(exc)}
 
         if async_run:
@@ -14235,8 +14376,9 @@ class GuiBridge:
                 "success": True,
                 "status": "executed",
                 "system": sys_name,
-                "ack": f"Plotting next jump to {sys_name}.",
-                "message": f"Plotting next jump to {sys_name}...",
+                "route_action": action_mode,
+                "ack": f"Targeting next jump to {sys_name}." if use_target_mode else f"Plotting next jump to {sys_name}.",
+                "message": f"Targeting next jump to {sys_name}..." if use_target_mode else f"Plotting next jump to {sys_name}...",
             }
 
         plot_res = _do_plot()
@@ -14246,8 +14388,10 @@ class GuiBridge:
             "success": ok_flag,
             "status": (plot_res.get("status") if isinstance(plot_res, dict) else "error") or "executed",
             "system": sys_name,
-            "ack": f"Plotted next jump to {sys_name}.",
-            "message": (plot_res.get("message") if isinstance(plot_res, dict) else None) or f"Plotting next jump to {sys_name}.",
+            "route_action": action_mode,
+            "ack": f"Targeted next jump to {sys_name}." if use_target_mode else f"Plotted next jump to {sys_name}.",
+            "message": (plot_res.get("message") if isinstance(plot_res, dict) else None)
+            or (f"Targeting next jump to {sys_name}." if use_target_mode else f"Plotting next jump to {sys_name}."),
         }
 
     def panel_trigger_bind(self, game_id: str, phrase: str) -> dict:
@@ -15026,7 +15170,7 @@ class GuiBridge:
                 cur_cc = self.game_mgr.get_chitchat_settings(gid)
                 allowed_cc = (
                     "frequency", "screen_peek", "allow_profanity", "emotive_voice",
-                    "topic_jokes", "topic_facts", "topic_relevant",
+                    "topic_jokes", "topic_facts", "topic_relevant", "topic_pop_culture",
                     "chat_local", "chat_system", "chat_npc",
                     "chat_squadron", "chat_player", "chat_translate", "ship_scan",
                 )

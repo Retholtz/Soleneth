@@ -1094,6 +1094,7 @@ function renderActiveGameDetail() {
     const ccJokes = document.getElementById('chk-game-chitchat-jokes');
     const ccFacts = document.getElementById('chk-game-chitchat-facts');
     const ccRelevant = document.getElementById('chk-game-chitchat-relevant');
+    const ccPopCulture = document.getElementById('chk-game-chitchat-pop-culture');
     const ccChatLocal = document.getElementById('chk-game-chat-local');
     const ccChatSystem = document.getElementById('chk-game-chat-system');
     const ccChatNpc = document.getElementById('chk-game-chat-npc');
@@ -1109,6 +1110,7 @@ function renderActiveGameDetail() {
     if (ccJokes) ccJokes.checked = Boolean(profile.chitchat_topic_jokes);
     if (ccFacts) ccFacts.checked = profile.chitchat_topic_facts !== false;
     if (ccRelevant) ccRelevant.checked = profile.chitchat_topic_relevant !== false;
+    if (ccPopCulture) ccPopCulture.checked = Boolean(profile.chitchat_topic_pop_culture);
     if (ccChatLocal) ccChatLocal.checked = Boolean(profile.chitchat_chat_local);
     if (ccChatSystem) ccChatSystem.checked = Boolean(profile.chitchat_chat_system);
     if (ccChatNpc) ccChatNpc.checked = Boolean(profile.chitchat_chat_npc);
@@ -3788,6 +3790,7 @@ function initGamesTabEvents() {
         const jokesEl = document.getElementById('chk-game-chitchat-jokes');
         const factsEl = document.getElementById('chk-game-chitchat-facts');
         const relEl = document.getElementById('chk-game-chitchat-relevant');
+        const popEl = document.getElementById('chk-game-chitchat-pop-culture');
         const cLocalEl = document.getElementById('chk-game-chat-local');
         const cSysEl = document.getElementById('chk-game-chat-system');
         const cNpcEl = document.getElementById('chk-game-chat-npc');
@@ -3813,6 +3816,7 @@ function initGamesTabEvents() {
                 cPlayerEl ? Boolean(cPlayerEl.checked) : true,
                 cTransEl ? Boolean(cTransEl.checked) : true,
                 Boolean(cShipScanEl && cShipScanEl.checked),
+                Boolean(popEl && popEl.checked),
             );
             if (res && res.success) {
                 const prof = currentGamesData?.profiles?.[activeGameId];
@@ -3824,6 +3828,7 @@ function initGamesTabEvents() {
                     prof.chitchat_topic_jokes = res.topic_jokes;
                     prof.chitchat_topic_facts = res.topic_facts;
                     prof.chitchat_topic_relevant = res.topic_relevant;
+                    prof.chitchat_topic_pop_culture = res.topic_pop_culture;
                     prof.chitchat_chat_local = res.chat_local;
                     prof.chitchat_chat_system = res.chat_system;
                     prof.chitchat_chat_npc = res.chat_npc;
@@ -3848,6 +3853,7 @@ function initGamesTabEvents() {
     document.getElementById('chk-game-chitchat-jokes')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chitchat-facts')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chitchat-relevant')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chitchat-pop-culture')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chat-local')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chat-system')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chat-npc')?.addEventListener('change', persistChitChat);
@@ -5553,12 +5559,23 @@ function renderNeutronTable(route, telemetry, userRoute = null, isActive = false
 
     const curLoc = telemetry?.star_system || 'Unknown';
     if (metaEl) {
+        const safeCapItem = (route.safe_jump_range && route.max_boosted_ly)
+            ? `<span class="plotter-meta-item">Safe Cap: <strong>${Number(route.safe_jump_range).toFixed(2)} LY</strong> (${Number(route.max_boosted_ly).toFixed(1)} LY @ ${route.supercharge_multiplier || 4}×)</span>`
+            : '';
+        const modeLabel = route.routing_mode === 'galaxy_rolling'
+            ? 'Rolling Window Active'
+            : (route.routing_mode === 'galaxy_exact' ? 'Exact Jump-by-Jump' : '');
+        const modeItem = modeLabel
+            ? `<span class="plotter-meta-item">Router: <strong>${modeLabel}</strong></span>`
+            : '';
         metaEl.innerHTML = `
             <span class="plotter-meta-item">Start System: <strong>${escapeGameHtml(route.start_system || '—')}</strong></span>
             <span class="plotter-meta-item">Current Location: <strong>${escapeGameHtml(curLoc)}</strong></span>
             <span class="plotter-meta-item">Final Destination: <strong>${escapeGameHtml(route.destination_system || '—')}</strong></span>
             <span class="plotter-meta-item">Total Jumps: <strong>${route.total_jumps ?? route.hops.length}</strong></span>
             <span class="plotter-meta-item">Remaining LY: <strong>${Number(route.remaining_ly || 0).toFixed(1)} LY</strong></span>
+            ${safeCapItem}
+            ${modeItem}
         `;
     }
 
@@ -5572,20 +5589,31 @@ function renderNeutronTable(route, telemetry, userRoute = null, isActive = false
     route.hops.forEach((hop, idx) => {
         const tr = document.createElement('tr');
         const st = hop.status || 'pending';
-        tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
+        const isSpine = Boolean(hop.is_macro_spine);
+        const isMustRefuel = Boolean(hop.must_refuel);
+        const jumpsToNext = Number(hop.jumps_to_next || 1);
+        tr.className = st === 'completed'
+            ? 'plotter-row-completed'
+            : (st === 'current' ? 'plotter-row-current' : (isSpine ? 'plotter-row-spine' : ''));
 
         const starType = hop.star_type || 'standard';
         const starBadge = starType === 'neutron'
             ? '<span class="plotter-star-badge plotter-star-neutron">⚡ Neutron</span>'
-            : (starType === 'fuel'
-                ? '<span class="plotter-star-badge plotter-star-fuel">⛽ Fuel (KGBFOAM)</span>'
-                : '<span class="plotter-star-badge plotter-star-standard">Standard</span>');
+            : (isMustRefuel
+                ? '<span class="plotter-star-badge plotter-star-refuel">⛽ REFUEL (KGBFOAM)</span>'
+                : (starType === 'fuel'
+                    ? '<span class="plotter-star-badge plotter-star-fuel">⛽ Fuel (KGBFOAM)</span>'
+                    : '<span class="plotter-star-badge plotter-star-standard">Standard</span>'));
+        const spineBadge = isSpine ? ' <span class="plotter-star-badge plotter-star-spine">Corridor</span>' : '';
+        const multiJumpTag = (!isSpine && idx > 0 && jumpsToNext > 1)
+            ? ` <span class="plotter-star-badge plotter-star-fuel" title="Multi-jump corridor leg">⚠ ${jumpsToNext}j</span>`
+            : '';
 
         tr.innerHTML = `
             <td>${renderStatusCell(hop)}</td>
             <td class="neutron-sys-cell"></td>
-            <td>${starBadge}</td>
-            <td>${Number(hop.distance_ly || 0).toFixed(1)} LY</td>
+            <td>${starBadge}${spineBadge}</td>
+            <td>${Number(hop.distance_ly || 0).toFixed(1)} LY${multiJumpTag}</td>
             <td>${Number(hop.remaining_ly || 0).toFixed(1)} LY</td>
         `;
         const sysCell = tr.querySelector('.neutron-sys-cell');
@@ -6017,7 +6045,13 @@ function syncSettingsPlotterFormInputs(data) {
             const lbl = p.name ? `${p.name} (${psys})` : psys;
             opts.push(`<option value="${escapeGameHtml(psys)}">${escapeGameHtml(lbl)}</option>`);
         });
-        poiDl.innerHTML = opts.join('');
+        const nextHtml = opts.join('');
+        const actEl = document.activeElement;
+        const listFocused = Boolean(actEl && actEl.getAttribute && actEl.getAttribute('list') === poiDl.id);
+        if (!listFocused && poiDl.dataset.lastHtml !== nextHtml) {
+            poiDl.innerHTML = nextHtml;
+            poiDl.dataset.lastHtml = nextHtml;
+        }
     }
 
     const maxJr = Number(tel.max_jump_range || 0);
@@ -6026,10 +6060,12 @@ function syncSettingsPlotterFormInputs(data) {
     const unladen = curJr || maxJr;
     const cargoJr = ladenJr || curJr || maxJr;
     if (unladen > 0) {
-        setValIfIdle('inp-settings-neutron-jr', unladen.toFixed(2), true);
         setValIfIdle('inp-settings-xeno-jr', unladen.toFixed(2), true);
     }
-    if (cargoJr > 0) setValIfIdle('inp-settings-cargo-jr', cargoJr.toFixed(2), true);
+    if (cargoJr > 0) {
+        setValIfIdle('inp-settings-neutron-jr', cargoJr.toFixed(2), true);
+        setValIfIdle('inp-settings-cargo-jr', cargoJr.toFixed(2), true);
+    }
     if (Number(tel.cargo_capacity || 0) > 0) setValIfIdle('inp-settings-cargo-cap', tel.cargo_capacity, true);
 
     const cargoMode = uiState.cargo_route_mode || 'multi_hop';

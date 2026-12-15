@@ -1342,3 +1342,127 @@ def rename_document_file(category: str, filename: str, new_title: str) -> Dict[s
     except Exception as e:
         logger.error(f"[DOC_VIEWER] Rename failed for {fpath}: {e}")
         return {"status": "error", "message": str(e)}
+
+
+def render_file_preview(filepath: str, filename: str = "") -> Dict[str, Any]:
+    """
+    Renders an arbitrary project file on disk (.md, .docx, .pptx, .xlsx, .csv, .pdf, .txt, code)
+    into XSS-safe print-ready HTML for the in-app Document Preview modal.
+    """
+    abs_fp = os.path.abspath(filepath or "")
+    if not abs_fp or not os.path.isfile(abs_fp):
+        return {"status": "error", "message": f"File not found: {filename or filepath}"}
+
+    base_name = os.path.basename(filename or abs_fp)
+    ext = os.path.splitext(base_name)[1].lower()
+    title = _clean_title_from_filename(base_name)
+    date_str, time_str, mtime = _extract_datetime_from_file(abs_fp, base_name)
+    size_str = _format_size(os.path.getsize(abs_fp))
+
+    rendered_html = ""
+    plain_text = ""
+    meta_info = size_str
+    preview_kind = "text"
+    supports_rich_copy = False
+
+    try:
+        if ext in (".md", ".markdown"):
+            with open(abs_fp, "r", encoding="utf-8", errors="replace") as f:
+                plain_text = f.read()
+            from tools.clipboard import markdown_to_html_for_clipboard
+            rendered_html = markdown_to_html_for_clipboard(plain_text)
+            for line in plain_text.splitlines()[:10]:
+                s = line.strip()
+                if s.startswith("# "):
+                    title = s[2:].strip() or title
+                    break
+            word_count = len(plain_text.split())
+            meta_info = f"{word_count} words · Markdown · {size_str}"
+            preview_kind = "markdown"
+            supports_rich_copy = True
+
+        elif ext == ".docx":
+            rendered_html, plain_text, meta_info = _render_docx_to_html(abs_fp)
+            preview_kind = "docx"
+
+        elif ext == ".pptx":
+            rendered_html, plain_text, meta_info = _render_pptx_to_html(abs_fp)
+            preview_kind = "pptx"
+
+        elif ext in (".xlsx", ".xlsm", ".csv"):
+            rendered_html, plain_text, meta_info = _render_xlsx_to_html(abs_fp)
+            preview_kind = "xlsx"
+
+        elif ext == ".pdf":
+            from core.project_service import ProjectService
+            extracted = ProjectService.extract_file_text(abs_fp) or ""
+            plain_text = extracted
+            banner = (
+                '<div class="proj-preview-banner">'
+                '📄 Extracted PDF text preview. Use <strong>Open External App</strong> for full native PDF layout/annotations.'
+                '</div>'
+            )
+            if extracted.strip():
+                paras = [
+                    f"<p>{html.escape(block.strip()).replace(chr(10), '<br>')}</p>"
+                    for block in re.split(r"\n\s*\n", extracted.strip())
+                    if block.strip()
+                ]
+                rendered_html = f'<div class="doc-word-root">{banner}{"".join(paras)}</div>'
+                meta_info = f"{len(extracted.split())} words extracted · PDF · {size_str}"
+            else:
+                rendered_html = f'<div class="doc-word-root">{banner}<p><em>No selectable text could be extracted from this PDF (it may be scanned). Click Open External App to view it.</em></p></div>'
+                meta_info = f"PDF · {size_str}"
+            preview_kind = "pdf"
+
+        elif ext in (".txt", ".rtf", ".log", ".json", ".py", ".js", ".ts", ".html", ".css", ".xml", ".yaml", ".yml", ".ini", ".cfg", ".sql", ".sh", ".ps1"):
+            if ext == ".rtf":
+                from core.project_service import ProjectService
+                plain_text = ProjectService.extract_file_text(abs_fp) or ""
+            else:
+                with open(abs_fp, "r", encoding="utf-8", errors="replace") as f:
+                    plain_text = f.read()
+            if ext in (".txt", ".rtf"):
+                paras = [
+                    f"<p>{html.escape(block.strip()).replace(chr(10), '<br>')}</p>"
+                    for block in re.split(r"\n\s*\n", plain_text.strip())
+                    if block.strip()
+                ]
+                body_html = "".join(paras) if paras else "<p><em>(Empty text file)</em></p>"
+                rendered_html = f'<div class="doc-word-root">{body_html}</div>'
+            else:
+                rendered_html = f'<div class="doc-word-root"><pre class="proj-code-preview"><code>{html.escape(plain_text)}</code></pre></div>'
+            meta_info = f"{len(plain_text.splitlines())} lines · {ext.lstrip('.').upper()} · {size_str}"
+            preview_kind = "code" if ext not in (".txt", ".rtf") else "text"
+
+        else:
+            rendered_html = (
+                '<div class="doc-word-root">'
+                f'<p>In-app preview is not available for <strong>{html.escape(ext or "this")}</strong> files ({size_str}). '
+                'Click <strong>Open External App</strong> in the toolbar to launch it with your default application.</p>'
+                '</div>'
+            )
+            preview_kind = "binary"
+
+    except Exception as e:
+        logger.error(f"[DOC_VIEWER] Preview rendering failed for '{base_name}': {e}")
+        return {"status": "error", "message": f"Could not render preview for {base_name}: {e}"}
+
+    return {
+        "status": "success",
+        "document": {
+            "filename": base_name,
+            "file_path": abs_fp,
+            "title": title,
+            "ext": ext,
+            "date": date_str,
+            "time": time_str,
+            "mtime": mtime,
+            "preview_kind": preview_kind,
+            "supports_rich_copy": supports_rich_copy,
+            "meta_summary": f"{date_str} {time_str} · {meta_info}",
+            "rendered_html": rendered_html,
+            "plain_text": plain_text,
+            "content_markdown": plain_text if ext in (".md", ".markdown") else plain_text,
+        },
+    }

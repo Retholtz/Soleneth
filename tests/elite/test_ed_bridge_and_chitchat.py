@@ -1234,6 +1234,215 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
             for pat in forbidden:
                 self.assertIsNone(pat.search(html), f"Forbidden pattern {pat.pattern} matched in {label}")
 
+    def test_plot_next_jump_hybrid_target_vs_plot_routing(self):
+        def _make_bridge():
+            bridge = GuiBridge.__new__(GuiBridge)
+            bridge.game_mgr = MagicMock()
+            bridge.game_mgr.data = {"active_profile": "elite_dangerous_64"}
+            bridge.game_mgr.get_input_mode.return_value = "autonomous"
+            bridge.game_mgr.get_profile.return_value = {
+                "display_name": "Elite Dangerous",
+                "module_id": "elite_dangerous",
+                "process_name": "EliteDangerous64.exe",
+                "keybinds": {},
+            }
+            bridge.game_mgr.active_telemetry_adapter = None
+            bridge._sync_ed_plotter_state_from_adapter = MagicMock()
+            bridge._focus_active_game_window = MagicMock(return_value=True)
+            return bridge
+
+        # 1. Resolved single-jump Neutron Superhighway hop -> uses Target System
+        b1 = _make_bridge()
+        b1.game_mgr.ed_plotter.copy_next_hop.return_value = {
+            "success": True,
+            "system": "Byoomi RX-S d4-3235",
+            "active_route_type": "neutron",
+            "active_next_hop": {"index": 1, "system": "Byoomi RX-S d4-3235", "jumps_to_next": 1, "is_macro_spine": False},
+            "routes": {
+                "neutron": {
+                    "hops": [
+                        {"index": 0, "system": "Current Neutron", "status": "completed"},
+                        {"index": 1, "system": "Byoomi RX-S d4-3235", "jumps_to_next": 1, "is_macro_spine": False, "status": "pending"},
+                    ]
+                }
+            },
+            "telemetry": {"star_system": "Current Neutron", "jump_range_ly": 70.26, "fsd_boost_multiplier": 6.0},
+        }
+        with patch("core.game_nav.GameNavigator") as mock_nav_cls:
+            mock_nav = mock_nav_cls.return_value
+            mock_nav.search_and_route_destination.return_value = {"status": "success", "verified": True, "route_action": "target"}
+            r1 = b1.ed_plotter_plot_next_hop(async_run=False)
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["route_action"], "target")
+        mock_nav.search_and_route_destination.assert_called_once_with(destination_name="Byoomi RX-S d4-3235", route_action="target")
+
+        # 2. Macro-spine Neutron hop or jumps_to_next > 1 -> uses Plot Route
+        for bad_hop in (
+            {"index": 1, "system": "Distant Spine", "jumps_to_next": 1, "is_macro_spine": True},
+            {"index": 1, "system": "Multi Hop", "jumps_to_next": 3, "is_macro_spine": False},
+        ):
+            b2 = _make_bridge()
+            b2.game_mgr.ed_plotter.copy_next_hop.return_value = {
+                "success": True,
+                "system": bad_hop["system"],
+                "active_route_type": "neutron",
+                "active_next_hop": bad_hop,
+                "routes": {"neutron": {"hops": [{"index": 0, "system": "Start", "status": "completed"}, bad_hop]}},
+                "telemetry": {"star_system": "Start", "jump_range_ly": 70.26},
+            }
+            with patch("core.game_nav.GameNavigator") as mock_nav_cls:
+                mock_nav = mock_nav_cls.return_value
+                mock_nav.search_and_route_destination.return_value = {"status": "success", "verified": True}
+                r2 = b2.ed_plotter_plot_next_hop(async_run=False)
+            self.assertEqual(r2["route_action"], "plot")
+            mock_nav.search_and_route_destination.assert_called_once_with(destination_name=bad_hop["system"])
+
+        # 3. Off-route Neutron hop beyond current single-jump range -> uses Plot Route
+        b3 = _make_bridge()
+        b3.game_mgr.ed_plotter.copy_next_hop.return_value = {
+            "success": True,
+            "system": "Target Neutron",
+            "active_route_type": "neutron",
+            "active_next_hop": {
+                "index": 1,
+                "system": "Target Neutron",
+                "jumps_to_next": 1,
+                "is_macro_spine": False,
+                "coords": [300.0, 0.0, 0.0],
+            },
+            "routes": {"neutron": {"hops": [{"index": 0, "system": "Prev Neutron", "status": "completed"}, {"index": 1, "system": "Target Neutron", "status": "pending"}]}},
+            "telemetry": {"star_system": "Detour Star", "star_pos": [0.0, 0.0, 0.0], "jump_range_ly": 70.0, "fsd_supercharged": False},
+        }
+        with patch("core.game_nav.GameNavigator") as mock_nav_cls:
+            mock_nav = mock_nav_cls.return_value
+            mock_nav.search_and_route_destination.return_value = {"status": "success", "verified": True}
+            r3 = b3.ed_plotter_plot_next_hop(async_run=False)
+        self.assertEqual(r3["route_action"], "plot")
+        mock_nav.search_and_route_destination.assert_called_once_with(destination_name="Target Neutron")
+
+        # 4. Multi-jump Cargo Vector leg -> Plot Route; single-jump Cargo Vector leg -> Target System
+        b4 = _make_bridge()
+        b4.game_mgr.ed_plotter.copy_next_hop.return_value = {
+            "success": True,
+            "system": "Trade Dest",
+            "active_route_type": "cargo",
+            "active_next_hop": {"index": 1, "system": "Trade Dest", "distance_ly": 120.0},
+            "routes": {"cargo": {"hops": [{"index": 0, "system": "Trade Src", "status": "completed"}, {"index": 1, "system": "Trade Dest", "distance_ly": 120.0}]}},
+            "telemetry": {"star_system": "Trade Src", "jump_range_ly": 45.0},
+        }
+        with patch("core.game_nav.GameNavigator") as mock_nav_cls:
+            mock_nav = mock_nav_cls.return_value
+            mock_nav.search_and_route_destination.return_value = {"status": "success", "verified": True}
+            r4 = b4.ed_plotter_plot_next_hop(async_run=False)
+        self.assertEqual(r4["route_action"], "plot")
+        mock_nav.search_and_route_destination.assert_called_once_with(destination_name="Trade Dest")
+
+        b5 = _make_bridge()
+        b5.game_mgr.ed_plotter.copy_next_hop.return_value = {
+            "success": True,
+            "system": "Nearby Trade",
+            "active_route_type": "cargo",
+            "active_next_hop": {"index": 1, "system": "Nearby Trade", "distance_ly": 25.0},
+            "routes": {"cargo": {"hops": [{"index": 0, "system": "Trade Src", "status": "completed"}, {"index": 1, "system": "Nearby Trade", "distance_ly": 25.0}]}},
+            "telemetry": {"star_system": "Trade Src", "jump_range_ly": 45.0},
+        }
+        with patch("core.game_nav.GameNavigator") as mock_nav_cls:
+            mock_nav = mock_nav_cls.return_value
+            mock_nav.search_and_route_destination.return_value = {"status": "success", "verified": True}
+            r5 = b5.ed_plotter_plot_next_hop(async_run=False)
+        self.assertEqual(r5["route_action"], "target")
+        mock_nav.search_and_route_destination.assert_called_once_with(destination_name="Nearby Trade", route_action="target")
+
+        # 5. Fleet Carrier route -> Plot Route
+        b6 = _make_bridge()
+        b6.game_mgr.ed_plotter.copy_next_hop.return_value = {
+            "success": True,
+            "system": "Carrier Stop",
+            "active_route_type": "carrier",
+            "active_next_hop": {"index": 1, "system": "Carrier Stop", "distance_ly": 490.0},
+            "routes": {"carrier": {"hops": [{"index": 0, "system": "Carrier Start"}, {"index": 1, "system": "Carrier Stop"}]}},
+            "telemetry": {"star_system": "Carrier Start", "jump_range_ly": 70.0},
+        }
+        with patch("core.game_nav.GameNavigator") as mock_nav_cls:
+            mock_nav = mock_nav_cls.return_value
+            mock_nav.search_and_route_destination.return_value = {"status": "success", "verified": True}
+            r6 = b6.ed_plotter_plot_next_hop(async_run=False)
+        self.assertEqual(r6["route_action"], "plot")
+        mock_nav.search_and_route_destination.assert_called_once_with(destination_name="Carrier Stop")
+
+    def test_voice_plot_next_route_hop_uses_hybrid_target_vs_plot(self):
+        from core.game_engine import GameEngine
+
+        def _make_ge(tel_state, hop_snapshot):
+            ge = GameEngine.__new__(GameEngine)
+            ge.engine = None
+            ge.manager = MagicMock()
+            ge.manager.data = {"active_profile": "elite_dangerous_64"}
+            ge.manager.get_input_mode.return_value = "autonomous"
+            ge.manager.get_profile.return_value = {
+                "display_name": "Elite Dangerous",
+                "module_id": "elite_dangerous",
+                "process_name": "EliteDangerous64.exe",
+                "keybinds": {},
+            }
+            ge.manager.vision_client = None
+            adapter = MagicMock()
+            adapter.get_state.return_value = tel_state
+            ge.manager.active_telemetry_adapter = adapter
+            ge.manager.ed_plotter.copy_next_hop.return_value = hop_snapshot
+            return ge, adapter
+
+        # 1. Single-jump Neutron hop via voice -> calls Target System and syncs telemetry via get_state()
+        ge1, adp1 = _make_ge(
+            {"star_system": "Current Neutron", "jump_range_ly": 70.26, "fsd_boost_multiplier": 6.0},
+            {
+                "success": True,
+                "system": "Byoomi RX-S d4-3235",
+                "active_route_type": "neutron",
+                "active_next_hop": {"index": 1, "system": "Byoomi RX-S d4-3235", "jumps_to_next": 1, "is_macro_spine": False},
+                "routes": {
+                    "neutron": {
+                        "hops": [
+                            {"index": 0, "system": "Current Neutron", "status": "completed"},
+                            {"index": 1, "system": "Byoomi RX-S d4-3235", "jumps_to_next": 1, "is_macro_spine": False},
+                        ]
+                    }
+                },
+                "telemetry": {},
+            },
+        )
+        with patch("core.game_nav.GameNavigator") as mock_nav_cls:
+            mock_nav = mock_nav_cls.return_value
+            mock_nav.search_and_route_destination.return_value = {"status": "success", "verified": True}
+            res1 = ge1.plot_next_route_hop(async_run=False)
+        self.assertTrue(res1["ok"])
+        self.assertEqual(res1["route_action"], "target")
+        self.assertIn("Targeted next hop", res1["ack"])
+        ge1.manager.ed_plotter.sync_telemetry_from_state.assert_called_once()
+        adp1.get_state.assert_called_once()
+        mock_nav.search_and_route_destination.assert_called_once_with(destination_name="Byoomi RX-S d4-3235", route_action="target")
+
+        # 2. Multi-jump Cargo Vector hop via voice -> uses Plot Route
+        ge2, _ = _make_ge(
+            {"star_system": "Trade Src", "jump_range_ly": 45.0},
+            {
+                "success": True,
+                "system": "Trade Dest",
+                "active_route_type": "cargo",
+                "active_next_hop": {"index": 1, "system": "Trade Dest", "distance_ly": 120.0},
+                "routes": {"cargo": {"hops": [{"index": 0, "system": "Trade Src"}, {"index": 1, "system": "Trade Dest", "distance_ly": 120.0}]}},
+                "telemetry": {},
+            },
+        )
+        with patch("core.game_nav.GameNavigator") as mock_nav_cls:
+            mock_nav = mock_nav_cls.return_value
+            mock_nav.search_and_route_destination.return_value = {"status": "success", "verified": True}
+            res2 = ge2.plot_next_route_hop(async_run=False)
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["route_action"], "plot")
+        self.assertIn("Plotted next hop", res2["ack"])
+        mock_nav.search_and_route_destination.assert_called_once_with(destination_name="Trade Dest")
+
 
 if __name__ == "__main__":
     unittest.main()

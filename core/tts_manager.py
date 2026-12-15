@@ -23,7 +23,7 @@ from typing import Any, Callable, Deque, Dict, Iterator, List, Optional, Set, Tu
 import numpy as np
 
 from core.logger import get_logger
-from core.voice_catalog import STUDIO_CLASSIC_RAW, get_cached_voices_offline
+from core.voice_catalog import STUDIO_CLASSIC_BY_ID, STUDIO_CLASSIC_RAW, get_cached_voices_offline
 
 logger = get_logger("TTSManager")
 
@@ -164,11 +164,36 @@ class AllegianceVoiceSelector:
                     "display_name": v["name"],
                     "trait": v.get("trait", ""),
                     "styles": [v["trait"]] if v.get("trait") else [],
+                    "gender": v.get("gender", ""),
                     "language_code": "en-US",
                 }
                 for v in STUDIO_CLASSIC_RAW
             ]
         return [v for v in voices if isinstance(v, dict) and (v.get("id") or v.get("api_id") or v.get("display_name"))]
+
+    _ALLOWED_ACCENTS = frozenset({
+        "default", "american", "british", "scottish", "irish",
+        "australian", "canadian", "french", "german", "nordic", "south african",
+    })
+
+    @staticmethod
+    def _normalize_gender_filter(raw: Any) -> str:
+        g = str(raw or "").strip().lower()
+        if g in ("male", "masculine", "male-sounding", "man", "m"):
+            return "male"
+        if g in ("female", "feminine", "female-sounding", "woman", "f"):
+            return "female"
+        return ""
+
+    @classmethod
+    def _voice_gender(cls, v: Dict[str, Any]) -> str:
+        norm = cls._normalize_gender_filter(v.get("gender"))
+        if norm:
+            return norm
+        classic = STUDIO_CLASSIC_BY_ID.get(cls._voice_id(v).lower())
+        if classic:
+            return cls._normalize_gender_filter(classic.get("gender"))
+        return ""
 
     @staticmethod
     def _voice_id(v: Dict[str, Any]) -> str:
@@ -224,19 +249,62 @@ class AllegianceVoiceSelector:
         sender_key: str,
         allegiance: str = "",
         force_random: bool = False,
+        gender: Optional[str] = None,
+        preferred_accent: Optional[str] = None,
     ) -> Tuple[str, str]:
         """
         Selects `(voice_name, accent)` for a station or NPC sender based on system allegiance,
+        optional gender lock (`male`/`female`), and optional accent override,
         caching per `sender_key` for the duration of the session.
         """
-        norm_key = str(sender_key or "").strip().lower()
-        with self._lock:
-            if norm_key and not force_random and norm_key in self._session_cache:
-                return self._session_cache[norm_key]
+        req_gender = self._normalize_gender_filter(gender)
+        raw_acc = str(preferred_accent or "").strip().lower()
+        req_accent = raw_acc if (raw_acc in self._ALLOWED_ACCENTS and raw_acc != "default") else ""
 
+        norm_key = str(sender_key or "").strip().lower()
         pool = self._load_voice_pool()
+
+        if norm_key and not force_random:
+            with self._lock:
+                cached = self._session_cache.get(norm_key)
+            if cached:
+                cached_voice, cached_acc = cached
+                if not req_gender:
+                    return (cached_voice, req_accent or cached_acc)
+                matched_item = next(
+                    (v for v in pool if self._voice_id(v).lower() == str(cached_voice).strip().lower()),
+                    None,
+                )
+                cached_g = (
+                    self._voice_gender(matched_item)
+                    if matched_item is not None
+                    else self._normalize_gender_filter(
+                        (STUDIO_CLASSIC_BY_ID.get(str(cached_voice).strip().lower()) or {}).get("gender")
+                    )
+                )
+                if cached_g == req_gender:
+                    return (cached_voice, req_accent or cached_acc)
+
+        if req_gender:
+            gender_pool = [v for v in pool if self._voice_gender(v) == req_gender]
+            if not gender_pool:
+                gender_pool = [
+                    {
+                        "id": v["name"],
+                        "api_id": v["name"],
+                        "display_name": v["name"],
+                        "trait": v.get("trait", ""),
+                        "styles": [v["trait"]] if v.get("trait") else [],
+                        "gender": v.get("gender", ""),
+                        "language_code": "en-US",
+                    }
+                    for v in STUDIO_CLASSIC_RAW
+                    if self._normalize_gender_filter(v.get("gender")) == req_gender
+                ]
+            pool = gender_pool
+
         bucket = self.normalize_allegiance(allegiance)
-        seed_base = f"{bucket}:{norm_key or random.random()}"
+        seed_base = f"{bucket}:{req_gender or 'any'}:{norm_key or random.random()}"
 
         if bucket == "empire":
             candidates = [
@@ -280,7 +348,11 @@ class AllegianceVoiceSelector:
                 else self._deterministic_pick(list(self.ROUGH_ACCENTS), f"acc:{seed_base}")
             )
 
-        voice_name = self._voice_id(chosen) if chosen else "Achernar"
+        if req_accent:
+            accent = req_accent
+
+        default_fallback = "Fenrir" if req_gender == "male" else "Achernar"
+        voice_name = self._voice_id(chosen) if chosen else default_fallback
         result = (voice_name, accent or "default")
 
         if norm_key and not force_random:

@@ -2872,6 +2872,15 @@ window.solenethUI = {
       } else if (window.roleplayApp && typeof window.roleplayApp.updateAdventureButtonState === "function") {
         window.roleplayApp.updateAdventureButtonState(!!(data && data.active));
       }
+    } else if (type === "project_update") {
+      if (typeof window.refreshProjectFilesList === "function") {
+        window.refreshProjectFilesList();
+      }
+    } else if (type === "documents_updated") {
+      if (typeof this.loadDossiers === "function") {
+        const query = document.getElementById("dossiersSearch")?.value?.trim() || "";
+        this.loadDossiers(query);
+      }
     } else if (type === "vault_character_updated") {
       if (typeof window.handleRoleplayVaultEvent === "function") {
         window.handleRoleplayVaultEvent(data);

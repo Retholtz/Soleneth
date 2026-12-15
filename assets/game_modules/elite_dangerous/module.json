@@ -697,7 +697,7 @@
     "the legendary 'free Anaconda waiting at Hutton Orbital' rookie prank",
     "Lakon's cockpit design philosophy of '90% glass canopy, 10% hopes and prayers'",
     "having to call the Fuel Rats because someone forgot KGBFOAM until the tank hit fumes",
-    "NPC pirates demanding a devastating ransom of 1 ton of biowaste or limpets",
+    "overconfident pirates demanding a devastating ransom of 1 ton of biowaste or limpets",
     "Beluga cruise liners broadcasting 'this liner is in the top 1% of all liners' while wedged sideways in the mail slot",
     "Gutamaya pilots polishing chrome hull plating while Core Dynamics pilots just bolt on more steel bricks",
     "quirky cockpit coffee makers, rattling cargo hatch actuators, or over-caffeinated flight controllers",
@@ -922,6 +922,12 @@
       "event": "ScanOrganic",
       "label": "Exobiology Sample Scanned (ScanOrganic)",
       "description": "Fires when scanning biological samples on foot."
+    },
+    {
+      "category": "Exploration & Exobiology",
+      "event": "UndiscoveredSystemDetected",
+      "label": "Entered Undiscovered System (UndiscoveredSystemDetected)",
+      "description": "Fires upon entering a star system whose primary arrival star has never been discovered by another Commander."
     },
     {
       "category": "Mining & Cargo",
@@ -1337,6 +1343,20 @@
       "delay_ms": 150,
       "cooldown_sec": 15,
       "enabled": false
+    },
+    {
+      "id": "auto_undiscovered_system_callout",
+      "name": "First Discovery: Undiscovered System Callout",
+      "event": "UndiscoveredSystemDetected",
+      "event_label": "Entered Undiscovered System (UndiscoveredSystemDetected)",
+      "condition": "",
+      "action_type": "speak",
+      "action_label": "Announce Uncharted System First Discovery",
+      "description": "Delivers an in-character crew callout when you jump into an uncharted star system that has never been discovered by another Commander.",
+      "speak_text": "First discovery! {star_system} is completely uncharted — no Commander has ever logged this system before!",
+      "delay_ms": 0,
+      "cooldown_sec": 15,
+      "enabled": false
     }
   ],
   "input_mode": "autonomous",
@@ -1352,6 +1372,8 @@
         "galaxy map open",
         "GalaxyMapOpen"
       ],
+      "map_open_telemetry_field": "gui_focus",
+      "map_open_telemetry_value": 6,
       "map_key": "m",
       "open_wait_sec": 1.4,
       "pre_input_steps": [
@@ -1375,7 +1397,7 @@
       "search_box_visual_hint": "Galaxy Map search text box labeled 'Search' near the top of the screen",
       "input_method": "clipboard_paste",
       "submit_key": "",
-      "select_result_wait_sec": 0.45,
+      "select_result_wait_sec": 0.75,
       "post_input_keys": [
         {
           "bind_actions": [
@@ -1391,7 +1413,7 @@
             "UI_Select"
           ],
           "hold_ms": 100,
-          "delay_ms": 1100
+          "delay_ms": 2400
         },
         {
           "bind_actions": [
@@ -1399,7 +1421,7 @@
             "CamYawLeft"
           ],
           "hold_ms": 250,
-          "delay_ms": 300
+          "delay_ms": 450
         }
       ],
       "plot_visual_hint": "Route Plotter / Plot Route button icon on the right-hand system info sidebar",
@@ -1413,7 +1435,114 @@
       "plot_hold_sec": 1.25,
       "close_map_on_verified": true,
       "verify_telemetry_field": "route_destination",
-      "verify_timeout_sec": 3.0
+      "verify_timeout_sec": 3.0,
+      "target_post_input_keys": [
+        {
+          "bind_actions": [
+            "ui panel down",
+            "UI_Down"
+          ],
+          "hold_ms": 100,
+          "delay_ms": 250
+        },
+        {
+          "bind_actions": [
+            "ui panel select",
+            "UI_Select"
+          ],
+          "hold_ms": 100,
+          "delay_ms": 750
+        },
+        {
+          "bind_actions": [
+            "galaxy cam yaw left",
+            "CamYawLeft"
+          ],
+          "hold_ms": 250,
+          "delay_ms": 200
+        },
+        {
+          "bind_actions": [
+            "ui panel right",
+            "UI_Right"
+          ],
+          "hold_ms": 80,
+          "delay_ms": 180
+        },
+        {
+          "bind_actions": [
+            "ui panel down",
+            "UI_Down"
+          ],
+          "hold_ms": 80,
+          "delay_ms": 160
+        },
+        {
+          "bind_actions": [
+            "ui panel down",
+            "UI_Down"
+          ],
+          "hold_ms": 80,
+          "delay_ms": 160
+        },
+        {
+          "bind_actions": [
+            "ui panel down",
+            "UI_Down"
+          ],
+          "hold_ms": 80,
+          "delay_ms": 160
+        },
+        {
+          "bind_actions": [
+            "ui panel down",
+            "UI_Down"
+          ],
+          "hold_ms": 80,
+          "delay_ms": 160
+        },
+        {
+          "bind_actions": [
+            "ui panel down",
+            "UI_Down"
+          ],
+          "hold_ms": 80,
+          "delay_ms": 160
+        },
+        {
+          "bind_actions": [
+            "ui panel down",
+            "UI_Down"
+          ],
+          "hold_ms": 80,
+          "delay_ms": 160
+        },
+        {
+          "bind_actions": [
+            "ui panel down",
+            "UI_Down"
+          ],
+          "hold_ms": 80,
+          "delay_ms": 160
+        },
+        {
+          "bind_actions": [
+            "ui panel down",
+            "UI_Down"
+          ],
+          "hold_ms": 80,
+          "delay_ms": 160
+        }
+      ],
+      "target_visual_hint": "Right-hand vertical sidebar 'Set Target' map-pin icon located directly below the yellow Route Plotter zigzag icon and above the bookmark ribbon icon",
+      "prefer_target_key_first": true,
+      "target_bind_actions": [
+        "ui panel select",
+        "UI_Select"
+      ],
+      "target_hold_sec": 0.12,
+      "target_verify_telemetry_field": "destination_name",
+      "target_verify_timeout_sec": 2.5
     },
     "bookmarks": {
       "default_category": "favorites",
@@ -3190,7 +3319,7 @@
           "max_attempts": 1,
           "no_retry_on_failure": true,
           "abort_if_not_found": true,
-          "failure_callout": "Docking request failed, Commander — check range and request manually.",
+          "failure_callout": "Docking request failed, Commander — check range and ask me again when ready.",
           "deny_callout": "Docking denied, Commander.",
           "verify_on_events": [
             "DockingGranted",
@@ -3737,6 +3866,8 @@
       "next_star_system": null,
       "next_star_class": "",
       "next_star_scoopable": null,
+      "fsd_supercharged": false,
+      "supercharge_boost_value": null,
       "cargo_count": 0,
       "cargo_capacity": null,
       "cargo_items": [],
@@ -3859,6 +3990,13 @@
             "item_field": "Item",
             "contains_any": [
               "fuelscoop"
+            ]
+          },
+          "has_mkii_fsd": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "overchargebooster_mkii"
             ]
           },
           "has_fighter_bay": {
@@ -4360,10 +4498,102 @@
                   "m"
                 ],
                 "value": "Scoopable (KGBFOAM)"
+              },
+              {
+                "in": [
+                  "n"
+                ],
+                "value": "Neutron Star — NOT scoopable, FSD supercharge available"
+              },
+              {
+                "in": [
+                  "d",
+                  "da",
+                  "dab",
+                  "dao",
+                  "daz",
+                  "dav",
+                  "db",
+                  "dbz",
+                  "dbv",
+                  "do",
+                  "dov",
+                  "dq",
+                  "dc",
+                  "dcv",
+                  "dx"
+                ],
+                "value": "White Dwarf — NOT scoopable, hazardous jet cone"
+              },
+              {
+                "in": [
+                  "h",
+                  "supermassiveblackhole"
+                ],
+                "value": "Black Hole — NOT scoopable"
+              },
+              {
+                "in": [
+                  "c",
+                  "cn",
+                  "cj",
+                  "ch",
+                  "chd",
+                  "s",
+                  "ms"
+                ],
+                "value": "Carbon Star — NOT scoopable"
+              },
+              {
+                "in": [
+                  "l",
+                  "t",
+                  "y"
+                ],
+                "value": "Brown Dwarf — NOT scoopable"
+              },
+              {
+                "in": [
+                  "tts",
+                  "aebe"
+                ],
+                "value": "Protostar — NOT scoopable"
+              },
+              {
+                "in": [
+                  "w",
+                  "wn",
+                  "wnc",
+                  "wc",
+                  "wo"
+                ],
+                "value": "Wolf-Rayet Star — NOT scoopable"
               }
             ]
           }
         ]
+      },
+      {
+        "events": [
+          "JetConeBoost"
+        ],
+        "constants": {
+          "fsd_supercharged": true
+        },
+        "set_state": {
+          "supercharge_boost_value": {
+            "path": "BoostValue",
+            "default": 4.0
+          }
+        }
+      },
+      {
+        "events": [
+          "FSDJump"
+        ],
+        "constants": {
+          "fsd_supercharged": false
+        }
       },
       {
         "events": [
@@ -4802,6 +5032,7 @@
       "capability_labels": {
         "has_shield_generator": "Shield Generator",
         "has_fuel_scoop": "Fuel Scoop",
+        "has_mkii_fsd": "FSD Mk II Overcharge (6x / +500% Neutron Boost)",
         "has_fighter_bay": "Fighter Bay (SLF)",
         "has_srv_bay": "SRV Hangar",
         "has_supercruise_assist": "Supercruise Assist",
@@ -4819,7 +5050,7 @@
         "has_collector_limpets": "Collector Limpets",
         "has_weapons": "Weapons"
       },
-      "telemetry_notes": "Hull % updates in 20% steps (80/60/40/20%); 100% means 81-100%, so trust the Commander if they report a minor hull scrape."
+      "telemetry_notes": "Hull % updates in 20% steps (80/60/40/20%); 100% means 81-100%, so trust the Commander if they report a minor hull scrape. FSD neutron boost multiplier: ships equipped with an FSD Mk II Overcharge (overchargebooster_mkii, such as the Caspian Explorer) get a 6x (6-fold / +500%) neutron jump boost; standard FSDs get 4x (4-fold / +300%). Never cite 4x/4-fold when the ship has an Mk II Overcharge FSD or Caspian Explorer."
     },
     "flag_events": [
       {

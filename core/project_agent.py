@@ -1,0 +1,569 @@
+"""
+core/project_agent.py - Reasoning-First Project Workspace Agent
+
+Routes Projects tab conversations through Tier 2 (Hydrogen Medium/High) by default
+with seamless ramp-up to Tier 3 (Neon High), docs-first grounding, on-demand
+Google Search grounding, and dual-save / project-only deliverable placement.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from google.genai import types
+
+from core.api_telemetry import api_feature_context
+from core.logger import get_logger
+from core.model_discovery import build_thinking_config, format_model_display_name, resolve_tier_model
+
+logger = get_logger("ProjectAgent")
+
+PROJECT_AGENT_ALLOWED_TOOLS = {
+    "query_project_knowledge_base",
+    "read_project_document",
+    "save_project_artifact",
+    "create_project_deliverable",
+    "import_project_url",
+    "delegate_heavy_task",
+    "delegate_moderate_task",
+    "export_research_dossier",
+    "compile_presentation_bundle",
+    "extract_lecture_spec_from_dossier",
+    "revise_lecture_spec",
+    "execute_automation_script",
+    "remember_user_fact",
+    "query_user_memory",
+    "get_user_profile",
+}
+
+_WEB_SEARCH_PATTERNS = re.compile(
+    r"\b("
+    r"search\s+(?:the\s+)?(?:web|online|internet)"
+    r"|web\s+search"
+    r"|google\s+(?:search|it|for|this)"
+    r"|search\s+and\s+see"
+    r"|look\s+up\s+online"
+    r"|find\s+online"
+    r"|expand\s+(?:your\s+|the\s+)?search"
+    r"|other\s+hospitals?"
+    r"|other\s+(?:health\s+)?systems?"
+    r"|other\s+(?:medical\s+centers?|institutions?|organizations?)"
+    r"|online\s+(?:programs?|courses?|modules?|curriculum|curricula)"
+    r"|external\s+(?:programs?|courses?|policies|benchmarks?|sources?|options?)"
+    r"|industry\s+standards?"
+    r"|national\s+(?:benchmarks?|standards?|guidelines?)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_EAGER_DOC_PATTERNS = re.compile(
+    r"\b("
+    r"review|analyze|analyse|summarize|summarise|synopsis|revise|revision|update|"
+    r"compare|inspect|read|check|policy|uploaded|document|documents|file|files|"
+    r"attachment|pdf|docx|proposal|draft|report|policy\s+i\s+uploaded"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_NEON_ESCALATION_PATTERNS = re.compile(
+    r"\b(use\s+neon|switch\s+to\s+neon|use\s+tier\s*3|use\s+carbon|use\s+argon|neon\s+mode)\b",
+    re.IGNORECASE,
+)
+
+
+def should_enable_project_web_search(
+    user_text: str,
+    explicit_toggle: Optional[bool] = None,
+) -> bool:
+    """
+    Projects default strictly to uploaded/project documents only.
+    Web search is enabled when the user explicitly toggles Web Search ON or asks
+    in their prompt to search online / check external hospitals, courses, or sources.
+    """
+    if explicit_toggle is True:
+        return True
+    return bool(_WEB_SEARCH_PATTERNS.search(str(user_text or "")))
+
+
+def should_eager_load_project_docs(
+    user_text: str,
+    project_filenames: Optional[List[str]] = None,
+) -> bool:
+    """Returns True when the user asks to review/analyze/revise project files or names one."""
+    text = str(user_text or "")
+    if _EAGER_DOC_PATTERNS.search(text):
+        return True
+    low = text.lower()
+    for fn in (project_filenames or []):
+        base = str(fn or "").strip().lower()
+        stem = base.rsplit(".", 1)[0] if "." in base else base
+        if base and (base in low or (len(stem) >= 4 and stem in low)):
+            return True
+    return False
+
+
+def should_use_neon_directly(user_text: str, reasoning_mode: str = "auto") -> bool:
+    """Returns True if the project mode or prompt explicitly selects Tier 3 Neon."""
+    mode = str(reasoning_mode or "auto").strip().lower()
+    if mode == "neon_high":
+        return True
+    return bool(_NEON_ESCALATION_PATTERNS.search(str(user_text or "")))
+
+
+def detect_documents_hub_request(user_text: str) -> Tuple[bool, str]:
+    """
+    Detects whether the user asked to place a deliverable in Soleneth's Documents Hub
+    (Dossiers, Docs/DOCX, PPTX, XLSX) vs. keeping it solely in the project folder.
+    Returns `(save_to_documents_hub, target_format)`.
+    """
+    text = str(user_text or "")
+    low = text.lower()
+
+    explicit_hub = bool(re.search(
+        r"("
+        r"documents?\s+section|"
+        r"documents?\s+tab|"
+        r"documents?\s+hub|"
+        r"documents?\s+directory|"
+        r"document\s+data\s+directory|"
+        r"[\\/]+documents?[\\/]+(?:docs|dossiers|pptx|xlsx)|"
+        r"\bin\s+(?:our\s+|the\s+)?docs\b|"
+        r"\binto\s+(?:our\s+|the\s+)?docs\b|"
+        r"\(docs\)"
+        r")",
+        low,
+    ))
+
+    if re.search(r"\b(pptx|powerpoint|slide\s*deck|presentation\s+slides?)\b", low):
+        has_hub_intent = explicit_hub or bool(re.search(r"\b(create|build|generate|make|save|put)\b.*\b(pptx|powerpoint)\b", low))
+        return has_hub_intent, "pptx"
+
+    if re.search(r"\b(xlsx|excel|spreadsheet|workbook)\b", low):
+        has_hub_intent = explicit_hub or bool(re.search(r"\b(create|build|generate|make|save|put)\b.*\b(xlsx|excel|spreadsheet)\b", low))
+        return has_hub_intent, "xlsx"
+
+    if re.search(r"\b(dossier|dossiers)\b", low):
+        has_hub_intent = explicit_hub or bool(re.search(r"\b(create|build|generate|write|save|export|put)\b.*\bdossier\b", low))
+        return has_hub_intent, "dossier"
+
+    if explicit_hub or re.search(r"\b(docx|word\s+doc(?:ument)?)\b", low):
+        has_hub_intent = explicit_hub or bool(re.search(r"\b(create|build|generate|write|save|put)\b.*\b(docx|word\s+doc(?:ument)?)\b", low))
+        return has_hub_intent, "docx"
+
+    return False, "md"
+
+
+def _extract_response_text(response: Any) -> str:
+    text_parts: List[str] = []
+    candidates = getattr(response, "candidates", None) or []
+    if candidates:
+        content = getattr(candidates[0], "content", None)
+        parts = getattr(content, "parts", None) or []
+        for part in parts:
+            t = getattr(part, "text", None)
+            if t and not getattr(part, "thought", False):
+                text_parts.append(str(t))
+    if not text_parts:
+        fallback = getattr(response, "text", None)
+        if fallback:
+            text_parts.append(str(fallback))
+    return "".join(text_parts).strip()
+
+
+def _extract_grounding_links(response: Any) -> List[Tuple[str, str]]:
+    links: List[Tuple[str, str]] = []
+    seen = set()
+    try:
+        cands = getattr(response, "candidates", None) or []
+        if not cands:
+            return links
+        gm = getattr(cands[0], "grounding_metadata", None)
+        for ch in (getattr(gm, "grounding_chunks", None) or []):
+            web = getattr(ch, "web", None)
+            if not web:
+                continue
+            uri = str(getattr(web, "uri", "") or "").strip()
+            title = str(getattr(web, "title", "") or uri).strip()
+            if uri and uri not in seen:
+                seen.add(uri)
+                links.append((title, uri))
+    except Exception:
+        pass
+    return links
+
+
+class ProjectReasoningRunner:
+    """
+    Runs a dedicated multi-turn reasoning & tool-use loop for the Projects workspace
+    on Gemini 4 Hydrogen (Medium/High) or Gemini 4 Neon (High).
+    """
+
+    def __init__(
+        self,
+        *,
+        client_getter: Any,
+        config_getter: Any,
+        project_service: Any,
+        dispatcher: Any,
+        session_mgr: Any,
+        notify_fn: Any,
+        max_iterations: int = 12,
+    ):
+        self._client_getter = client_getter
+        self._config_getter = config_getter
+        self.project_service = project_service
+        self.dispatcher = dispatcher
+        self.session_mgr = session_mgr
+        self.notify = notify_fn
+        self.max_iterations = max(4, int(max_iterations))
+
+    def _resolve_model_and_level(
+        self,
+        user_text: str,
+        project_id: str,
+        reasoning_mode_override: Optional[str] = None,
+    ) -> Tuple[str, str, str]:
+        cfg = self._config_getter() if callable(self._config_getter) else {}
+        mode = str(
+            reasoning_mode_override
+            or (self.project_service.get_reasoning_mode(project_id) if hasattr(self.project_service, "get_reasoning_mode") else "auto")
+            or "auto"
+        ).strip().lower()
+
+        if should_use_neon_directly(user_text, mode):
+            base_model, lvl, _ = resolve_tier_model(cfg, tier=3)
+            eff_lvl = "high" if lvl not in ("high", "xhigh") else lvl
+            return base_model, eff_lvl, format_model_display_name(base_model)
+
+        base_model, _, _ = resolve_tier_model(cfg, tier=2)
+        if mode == "hydrogen_high":
+            return base_model, "high", format_model_display_name(base_model)
+        # Default ("auto" or "hydrogen_medium"): Hydrogen Medium
+        return base_model, "medium", format_model_display_name(base_model)
+
+    def _collect_tool_declarations(self) -> List[Dict[str, Any]]:
+        from tools.dispatcher import get_all_tool_declarations
+
+        all_decls = (
+            self.dispatcher.get_all_tool_declarations()
+            if hasattr(self.dispatcher, "get_all_tool_declarations")
+            else get_all_tool_declarations()
+        )
+        selected: List[Dict[str, Any]] = []
+        seen = set()
+        for decl in all_decls:
+            name = decl.get("name")
+            if name in PROJECT_AGENT_ALLOWED_TOOLS and name not in seen:
+                selected.append(decl)
+                seen.add(name)
+        return selected
+
+    def _build_project_agent_instruction(
+        self,
+        *,
+        project_id: str,
+        allow_web_search: bool,
+        reasoning_mode: str,
+        save_to_hub: bool,
+        target_format: str,
+    ) -> str:
+        ws_prompt = self.project_service.build_project_system_prompt(project_id)
+        web_rule = (
+            "- **WEB SEARCH ENABLED FOR THIS TURN:** You have live Google Search enabled. Perform thorough real-world web searches "
+            "to find specific programs, providers, pricing, peer hospital policies, accreditation details, and cite verified URLs."
+            if allow_web_search
+            else "- **DOCS-ONLY MODE (WEB SEARCH OFF):** Answer strictly from the uploaded project documents and project files. "
+                 "Do NOT speculate or invent external hospital policies or course pricing from memory; if external research is needed, "
+                 "state clearly what is in the project documents and offer to search the web if the user requests it."
+        )
+        deliverable_rule = (
+            f"- **DELIVERABLE PLACEMENT (REQUESTED IN DOCUMENTS HUB -> {target_format.upper()}):** "
+            f"The user asked to place a deliverable into Soleneth's Documents section ({target_format.upper()}). "
+            f"You MUST save it using `create_project_deliverable(..., format='{target_format}', save_to_documents_hub=True, project_id='{project_id}')` "
+            f"(or `delegate_heavy_task(..., project_id='{project_id}', output_format='{target_format}', save_to_documents_hub=True, paste_to_active_doc=False)`), "
+            f"so it is created in BOTH Documents/{target_format.upper()} AND this project's file list."
+            if save_to_hub
+            else f"- **DELIVERABLE PLACEMENT (PROJECT-ONLY DEFAULT):** Unless the user explicitly asks to place an output in Soleneth's "
+                 f"Documents section (Dossiers, Docs/DOCX, PPTX, XLSX), save generated files ONLY into this project via "
+                 f"`create_project_deliverable(..., save_to_documents_hub=False, project_id='{project_id}')` or `save_project_artifact(...)`."
+        )
+        ramp_rule = (
+            "- **THINKING RAMP-UP TO NEON:** For comprehensive multi-page policy revisions, deep research dossiers, executive "
+            "proposals, or complex multi-source synthesis, escalate drafting to Tier 3 Neon via "
+            "`delegate_heavy_task(task_type='research_dossier', title=..., instructions=..., project_id=..., "
+            f"use_google_search={str(allow_web_search)}, output_format='{target_format}', "
+            f"save_to_documents_hub={str(save_to_hub)}, paste_to_active_doc=False)` AFTER you have reviewed the project files "
+            "and gathered any needed web findings (or let Neon run grounded web research directly)."
+            if reasoning_mode != "neon_high"
+            else "- **NEON HIGH MODE ACTIVE:** Synthesize exhaustive, publication-grade, concrete recommendations grounded verbatim "
+                 "in the project documents and verified web results, then save the deliverable with `create_project_deliverable`."
+        )
+
+        return (
+            f"{ws_prompt}\n"
+            f"### PROJECT WORKSPACE REASONING PROTOCOL:\n"
+            f"1. **MANDATORY DOCUMENT GROUNDING:** Never guess or invent what is inside an uploaded project file. "
+            f"Read the attached project file extracts carefully (and call `read_project_document` if a file was truncated or needs deeper inspection).\n"
+            f"2. **EXTERNAL RESEARCH POLICY:**\n{web_rule}\n"
+            f"3. **DELIVERABLE CREATION & PLACEMENT:**\n{deliverable_rule}\n"
+            f"4. **REASONING ESCALATION:**\n{ramp_rule}\n"
+            f"5. **HONESTY & PRECISION:** Cite exact section names, thresholds, and committee roles from the uploaded document(s), "
+            f"give concrete named programs/policies when web search is enabled, and tell the user the exact filename(s) and location(s) saved.\n"
+        )
+
+    def _build_conversation_contents(
+        self,
+        *,
+        project_id: str,
+        user_text: str,
+        eager_docs: bool,
+    ) -> Tuple[List[Any], Dict[str, Any]]:
+        contents: List[Any] = []
+        raw_hist = list(getattr(self.session_mgr, "history", []) or [])
+        for turn in raw_hist[-16:]:
+            if not isinstance(turn, dict):
+                continue
+            role = "model" if turn.get("role") == "model" else "user"
+            parts = turn.get("parts") or []
+            texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
+            joined = "\n".join(texts).strip()
+            if joined:
+                contents.append(types.Content(role=role, parts=[types.Part.from_text(text=joined)]))
+
+        token_cap = 60000 if eager_docs else 8000
+        doc_bundle = (
+            self.project_service.collect_project_documents_context(project_id, max_tokens=token_cap)
+            if hasattr(self.project_service, "collect_project_documents_context")
+            else {"text": "", "included_files": [], "truncated_files": [], "total_tokens": 0}
+        )
+        doc_ctx = (doc_bundle.get("text") or "").strip()
+
+        turn_payload = user_text.strip()
+        if doc_ctx:
+            turn_payload = (
+                f"[ATTACHED PROJECT DOCUMENTS CONTEXT — READ VERBATIM]\n"
+                f"{doc_ctx}\n"
+                f"[END ATTACHED PROJECT DOCUMENTS CONTEXT]\n\n"
+                f"USER REQUEST:\n{user_text.strip()}"
+            )
+        contents.append(types.Content(role="user", parts=[types.Part.from_text(text=turn_payload)]))
+        return contents, doc_bundle
+
+    async def run_turn(
+        self,
+        *,
+        project_id: str,
+        user_text: str,
+        display_text: Optional[str] = None,
+        web_search_override: Optional[bool] = None,
+        reasoning_mode_override: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        clean_text = (user_text or "").strip()
+        if not clean_text:
+            return {"status": "error", "message": "Empty project message."}
+
+        client = self._client_getter() if callable(self._client_getter) else None
+        if client is None and hasattr(self.dispatcher, "_get_or_init_genai_client"):
+            client = self.dispatcher._get_or_init_genai_client()
+        if client is None:
+            err_msg = "GenAI API client is not configured or initialized."
+            self.notify("chat_event", {
+                "type": "error",
+                "content": err_msg,
+                "workspace_type": "project",
+                "context_id": project_id,
+            })
+            return {"status": "error", "message": err_msg}
+
+        eff_mode = str(
+            reasoning_mode_override
+            or (self.project_service.get_reasoning_mode(project_id) if hasattr(self.project_service, "get_reasoning_mode") else "auto")
+            or "auto"
+        ).strip().lower()
+        model_id, thinking_lvl, model_label = self._resolve_model_and_level(
+            clean_text, project_id, reasoning_mode_override=eff_mode
+        )
+        allow_web = should_enable_project_web_search(clean_text, explicit_toggle=web_search_override)
+        files = self.project_service.list_files(project_id) if hasattr(self.project_service, "list_files") else []
+        filenames = [f.get("filename") for f in files if f.get("filename")]
+        eager_docs = should_eager_load_project_docs(clean_text, filenames)
+        save_to_hub, target_format = detect_documents_hub_request(clean_text)
+
+        self.notify("status", {
+            "state": "thinking",
+            "action": f"🧠 {model_label} ({thinking_lvl}): Analyzing project...",
+            "message": f"Project Agent ({model_id}, thinking={thinking_lvl}, web_search={'ON' if allow_web else 'OFF'})",
+        })
+        self.notify("chat_event", {
+            "type": "tool",
+            "name": f"{model_label} ({thinking_lvl.upper()})",
+            "content": (
+                f"🧠 [PROJECT AGENT] Model: {model_label} ({thinking_lvl}) | "
+                f"Docs attached: {'Full' if eager_docs else 'Summary'} | "
+                f"Web Search: {'ON' if allow_web else 'OFF'}"
+            ),
+            "workspace_type": "project",
+            "context_id": project_id,
+        })
+
+        sys_inst = self._build_project_agent_instruction(
+            project_id=project_id,
+            allow_web_search=allow_web,
+            reasoning_mode=eff_mode,
+            save_to_hub=save_to_hub,
+            target_format=target_format,
+        )
+        contents, _ = self._build_conversation_contents(
+            project_id=project_id,
+            user_text=clean_text,
+            eager_docs=eager_docs,
+        )
+
+        tool_decls = self._collect_tool_declarations()
+        tools_list: List[Any] = []
+        if allow_web:
+            tools_list.append(types.Tool(google_search=types.GoogleSearch()))
+        if tool_decls:
+            tools_list.append(types.Tool(function_declarations=tool_decls))
+
+        cfg_kwargs: Dict[str, Any] = {
+            "system_instruction": sys_inst,
+            "thinking_config": build_thinking_config(model_id, thinking_level=thinking_lvl),
+            "temperature": 0.35,
+            "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
+        }
+        if tools_list:
+            cfg_kwargs["tools"] = tools_list
+        if allow_web:
+            try:
+                cfg_kwargs["tool_config"] = types.ToolConfig(include_server_side_tool_invocations=True)
+            except Exception:
+                pass
+
+        loop = asyncio.get_running_loop()
+        final_answer = ""
+        grounding_links: List[Tuple[str, str]] = []
+        used_neon = "neon" in model_id.lower()
+
+        for step in range(1, self.max_iterations + 1):
+            gen_config = types.GenerateContentConfig(**cfg_kwargs)
+
+            def _call_model(s: int = step, cfg_obj: types.GenerateContentConfig = gen_config):
+                with api_feature_context("dossier_creation", "project_reasoning_turn", loop_step=s):
+                    return client.models.generate_content(
+                        model=model_id,
+                        contents=list(contents),
+                        config=cfg_obj,
+                    )
+
+            try:
+                response = await loop.run_in_executor(None, _call_model)
+            except Exception as api_err:
+                # Fallback if endpoint rejects combined GoogleSearch + function_declarations
+                if allow_web and tool_decls and len(tools_list) > 1:
+                    logger.warning("[PROJECT_AGENT] Retrying step without inline GoogleSearch tool_config: %s", api_err)
+                    cfg_kwargs.pop("tool_config", None)
+                    cfg_kwargs["tools"] = [types.Tool(function_declarations=tool_decls)]
+                    gen_config_fb = types.GenerateContentConfig(**cfg_kwargs)
+                    response = await loop.run_in_executor(
+                        None,
+                        lambda: _call_model(step, gen_config_fb),
+                    )
+                else:
+                    raise
+
+            grounding_links.extend(_extract_grounding_links(response))
+            candidates = getattr(response, "candidates", None) or []
+            if candidates and getattr(candidates[0], "content", None):
+                contents.append(candidates[0].content)
+
+            fn_calls = getattr(response, "function_calls", None) or []
+            if not fn_calls:
+                final_answer = _extract_response_text(response)
+                break
+
+            tool_parts: List[Any] = []
+            for fc in fn_calls:
+                fn_name = str(getattr(fc, "name", "") or "").strip()
+                raw_args = getattr(fc, "args", None)
+                fn_args = dict(raw_args) if isinstance(raw_args, dict) else (dict(raw_args) if raw_args else {})
+
+                # Inject active project context into project/heavy calls when omitted
+                if fn_name in (
+                    "query_project_knowledge_base",
+                    "read_project_document",
+                    "save_project_artifact",
+                    "create_project_deliverable",
+                    "import_project_url",
+                    "delegate_heavy_task",
+                ):
+                    fn_args.setdefault("project_id", project_id)
+                if fn_name == "delegate_heavy_task":
+                    used_neon = True
+                    fn_args.setdefault("use_google_search", allow_web)
+                    fn_args.setdefault("paste_to_active_doc", False)
+                    if save_to_hub:
+                        fn_args.setdefault("save_to_documents_hub", True)
+                        fn_args.setdefault("output_format", target_format if target_format in ("docx", "dossier", "md") else "dossier")
+                elif fn_name == "create_project_deliverable" and save_to_hub:
+                    fn_args.setdefault("save_to_documents_hub", True)
+                    if "format" not in fn_args and target_format in ("docx", "dossier", "pptx", "xlsx"):
+                        fn_args["format"] = target_format
+
+                self.notify("status", {
+                    "state": "executing",
+                    "action": f"⚙️ {fn_name.replace('_', ' ').title()}...",
+                    "message": f"Project Agent executing {fn_name}...",
+                })
+                raw_res = await self.dispatcher.dispatch(fn_name, fn_args)
+                res_dict = dict(raw_res) if isinstance(raw_res, dict) else {"result": raw_res}
+                res_dict.pop("_jpeg_bytes", None)
+
+                tool_parts.append(types.Part.from_function_response(name=fn_name, response=res_dict))
+
+            contents.append(types.Content(role="user", parts=tool_parts))
+
+        if not final_answer:
+            final_answer = "Project reasoning completed, but the model returned an empty final summary. Check the project files list for generated deliverables."
+
+        if grounding_links and "http" not in final_answer:
+            seen_u = set()
+            src_lines = []
+            for ttl, uri in grounding_links:
+                if uri not in seen_u:
+                    seen_u.add(uri)
+                    src_lines.append(f"- [{ttl}]({uri})")
+            if src_lines:
+                final_answer = final_answer.rstrip() + "\n\n**Sources:**\n" + "\n".join(src_lines[:10])
+
+        if self.session_mgr is not None:
+            try:
+                self.session_mgr.append_turn("user", (display_text or clean_text).strip())
+                self.session_mgr.append_turn("model", final_answer)
+            except Exception as sess_err:
+                logger.warning("[PROJECT_AGENT] Failed persisting project turn: %s", sess_err)
+
+        agent_tag = "Soleneth · Neon" if used_neon else f"Soleneth · {model_label}"
+        self.notify("chat_event", {
+            "type": "assistant",
+            "agent_name": agent_tag,
+            "content": final_answer,
+            "workspace_type": "project",
+            "context_id": project_id,
+        })
+        self.notify("status", {
+            "state": "standby",
+            "action": "Ready",
+            "message": "Project response ready.",
+        })
+        return {
+            "status": "success",
+            "model": model_id,
+            "thinking_level": thinking_lvl,
+            "web_search": allow_web,
+            "answer": final_answer,
+        }

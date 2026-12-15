@@ -596,5 +596,1336 @@ class TestToolsAndGameManagerIntegration(unittest.TestCase):
                 ge.stop()
 
 
+class TestRollingGalaxyPlotterAndCallouts(unittest.TestCase):
+    def test_extract_fsd_loadout_specs_caspian_and_standard(self):
+        extract_specs = _ed_plotter_mod.extract_fsd_loadout_specs
+        caspian_mods = [
+            {"Slot": "Slot07_Size5", "Item": "int_guardianfsdbooster_size5", "On": True},
+            {
+                "Slot": "FrameShiftDrive",
+                "Item": "int_hyperdrive_overcharge_size8_class5_overchargebooster_mkii",
+                "On": True,
+                "Engineering": {
+                    "Modifiers": [
+                        {"Label": "FSDOptimalMass", "Value": 7528.039551},
+                    ]
+                },
+            },
+        ]
+        c_specs = extract_specs(caspian_mods)
+        self.assertEqual(c_specs["fsd_booster_bonus"], 10.5)
+        self.assertEqual(c_specs["fsd_max_fuel"], 6.8)
+        self.assertAlmostEqual(c_specs["fsd_optimal_mass"], 7528.04, places=2)
+        self.assertAlmostEqual(c_specs["fsd_fuel_power"], 2.5, places=3)
+        self.assertTrue(c_specs["has_mkii_fsd"])
+        self.assertEqual(_ed_plotter_mod._detect_supercharge_multiplier("Mandalay", "Scout", has_mkii_fsd=True), 6)
+
+        std_mods = [
+            {"Slot": "Slot05_Size5", "Item": "int_guardianfsdbooster_size5", "On": True},
+            {
+                "Slot": "FrameShiftDrive",
+                "Item": "int_hyperdrive_size6_class5",
+                "On": True,
+                "Engineering": {
+                    "Modifiers": [
+                        {"Label": "MaxFuelPerJump", "Value": 8.0},
+                        {"Label": "FSDOptimalMass", "Value": 2905.2},
+                    ]
+                },
+            },
+        ]
+        s_specs = extract_specs(std_mods)
+        self.assertEqual(s_specs["fsd_max_fuel"], 8.0)
+        self.assertAlmostEqual(s_specs["fsd_optimal_mass"], 2905.2, places=2)
+        self.assertAlmostEqual(s_specs["fsd_fuel_power"], 2.6, places=3)
+        self.assertFalse(s_specs["has_mkii_fsd"])
+        self.assertEqual(_ed_plotter_mod._detect_supercharge_multiplier("Anaconda", "Explorer", has_mkii_fsd=False), 4)
+
+    def test_constant_laden_mass_params_keep_jump_range_flat_and_safe(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pm = ElitePlotterManager(state_path=os.path.join(tmpdir, "p.json"), clipboard_fn=lambda _: True)
+            tel = {
+                "unladen_mass": 1501.85,
+                "cargo_capacity": 12,
+                "fuel_capacity": 128.0,
+                "fuel_reserve_capacity": 1.14,
+                "fsd_max_fuel": 6.8,
+                "fsd_booster_bonus": 10.5,
+                "fsd_optimal_mass": 7528.04,
+                "fsd_fuel_power": 2.5,
+            }
+            safe_r = 69.76
+            gp = pm._build_galaxy_plotter_params("SysA", "SysB", safe_r, 6, tel, is_supercharged=False)
+            self.assertEqual(gp["tank_size"], 128.0)
+            self.assertEqual(gp["max_fuel_per_jump"], 6.8)
+            self.assertEqual(gp["supercharge_multiplier"], 6)
+
+            def _range_at_fuel(fuel_in_tank: float) -> float:
+                mass = gp["base_mass"] + gp["internal_tank_size"] + fuel_in_tank
+                return gp["range_boost"] + (gp["optimal_mass"] / mass) * (
+                    (gp["max_fuel_per_jump"] / gp["fuel_multiplier"]) ** (1.0 / gp["fuel_power"])
+                )
+
+            r_full = _range_at_fuel(128.0)
+            r_empty = _range_at_fuel(6.8)
+            self.assertAlmostEqual(r_full, safe_r, places=2)
+            self.assertLess(abs(r_empty - r_full), 0.25)
+
+    def test_direct_galaxy_exact_and_rolling_expansion_with_laden_default(self):
+        captured = []
+
+        def _fake_http(method, url, data=None, timeout_sec=15.0):
+            captured.append((method, url, dict(data) if isinstance(data, dict) else data))
+            if url.endswith("/api/route"):
+                dest = (data or {}).get("to")
+                if dest == "ShortDest":
+                    return 200, {
+                        "status": "ok",
+                        "result": {
+                            "distance": 1200.0,
+                            "system_jumps": [
+                                {"system": "StartSys", "distance_jumped": 0.0, "distance_left": 1200.0, "neutron_star": False, "star_class": "G", "jumps": 0},
+                                {"system": "MidN", "distance_jumped": 600.0, "distance_left": 600.0, "neutron_star": True, "star_class": "N", "jumps": 2},
+                                {"system": "ShortDest", "distance_jumped": 600.0, "distance_left": 0.0, "neutron_star": False, "star_class": "K", "jumps": 2},
+                            ],
+                        },
+                    }
+                # Long 12,000 LY spine (3 segments of 4,000 LY each)
+                return 200, {
+                    "status": "ok",
+                    "result": {
+                        "distance": 12000.0,
+                        "system_jumps": [
+                            {"system": "StartSys", "distance_jumped": 0.0, "distance_left": 12000.0, "neutron_star": False, "star_class": "G", "jumps": 0},
+                            {"system": "SpineAnchor1", "distance_jumped": 4000.0, "distance_left": 8000.0, "neutron_star": True, "star_class": "N", "jumps": 10},
+                            {"system": "SpineAnchor2", "distance_jumped": 4000.0, "distance_left": 4000.0, "neutron_star": True, "star_class": "N", "jumps": 10},
+                            {"system": "FarDest", "distance_jumped": 4000.0, "distance_left": 0.0, "neutron_star": False, "star_class": "K", "jumps": 10},
+                        ],
+                    },
+                }
+            if url.endswith("/api/generic/route"):
+                src = (data or {}).get("source")
+                dst = (data or {}).get("destination")
+                if dst == "ShortDest":
+                    return 200, {
+                        "status": "ok",
+                        "result": {
+                            "jumps": [
+                                {"name": "StartSys", "distance": 0.0, "distance_to_destination": 1200.0, "has_neutron": False, "is_scoopable": True, "must_refuel": False, "fuel_in_tank": 32.0, "fuel_used": 0.0},
+                                {"name": "Neutron1", "distance": 65.0, "distance_to_destination": 1135.0, "has_neutron": True, "is_scoopable": False, "must_refuel": False, "fuel_in_tank": 26.0, "fuel_used": 6.0},
+                                {"name": "FuelStop1", "distance": 415.0, "distance_to_destination": 720.0, "has_neutron": False, "is_scoopable": True, "must_refuel": True, "fuel_in_tank": 32.0, "fuel_used": 6.7},
+                                {"name": "Neutron2", "distance": 70.0, "distance_to_destination": 650.0, "has_neutron": True, "is_scoopable": False, "must_refuel": False, "fuel_in_tank": 25.5, "fuel_used": 6.5},
+                                {"name": "ShortDest", "distance": 650.0, "distance_to_destination": 0.0, "has_neutron": False, "is_scoopable": True, "must_refuel": False, "fuel_in_tank": 19.0, "fuel_used": 6.5},
+                            ]
+                        },
+                    }
+                if src == "StartSys" and dst == "SpineAnchor1":
+                    return 200, {
+                        "status": "ok",
+                        "result": {
+                            "jumps": [
+                                {"name": "StartSys", "distance": 0.0, "distance_to_destination": 4000.0, "has_neutron": False, "is_scoopable": True, "must_refuel": False, "fuel_in_tank": 128.0},
+                                {"name": "Win1_Hop1", "distance": 400.0, "distance_to_destination": 3600.0, "has_neutron": True, "is_scoopable": False, "must_refuel": False, "fuel_in_tank": 122.0},
+                                {"name": "Win1_Hop2", "distance": 400.0, "distance_to_destination": 3200.0, "has_neutron": True, "is_scoopable": False, "must_refuel": False, "fuel_in_tank": 116.0},
+                                {"name": "SpineAnchor1", "distance": 3200.0, "distance_to_destination": 0.0, "has_neutron": False, "is_scoopable": False, "must_refuel": False, "fuel_in_tank": 110.0},
+                            ]
+                        },
+                    }
+                if src == "SpineAnchor1" and dst == "SpineAnchor2":
+                    return 200, {
+                        "status": "ok",
+                        "result": {
+                            "jumps": [
+                                {"name": "SpineAnchor1", "distance": 0.0, "distance_to_destination": 4000.0, "has_neutron": False, "is_scoopable": False, "must_refuel": False, "fuel_in_tank": 110.0},
+                                {"name": "Win2_Hop1", "distance": 410.0, "distance_to_destination": 3590.0, "has_neutron": True, "is_scoopable": False, "must_refuel": False, "fuel_in_tank": 104.0},
+                                {"name": "SpineAnchor2", "distance": 3590.0, "distance_to_destination": 0.0, "has_neutron": False, "is_scoopable": False, "must_refuel": False, "fuel_in_tank": 98.0},
+                            ]
+                        },
+                    }
+            return 404, {"error": "Not found"}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            notified = []
+            pm = ElitePlotterManager(
+                state_path=os.path.join(tmpdir, "p.json"),
+                clipboard_fn=lambda _: True,
+                http_fn=_fake_http,
+                poll_interval_sec=0.01,
+                on_route_updated=lambda snap: notified.append(snap),
+            )
+            pm.sync_telemetry_from_state({
+                "star_system": "StartSys",
+                "ship_type": "explorer_nx",
+                "max_jump_range": 75.58,
+                "current_jump_range": 70.70,
+                "laden_jump_range": 70.26,
+                "unladen_mass": 1501.85,
+                "cargo_capacity": 12,
+                "fuel_capacity": 128.0,
+                "fuel_reserve_capacity": 1.14,
+                "fsd_max_fuel": 6.8,
+                "fsd_booster_bonus": 10.5,
+                "fsd_optimal_mass": 7528.04,
+                "fsd_fuel_power": 2.5,
+            })
+
+            # 1. Short route -> galaxy_exact using laden - 0.5 = 69.76 LY
+            short_res = pm.plot_neutron_route("ShortDest")
+            self.assertTrue(short_res["success"])
+            self.assertEqual(short_res["routing_mode"], "galaxy_exact")
+            self.assertAlmostEqual(short_res["safe_jump_range"], 69.76, places=2)
+            self.assertEqual(short_res["route"]["query_params"]["range"], 69.76)
+            fuel_hop = short_res["route"]["hops"][2]
+            self.assertTrue(fuel_hop["must_refuel"])
+            self.assertEqual(fuel_hop["star_type"], "fuel")
+            self.assertEqual(fuel_hop["fuel_in_tank"], 32.0)
+
+            # 2. Long route -> galaxy_rolling with macro spine tail, then expand_neutron_window(sync=True)
+            long_res = pm.plot_neutron_route("FarDest")
+            self.assertTrue(long_res["success"])
+            self.assertEqual(long_res["routing_mode"], "galaxy_rolling")
+            hops = long_res["route"]["hops"]
+            self.assertEqual([h["system"] for h in hops], ["StartSys", "Win1_Hop1", "Win1_Hop2", "SpineAnchor1", "SpineAnchor2", "FarDest"])
+            # SpineAnchor1 must retain neutron=True even though /api/generic/route returned has_neutron=False on destination
+            self.assertTrue(hops[3]["is_neutron"])
+            self.assertFalse(hops[3]["is_macro_spine"])
+            self.assertTrue(hops[4]["is_macro_spine"])
+
+            exp_res = pm.expand_neutron_window(sync=True)
+            self.assertTrue(exp_res["success"])
+            # Expansion from SpineAnchor1 (a neutron star) must send is_supercharged=1
+            exp_calls = [d for (_, u, d) in captured if u.endswith("/api/generic/route") and d.get("source") == "SpineAnchor1"]
+            self.assertTrue(exp_calls)
+            self.assertEqual(exp_calls[-1]["is_supercharged"], 1)
+            snap_after = pm.get_snapshot()
+            self.assertEqual(
+                [h["system"] for h in snap_after["routes"]["neutron"]["hops"]],
+                ["StartSys", "Win1_Hop1", "Win1_Hop2", "SpineAnchor1", "Win2_Hop1", "SpineAnchor2", "FarDest"],
+            )
+            self.assertEqual(len(notified), 1)
+
+    def test_module_json_star_class_n_and_trigger_boost_grounding(self):
+        mod_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "assets", "game_modules", "elite_dangerous", "module.json")
+        with open(mod_path, "r", encoding="utf-8") as f:
+            mod = json.load(f)
+        start_rule = next(
+            r for r in mod["telemetry"]["event_handlers"] if "StartJump" in (r.get("events") or [])
+        )
+        cases = start_rule["derived_rules"][0]["cases"]
+        n_case = next(c for c in cases if "n" in (c.get("in") or []))
+        self.assertIn("Neutron Star", n_case["value"])
+
+        import core.game_triggers as gt_mod
+        from unittest.mock import patch
+
+        captured_prompts = []
+        mgr = gt_mod.GameTriggerEngine(game_manager=None, engine=None)
+        try:
+            def _fake_dispatch(eng, prompt_txt, **kwargs):
+                captured_prompts.append(prompt_txt)
+                return True
+
+            with patch.object(gt_mod, "_dispatch_engine_proactive_prompt", side_effect=_fake_dispatch):
+                mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    {"id": "t_boost", "name": "Neutron Boost", "event": "JetConeBoost", "action_type": "speak", "speak_text": "FSD supercharged!"},
+                    raw_event={"event": "JetConeBoost", "BoostValue": 6.0},
+                    state_snapshot={},
+                    is_test=True,
+                )
+                mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    {"id": "t_star", "name": "Next Star", "event": "StartJump", "action_type": "speak", "speak_text": "Jumping to {next_star_system}."},
+                    raw_event={"event": "StartJump", "StarSystem": "Smojue XP-P d5-67", "StarClass": "N"},
+                    state_snapshot={"next_star_system": "Smojue XP-P d5-67"},
+                    is_test=True,
+                )
+            self.assertEqual(len(captured_prompts), 2)
+            self.assertIn("6x (6-fold / +500% jump range)", captured_prompts[0])
+            self.assertIn("Do NOT say 4x, 4-fold, or 300%", captured_prompts[0])
+            self.assertIn("Neutron Star (NOT a carbon star)", captured_prompts[1])
+        finally:
+            mgr.stop()
+
+        # Active Neutron Superhighway route overrides non-scoopable warning on N-class stars
+        # and announces scheduled must_refuel pit stops.
+        class _DummyPlotter:
+            def get_snapshot(self):
+                return {
+                    "active_route_type": "neutron",
+                    "routes": {
+                        "neutron": {
+                            "destination_system": "Stuemeae FG-Y d7561",
+                            "remaining_ly": 12450.4,
+                            "hops": [
+                                {"system": "Smojue XP-P d5-67", "status": "current", "is_neutron": True, "must_refuel": False},
+                                {"system": "Smojue XJ-H b10-3", "status": "pending", "is_neutron": False, "must_refuel": True},
+                            ],
+                        }
+                    },
+                }
+
+        class _DummyGameMgr:
+            ed_plotter = _DummyPlotter()
+
+        neutron_prompts = []
+        mgr_neutron = gt_mod.GameTriggerEngine(game_manager=_DummyGameMgr(), engine=None)
+        try:
+            with patch.object(
+                gt_mod,
+                "_dispatch_engine_proactive_prompt",
+                side_effect=lambda eng, p, **kw: neutron_prompts.append(p) or True,
+            ):
+                mgr_neutron.execute_trigger_rule(
+                    "elite_dangerous",
+                    {
+                        "id": "auto_scoopable_star_callout",
+                        "name": "Scoopable Star Check",
+                        "event": "StartJump",
+                        "action_type": "speak",
+                        "speak_text": "Frame Shift Drive charging for {next_star_system} — Class {next_star_class} star ({next_star_scoopable}).",
+                    },
+                    raw_event={"event": "StartJump", "StarSystem": "Smojue XP-P d5-67", "StarClass": "N"},
+                    state_snapshot={"next_star_system": "Smojue XP-P d5-67", "fuel_pct": 82.0, "has_mkii_fsd": True, "ship_type": "explorer_nx"},
+                    is_test=True,
+                )
+                mgr_neutron.execute_trigger_rule(
+                    "elite_dangerous",
+                    {
+                        "id": "auto_scoopable_star_callout",
+                        "name": "Scoopable Star Check",
+                        "event": "StartJump",
+                        "action_type": "speak",
+                        "speak_text": "Frame Shift Drive charging for {next_star_system} — Class {next_star_class} star ({next_star_scoopable}).",
+                    },
+                    raw_event={"event": "StartJump", "StarSystem": "Smojue XJ-H b10-3", "StarClass": "K"},
+                    state_snapshot={"next_star_system": "Smojue XJ-H b10-3", "fuel_pct": 28.0, "has_mkii_fsd": True, "ship_type": "explorer_nx"},
+                    is_test=True,
+                )
+                # Standard drive (no Mk II) -> grounds 4x (4-fold / +300%)
+                mgr_neutron.execute_trigger_rule(
+                    "elite_dangerous",
+                    {
+                        "id": "auto_scoopable_star_callout",
+                        "name": "Scoopable Star Check",
+                        "event": "StartJump",
+                        "action_type": "speak",
+                        "speak_text": "Frame Shift Drive charging for {next_star_system}.",
+                    },
+                    raw_event={"event": "StartJump", "StarSystem": "Jackson's Lighthouse", "StarClass": "N"},
+                    state_snapshot={"next_star_system": "Jackson's Lighthouse", "fuel_pct": 90.0, "has_mkii_fsd": False, "ship_type": "Anaconda"},
+                    is_test=True,
+                )
+            self.assertEqual(len(neutron_prompts), 3)
+            self.assertIn("Do NOT warn that the star is non-scoopable", neutron_prompts[0])
+            self.assertIn("Neutron Star (NOT a carbon star)", neutron_prompts[0])
+            self.assertIn("6x (6-fold / +500%)", neutron_prompts[0])
+            self.assertIn("Do NOT say 4x, 4-fold, or 300%", neutron_prompts[0])
+            self.assertIn("Stuemeae FG-Y d7561", neutron_prompts[0])
+            self.assertIn("planned fuel-scoop pit stop", neutron_prompts[1])
+            self.assertIn("4x (4-fold / +300%)", neutron_prompts[2])
+        finally:
+            mgr_neutron.stop()
+
+        comp_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "assets", "game_modules", "elite_dangerous", "companion.html")
+        with open(comp_path, "r", encoding="utf-8") as cf:
+            comp_html = cf.read()
+        for marker in ("phoneCompletedHopsDetails", "phoneCompletedHopsList", "routeUpcomingHeader"):
+            self.assertIn(marker, comp_html)
+
+    def test_live_fuel_monitor_auto_inserts_on_course_refuel_stop(self):
+        import threading
+
+        def _fake_http(method, url, data=None, timeout_sec=15.0):
+            if url.endswith("/api/route"):
+                return 200, {
+                    "status": "ok",
+                    "result": {
+                        "distance": 1200.0,
+                        "system_jumps": [
+                            {"system": "StartSys", "distance_jumped": 0.0, "distance_left": 1200.0, "neutron_star": False, "star_class": "G", "jumps": 0},
+                            {"system": "NeutronA", "distance_jumped": 400.0, "distance_left": 800.0, "neutron_star": True, "star_class": "N", "jumps": 1},
+                            {"system": "NeutronB", "distance_jumped": 400.0, "distance_left": 400.0, "neutron_star": True, "star_class": "N", "jumps": 1},
+                            {"system": "DestSys", "distance_jumped": 400.0, "distance_left": 0.0, "neutron_star": False, "star_class": "K", "jumps": 1},
+                        ],
+                    },
+                }
+            if url.endswith("/api/bodies/search"):
+                # Current StarPos = [0, 0, 0]; safe_rng = 69.76, max_boosted = 418.56
+                return 200, {
+                    "results": [
+                        # Too far from current StarPos (> 418.56 LY) -> must be skipped
+                        {
+                            "system_name": "TooFarFuelStar",
+                            "distance": 10.0,
+                            "subtype": "G (White-Yellow) Star",
+                            "system_x": 450.0,
+                            "system_y": 0.0,
+                            "system_z": 0.0,
+                        },
+                        # Reachable from current StarPos (395.0 LY <= 418.56) and 22.4 LY from NeutronB (<= 69.76)
+                        {
+                            "system_name": "OnCourseRefuel K1",
+                            "distance": 22.4,
+                            "subtype": "K (Yellow-Orange) Star",
+                            "system_x": 395.0,
+                            "system_y": 0.0,
+                            "system_z": 0.0,
+                        },
+                    ]
+                }
+            return 404, {"error": "Not found"}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            copied = []
+            route_updates = []
+            refuel_events = []
+            done_ev = threading.Event()
+
+            def _on_refuel(info):
+                refuel_events.append(info)
+                done_ev.set()
+
+            pm = ElitePlotterManager(
+                state_path=os.path.join(tmpdir, "p.json"),
+                clipboard_fn=lambda s: copied.append(s) or True,
+                http_fn=_fake_http,
+                poll_interval_sec=0.01,
+                on_route_updated=lambda snap: route_updates.append(snap),
+            )
+            pm.set_refuel_injected_callback(_on_refuel)
+            pm.sync_telemetry_from_state({
+                "star_system": "StartSys",
+                "star_pos": [-400.0, 0.0, 0.0],
+                "ship_type": "explorer_nx",
+                "max_jump_range": 75.58,
+                "laden_jump_range": 70.26,
+                "unladen_mass": 1501.85,
+                "cargo_capacity": 12,
+                "fuel_capacity": 128.0,
+                "fuel_reserve_capacity": 1.14,
+                "fsd_max_fuel": 6.8,
+                "has_mkii_fsd": True,
+            })
+            res = pm.plot_neutron_route("DestSys")
+            self.assertTrue(res["success"])
+
+            # Simulate arriving at NeutronA with 30.0t fuel (23.4% <= 28%)
+            pm.handle_journal_event(
+                "FSDJump",
+                {
+                    "event": "FSDJump",
+                    "StarSystem": "NeutronA",
+                    "StarPos": [0.0, 0.0, 0.0],
+                    "FuelLevel": 30.0,
+                },
+            )
+            self.assertTrue(done_ev.wait(timeout=3.0), "Timed out waiting for live refuel splice")
+
+            snap = pm.get_snapshot()
+            n_route = snap["routes"]["neutron"]
+            self.assertTrue(n_route.get("auto_refuel_active"))
+            self.assertEqual(snap["active_next_hop"]["system"], "OnCourseRefuel K1")
+            self.assertTrue(snap["active_next_hop"]["must_refuel"])
+            self.assertTrue(snap["active_next_hop"]["auto_refuel_inserted"])
+            self.assertEqual(snap["active_next_hop"]["distance_ly"], 395.0)
+            self.assertEqual(copied[-1], "OnCourseRefuel K1")
+            self.assertEqual(len(route_updates), 1)
+            self.assertEqual(refuel_events[0]["star_class"], "K")
+
+            # Verify NeutronB leg updated to distance_to_next (22.4 LY)
+            hops = n_route["hops"]
+            self.assertEqual([h["system"] for h in hops], ["StartSys", "NeutronA", "OnCourseRefuel K1", "NeutronB", "DestSys"])
+            self.assertEqual(hops[3]["distance_ly"], 22.4)
+
+            # Duplicate inject while auto_refuel_active=True must be skipped
+            dup = pm.inject_live_refuel_stop(sync=True)
+            self.assertFalse(dup["success"])
+
+            # FuelScoop >= 50% clears auto_refuel_active
+            pm.handle_journal_event("FuelScoop", {"event": "FuelScoop", "Scooped": 50.0, "Total": 80.0})
+            self.assertFalse(pm.get_snapshot()["routes"]["neutron"].get("auto_refuel_active"))
+
+    def test_neutron_highway_callout_cadence_and_length_variety(self):
+        import re
+        import core.game_triggers as gt_mod
+        from unittest.mock import patch
+
+        route_state = {"active": True}
+
+        class _DummyPlotter:
+            def get_snapshot(self):
+                if not route_state["active"]:
+                    return {"active_route_type": None, "routes": {}}
+                return {
+                    "active_route_type": "neutron",
+                    "routes": {
+                        "neutron": {
+                            "start_system": "StartA",
+                            "destination_system": "Stuemeae FG-Y d7561",
+                            "remaining_ly": 12450.4,
+                            "hops": [
+                                {"system": "Smojue XP-P d5-67", "status": "current", "is_neutron": True, "must_refuel": False},
+                                {"system": "Smojue XJ-H b10-3", "status": "pending", "is_neutron": False, "must_refuel": True},
+                            ],
+                        }
+                    },
+                }
+
+        class _DummyGameMgr:
+            ed_plotter = _DummyPlotter()
+
+        preempt_calls = []
+
+        class _DummyTTS:
+            def preempt_ambient(self, reason):
+                preempt_calls.append(reason)
+
+        class _DummyEngine:
+            tts_manager = _DummyTTS()
+
+        t = [100.0]
+        dispatched = []
+        mgr = gt_mod.GameTriggerEngine(game_manager=_DummyGameMgr(), engine=_DummyEngine(), clock=lambda: t[0])
+
+        boost_rule = {
+            "id": "auto_neutron_boost_callout",
+            "name": "Neutron Supercharge Confirmation",
+            "event": "JetConeBoost",
+            "action_type": "speak",
+            "speak_text": "FSD supercharged — jump range boosted, pull clear of the jet cone!",
+        }
+        startjump_rule = {
+            "id": "auto_scoopable_star_callout",
+            "name": "Scoopable Star Check",
+            "event": "StartJump",
+            "action_type": "speak",
+            "speak_text": "Frame Shift Drive charging for {next_star_system}.",
+        }
+
+        try:
+            with patch.object(
+                gt_mod,
+                "_dispatch_engine_proactive_prompt",
+                side_effect=lambda eng, p, **kw: dispatched.append(p) or True,
+            ):
+                # 1st routine StartJump fires immediately
+                r1 = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    startjump_rule,
+                    raw_event={"event": "StartJump", "StarSystem": "Smojue XP-P d5-67", "StarClass": "N"},
+                    state_snapshot={"next_star_system": "Smojue XP-P d5-67", "fuel_pct": 82.0, "has_mkii_fsd": True, "ship_type": "explorer_nx"},
+                    is_test=False,
+                )
+                self.assertEqual(r1["status"], "executed")
+                self.assertEqual(len(dispatched), 1)
+                self.assertEqual(len(preempt_calls), 1)
+                self.assertIn("LENGTH:", dispatched[0])
+                self.assertIn("do NOT force it into every line", dispatched[0])
+
+                # 35s later: routine JetConeBoost throttled and must NOT preempt ambient TTS
+                t[0] = 135.0
+                r2 = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    boost_rule,
+                    raw_event={"event": "JetConeBoost", "BoostValue": 6.0},
+                    state_snapshot={"has_mkii_fsd": True, "ship_type": "explorer_nx"},
+                    is_test=False,
+                )
+                self.assertEqual(r2["status"], "throttled_highway_cadence")
+                self.assertEqual(len(dispatched), 1)
+                self.assertEqual(len(preempt_calls), 1)
+
+                # 50s later: routine StartJump also throttled
+                t[0] = 150.0
+                r3 = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    startjump_rule,
+                    raw_event={"event": "StartJump", "StarSystem": "Smojue XP-P d5-67", "StarClass": "N"},
+                    state_snapshot={"next_star_system": "Smojue XP-P d5-67", "fuel_pct": 80.0, "has_mkii_fsd": True},
+                    is_test=False,
+                )
+                self.assertEqual(r3["status"], "throttled_highway_cadence")
+                self.assertEqual(len(dispatched), 1)
+
+                # During quiet window: planned refuel stop STILL fires immediately
+                t[0] = 160.0
+                r_refuel = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    startjump_rule,
+                    raw_event={"event": "StartJump", "StarSystem": "Smojue XJ-H b10-3", "StarClass": "K"},
+                    state_snapshot={"next_star_system": "Smojue XJ-H b10-3", "fuel_pct": 28.0, "has_mkii_fsd": True},
+                    is_test=False,
+                )
+                self.assertEqual(r_refuel["status"], "executed")
+                self.assertEqual(len(dispatched), 2)
+                self.assertIn("planned fuel-scoop pit stop", dispatched[-1])
+
+                # During quiet window: low-fuel (<25%) neutron jump STILL fires immediately
+                t[0] = 170.0
+                r_lowfuel = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    startjump_rule,
+                    raw_event={"event": "StartJump", "StarSystem": "Smojue XP-P d5-67", "StarClass": "N"},
+                    state_snapshot={"next_star_system": "Smojue XP-P d5-67", "fuel_pct": 18.0, "has_mkii_fsd": True},
+                    is_test=False,
+                )
+                self.assertEqual(r_lowfuel["status"], "executed")
+                self.assertEqual(len(dispatched), 3)
+                self.assertIn("briefly flagging low fuel", dispatched[-1])
+
+                # Advance past max quiet window (100 + 210 = 310 < 320): next JetConeBoost fires
+                t[0] = 320.0
+                r4 = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    boost_rule,
+                    raw_event={"event": "JetConeBoost", "BoostValue": 6.0},
+                    state_snapshot={"has_mkii_fsd": True, "ship_type": "explorer_nx"},
+                    is_test=False,
+                )
+                self.assertEqual(r4["status"], "executed")
+
+                def _bucket(prompt):
+                    m = re.search(r"LENGTH:\s*(ULTRA-SHORT|SHORT|LONGER)", prompt)
+                    return m.group(1) if m else None
+
+                buckets = [_bucket(dispatched[0]), _bucket(dispatched[-1])]
+                self.assertIsNotNone(buckets[0])
+                self.assertIsNotNone(buckets[1])
+                self.assertNotEqual(buckets[0], buckets[1])
+
+                # Advance through 6 more quiet windows and verify length variety & no back-to-back repeats
+                for step in range(6):
+                    t[0] += 220.0
+                    rule = startjump_rule if step % 2 == 0 else boost_rule
+                    raw = (
+                        {"event": "StartJump", "StarSystem": "Smojue XP-P d5-67", "StarClass": "N"}
+                        if step % 2 == 0
+                        else {"event": "JetConeBoost", "BoostValue": 6.0}
+                    )
+                    res = mgr.execute_trigger_rule(
+                        "elite_dangerous",
+                        rule,
+                        raw_event=raw,
+                        state_snapshot={"next_star_system": "Smojue XP-P d5-67", "fuel_pct": 85.0, "has_mkii_fsd": True},
+                        is_test=False,
+                    )
+                    self.assertEqual(res["status"], "executed")
+                    b = _bucket(dispatched[-1])
+                    self.assertIsNotNone(b)
+                    buckets.append(b)
+
+                self.assertGreaterEqual(len(set(buckets)), 2)
+                for prev_b, next_b in zip(buckets, buckets[1:]):
+                    self.assertNotEqual(prev_b, next_b)
+
+                # Without an active neutron route, consecutive JetConeBoost events with is_test=False are NOT throttled
+                route_state["active"] = False
+                t[0] += 5.0
+                ra = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    boost_rule,
+                    raw_event={"event": "JetConeBoost", "BoostValue": 6.0},
+                    state_snapshot={"has_mkii_fsd": True},
+                    is_test=False,
+                )
+                t[0] += 5.0
+                rb = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    boost_rule,
+                    raw_event={"event": "JetConeBoost", "BoostValue": 6.0},
+                    state_snapshot={"has_mkii_fsd": True},
+                    is_test=False,
+                )
+                self.assertEqual(ra["status"], "executed")
+                self.assertEqual(rb["status"], "executed")
+        finally:
+            mgr.stop()
+
+    def test_galaxy_map_pan_delays_and_fuel_warning_suppression(self):
+        import core.game_triggers as gt_mod
+        from unittest.mock import patch
+
+        # 1. Verify module.json Galaxy Map search & camera-pan settle delays
+        mod_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+            "assets", "game_modules", "elite_dangerous", "module.json",
+        )
+        with open(mod_path, "r", encoding="utf-8") as fh:
+            mod = json.load(fh)
+        sr = mod["map_controls"]["search_routing"]
+        self.assertGreaterEqual(float(sr["select_result_wait_sec"]), 0.7)
+        steps_by_bind = {
+            tuple(step.get("bind_actions") or []): step
+            for step in (sr.get("post_input_keys") or [])
+        }
+        ui_select_step = next(v for k, v in steps_by_bind.items() if "UI_Select" in k)
+        cam_yaw_step = next(v for k, v in steps_by_bind.items() if "CamYawLeft" in k)
+        self.assertGreaterEqual(int(ui_select_step["delay_ms"]), 2000)
+        self.assertGreaterEqual(int(cam_yaw_step["delay_ms"]), 400)
+
+        # 2. Verify _is_ed_kgbfoam_star classification
+        for sc in ("K", "G", "B", "F", "O", "A", "M", "G2 V", "K (Yellow-Orange) Star"):
+            self.assertTrue(gt_mod._is_ed_kgbfoam_star(sc), f"Expected scoopable for {sc!r}")
+        for sc in ("N", "MS", "CN", "DA", "L", "T", "Y", "TTS", "H", ""):
+            self.assertFalse(gt_mod._is_ed_kgbfoam_star(sc), f"Expected NOT scoopable for {sc!r}")
+
+        # 3. Verify FuelLevel suppression rules in GameTriggerEngine
+        route_holder = {"active": False, "auto_refuel": False}
+
+        class _DummyPlotter:
+            def get_snapshot(self):
+                if not route_holder["active"]:
+                    return {"active_route_type": None, "routes": {}}
+                return {
+                    "active_route_type": "neutron",
+                    "routes": {
+                        "neutron": {
+                            "start_system": "StartSys",
+                            "destination_system": "DestSys",
+                            "auto_refuel_active": route_holder["auto_refuel"],
+                            "hops": [
+                                {"system": "RefuelK1", "status": "current", "is_neutron": False, "must_refuel": True, "star_class": "K"},
+                                {"system": "NeutronNext", "status": "pending", "is_neutron": True, "must_refuel": False, "star_class": "N"},
+                            ],
+                        }
+                    },
+                }
+
+        class _DummyGameMgr:
+            ed_plotter = _DummyPlotter()
+            active_telemetry_adapter = None
+
+        preempt_calls = []
+
+        class _DummyTTS:
+            def preempt_ambient(self, reason):
+                preempt_calls.append(reason)
+
+        class _DummyEngine:
+            tts_manager = _DummyTTS()
+
+        t = [1000.0]
+        dispatched = []
+        mgr = gt_mod.GameTriggerEngine(game_manager=_DummyGameMgr(), engine=_DummyEngine(), clock=lambda: t[0])
+
+        low_rule = {
+            "id": "auto_fuel_low_25",
+            "name": "Low Fuel Warning (<25%)",
+            "event": "FuelLevel",
+            "action_type": "speak",
+            "speak_text": "Heads up — main fuel tank is below 25% ({fuel_pct}% remaining).",
+        }
+        crit_rule = {
+            "id": "auto_fuel_critical_10",
+            "name": "Critical Fuel Warning (<10%)",
+            "event": "FuelLevel",
+            "action_type": "speak",
+            "speak_text": "Critical fuel warning — below 10% ({fuel_pct}% remaining)!",
+        }
+        startjump_rule = {
+            "id": "auto_scoopable_star_callout",
+            "name": "Scoopable Star Check",
+            "event": "StartJump",
+            "action_type": "speak",
+            "speak_text": "Jumping to {next_star_system}.",
+        }
+
+        try:
+            with patch.object(
+                gt_mod,
+                "_dispatch_engine_proactive_prompt",
+                side_effect=lambda eng, p, **kw: dispatched.append(p) or True,
+            ):
+                # Class G system with fuel scoop -> routine <25% warning suppressed, no ambient preempt
+                r_g = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    low_rule,
+                    raw_event={"event": "FuelLevel", "fuel_pct": 22.5},
+                    state_snapshot={
+                        "star_system": "Class G Pitstop",
+                        "next_star_system": "Class G Pitstop",
+                        "next_star_class": "G",
+                        "fuel_pct": 22.5,
+                        "has_fuel_scoop": True,
+                        "scooping_fuel": False,
+                    },
+                    is_test=False,
+                )
+                self.assertEqual(r_g["status"], "suppressed_scoopable_system")
+                self.assertEqual(len(dispatched), 0)
+                self.assertEqual(len(preempt_calls), 0)
+
+                # Same Class G system WITHOUT fuel scoop -> fires
+                r_no_scoop = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    low_rule,
+                    raw_event={"event": "FuelLevel", "fuel_pct": 22.5},
+                    state_snapshot={
+                        "star_system": "Class G Pitstop",
+                        "next_star_system": "Class G Pitstop",
+                        "next_star_class": "G",
+                        "fuel_pct": 22.5,
+                        "has_fuel_scoop": False,
+                        "scooping_fuel": False,
+                    },
+                    is_test=False,
+                )
+                self.assertEqual(r_no_scoop["status"], "executed")
+                self.assertEqual(len(dispatched), 1)
+
+                # Reset clock past suppress window, fire scheduled refuel StartJump, then verify FuelLevel in Class N is suppressed within 180s
+                t[0] = 2000.0
+                route_holder["active"] = True
+                route_holder["auto_refuel"] = False
+                r_sj = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    startjump_rule,
+                    raw_event={"event": "StartJump", "StarSystem": "RefuelK1", "StarClass": "K"},
+                    state_snapshot={"next_star_system": "RefuelK1", "fuel_pct": 27.0, "has_fuel_scoop": True},
+                    is_test=False,
+                )
+                self.assertEqual(r_sj["status"], "executed")
+
+                t[0] = 2050.0
+                r_recent = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    low_rule,
+                    raw_event={"event": "FuelLevel", "fuel_pct": 22.5},
+                    state_snapshot={
+                        "star_system": "NonScoopableSys",
+                        "next_star_system": "NonScoopableSys",
+                        "next_star_class": "N",
+                        "fuel_pct": 22.5,
+                        "has_fuel_scoop": True,
+                    },
+                    is_test=False,
+                )
+                self.assertEqual(r_recent["status"], "suppressed_recent_refuel_callout")
+
+                # Even past 180s, active auto_refuel_active=True suppresses routine <25% warning
+                t[0] = 2300.0
+                route_holder["auto_refuel"] = True
+                r_autostop = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    low_rule,
+                    raw_event={"event": "FuelLevel", "fuel_pct": 22.5},
+                    state_snapshot={
+                        "star_system": "NonScoopableSys",
+                        "next_star_system": "NonScoopableSys",
+                        "next_star_class": "N",
+                        "fuel_pct": 22.5,
+                        "has_fuel_scoop": True,
+                    },
+                    is_test=False,
+                )
+                self.assertEqual(r_autostop["status"], "suppressed_recent_refuel_callout")
+
+                # Arriving in Class L Brown Dwarf with no recent refuel notice & no active auto-refuel -> fires
+                route_holder["active"] = False
+                route_holder["auto_refuel"] = False
+                r_brown = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    low_rule,
+                    raw_event={"event": "FuelLevel", "fuel_pct": 22.5},
+                    state_snapshot={
+                        "star_system": "BrownDwarfSys",
+                        "next_star_system": "BrownDwarfSys",
+                        "next_star_class": "L",
+                        "fuel_pct": 22.5,
+                        "has_fuel_scoop": True,
+                    },
+                    is_test=False,
+                )
+                self.assertEqual(r_brown["status"], "executed")
+
+                # Critical <10% fuel in Class G when NOT scooping -> STILL fires
+                t[0] = 2310.0
+                r_crit = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    crit_rule,
+                    raw_event={"event": "FuelLevel", "fuel_pct": 8.5},
+                    state_snapshot={
+                        "star_system": "Class G Pitstop",
+                        "next_star_system": "Class G Pitstop",
+                        "next_star_class": "G",
+                        "fuel_pct": 8.5,
+                        "has_fuel_scoop": True,
+                        "scooping_fuel": False,
+                    },
+                    is_test=False,
+                )
+                self.assertEqual(r_crit["status"], "executed")
+
+                # Critical <10% fuel while actively scooping -> suppressed
+                r_scooping = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    crit_rule,
+                    raw_event={"event": "FuelLevel", "fuel_pct": 8.5},
+                    state_snapshot={
+                        "star_system": "Class G Pitstop",
+                        "next_star_system": "Class G Pitstop",
+                        "next_star_class": "G",
+                        "fuel_pct": 8.5,
+                        "has_fuel_scoop": True,
+                        "scooping_fuel": True,
+                    },
+                    is_test=False,
+                )
+                self.assertEqual(r_scooping["status"], "suppressed_already_scooping")
+
+                # Manual is_test=True always executes even while scooping in Class G
+                r_test = mgr.execute_trigger_rule(
+                    "elite_dangerous",
+                    low_rule,
+                    raw_event={"event": "FuelLevel", "fuel_pct": 22.5},
+                    state_snapshot={
+                        "star_system": "Class G Pitstop",
+                        "next_star_class": "G",
+                        "fuel_pct": 22.5,
+                        "has_fuel_scoop": True,
+                        "scooping_fuel": True,
+                    },
+                    is_test=True,
+                )
+                self.assertEqual(r_test["status"], "executed")
+        finally:
+            mgr.stop()
+
+    def test_undiscovered_system_first_discovery_when_then_trigger(self):
+        import core.game_triggers as gt_mod
+        from core.game_extensions import load_bundled_extension, load_bundled_submodule
+        from unittest.mock import patch
+
+        ext_mod = load_bundled_submodule("elite_dangerous", "extension")
+        is_undisc = ext_mod.is_undiscovered_primary_star_scan
+
+        # 1. module.json exposes UndiscoveredSystemDetected + auto_undiscovered_system_callout
+        mod_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+            "assets", "game_modules", "elite_dangerous", "module.json",
+        )
+        with open(mod_path, "r", encoding="utf-8") as fh:
+            mod = json.load(fh)
+        ev_def = next(
+            (e for e in (mod.get("trigger_events") or []) if e.get("event") == "UndiscoveredSystemDetected"),
+            None,
+        )
+        self.assertIsNotNone(ev_def)
+        self.assertEqual(ev_def["category"], "Exploration & Exobiology")
+
+        tr_def = next(
+            (t for t in (mod.get("default_triggers") or []) if t.get("id") == "auto_undiscovered_system_callout"),
+            None,
+        )
+        self.assertIsNotNone(tr_def)
+        self.assertEqual(tr_def["event"], "UndiscoveredSystemDetected")
+        self.assertEqual(tr_def["action_type"], "speak")
+        self.assertIs(tr_def["enabled"], False)
+
+        # 2. Classifier accurately filters single/binary primary star vs planets, discovered stars, nav beacons, distant secondaries
+        self.assertTrue(
+            is_undisc(
+                {
+                    "event": "Scan",
+                    "ScanType": "AutoScan",
+                    "BodyName": "Dryi Auscs AB-C d1-42",
+                    "BodyID": 0,
+                    "StarType": "G",
+                    "DistanceFromArrivalLS": 0.0,
+                    "WasDiscovered": False,
+                }
+            )
+        )
+        self.assertTrue(
+            is_undisc(
+                {
+                    "event": "Scan",
+                    "ScanType": "AutoScan",
+                    "BodyName": "Binary Sector A",
+                    "BodyID": 1,
+                    "StarType": "K",
+                    "DistanceFromArrivalLS": 0.0,
+                    "WasDiscovered": False,
+                },
+                arrival_body="Binary Sector A",
+                arrival_body_id=1,
+            )
+        )
+        self.assertFalse(
+            is_undisc(
+                {
+                    "event": "Scan",
+                    "ScanType": "AutoScan",
+                    "BodyName": "Stuemeae IM-W c1-3758",
+                    "BodyID": 0,
+                    "StarType": "K",
+                    "DistanceFromArrivalLS": 0.0,
+                    "WasDiscovered": True,
+                }
+            )
+        )
+        self.assertFalse(
+            is_undisc(
+                {
+                    "event": "Scan",
+                    "ScanType": "AutoScan",
+                    "BodyName": "No Flag Star",
+                    "BodyID": 0,
+                    "StarType": "M",
+                    "DistanceFromArrivalLS": 0.0,
+                }
+            )
+        )
+        self.assertFalse(
+            is_undisc(
+                {
+                    "event": "Scan",
+                    "ScanType": "Detailed",
+                    "BodyName": "Dryi Auscs AB-C d1-42 1",
+                    "BodyID": 5,
+                    "PlanetClass": "High metal content body",
+                    "DistanceFromArrivalLS": 420.0,
+                    "WasDiscovered": False,
+                }
+            )
+        )
+        self.assertFalse(
+            is_undisc(
+                {
+                    "event": "Scan",
+                    "ScanType": "Detailed",
+                    "BodyName": "Binary Sector B",
+                    "BodyID": 2,
+                    "StarType": "M",
+                    "DistanceFromArrivalLS": 12500.0,
+                    "WasDiscovered": False,
+                },
+                arrival_body="Binary Sector A",
+                arrival_body_id=1,
+            )
+        )
+        self.assertFalse(
+            is_undisc(
+                {
+                    "event": "Scan",
+                    "ScanType": "NavBeaconDetail",
+                    "BodyName": "Sol",
+                    "BodyID": 0,
+                    "StarType": "G",
+                    "DistanceFromArrivalLS": 0.0,
+                    "WasDiscovered": False,
+                }
+            )
+        )
+
+        # 3. End-to-end extension emission & GameTriggerEngine speak callout formatting
+        ext = load_bundled_extension("elite_dangerous")
+        emitted = []
+        ext.game_manager = type(
+            "_DummyGM",
+            (),
+            {
+                "get_profile": staticmethod(lambda gid: {"display_name": "Elite Dangerous", "module_id": "elite_dangerous"}),
+                "on_telemetry_event": staticmethod(lambda gid, ev_name, raw_ev, st: emitted.append((gid, ev_name, raw_ev, st))),
+            },
+        )()
+
+        # Undiscovered primary star -> emits UndiscoveredSystemDetected once
+        ext.on_telemetry_event(
+            "elite_dangerous_64",
+            "FSDJump",
+            {
+                "event": "FSDJump",
+                "StarSystem": "Dryi Auscs AB-C d1-42",
+                "SystemAddress": 999888777,
+                "Body": "Dryi Auscs AB-C d1-42 A",
+                "BodyID": 1,
+                "BodyType": "Star",
+            },
+            {"star_system": "Dryi Auscs AB-C d1-42"},
+        )
+        ext.on_telemetry_event(
+            "elite_dangerous_64",
+            "Scan",
+            {
+                "event": "Scan",
+                "ScanType": "AutoScan",
+                "StarSystem": "Dryi Auscs AB-C d1-42",
+                "SystemAddress": 999888777,
+                "BodyName": "Dryi Auscs AB-C d1-42 A",
+                "BodyID": 1,
+                "StarType": "F",
+                "DistanceFromArrivalLS": 0.0,
+                "WasDiscovered": False,
+            },
+            {"star_system": "Dryi Auscs AB-C d1-42"},
+        )
+        # Repeat scan for same system does NOT double-emit
+        ext.on_telemetry_event(
+            "elite_dangerous_64",
+            "Scan",
+            {
+                "event": "Scan",
+                "ScanType": "Detailed",
+                "StarSystem": "Dryi Auscs AB-C d1-42",
+                "SystemAddress": 999888777,
+                "BodyName": "Dryi Auscs AB-C d1-42 A",
+                "BodyID": 1,
+                "StarType": "F",
+                "DistanceFromArrivalLS": 0.0,
+                "WasDiscovered": False,
+            },
+            {"star_system": "Dryi Auscs AB-C d1-42"},
+        )
+        # Discovered system star + undiscovered planet do NOT emit
+        ext.on_telemetry_event(
+            "elite_dangerous_64",
+            "FSDJump",
+            {
+                "event": "FSDJump",
+                "StarSystem": "Known Sys",
+                "SystemAddress": 111222333,
+                "Body": "Known Sys",
+                "BodyID": 0,
+                "BodyType": "Star",
+            },
+            {"star_system": "Known Sys"},
+        )
+        ext.on_telemetry_event(
+            "elite_dangerous_64",
+            "Scan",
+            {
+                "event": "Scan",
+                "ScanType": "AutoScan",
+                "StarSystem": "Known Sys",
+                "SystemAddress": 111222333,
+                "BodyName": "Known Sys",
+                "BodyID": 0,
+                "StarType": "K",
+                "DistanceFromArrivalLS": 0.0,
+                "WasDiscovered": True,
+            },
+            {"star_system": "Known Sys"},
+        )
+        ext.on_telemetry_event(
+            "elite_dangerous_64",
+            "Scan",
+            {
+                "event": "Scan",
+                "ScanType": "Detailed",
+                "StarSystem": "Known Sys",
+                "SystemAddress": 111222333,
+                "BodyName": "Known Sys 1",
+                "BodyID": 4,
+                "PlanetClass": "Icy body",
+                "DistanceFromArrivalLS": 900.0,
+                "WasDiscovered": False,
+            },
+            {"star_system": "Known Sys"},
+        )
+
+        self.assertEqual(len(emitted), 1)
+        _, ev_name, synth_ev, _ = emitted[0]
+        self.assertEqual(ev_name, "UndiscoveredSystemDetected")
+        self.assertEqual(synth_ev["star_system"], "Dryi Auscs AB-C d1-42")
+        self.assertIs(synth_ev["WasDiscovered"], False)
+
+        dispatched = []
+        mgr = gt_mod.GameTriggerEngine(game_manager=None, engine=None)
+        try:
+            with patch.object(
+                gt_mod,
+                "_dispatch_engine_proactive_prompt",
+                side_effect=lambda eng, p, **kw: dispatched.append(p) or True,
+            ):
+                res = mgr.execute_trigger_rule(
+                    "elite_dangerous_64",
+                    tr_def,
+                    raw_event=synth_ev,
+                    state_snapshot={"star_system": "Dryi Auscs AB-C d1-42"},
+                    is_test=False,
+                )
+            self.assertEqual(res["status"], "executed")
+            self.assertEqual(len(dispatched), 1)
+            self.assertIn("Dryi Auscs AB-C d1-42", dispatched[0])
+            self.assertIn("First discovery!", dispatched[0])
+        finally:
+            mgr.stop()
+
+    def test_copilot_prompt_enforces_neutron_highway_over_20k_ly(self):
+        from core.game_extensions import load_bundled_extension
+
+        ext = load_bundled_extension("elite_dangerous")
+        self.assertIsNotNone(ext)
+
+        addendum = ext.get_system_prompt_hint("elite_dangerous_64", {"module_id": "elite_dangerous"})
+        self.assertIn("20,000 LY", addendum)
+        self.assertIn("plot_neutron_route", addendum)
+        self.assertIn("search_and_route_destination", addendum)
+
+        class _CaptureDispatcher:
+            def __init__(self):
+                self.tools = {}
+
+            def register(self, name, description="", parameters=None):
+                def _dec(fn):
+                    self.tools[name] = {"name": name, "description": description, "parameters": parameters, "fn": fn}
+                    return fn
+                return _dec
+
+        cap = _CaptureDispatcher()
+        registered = ext.register_tools(cap, game_manager=None, engine=None)
+        self.assertIn("plot_neutron_route", registered)
+        desc = cap.tools["plot_neutron_route"]["description"]
+        self.assertIn("20,000 LY", desc)
+
+    def test_system_intel_bio_predictions_and_direct_prompt_rule(self):
+        from core.game_extensions import load_bundled_extension
+
+        si_mod = load_bundled_submodule("elite_dangerous", "system_intel")
+        annotate_body_bio_value = si_mod.annotate_body_bio_value
+        build_system_bio_summary = si_mod.build_system_bio_summary
+
+        # 1a. 151 K Rocky thin CO2 moon with 4 bio signals -> no >=7M Cr high-value predictions
+        cold_rocky = {
+            "name": "Scheau Flyi ZZ-O d6-210 3 b",
+            "type": "Planet",
+            "subtype": "Rocky body",
+            "atmosphere": "Thin Carbon dioxide",
+            "temp_k": 151,
+            "gravity_g": 0.14,
+            "bio_signals": 4,
+            "bio_species": [],
+            "was_footfalled": False,
+        }
+        est_cold = annotate_body_bio_value(cold_rocky)
+        self.assertIsNotNone(est_cold)
+        self.assertFalse(est_cold["worth_scanning"])
+        self.assertEqual(est_cold["tier"], "low_to_moderate")
+        pred_names_cold = [c["species"] for c in est_cold["predicted_high_value"]]
+        self.assertNotIn("Stratum Cucumisis", pred_names_cold)
+        self.assertNotIn("Aleoida Gravis", pred_names_cold)
+
+        # 1b. 180 K High Metal Content thin CO2 body with First Footfall available -> Stratum Tectonicas
+        warm_hmc = {
+            "name": "Scheau Flyi ZZ-O d6-210 5 a",
+            "type": "Planet",
+            "subtype": "High metal content body",
+            "atmosphere": "Thin Carbon dioxide",
+            "temp_k": 180,
+            "gravity_g": 0.25,
+            "bio_signals": 2,
+            "bio_species": [],
+            "was_footfalled": False,
+        }
+        est_warm = annotate_body_bio_value(warm_hmc)
+        self.assertIsNotNone(est_warm)
+        self.assertTrue(est_warm["worth_scanning"])
+        self.assertEqual(est_warm["tier"], "high_value")
+        self.assertEqual(est_warm["predicted_high_value"][0]["species"], "Stratum Tectonicas")
+        self.assertEqual(est_warm["max_single_base_cr"], 19_010_800)
+        self.assertEqual(est_warm["max_single_ff_cr"], 95_054_000)
+
+        bio_sum_cold = build_system_bio_summary([dict(cold_rocky)])
+        self.assertFalse(bio_sum_cold["has_high_value_bio"])
+        self.assertEqual(bio_sum_cold["total_bio_bodies"], 1)
+        self.assertEqual(bio_sum_cold["total_bio_signals"], 4)
+
+        bio_sum_mixed = build_system_bio_summary([dict(cold_rocky), dict(warm_hmc)])
+        self.assertTrue(bio_sum_mixed["has_high_value_bio"])
+        self.assertEqual(bio_sum_mixed["high_value_bodies"][0]["body"], "Scheau Flyi ZZ-O d6-210 5 a")
+
+        # 2. Direct System Intel Rule in prompt + tool description
+        ext = load_bundled_extension("elite_dangerous")
+        addendum = ext.get_system_prompt_hint("elite_dangerous_64", {"module_id": "elite_dangerous"})
+        self.assertIn("Direct System Intel Rule", addendum)
+        self.assertIn("execute_game_data_script", addendum)
+
+        class _CapDisp:
+            def __init__(self):
+                self.tools = {}
+
+            def register(self, name, description="", parameters=None):
+                def _dec(fn):
+                    self.tools[name] = {"name": name, "description": description, "fn": fn}
+                    return fn
+                return _dec
+
+        cap = _CapDisp()
+        ext.register_tools(cap, game_manager=None, engine=None)
+        self.assertIn("bio_summary", cap.tools["query_system_intel"]["description"])
+        self.assertIn("bio_value_estimate", cap.tools["query_system_intel"]["description"])
+
+    def test_manual_docking_denied_crew_callout_and_chitchat_filter(self):
+        import time as _time
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import core.game_triggers as gt_mod
+
+        callouts_mod = load_bundled_submodule("elite_dangerous", "callouts")
+        EliteCalloutsEngine = callouts_mod.EliteCalloutsEngine
+
+        emitted_payloads = []
+        fake_gm = SimpleNamespace(_last_docking_macro_ts=0.0)
+        ce = EliteCalloutsEngine(
+            game_manager=fake_gm,
+            engine=None,
+            callout_dispatcher=lambda p: emitted_payloads.append(p),
+            dedup_window_sec=0.0,
+        )
+
+        # 3a. Manual docking denied (NoSpace) emits crew callout with Jaques Station + no landing pads
+        out = ce.handle_telemetry_event(
+            "elite_dangerous_64",
+            "DockingDenied",
+            {"event": "DockingDenied", "Reason": "NoSpace", "StationName": "Jaques Station"},
+            state_snapshot={"star_system": "Colonia"},
+        )
+        self.assertEqual(len(out), 1)
+        self.assertIn("Jaques Station", out[0]["text"])
+        self.assertIn("no landing pads are available", out[0]["text"])
+        self.assertEqual(out[0]["category"], "docking_denied")
+
+        # 3b. Voice macro just ran -> suppress duplicate crew callout
+        fake_gm._last_docking_macro_ts = _time.monotonic()
+        out_suppressed = ce.handle_telemetry_event(
+            "elite_dangerous_64",
+            "DockingDenied",
+            {"event": "DockingDenied", "Reason": "NoSpace", "StationName": "Jaques Station"},
+            state_snapshot={"star_system": "Colonia"},
+        )
+        self.assertEqual(out_suppressed, [])
+
+        # 4. CompanionChitChatManager ignores generic $STATION_docking_denied; NPC chatter boilerplate
+        cc_gm = SimpleNamespace(
+            game_mode_enabled=True,
+            active_profile="elite_dangerous_64",
+            data={"active_profile": "elite_dangerous_64"},
+            get_profile=lambda gid: {"display_name": "Elite Dangerous", "process_name": "EliteDangerous64.exe", "chitchat": {"frequency": "normal", "chat_npc": True}},
+        )
+        cc_eng = SimpleNamespace(is_running=True)
+        dispatched = []
+        cc = gt_mod.CompanionChitChatManager(cc_gm, engine=cc_eng)
+        try:
+            with patch.object(gt_mod, "_is_game_process_actively_running", return_value=True), \
+                 patch.object(cc, "_dispatch_or_defer_chat_prompt", side_effect=lambda *a, **kw: dispatched.append(a) or True):
+                res = cc.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "ReceiveText",
+                    raw_event={
+                        "event": "ReceiveText",
+                        "From": "Jaques Station",
+                        "Message": "$STATION_docking_denied;",
+                        "Message_Localised": "Docking request denied.",
+                        "Channel": "npc",
+                    },
+                )
+            self.assertFalse(res)
+            self.assertEqual(dispatched, [])
+        finally:
+            cc.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -129,12 +129,14 @@ class ProjectFileMetadata:
     file_type: str
     file_size_bytes: int
     estimated_tokens: int
-    source_type: str  # "upload", "scraped_url", "agent_artifact"
+    source_type: str  # "upload", "scraped_url", "agent_artifact", "google_drive"
     source_url: Optional[str] = None
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    documents_hub_category: Optional[str] = None
+    documents_hub_filename: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out = {
             "filename": self.filename,
             "file_type": self.file_type,
             "file_size_bytes": self.file_size_bytes,
@@ -143,6 +145,14 @@ class ProjectFileMetadata:
             "source_url": self.source_url,
             "created_at": self.created_at
         }
+        if self.documents_hub_category:
+            out["documents_hub_category"] = self.documents_hub_category
+        if self.documents_hub_filename:
+            out["documents_hub_filename"] = self.documents_hub_filename
+        return out
+
+
+VALID_PROJECT_REASONING_MODES = ("auto", "hydrogen_medium", "hydrogen_high", "neon_high")
 
 
 class ProjectService:
@@ -210,6 +220,7 @@ class ProjectService:
             "name": name.strip(),
             "description": description.strip(),
             "custom_instructions": instructions.strip(),
+            "reasoning_mode": "auto",
             "notebooklm": {
                 "sync_enabled": False,
                 "notebook_id": None
@@ -232,7 +243,8 @@ class ProjectService:
         description: Optional[str] = None,
         custom_instructions: Optional[str] = None,
         sync_enabled: Optional[bool] = None,
-        notebook_id: Optional[str] = None
+        notebook_id: Optional[str] = None,
+        reasoning_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         if project_id not in self.data.get("projects", {}):
             return {"status": "error", "message": f"Project '{project_id}' not found."}
@@ -244,6 +256,10 @@ class ProjectService:
             proj["description"] = description.strip()
         if custom_instructions is not None:
             proj["custom_instructions"] = custom_instructions.strip()
+        if reasoning_mode is not None:
+            clean_mode = str(reasoning_mode).strip().lower()
+            if clean_mode in VALID_PROJECT_REASONING_MODES:
+                proj["reasoning_mode"] = clean_mode
 
         nb = proj.setdefault("notebooklm", {"sync_enabled": False, "notebook_id": None})
         if sync_enabled is not None:
@@ -254,6 +270,11 @@ class ProjectService:
         proj["updated_at"] = datetime.now(timezone.utc).isoformat()
         self.save_manifest()
         return {"status": "success", "project": proj}
+
+    def get_reasoning_mode(self, project_id: str) -> str:
+        proj = self.data.get("projects", {}).get(project_id, {})
+        mode = str(proj.get("reasoning_mode") or "auto").strip().lower()
+        return mode if mode in VALID_PROJECT_REASONING_MODES else "auto"
 
     def delete_project(self, project_id: str) -> bool:
         if project_id not in self.data["projects"]:
@@ -292,12 +313,127 @@ class ProjectService:
         if custom_inst:
             lines.append(f"- Project Directives & Instructions: {custom_inst}")
         if files:
-            file_names = [f["filename"] for f in files if f.get("filename")]
-            if file_names:
-                lines.append(f"- Knowledge Base Documents ({len(file_names)} files): " + ", ".join(file_names))
-                lines.append("Use your project tools (query_project_knowledge_base, read_project_document) to retrieve document contents when needed.")
+            lines.append(f"- Knowledge Base Documents ({len(files)} files):")
+            for f in files:
+                fname = f.get("filename")
+                if not fname:
+                    continue
+                ftype = f.get("file_type") or os.path.splitext(fname)[1].lower() or ".txt"
+                toks = int(f.get("estimated_tokens") or 0)
+                src = f.get("source_type") or "upload"
+                lines.append(f"  * {fname} ({ftype}, ~{toks:,} tokens, source={src})")
+            lines.append(
+                "CRITICAL GROUNDING RULE: Always review uploaded documents verbatim via `read_project_document` "
+                "(or the attached project context) before summarizing, revising, or referencing their policy/contents. "
+                "Never fabricate or guess document contents."
+            )
 
         return "\n".join(lines) + "\n"
+
+    def collect_project_documents_context(
+        self,
+        project_id: str,
+        max_tokens: int = 60000,
+        target_filenames: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Extracts and bundles text from project files up to `max_tokens` (~4 chars/token)
+        so reasoning engines have verbatim grounding without fabricating document contents.
+        """
+        clean_id = (project_id or "").strip()
+        if not clean_id or clean_id not in self.data.get("projects", {}):
+            return {"text": "", "included_files": [], "truncated_files": [], "total_tokens": 0}
+
+        files = self.list_files(clean_id)
+        if not files:
+            return {"text": "", "included_files": [], "truncated_files": [], "total_tokens": 0}
+
+        priority_set = {os.path.basename(str(f)).lower() for f in (target_filenames or []) if f}
+
+        def _sort_key(meta: Dict[str, Any]):
+            fn = str(meta.get("filename") or "").lower()
+            is_pri = 0 if fn in priority_set else 1
+            src = str(meta.get("source_type") or "upload")
+            # Prioritize user uploads over generated artifacts so source policies lead context
+            is_upload = 0 if src in ("upload", "google_drive", "scraped_url") else 1
+            return (is_pri, is_upload, fn)
+
+        ordered = sorted(files, key=_sort_key)
+        max_chars = max(2000, int(max_tokens) * 4)
+        used_chars = 0
+        blocks: List[str] = []
+        included_files: List[str] = []
+        truncated_files: List[str] = []
+
+        for meta in ordered:
+            fname = meta.get("filename")
+            if not fname:
+                continue
+            try:
+                fpath = self.resolve_project_file_path(clean_id, fname)
+            except PermissionError:
+                continue
+            if not os.path.isfile(fpath):
+                continue
+
+            text = self.extract_file_text(fpath)
+            if not text or not text.strip():
+                continue
+
+            remaining = max_chars - used_chars
+            if remaining <= 400:
+                truncated_files.append(fname)
+                continue
+
+            header = f"=== PROJECT FILE: {fname} (source={meta.get('source_type', 'upload')}) ===\n"
+            footer = f"\n=== END PROJECT FILE: {fname} ==="
+            body = text.strip()
+            if len(body) + len(header) + len(footer) > remaining:
+                slice_len = max(200, remaining - len(header) - len(footer) - 80)
+                body = body[:slice_len] + f"\n... [truncated at {slice_len:,} chars; use read_project_document('{fname}') for remainder]"
+                truncated_files.append(fname)
+
+            block = f"{header}{body}{footer}"
+            blocks.append(block)
+            included_files.append(fname)
+            used_chars += len(block) + 2
+
+        combined = "\n\n".join(blocks).strip()
+        return {
+            "text": combined,
+            "included_files": included_files,
+            "truncated_files": truncated_files,
+            "total_tokens": self.estimate_tokens(combined) if combined else 0,
+        }
+
+    def mirror_file_to_project(
+        self,
+        project_id: str,
+        source_path: str,
+        source_type: str = "agent_artifact",
+        documents_hub_category: Optional[str] = None,
+        documents_hub_filename: Optional[str] = None,
+        target_filename: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Copies a file on disk into `data/projects/<project_id>/files/` and records metadata."""
+        if not project_id or project_id not in self.data.get("projects", {}):
+            return {"status": "error", "message": f"Project '{project_id}' not found."}
+        if not source_path or not os.path.isfile(source_path):
+            return {"status": "error", "message": f"Source file not found: {source_path}"}
+
+        raw_name = target_filename or os.path.basename(source_path)
+        with open(source_path, "rb") as f:
+            content_bytes = f.read()
+
+        meta_dict = self.add_file(
+            project_id=project_id,
+            filename=raw_name,
+            content_bytes=content_bytes,
+            source_type=source_type,
+            documents_hub_category=documents_hub_category,
+            documents_hub_filename=documents_hub_filename,
+        )
+        return {"status": "success", "saved": meta_dict}
 
     def get_project_dir(self, project_id: str) -> str:
         return os.path.join(self.base_dir, project_id, "files")
@@ -776,7 +912,16 @@ class ProjectService:
 
         return results
 
-    def add_file(self, project_id: str, filename: str, content_bytes: bytes, source_type: str = "upload", source_url: Optional[str] = None) -> Dict[str, Any]:
+    def add_file(
+        self,
+        project_id: str,
+        filename: str,
+        content_bytes: bytes,
+        source_type: str = "upload",
+        source_url: Optional[str] = None,
+        documents_hub_category: Optional[str] = None,
+        documents_hub_filename: Optional[str] = None,
+    ) -> Dict[str, Any]:
         p_dir = self.get_project_dir(project_id)
         os.makedirs(p_dir, exist_ok=True)
 
@@ -801,7 +946,9 @@ class ProjectService:
             file_size_bytes=len(content_bytes),
             estimated_tokens=est_tokens,
             source_type=source_type,
-            source_url=source_url
+            source_url=source_url,
+            documents_hub_category=documents_hub_category,
+            documents_hub_filename=documents_hub_filename,
         )
 
         self._update_file_metadata(project_id, meta)

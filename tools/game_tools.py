@@ -153,6 +153,12 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         )
         model_endpoint = _resolve_tier2_game_model(engine)
         res = game_manager.trigger_action(phrase, vision_client=client, model_endpoint=model_endpoint)
+        if isinstance(res, dict) and (res.get("do_not_retry") or res.get("status") in ("denied", "unconfirmed")):
+            res["do_not_retry"] = True
+            cur_msg = str(res.get("message") or "").strip()
+            if "do not retry" not in cur_msg.lower():
+                no_retry_suffix = "Do NOT retry or call complete_game_ui_task — report this reason to the player and wait for them to request it again."
+                res["message"] = f"{cur_msg} {no_retry_suffix}".strip()
         if (
             isinstance(res, dict)
             and res.get("status") == "executed"
@@ -1537,6 +1543,8 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         nav_gid, nav = _build_game_navigator(UniversalGameNavigator)
         profile = game_manager.get_profile(nav_gid) if (game_manager and nav_gid) else None
         goal_key = str(goal or "").lower().strip()
+        if "docking" in goal_key and game_manager is not None:
+            game_manager._last_docking_macro_ts = time.monotonic()
         learned_recipes = (profile.get("learned_ui_recipes") if isinstance(profile, dict) else None) or {}
         cached_recipe = learned_recipes.get(goal_key) if isinstance(learned_recipes, dict) else None
         tel_adapter = getattr(game_manager, "active_telemetry_adapter", None) if game_manager else None
@@ -1613,6 +1621,12 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                     res["autodock_zero_throttle"] = stop_res.get("status") if isinstance(stop_res, dict) else "triggered"
             except Exception:
                 pass
+        if isinstance(res, dict) and (res.get("do_not_retry") or res.get("status") in ("denied", "unconfirmed")):
+            res["do_not_retry"] = True
+            cur_msg = str(res.get("message") or "").strip()
+            if "do not retry" not in cur_msg.lower():
+                no_retry_suffix = "Do NOT retry or call complete_game_ui_task — report this reason to the player and wait for them to request it again."
+                res["message"] = f"{cur_msg} {no_retry_suffix}".strip()
         if (
             isinstance(res, dict)
             and res.get("status") == "verified_done"

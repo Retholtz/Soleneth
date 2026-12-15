@@ -740,6 +740,120 @@ class TestGameEngineCoreAndBridgeCRUD(unittest.TestCase):
         self.assertEqual(fake_chat._curated_history[0]["role"], "user")
         engine.shutdown()
 
+    def test_docking_denied_and_unconfirmed_never_retry_and_surface_reason(self):
+        import threading
+        import time as _time
+        from core.game_nav import UniversalGameNavigator
+        from core.telemetry.base import NoOpTelemetryAdapter
+        from core.game_macro_runner import resolve_ui_task_telemetry_config
+        from core.game_engine import GameEngine
+
+        # 1. complete_ui_task composes deny_callout + human-readable Reason and marks do_not_retry=True
+        prof = {
+            "display_name": "Elite Dangerous",
+            "module_id": "elite_dangerous",
+            "keybinds": {
+                "nav panel": {"key": "1", "modifiers": []},
+                "all stop": {"key": "x", "modifiers": []},
+            },
+            "learned_ui_recipes": {
+                "request docking": {
+                    "actions": [{"action": "KEYS", "keys": ["space"], "wait_ms": 200}],
+                    "cleanup_keys": ["1"],
+                }
+            },
+        }
+        adapter_denied = NoOpTelemetryAdapter("elite_dangerous_64")
+        cfg_denied = resolve_ui_task_telemetry_config("Request Docking", prof, telemetry_adapter=adapter_denied)
+        nav = UniversalGameNavigator(client=MagicMock(), target_process="")
+
+        def _fake_key_denied(k, duration_sec=0.05):
+            if k == "space":
+                def _emit():
+                    _time.sleep(0.05)
+                    adapter_denied.record_event_timestamp(
+                        "DockingDenied",
+                        {"Reason": "NoSpace", "StationName": "Jaques Station"},
+                    )
+                threading.Thread(target=_emit, daemon=True).start()
+            return True
+
+        with patch("core.game_nav.send_directinput_key", side_effect=_fake_key_denied), \
+             patch("tools.os_controls.focus_window", return_value=True):
+            res_denied = nav.complete_ui_task(
+                goal="Request Docking",
+                learned_recipe=prof["learned_ui_recipes"]["request docking"],
+                verify_event_check=cfg_denied["verify_event_check"],
+                deny_event_check=cfg_denied["deny_event_check"],
+                default_cleanup_keys=cfg_denied["default_cleanup_keys"],
+                instant_cleanup_before_verify=cfg_denied["instant_cleanup_before_verify"],
+                instant_post_keys=cfg_denied["instant_post_keys"],
+                verify_event_wait_ms=800,
+                no_retry_on_failure=cfg_denied["no_retry_on_failure"],
+                max_attempts=cfg_denied["max_attempts"],
+                failure_callout=cfg_denied["failure_callout"],
+                deny_callout=cfg_denied["deny_callout"],
+            )
+        self.assertEqual(res_denied["status"], "denied")
+        self.assertTrue(res_denied["do_not_retry"])
+        self.assertIn("Docking denied, Commander — no landing pads available.", res_denied["callout"])
+        self.assertIn("NoSpace", res_denied["message"])
+        self.assertIn("Do NOT retry", res_denied["message"])
+
+        # 2. GameManager.trigger_action preserves denied & unconfirmed instead of falling back to 'ignored'
+        self.mgr.add_game("Elite Dangerous")
+        self.mgr.set_active_profile("elite_dangerous")
+        denied_payload = {
+            "status": "denied",
+            "action": "request docking",
+            "deny_reason": "NoSpace",
+            "callout": "Docking denied, Commander — no landing pads available.",
+            "message": "Docking denied, Commander — no landing pads available. (Reason: NoSpace).",
+            "do_not_retry": True,
+        }
+        with patch.object(self.mgr.macro_runner, "execute_action", return_value=dict(denied_payload)):
+            trig_denied = self.mgr.trigger_action("request docking")
+        self.assertEqual(trig_denied["status"], "denied")
+        self.assertTrue(trig_denied["do_not_retry"])
+        self.assertIn("no landing pads available", trig_denied["callout"])
+
+        unconfirmed_payload = {
+            "status": "unconfirmed",
+            "action": "request docking",
+            "callout": "Docking request failed, Commander — check range and ask me again when ready.",
+            "message": "Docking request failed, Commander — check range and ask me again when ready.",
+            "do_not_retry": True,
+        }
+        with patch.object(self.mgr.macro_runner, "execute_action", return_value=dict(unconfirmed_payload)):
+            trig_unconf = self.mgr.trigger_action("request docking")
+        self.assertEqual(trig_unconf["status"], "unconfirmed")
+        self.assertTrue(trig_unconf["do_not_retry"])
+
+        # 3. Voice fast-path intercepts denied & unconfirmed cleanly (handled=True, skip_llm=True)
+        ge = GameEngine(profiles_path=self.test_json)
+        if ge.manager is not self.mgr:
+            ge.manager.close()
+        ge.manager = self.mgr
+        for sample_payload, expected_substr in (
+            (denied_payload, "no landing pads available"),
+            (unconfirmed_payload, "check range"),
+        ):
+            with patch.object(self.mgr.macro_runner, "execute_action", return_value=dict(sample_payload)):
+                ic_res = ge.intercept_voice_turn("Request docking.")
+            self.assertTrue(ic_res.handled)
+            self.assertTrue(ic_res.skip_llm)
+            self.assertIn(expected_substr, ic_res.tts_message)
+
+        # 4. trigger_game_action & complete_game_ui_task tool wrappers preserve do_not_retry & no-retry directive
+        disp = ToolDispatcher()
+        tools = register_game_tools(disp, self.mgr, engine=None)
+        for sample_payload in (denied_payload, unconfirmed_payload):
+            with patch.object(self.mgr.macro_runner, "execute_action", return_value=dict(sample_payload)):
+                tool_res = tools["trigger_game_action"](phrase="request docking")
+            self.assertIn(tool_res["status"], ("denied", "unconfirmed"))
+            self.assertTrue(tool_res["do_not_retry"])
+            self.assertIn("Do NOT retry", tool_res["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

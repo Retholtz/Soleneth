@@ -31,6 +31,102 @@ from tools.os_controls import (
 )
 
 
+def should_target_next_hop_instead_of_plot(hop_res: Any, telemetry_state: Optional[Dict[str, Any]] = None) -> bool:
+    """
+    Determines whether plotting the next waypoint should click 'Set Target' directly
+    (single-jump hops, bypassing Elite's A* route solver & 3D camera pan) instead of
+    'Plot Route' (multi-jump legs, macro spines, carriers, or out-of-range off-route recovery).
+    """
+    if not isinstance(hop_res, dict):
+        return False
+    active_rt = str(hop_res.get("active_route_type") or "").strip().lower()
+    cur_hop = hop_res.get("active_next_hop")
+    if not active_rt or active_rt == "carrier" or not isinstance(cur_hop, dict):
+        return False
+
+    tel: Dict[str, Any] = dict(hop_res.get("telemetry") or {})
+    if isinstance(telemetry_state, dict):
+        for k, v in telemetry_state.items():
+            if v is not None and v != "":
+                tel[k] = v
+
+    cur_sys = str(tel.get("star_system") or "").strip()
+    try:
+        jump_range = float(tel.get("jump_range_ly") or 0.0)
+    except (TypeError, ValueError):
+        jump_range = 0.0
+    try:
+        boost_mult = float(tel.get("fsd_boost_multiplier") or 4.0)
+    except (TypeError, ValueError):
+        boost_mult = 4.0
+
+    routes_map = hop_res.get("routes") if isinstance(hop_res.get("routes"), dict) else {}
+    rt_route = routes_map.get(active_rt) if isinstance(routes_map.get(active_rt), dict) else {}
+    hops_list = rt_route.get("hops") if isinstance(rt_route.get("hops"), list) else []
+
+    prev_sys = ""
+    cur_hop_sys = str(cur_hop.get("system") or "").strip()
+    cur_idx = cur_hop.get("index")
+    matched_idx: Optional[int] = None
+    if cur_idx is not None and hops_list:
+        for i, h in enumerate(hops_list):
+            if isinstance(h, dict) and h.get("index") == cur_idx:
+                matched_idx = i
+                break
+    if matched_idx is None and cur_hop_sys and hops_list:
+        for i, h in enumerate(hops_list):
+            if isinstance(h, dict) and str(h.get("system") or "").strip().lower() == cur_hop_sys.lower() and h.get("status") != "completed":
+                matched_idx = i
+                break
+    if matched_idx is not None and matched_idx > 0:
+        prev_sys = str((hops_list[matched_idx - 1] or {}).get("system") or "").strip()
+
+    is_on_route = (not prev_sys) or (not cur_sys) or (cur_sys.lower() == prev_sys.lower())
+
+    if active_rt == "neutron":
+        if cur_hop.get("is_macro_spine"):
+            return False
+        raw_j = cur_hop.get("jumps_to_next")
+        if raw_j is not None:
+            try:
+                if int(raw_j) > 1:
+                    return False
+            except (TypeError, ValueError):
+                pass
+        if is_on_route:
+            return True
+        cur_star_pos = tel.get("star_pos")
+        hop_coords = cur_hop.get("coords") if cur_hop.get("coords") is not None else cur_hop.get("star_pos")
+        if (
+            isinstance(cur_star_pos, list)
+            and len(cur_star_pos) == 3
+            and isinstance(hop_coords, list)
+            and len(hop_coords) == 3
+            and jump_range > 0.5
+        ):
+            try:
+                dx = float(cur_star_pos[0]) - float(hop_coords[0])
+                dy = float(cur_star_pos[1]) - float(hop_coords[1])
+                dz = float(cur_star_pos[2]) - float(hop_coords[2])
+                actual_dist = (dx * dx + dy * dy + dz * dz) ** 0.5
+                safe_base = jump_range - 0.5
+                is_boosted = bool(tel.get("fsd_supercharged")) or str(tel.get("star_class") or "").strip().upper() == "N"
+                allowed_range = safe_base * max(1.0, boost_mult) if is_boosted else safe_base
+                return actual_dist <= allowed_range
+            except (TypeError, ValueError):
+                return False
+        return False
+
+    if active_rt in ("cargo", "xeno", "riches", "shadow"):
+        try:
+            dist_ly = float(cur_hop.get("distance_ly") or 0.0)
+        except (TypeError, ValueError):
+            dist_ly = 0.0
+        return bool(is_on_route and dist_ly > 0.0 and jump_range > 0.5 and dist_ly <= (jump_range - 0.5))
+
+    return False
+
+
 class UniversalGameNavigator:
     """
     Game-agnostic agent that autonomously inspects UI legends,
@@ -560,7 +656,8 @@ If the element is not visible on screen, return {{"found": false}}.
         map_key: str = "m",
         search_focus_key: str = "",
         plot_key: str = "space",
-        target_process: Optional[str] = None
+        target_process: Optional[str] = None,
+        route_action: str = "plot",
     ) -> Dict[str, Any]:
         """
         Declarative Keyboard & Mouse Search-Bar Navigation for games with text-searchable maps
@@ -570,10 +667,15 @@ If the element is not visible on screen, return {{"found": false}}.
         - Dynamically resolves map-open keyboard key from synced keybinds (never assumes 'm' if bound otherwise)
         - Copies destination to clipboard as instant backup and pastes via Ctrl+V (or DirectInput typing)
         - Focuses search bar via configured hotkey or vision-grounded mouse click
-        - Submits search and triggers route plotting via vision-grounded click/hold or configured key
-        - Optionally verifies plotted route via live telemetry (e.g. NavRoute.json `route_destination`)
+        - Submits search and triggers route plotting (or direct `"target"` lock when `route_action="target"`)
+          via vision-grounded click/hold or configured key
+        - Optionally verifies plotted route or target lock via live telemetry
+          (e.g. NavRoute.json `route_destination` or Status.json `destination_name`)
         """
         from tools.os_controls import send_directinput_combo, send_directinput_string
+
+        action_mode = "target" if str(route_action or "").strip().lower() == "target" else "plot"
+        is_target_mode = (action_mode == "target")
 
         dest_clean = str(destination_name or "").strip()
         if not dest_clean:
@@ -612,9 +714,28 @@ If the element is not visible on screen, return {{"found": false}}.
         resolved_map_key, resolved_map_mods = self._resolve_keyboard_bind(map_candidates, fallback_key=fallback_map_key)
         open_wait = float(routing_cfg.get("open_wait_sec") or 0.9)
 
-        # Open map if not already visible
-        initial_frame, _, _ = self.capture_viewport()
-        if not self.is_map_screen(initial_frame):
+        # Open map if not already visible (fast telemetry GuiFocus check first -> avoids ~3s Vision screenshot)
+        map_is_open: Optional[bool] = None
+        open_tel_field = str(routing_cfg.get("map_open_telemetry_field") or "").strip()
+        open_tel_val = routing_cfg.get("map_open_telemetry_value")
+        adapter_open = getattr(self, "telemetry_adapter", None)
+        if (
+            open_tel_field
+            and open_tel_val is not None
+            and adapter_open is not None
+            and hasattr(adapter_open, "get_state")
+        ):
+            try:
+                cur_state = adapter_open.get_state() or {}
+                cur_open_val = cur_state.get(open_tel_field)
+                if cur_open_val is not None:
+                    map_is_open = (cur_open_val == open_tel_val)
+            except Exception:
+                map_is_open = None
+        if map_is_open is None:
+            initial_frame, _, _ = self.capture_viewport()
+            map_is_open = self.is_map_screen(initial_frame)
+        if not map_is_open:
             if resolved_map_key:
                 if resolved_map_mods:
                     send_directinput_combo(resolved_map_mods, resolved_map_key, hold_duration=0.12)
@@ -636,6 +757,7 @@ If the element is not visible on screen, return {{"found": false}}.
             1. `bind_actions`: strictly pulls the user's synced keybind from profile (no hardcoded default overrides).
             2. `gamepad`: optional ViGEmBus button (only when explicitly configured without `bind_actions`).
             3. `key`: explicit key when no `bind_actions` is used.
+            Supports optional `repeat` count to press the same key multiple times cleanly.
             """
             if isinstance(step_spec, str) and step_spec.strip():
                 send_directinput_key(step_spec.strip(), duration_sec=0.1)
@@ -645,33 +767,44 @@ If the element is not visible on screen, return {{"found": false}}.
                 return False
             hold_s = max(0.05, float(step_spec.get("hold_ms") or 100) / 1000.0)
             wait_s = max(0.05, float(step_spec.get("delay_ms") or 350) / 1000.0)
+            try:
+                repeat_count = max(1, int(step_spec.get("repeat") or 1))
+            except (TypeError, ValueError):
+                repeat_count = 1
             sent = False
 
             bind_actions = step_spec.get("bind_actions")
             if isinstance(bind_actions, list) and bind_actions:
                 r_key, r_mods = self._resolve_keyboard_bind([str(a) for a in bind_actions if str(a).strip()], fallback_key="")
                 if r_key:
-                    _press_resolved_bind(r_key, r_mods, hold_s)
-                    sent = True
+                    for _ in range(repeat_count):
+                        _press_resolved_bind(r_key, r_mods, hold_s)
+                        time.sleep(wait_s)
+                    return True
                 else:
                     label = str(bind_actions[0])
                     if label not in missing_binds:
                         missing_binds.append(label)
                     return False
             else:
-                if step_spec.get("gamepad"):
-                    try:
-                        from tools.os_controls import send_gamepad_button
-                        sent = bool(send_gamepad_button(str(step_spec["gamepad"]).strip(), duration_sec=hold_s))
-                    except Exception:
-                        sent = False
-                if not sent and (step_spec.get("fallback_key") or step_spec.get("key")):
-                    k = str(step_spec.get("fallback_key") or step_spec.get("key")).strip()
-                    if k:
-                        send_directinput_key(k, duration_sec=hold_s)
+                for _ in range(repeat_count):
+                    step_sent = False
+                    if step_spec.get("gamepad"):
+                        try:
+                            from tools.os_controls import send_gamepad_button
+                            step_sent = bool(send_gamepad_button(str(step_spec["gamepad"]).strip(), duration_sec=hold_s))
+                        except Exception:
+                            step_sent = False
+                    if not step_sent and (step_spec.get("fallback_key") or step_spec.get("key")):
+                        k = str(step_spec.get("fallback_key") or step_spec.get("key")).strip()
+                        if k:
+                            send_directinput_key(k, duration_sec=hold_s)
+                            step_sent = True
+                    if step_sent:
                         sent = True
-            if sent:
-                time.sleep(wait_s)
+                        time.sleep(wait_s)
+                    else:
+                        break
             return sent
 
         # 2. Focus search bar (deterministic pre_input_steps first, else vision-located mouse click, else focus key)
@@ -730,7 +863,9 @@ If the element is not visible on screen, return {{"found": false}}.
         time.sleep(select_wait)
 
         # Optional declarative post-input navigation steps (supports gamepad D-pad & keyboard keys)
-        post_keys = routing_cfg.get("post_input_keys")
+        target_post_keys = routing_cfg.get("target_post_input_keys") if is_target_mode else None
+        used_target_post_keys = isinstance(target_post_keys, list) and len(target_post_keys) > 0
+        post_keys = target_post_keys if used_target_post_keys else routing_cfg.get("post_input_keys")
         if isinstance(post_keys, list) and post_keys:
             for pk in post_keys:
                 _exec_routing_step(pk)
@@ -738,10 +873,17 @@ If the element is not visible on screen, return {{"found": false}}.
             send_directinput_key("enter", duration_sec=0.1)
             time.sleep(0.6)
 
-        # 4. Trigger Plot Route (declarative pre-plot cursor nudge + key hold and/or vision click-hold)
-        plot_hint = str(routing_cfg.get("plot_visual_hint") or "").strip()
-        plot_hold_sec = float(routing_cfg.get("plot_hold_sec") or 0.15)
-        plot_bind_actions = routing_cfg.get("plot_bind_actions")
+        # 4. Trigger Plot Route or Set Target (declarative pre-plot cursor nudge + key hold and/or vision click-hold)
+        if is_target_mode:
+            plot_hint = str(routing_cfg.get("target_visual_hint") or "").strip()
+            plot_hold_sec = float(routing_cfg.get("target_hold_sec") or 0.12)
+            plot_bind_actions = routing_cfg.get("target_bind_actions") or routing_cfg.get("plot_bind_actions")
+            prefer_key_first = bool(routing_cfg.get("prefer_target_key_first", False))
+        else:
+            plot_hint = str(routing_cfg.get("plot_visual_hint") or "").strip()
+            plot_hold_sec = float(routing_cfg.get("plot_hold_sec") or 0.15)
+            plot_bind_actions = routing_cfg.get("plot_bind_actions")
+            prefer_key_first = bool(routing_cfg.get("prefer_plot_key_first", False))
         eff_plot_mods: List[str] = []
         if isinstance(plot_bind_actions, list) and plot_bind_actions:
             eff_plot_key, eff_plot_mods = self._resolve_keyboard_bind(
@@ -757,12 +899,12 @@ If the element is not visible on screen, return {{"found": false}}.
                 "status": "missing_keybinds",
                 "missing_keybinds": missing_binds,
                 "destination": dest_clean,
+                "route_action": action_mode,
                 "message": (
                     f"Missing synced keybind(s) required for map navigation: {', '.join(missing_binds)}. "
                     f"Please run 'Scan / Sync Keybinds' in the Games tab (and verify Special Instructions)."
                 ),
             }
-        prefer_key_first = bool(routing_cfg.get("prefer_plot_key_first", False))
         pre_plot_move_center = bool(routing_cfg.get("pre_plot_move_center", False))
         pre_plot_nudge = routing_cfg.get("pre_plot_mouse_nudge")
 
@@ -800,46 +942,61 @@ If the element is not visible on screen, return {{"found": false}}.
         def _try_plot_via_key() -> bool:
             if not eff_plot_key:
                 return False
+            if is_target_mode and not prefer_key_first:
+                fallback_prep_steps = routing_cfg.get("target_fallback_key_prep_steps") or []
+                if used_target_post_keys and isinstance(fallback_prep_steps, list) and fallback_prep_steps:
+                    time.sleep(1.5)
+                    for fk in fallback_prep_steps:
+                        _exec_routing_step(fk)
             _apply_pre_plot_cursor_nudge()
-            _press_resolved_bind(eff_plot_key, eff_plot_mods, max(0.15, plot_hold_sec))
+            key_hold = max(0.08, plot_hold_sec) if is_target_mode else max(0.15, plot_hold_sec)
+            _press_resolved_bind(eff_plot_key, eff_plot_mods, key_hold)
             time.sleep(0.4)
             return True
 
+        if is_target_mode:
+            verify_field = str(
+                routing_cfg.get("target_verify_telemetry_field")
+                or routing_cfg.get("verify_telemetry_field")
+                or ""
+            ).strip()
+            verify_timeout = float(routing_cfg.get("target_verify_timeout_sec") or 2.5)
+        else:
+            verify_field = str(routing_cfg.get("verify_telemetry_field") or "").strip()
+            verify_timeout = float(routing_cfg.get("verify_timeout_sec") or 2.5)
+
         def _check_route_verified(timeout_sec: float):
-            verify_field_local = str(routing_cfg.get("verify_telemetry_field") or "").strip()
             adapter_local = getattr(self, "telemetry_adapter", None)
-            if not (verify_field_local and adapter_local is not None and hasattr(adapter_local, "get_state")):
+            if not (verify_field and adapter_local is not None and hasattr(adapter_local, "get_state")):
                 return None, None
             deadline_local = time.time() + max(0.2, timeout_sec)
             while time.time() < deadline_local:
                 try:
                     st = adapter_local.get_state() or {}
-                    val = str(st.get(verify_field_local) or "").strip()
+                    val = str(st.get(verify_field) or "").strip()
                     if val and val.lower() == dest_clean.lower():
-                        return val, st.get("route_jumps")
+                        return val, (1 if is_target_mode else st.get("route_jumps"))
                 except Exception:
                     break
                 time.sleep(0.2)
             return None, None
 
-        verify_field = str(routing_cfg.get("verify_telemetry_field") or "").strip()
         adapter = getattr(self, "telemetry_adapter", None)
         verification_expected = bool(verify_field and adapter is not None and hasattr(adapter, "get_state"))
-        verify_timeout = float(routing_cfg.get("verify_timeout_sec") or 2.5)
         verified_route = None
         route_jumps = None
 
         if prefer_key_first and eff_plot_key:
             _try_plot_via_key()
             if verification_expected:
-                verified_route, route_jumps = _check_route_verified(min(1.6, verify_timeout))
+                verified_route, route_jumps = _check_route_verified(min(2.5, verify_timeout))
                 if not verified_route and plot_hint and self.client:
                     if _try_plot_via_vision():
                         verified_route, route_jumps = _check_route_verified(verify_timeout)
         else:
             plotted_via_vision = _try_plot_via_vision()
             if plotted_via_vision and verification_expected:
-                verified_route, route_jumps = _check_route_verified(min(1.6, verify_timeout))
+                verified_route, route_jumps = _check_route_verified(min(2.5, verify_timeout))
                 if not verified_route and eff_plot_key:
                     _try_plot_via_key()
                     verified_route, route_jumps = _check_route_verified(verify_timeout)
@@ -856,25 +1013,38 @@ If the element is not visible on screen, return {{"found": false}}.
                 except Exception:
                     pass
             status = "success"
-            jump_note = f" ({route_jumps} jumps)" if route_jumps is not None else ""
-            msg = f"Route plotted and confirmed to '{verified_route}'{jump_note}."
+            if is_target_mode:
+                msg = f"Target locked and confirmed on '{verified_route}'."
+            else:
+                jump_note = f" ({route_jumps} jumps)" if route_jumps is not None else ""
+                msg = f"Route plotted and confirmed to '{verified_route}'{jump_note}."
         elif verification_expected:
             status = "partial"
-            msg = (
-                f"Entered '{dest_clean}' in the map search bar and attempted to plot, "
-                f"but live telemetry did not confirm the plotted route yet."
-            )
+            if is_target_mode:
+                msg = (
+                    f"Entered '{dest_clean}' in the map search bar and attempted to target system, "
+                    f"but live telemetry did not confirm the target lock yet."
+                )
+            else:
+                msg = (
+                    f"Entered '{dest_clean}' in the map search bar and attempted to plot, "
+                    f"but live telemetry did not confirm the plotted route yet."
+                )
             if clipboard_copied:
                 msg += f" ('{dest_clean}' is on your clipboard.)"
         else:
             status = "success"
-            msg = f"Entered destination '{dest_clean}' into navigation search and plotted route."
+            if is_target_mode:
+                msg = f"Entered destination '{dest_clean}' into navigation search and targeted system."
+            else:
+                msg = f"Entered destination '{dest_clean}' into navigation search and plotted route."
             if clipboard_copied and routing_cfg:
                 msg += f" ('{dest_clean}' is also on your clipboard.)"
 
         res: Dict[str, Any] = {
             "status": status,
             "destination": dest_clean,
+            "route_action": action_mode,
             "clipboard_copied": clipboard_copied,
             "verified": bool(verified_route),
             "message": msg,
@@ -1087,6 +1257,37 @@ If the element is not visible on screen, return {{"found": false}}.
         fail_fast = bool(no_retry_on_failure) or (max_attempts is not None and int(max_attempts) <= 1)
         clean_failure_callout = str(failure_callout or "").strip()
         clean_deny_callout = str(deny_callout or "").strip()
+        _NO_RETRY_NOTE = " Do NOT retry automatically — wait for the player to request it again."
+
+        _DENY_REASON_PHRASES = {
+            "nospace": "no landing pads available",
+            "toofar": "out of range — move within 7.5 kilometers",
+            "distance": "out of range — move within 7.5 kilometers",
+            "activefighter": "fighter is still deployed",
+            "offences": "active offences or bounty on record",
+            "hostile": "station is hostile",
+            "jumpinprogress": "carrier jump in progress",
+            "restrictedaccess": "docking access is restricted",
+            "noreason": "",
+            "unknown": "",
+            "": "",
+        }
+
+        def _format_deny_reason(raw_reason: str) -> str:
+            raw_clean = str(raw_reason or "").strip()
+            key = re.sub(r"[\s_\-]+", "", raw_clean.lower())
+            if key in _DENY_REASON_PHRASES:
+                return _DENY_REASON_PHRASES[key]
+            return raw_clean
+
+        def _compose_deny_callout(base_callout: str, stn_txt: str, raw_reason: str) -> str:
+            human = _format_deny_reason(raw_reason)
+            if base_callout:
+                low_base = base_callout.lower()
+                if human and human.lower() not in low_base and str(raw_reason or "").strip().lower() not in low_base:
+                    return f"{base_callout.rstrip('.!?')} — {human}."
+                return base_callout
+            return f"Request refused{stn_txt}: {human or raw_reason}."
 
         def _cleanup_default_panels() -> List[str]:
             if default_cleanup_keys:
@@ -1366,23 +1567,22 @@ If the element is not visible on screen, return {{"found": false}}.
                     reason = str(payload.get("Reason") or "Unknown").strip()
                     stn = str(payload.get("StationName") or "").strip()
                     stn_txt = f" at {stn}" if stn else ""
+                    deny_callout_txt = _compose_deny_callout(clean_deny_callout, stn_txt, reason)
                     return {
                         "status": "denied",
                         "verified": False,
                         "just_executed": True,
                         "replayed_recipe": True,
+                        "do_not_retry": True,
                         "denied_by_telemetry": ev_name,
                         "deny_reason": reason,
                         "instant_post_keys_ran": bool(ran_post),
                         "goal": clean_goal,
                         "steps_executed": len(replay_acts),
                         "cleanup_keys": ran_cleanup,
-                        "callout": clean_deny_callout or f"Request refused{stn_txt}: {reason}.",
+                        "callout": deny_callout_txt,
                         "observation": f"Request refused{stn_txt}: {reason}.",
-                        "message": (
-                            clean_deny_callout
-                            or f"Request was refused{stn_txt} (Reason: {reason})."
-                        ),
+                        "message": f"{deny_callout_txt} (Reason: {reason}).{_NO_RETRY_NOTE}",
                     }
                 if outcome == "requested":
                     return {
@@ -1402,21 +1602,23 @@ If the element is not visible on screen, return {{"found": false}}.
                             f"Confirm briefly that the request was sent."
                         ),
                     }
+                unconf_msg = (
+                    clean_failure_callout
+                    or f"Executed '{clean_goal}', but received no confirmation or denial event."
+                )
                 return {
                     "status": "unconfirmed",
                     "verified": False,
                     "just_executed": False,
                     "replayed_recipe": True,
+                    "do_not_retry": True,
                     "instant_post_keys_ran": bool(ran_post),
                     "goal": clean_goal,
                     "steps_executed": len(replay_acts),
                     "cleanup_keys": ran_cleanup,
                     "callout": clean_failure_callout or f"'{clean_goal}' did not confirm in range — no retry attempted.",
                     "observation": "No confirmation or denial event received.",
-                    "message": (
-                        clean_failure_callout
-                        or f"Executed '{clean_goal}', but received no confirmation or denial event."
-                    ),
+                    "message": f"{unconf_msg}{_NO_RETRY_NOTE}",
                 }
             matched_replay_ev = _check_telemetry_verified(replay_start_mono)
             if matched_replay_ev:
@@ -1480,17 +1682,19 @@ Return ONLY JSON:
             if fail_fast:
                 ran_cleanup = _cleanup_default_panels()
                 fail_obs = str(replay_check.get("observation") or "No confirmation").strip()
+                fail_msg = clean_failure_callout or f"'{clean_goal}' did not confirm ({fail_obs})."
                 return {
                     "status": "failed",
                     "verified": False,
                     "just_executed": False,
                     "replayed_recipe": True,
+                    "do_not_retry": True,
                     "goal": clean_goal,
                     "steps_executed": len(replay_acts),
                     "cleanup_keys": ran_cleanup,
                     "callout": clean_failure_callout or f"'{clean_goal}' failed ({fail_obs}).",
                     "observation": fail_obs,
-                    "message": clean_failure_callout or f"'{clean_goal}' did not confirm ({fail_obs}).",
+                    "message": f"{fail_msg}{_NO_RETRY_NOTE}",
                 }
             history.append(
                 f"Fast replay did not confirm completion ({replay_check.get('observation') or 'adapting from current screen'})"
@@ -1642,6 +1846,7 @@ Return ONLY valid JSON:
             if action == "CANNOT_COMPLETE":
                 ran_cleanup = _cleanup_default_panels() if recorded_actions else []
                 reason = str(decision.get("reason") or obs or f"Cannot complete '{clean_goal}' from current screen.").strip()
+                base_cc_msg = clean_failure_callout or reason
                 out_cc = {
                     "status": "cannot_complete",
                     "verified": False,
@@ -1650,8 +1855,10 @@ Return ONLY valid JSON:
                     "cleanup_keys": ran_cleanup,
                     "history": history,
                     "observation": obs,
-                    "message": clean_failure_callout or reason,
+                    "message": f"{base_cc_msg}{_NO_RETRY_NOTE}" if fail_fast else base_cc_msg,
                 }
+                if fail_fast:
+                    out_cc["do_not_retry"] = True
                 if clean_failure_callout:
                     out_cc["callout"] = clean_failure_callout
                 return out_cc
@@ -1708,19 +1915,23 @@ Return ONLY valid JSON:
                     if d_ev:
                         ran_cleanup = _cleanup_default_panels()
                         reason = str(d_pl.get("Reason") or "Unknown").strip()
+                        stn = str(d_pl.get("StationName") or "").strip()
+                        stn_txt = f" at {stn}" if stn else ""
+                        deny_callout_txt = _compose_deny_callout(clean_deny_callout, stn_txt, reason)
                         return {
                             "status": "denied",
                             "verified": False,
                             "just_executed": True,
+                            "do_not_retry": True,
                             "denied_by_telemetry": d_ev,
                             "deny_reason": reason,
                             "goal": clean_goal,
                             "steps_executed": len(recorded_actions),
                             "cleanup_keys": ran_cleanup,
                             "history": history,
-                            "callout": clean_deny_callout or f"Request refused: {reason}.",
-                            "observation": f"Request refused: {reason}.",
-                            "message": clean_deny_callout or f"Request refused (Reason: {reason}).",
+                            "callout": deny_callout_txt,
+                            "observation": f"Request refused{stn_txt}: {reason}.",
+                            "message": f"{deny_callout_txt} (Reason: {reason}).{_NO_RETRY_NOTE}",
                         }
                 elapsed_ms = (time.monotonic() - step_action_mono) * 1000.0
                 rem_wait_s = max(0.0, (wait_ms - elapsed_ms) / 1000.0) if callable(verify_event_check) else wait_sec
@@ -1777,19 +1988,23 @@ Return ONLY valid JSON:
                     if d_ev:
                         ran_cleanup = _cleanup_default_panels()
                         reason = str(d_pl.get("Reason") or "Unknown").strip()
+                        stn = str(d_pl.get("StationName") or "").strip()
+                        stn_txt = f" at {stn}" if stn else ""
+                        deny_callout_txt = _compose_deny_callout(clean_deny_callout, stn_txt, reason)
                         return {
                             "status": "denied",
                             "verified": False,
                             "just_executed": True,
+                            "do_not_retry": True,
                             "denied_by_telemetry": d_ev,
                             "deny_reason": reason,
                             "goal": clean_goal,
                             "steps_executed": len(recorded_actions),
                             "cleanup_keys": ran_cleanup,
                             "history": history,
-                            "callout": clean_deny_callout or f"Request refused: {reason}.",
-                            "observation": f"Request refused: {reason}.",
-                            "message": clean_deny_callout or f"Request refused (Reason: {reason}).",
+                            "callout": deny_callout_txt,
+                            "observation": f"Request refused{stn_txt}: {reason}.",
+                            "message": f"{deny_callout_txt} (Reason: {reason}).{_NO_RETRY_NOTE}",
                         }
                 elapsed_ms = (time.monotonic() - step_action_mono) * 1000.0
                 rem_wait_s = max(0.0, (wait_ms - elapsed_ms) / 1000.0) if callable(verify_event_check) else wait_sec
@@ -1845,6 +2060,10 @@ Return ONLY JSON:
 
         ran_cleanup = _cleanup_default_panels() if (fail_fast or recorded_actions) else []
         fail_obs = str(final_check.get("observation") or "no visual confirmation")
+        base_inc_msg = clean_failure_callout or (
+            f"Executed {len(recorded_actions)} adaptive UI steps for '{clean_goal}', "
+            f"but could not visually confirm completion: {fail_obs}."
+        )
         out_inc = {
             "status": "incomplete",
             "verified": False,
@@ -1853,11 +2072,10 @@ Return ONLY JSON:
             "cleanup_keys": ran_cleanup,
             "history": history,
             "observation": str(final_check.get("observation") or ""),
-            "message": clean_failure_callout or (
-                f"Executed {len(recorded_actions)} adaptive UI steps for '{clean_goal}', "
-                f"but could not visually confirm completion: {fail_obs}."
-            ),
+            "message": f"{base_inc_msg}{_NO_RETRY_NOTE}" if fail_fast else base_inc_msg,
         }
+        if fail_fast:
+            out_inc["do_not_retry"] = True
         if clean_failure_callout:
             out_inc["callout"] = clean_failure_callout
         return out_inc

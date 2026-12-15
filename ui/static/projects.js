@@ -9,6 +9,10 @@ let activeProjectId = null;
 window.activeProjectId = null;
 let instructionsSaveTimer = null;
 let _projectsEventsBound = false;
+let projDocViewerFilename = null;
+let projDocViewerRawText = '';
+let projDocViewerDarkMode = false;
+let projDocViewerZoom = 'fit';
 
 function setImportUrlStatus(msg, kind = '') {
     const statusEl = document.getElementById('import-url-status');
@@ -125,6 +129,7 @@ async function renderActiveProjectWorkspace() {
     const driveBtn = document.getElementById('btn-open-drive-folder');
     const deleteBtn = document.getElementById('delete-project-btn');
     const instInput = document.getElementById('project-instructions');
+    const reasoningSel = document.getElementById('project-reasoning-mode');
     const filesBody = document.getElementById('project-files-body');
 
     if (!proj) {
@@ -135,6 +140,7 @@ async function renderActiveProjectWorkspace() {
         if (driveBtn) driveBtn.disabled = true;
         if (deleteBtn) deleteBtn.disabled = true;
         if (instInput) { instInput.value = ''; instInput.disabled = true; }
+        if (reasoningSel) { reasoningSel.value = 'auto'; reasoningSel.disabled = true; }
         if (filesBody) {
             filesBody.innerHTML = `
                 <tr>
@@ -178,6 +184,10 @@ async function renderActiveProjectWorkspace() {
     if (instInput) {
         instInput.disabled = false;
         instInput.value = proj.custom_instructions || '';
+    }
+    if (reasoningSel) {
+        reasoningSel.disabled = false;
+        reasoningSel.value = proj.reasoning_mode || 'auto';
     }
 
     const chatHeading = document.getElementById('project-chat-heading');
@@ -254,8 +264,8 @@ async function refreshProjectFilesList() {
                 docGroup.appendChild(nameEl);
                 docGroup.appendChild(pillsRow);
             } else {
-                // Local upload: opens local storage document
-                nameEl.title = `Click to open local document (${file.filename})`;
+                // Local upload / generated deliverable: open in-app document viewer
+                nameEl.title = `Click to preview document (${file.filename})`;
                 nameEl.onclick = () => handleOpenProjectFile(file.filename);
                 docGroup.appendChild(nameEl);
             }
@@ -315,12 +325,12 @@ async function refreshProjectFilesList() {
                 docketBtn.onclick = () => handleOpenProjectFile(file.filename);
                 actGroup.appendChild(docketBtn);
             } else {
-                // Local Upload: Open local file
+                // Local Upload / Deliverable: View inside Soleneth in-app document viewer
                 const openBtn = document.createElement('button');
                 openBtn.type = 'button';
                 openBtn.className = 'btn-action-sm btn-open-file';
-                openBtn.innerHTML = `📂 Open`;
-                openBtn.title = `Open document in default local application`;
+                openBtn.innerHTML = `👁️ View`;
+                openBtn.title = `Preview document inside Soleneth`;
                 openBtn.onclick = () => handleOpenProjectFile(file.filename);
                 actGroup.appendChild(openBtn);
             }
@@ -344,20 +354,208 @@ async function refreshProjectFilesList() {
     }
 }
 
+function closeProjectDocViewerModal() {
+    const modal = document.getElementById('modal-project-doc-viewer');
+    if (modal) modal.classList.add('hidden');
+    projDocViewerFilename = null;
+    projDocViewerRawText = '';
+}
+
+function applyProjDocViewerZoom() {
+    const pageEl = document.getElementById('projectDocPaperPage');
+    if (!pageEl) return;
+    if (projDocViewerZoom === 'fit') {
+        pageEl.classList.remove('fixed-page');
+        pageEl.style.zoom = '1';
+    } else {
+        pageEl.classList.add('fixed-page');
+        pageEl.style.zoom = String(projDocViewerZoom);
+    }
+    const sel = document.getElementById('projDocZoomSelect');
+    if (sel) sel.value = String(projDocViewerZoom);
+}
+
+function stepProjDocViewerZoom(delta) {
+    const levels = ['0.75', '0.9', '1', '1.25', '1.5', '1.75', '2'];
+    const cur = projDocViewerZoom === 'fit' ? '1' : String(projDocViewerZoom);
+    let idx = levels.indexOf(cur);
+    if (idx === -1) idx = 2;
+    const nextIdx = Math.max(0, Math.min(levels.length - 1, idx + delta));
+    projDocViewerZoom = levels[nextIdx];
+    applyProjDocViewerZoom();
+}
+
+function applyProjDocViewerTheme() {
+    const pageEl = document.getElementById('projectDocPaperPage');
+    if (pageEl) pageEl.classList.toggle('dark-mode', Boolean(projDocViewerDarkMode));
+    const btn = document.getElementById('projDocThemeBtn');
+    if (btn) btn.innerText = projDocViewerDarkMode ? '☀️ PAPER' : '🌙 DARK';
+}
+
+function syncProjDocPrintMount() {
+    const pageEl = document.getElementById('projectDocPaperPage');
+    let mount = document.getElementById('dossierPrintMount');
+    if (!mount) {
+        mount = document.createElement('div');
+        mount.id = 'dossierPrintMount';
+        mount.className = 'dossier-print-mount';
+        mount.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(mount);
+    }
+    mount.innerHTML = pageEl ? pageEl.innerHTML : '';
+}
+
 async function handleOpenProjectFile(filename) {
     if (!activeProjectId || !filename) return;
-    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.open_project_file) {
-        console.warn("pywebview open_project_file API not available");
+    const api = window.pywebview?.api;
+    if (!api) return;
+
+    // Primary path: In-app Document Preview Modal (prevents opening .md in external editors like VS Code)
+    if (api.get_project_file_preview) {
+        try {
+            const res = await api.get_project_file_preview(activeProjectId, filename);
+            if (!res || res.status !== 'success' || !res.document) {
+                alert((res && res.message) || 'Could not preview document.');
+                return;
+            }
+            const doc = res.document;
+            projDocViewerFilename = doc.filename || filename;
+            projDocViewerRawText = doc.content_markdown || doc.plain_text || '';
+
+            const modal = document.getElementById('modal-project-doc-viewer');
+            const titleEl = document.getElementById('projDocViewerTitle');
+            const metaEl = document.getElementById('projDocViewerMeta');
+            const pageEl = document.getElementById('projectDocPaperPage');
+            const copyRichBtn = document.getElementById('projDocCopyRichBtn');
+            const copyRawBtn = document.getElementById('projDocCopyRawBtn');
+
+            if (titleEl) titleEl.textContent = doc.title || doc.filename;
+            if (metaEl) metaEl.textContent = doc.meta_summary || doc.filename;
+            if (copyRichBtn) {
+                copyRichBtn.textContent = doc.supports_rich_copy ? '📋 COPY FOR WORD/DOCS' : '📋 COPY TEXT';
+            }
+            if (copyRawBtn) {
+                copyRawBtn.style.display = projDocViewerRawText ? '' : 'none';
+            }
+
+            if (pageEl) {
+                pageEl.innerHTML = doc.rendered_html || '';
+                pageEl.querySelectorAll('table').forEach(tbl => {
+                    if (!tbl.parentElement || !tbl.parentElement.classList.contains('dossier-table-wrap')) {
+                        const wrap = document.createElement('div');
+                        wrap.className = 'dossier-table-wrap';
+                        tbl.parentNode.insertBefore(wrap, tbl);
+                        wrap.appendChild(tbl);
+                    }
+                });
+                pageEl.querySelectorAll('.doc-xlsx-tab-btn').forEach(tabBtn => {
+                    tabBtn.addEventListener('click', () => {
+                        const idx = tabBtn.dataset.xlsxSheet;
+                        pageEl.querySelectorAll('.doc-xlsx-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.xlsxSheet === idx));
+                        pageEl.querySelectorAll('.doc-xlsx-sheet').forEach(s => s.classList.toggle('active', s.dataset.sheetIdx === idx));
+                        syncProjDocPrintMount();
+                    });
+                });
+                const notesChk = pageEl.querySelector('#togglePptxNotesChk');
+                if (notesChk) {
+                    notesChk.addEventListener('change', () => {
+                        const hide = !notesChk.checked;
+                        pageEl.querySelectorAll('.doc-pptx-notes').forEach(n => n.classList.toggle('hidden-notes', hide));
+                        syncProjDocPrintMount();
+                    });
+                }
+                applyProjDocViewerTheme();
+                applyProjDocViewerZoom();
+                syncProjDocPrintMount();
+                const canvas = pageEl.parentElement;
+                if (canvas) {
+                    canvas.scrollTop = 0;
+                    canvas.scrollLeft = 0;
+                }
+            }
+
+            if (modal) modal.classList.remove('hidden');
+            return;
+        } catch (e) {
+            console.error('Failed rendering in-app project preview:', e);
+            alert('Failed to preview file: ' + e);
+            return;
+        }
+    }
+
+    // Legacy fallback if get_project_file_preview is unavailable
+    if (api.open_project_file) {
+        try {
+            const res = await api.open_project_file(activeProjectId, filename);
+            if (res && res.status === 'error') {
+                alert(res.message || 'Could not open local document.');
+            }
+        } catch (e) {
+            console.error('Failed opening project file:', e);
+            alert('Failed to open file: ' + e);
+        }
+    }
+}
+
+async function handleUploadDocumentClick(e) {
+    if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+    }
+    if (!activeProjectId) {
+        alert('Please create or select a project first.');
         return;
     }
+    const api = window.pywebview?.api;
+    if (api && api.pick_and_upload_project_files) {
+        const uploadBtn = document.getElementById('btn-upload-project-doc');
+        const origText = uploadBtn ? uploadBtn.textContent : '📤 Upload Document';
+        if (uploadBtn) {
+            uploadBtn.disabled = true;
+            uploadBtn.textContent = '⏳ Selecting...';
+        }
+        try {
+            const res = await api.pick_and_upload_project_files(activeProjectId);
+            if (res && res.status === 'success' && res.count > 0) {
+                await refreshProjectFilesList();
+            } else if (res && res.status === 'error') {
+                alert(res.message || 'Could not upload document.');
+            }
+        } catch (err) {
+            console.error('Upload document picker failed:', err);
+            alert('Upload error: ' + err);
+        } finally {
+            if (uploadBtn) {
+                uploadBtn.disabled = false;
+                uploadBtn.textContent = origText;
+            }
+        }
+        return;
+    }
+    const fileInput = document.getElementById('file-upload-input');
+    if (fileInput) fileInput.click();
+}
+
+async function handleSaveProjectReasoningMode() {
+    if (!activeProjectId) return;
+    const sel = document.getElementById('project-reasoning-mode');
+    if (!sel || !window.pywebview?.api?.update_project) return;
+    const mode = sel.value || 'auto';
     try {
-        const res = await window.pywebview.api.open_project_file(activeProjectId, filename);
-        if (res && res.status === 'error') {
-            alert(res.message || "Could not open local document.");
+        const res = await window.pywebview.api.update_project(
+            activeProjectId,
+            null,
+            null,
+            null,
+            null,
+            null,
+            mode
+        );
+        if (res && res.status === 'success' && currentProjectsData.projects[activeProjectId]) {
+            currentProjectsData.projects[activeProjectId].reasoning_mode = mode;
         }
     } catch (e) {
-        console.error("Failed opening project file:", e);
-        alert("Failed to open file: " + e);
+        console.error('Failed saving project reasoning mode:', e);
     }
 }
 
@@ -684,11 +882,111 @@ function initProjectsEvents() {
         instTextarea.addEventListener('blur', handleSaveProjectInstructions);
     }
 
+    const uploadDocBtn = document.getElementById('btn-upload-project-doc');
+    if (uploadDocBtn) {
+        uploadDocBtn.onclick = handleUploadDocumentClick;
+    }
+
+    const reasoningSel = document.getElementById('project-reasoning-mode');
+    if (reasoningSel) {
+        reasoningSel.onchange = handleSaveProjectReasoningMode;
+    }
+
+    // In-App Project Document Viewer Modal Controls
+    const docModal = document.getElementById('modal-project-doc-viewer');
+    const docCloseBtn = document.getElementById('projDocCloseBtn');
+    if (docCloseBtn) docCloseBtn.onclick = closeProjectDocViewerModal;
+    if (docModal) {
+        docModal.addEventListener('click', (e) => {
+            if (e.target === docModal) closeProjectDocViewerModal();
+        });
+    }
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && docModal && !docModal.classList.contains('hidden')) {
+            closeProjectDocViewerModal();
+        }
+    });
+    const docZoomSel = document.getElementById('projDocZoomSelect');
+    if (docZoomSel) {
+        docZoomSel.onchange = (e) => {
+            projDocViewerZoom = e.target.value || 'fit';
+            applyProjDocViewerZoom();
+        };
+    }
+    const docZoomOut = document.getElementById('projDocZoomOutBtn');
+    if (docZoomOut) docZoomOut.onclick = () => stepProjDocViewerZoom(-1);
+    const docZoomIn = document.getElementById('projDocZoomInBtn');
+    if (docZoomIn) docZoomIn.onclick = () => stepProjDocViewerZoom(1);
+    const docThemeBtn = document.getElementById('projDocThemeBtn');
+    if (docThemeBtn) {
+        docThemeBtn.onclick = () => {
+            projDocViewerDarkMode = !projDocViewerDarkMode;
+            applyProjDocViewerTheme();
+        };
+    }
+    const docCopyRichBtn = document.getElementById('projDocCopyRichBtn');
+    if (docCopyRichBtn) {
+        docCopyRichBtn.onclick = async () => {
+            if (!activeProjectId || !projDocViewerFilename) return;
+            const orig = docCopyRichBtn.textContent;
+            try {
+                if (window.pywebview?.api?.copy_project_file_rich_html) {
+                    const res = await window.pywebview.api.copy_project_file_rich_html(activeProjectId, projDocViewerFilename);
+                    if (res && res.success) {
+                        docCopyRichBtn.textContent = '✓ COPIED!';
+                        setTimeout(() => { docCopyRichBtn.textContent = orig; }, 1600);
+                    }
+                } else if (projDocViewerRawText) {
+                    await navigator.clipboard.writeText(projDocViewerRawText);
+                    docCopyRichBtn.textContent = '✓ COPIED!';
+                    setTimeout(() => { docCopyRichBtn.textContent = orig; }, 1600);
+                }
+            } catch (err) {
+                console.error('Copy rich failed:', err);
+            }
+        };
+    }
+    const docCopyRawBtn = document.getElementById('projDocCopyRawBtn');
+    if (docCopyRawBtn) {
+        docCopyRawBtn.onclick = async () => {
+            if (!projDocViewerRawText) return;
+            const orig = docCopyRawBtn.textContent;
+            try {
+                await navigator.clipboard.writeText(projDocViewerRawText);
+                docCopyRawBtn.textContent = '✓';
+                setTimeout(() => { docCopyRawBtn.textContent = orig; }, 1500);
+            } catch (err) {
+                console.error('Copy raw failed:', err);
+            }
+        };
+    }
+    const docOpenExtBtn = document.getElementById('projDocOpenExtBtn');
+    if (docOpenExtBtn) {
+        docOpenExtBtn.onclick = async () => {
+            if (!activeProjectId || !projDocViewerFilename || !window.pywebview?.api?.open_project_file) return;
+            try {
+                const res = await window.pywebview.api.open_project_file(activeProjectId, projDocViewerFilename);
+                if (res && res.status === 'error') alert(res.message || 'Could not open external app.');
+            } catch (err) {
+                alert('Failed opening external file: ' + err);
+            }
+        };
+    }
+    const docPrintBtn = document.getElementById('projDocPrintBtn');
+    if (docPrintBtn) {
+        docPrintBtn.onclick = () => {
+            syncProjDocPrintMount();
+            setTimeout(() => window.print(), 60);
+        };
+    }
+
     const dropzone = document.getElementById('file-dropzone');
     const fileInput = document.getElementById('file-upload-input');
     if (dropzone && fileInput) {
         dropzone.onclick = (e) => {
-            if (e.target !== fileInput) fileInput.click();
+            if (e.target !== fileInput && !e.target.closest('#btn-upload-project-doc')) {
+                fileInput.click();
+            }
         };
         fileInput.onchange = (e) => {
             if (e.target.files && e.target.files.length > 0) {
@@ -757,12 +1055,31 @@ function renderProjectChatBubble(item) {
         return div.innerHTML;
     };
 
+    const formatAssistantMd = (raw) => {
+        let s = escape(raw);
+        // Headings
+        s = s.replace(/^###\s+(.+)$/gm, '<h4 class="proj-md-h">$1</h4>');
+        s = s.replace(/^##\s+(.+)$/gm, '<h3 class="proj-md-h">$1</h3>');
+        s = s.replace(/^#\s+(.+)$/gm, '<h3 class="proj-md-h">$1</h3>');
+        // Bold & inline code & markdown links (http/https only)
+        s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+        s = s.replace(/`([^`\n]+)`/g, '<code class="proj-md-code">$1</code>');
+        s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="proj-md-link">$1</a>');
+        // Bullets
+        s = s.replace(/^\s*[-*]\s+(.+)$/gm, '<div class="proj-md-li">• $1</div>');
+        return s;
+    };
+
+    const bodyHtml = (item.type === 'assistant' || item.role === 'model')
+        ? formatAssistantMd(item.content)
+        : escape(item.content);
+
     bubble.innerHTML = `
         <div class="bubble-meta">
             <span class="sender-tag ${safeType}">${escape(senderLabel)}</span>
             <span class="timestamp">${escape(timeStr)}</span>
         </div>
-        <div class="bubble-body">${escape(item.content)}</div>
+        <div class="bubble-body">${bodyHtml}</div>
     `;
 
     container.appendChild(bubble);
@@ -838,10 +1155,19 @@ function initProjectChatUI() {
                 window.pywebview.api.set_input_focused(false);
             }
 
+            const webSearch = Boolean(document.getElementById('project-web-search-toggle')?.checked);
+            const reasoningMode = document.getElementById('project-reasoning-mode')?.value || 'auto';
+
             try {
                 if (window.pywebview && window.pywebview.api) {
                     if (window.pywebview.api.send_workspace_message) {
-                        await window.pywebview.api.send_workspace_message('project', activeProjectId, text);
+                        await window.pywebview.api.send_workspace_message(
+                            'project',
+                            activeProjectId,
+                            text,
+                            webSearch,
+                            reasoningMode
+                        );
                     } else if (window.pywebview.api.send_chat_message) {
                         await window.pywebview.api.send_chat_message(text);
                     }
@@ -907,6 +1233,8 @@ function initProjectChatUI() {
         };
     }
 }
+
+window.refreshProjectFilesList = refreshProjectFilesList;
 
 if (document.readyState !== 'loading') {
     initProjectsEvents();

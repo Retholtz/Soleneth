@@ -1657,12 +1657,12 @@ class TestSystemIntelAndAmbientFilter(unittest.TestCase):
             self.assertEqual(pm.telemetry["current_jump_range"], 70.26)
             self.assertEqual(pm.telemetry["laden_jump_range"], 70.26)
 
-            # Neutron plot must send 70.26 LY (full tank + current cargo), NOT 75.58 LY
+            # Neutron plot must send laden_jump_range - 0.5 LY safety margin (70.26 - 0.5 = 69.76 LY), NOT 75.58 LY
             pm.sync_telemetry_from_state({"star_system": "Col 285 Sector SJ-Q d5-68"})
             res_n = pm.plot_neutron_route("PSR J1752-2806")
             self.assertTrue(res_n["success"])
             neutron_call = next(c for c in captured_calls if "/route" in c["url"] and "/trade" not in c["url"])
-            self.assertEqual(neutron_call["payload"]["range"], 70.26)
+            self.assertEqual(neutron_call["payload"]["range"], 69.76)
 
             # After emptying cargo, current_jump_range increases to 70.70 while laden remains 70.26
             pm.handle_journal_event("Cargo", {"event": "Cargo", "Count": 0})

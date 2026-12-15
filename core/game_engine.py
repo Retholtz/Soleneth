@@ -499,9 +499,13 @@ class GameEngine:
             or getattr(self.manager, "ed_watcher", None)
         )
         live_state: Dict[str, Any] = {}
-        if tel_adapter is not None and hasattr(tel_adapter, "get_live_state"):
+        state_fn = (
+            getattr(tel_adapter, "get_state", None)
+            or getattr(tel_adapter, "get_live_state", None)
+        ) if tel_adapter is not None else None
+        if callable(state_fn):
             try:
-                raw_state = tel_adapter.get_live_state() or {}
+                raw_state = state_fn() or {}
                 if isinstance(raw_state, dict):
                     live_state = raw_state
                     if hasattr(self.manager.ed_plotter, "sync_telemetry_from_state"):
@@ -524,6 +528,10 @@ class GameEngine:
                 }
             err_msg = (hop_res.get("error") if isinstance(hop_res, dict) else None) or "No active route loaded in the plotter."
             return {"ok": False, "success": False, "status": "no_route", "message": err_msg}
+
+        from core.game_nav import GameNavigator, should_target_next_hop_instead_of_plot
+        use_target_mode = should_target_next_hop_instead_of_plot(hop_res, live_state)
+        action_mode = "target" if use_target_mode else "plot"
 
         prof = self.manager.get_profile(active_id) if active_id else None
         merged_map_controls: Dict[str, Any] = {}
@@ -549,7 +557,6 @@ class GameEngine:
             except Exception:
                 pass
 
-        from core.game_nav import GameNavigator
         nav = GameNavigator(
             client=client,
             model_endpoint=model_endpoint,
@@ -562,15 +569,24 @@ class GameEngine:
 
         def _do_plot() -> Dict[str, Any]:
             try:
-                res = nav.search_and_route_destination(destination_name=sys_name)
+                if use_target_mode:
+                    res = nav.search_and_route_destination(destination_name=sys_name, route_action="target")
+                else:
+                    res = nav.search_and_route_destination(destination_name=sys_name)
                 logger.info(
-                    "[PLOTTER] Voice Next Hop '%s' -> %s",
+                    "[PLOTTER] Voice %s Next Hop '%s' -> %s",
+                    "Target" if use_target_mode else "Plot",
                     sys_name,
                     res.get("status") if isinstance(res, dict) else res,
                 )
                 return res if isinstance(res, dict) else {"status": "executed"}
             except Exception as exc:
-                logger.warning("[PLOTTER] Voice Next Hop '%s' failed: %s", sys_name, exc)
+                logger.warning(
+                    "[PLOTTER] Voice %s Next Hop '%s' failed: %s",
+                    "Target" if use_target_mode else "Plot",
+                    sys_name,
+                    exc,
+                )
                 return {"status": "error", "message": str(exc)}
 
         if async_run:
@@ -580,8 +596,9 @@ class GameEngine:
                 "success": True,
                 "status": "executed",
                 "system": sys_name,
-                "ack": f"Plotting next hop to {sys_name}.",
-                "message": f"Plotting next hop to {sys_name}...",
+                "route_action": action_mode,
+                "ack": f"Targeting next hop to {sys_name}." if use_target_mode else f"Plotting next hop to {sys_name}.",
+                "message": f"Targeting next hop to {sys_name}..." if use_target_mode else f"Plotting next hop to {sys_name}...",
             }
 
         plot_res = _do_plot()
@@ -591,8 +608,10 @@ class GameEngine:
             "success": ok_flag,
             "status": (plot_res.get("status") if isinstance(plot_res, dict) else "error") or "executed",
             "system": sys_name,
-            "ack": f"Plotted next hop to {sys_name}.",
-            "message": (plot_res.get("message") if isinstance(plot_res, dict) else None) or f"Plotting next hop to {sys_name}.",
+            "route_action": action_mode,
+            "ack": f"Targeted next hop to {sys_name}." if use_target_mode else f"Plotted next hop to {sys_name}.",
+            "message": (plot_res.get("message") if isinstance(plot_res, dict) else None)
+            or (f"Targeting next hop to {sys_name}." if use_target_mode else f"Plotting next hop to {sys_name}."),
         }
 
     def clear_active_route(self, route_type: str = "") -> Dict[str, Any]:
@@ -1657,6 +1676,7 @@ class GameEngine:
         cc_sub_map: Tuple[Tuple[Tuple[str, ...], str, str], ...] = (
             (("screen peek", "visual peek"), "screen_peek", "Screen peek"),
             (("ship scan", "ship scans", "ship scan callout", "ship scan callouts", "target scan", "target scan callouts"), "ship_scan", "Ship scan commentary"),
+            (("pop culture", "pop culture chatter", "pop culture references"), "topic_pop_culture", "Pop culture chatter"),
         )
         for phrases, field, label in cc_sub_map:
             if subject in phrases and hasattr(self.manager, "get_chitchat_settings") and hasattr(self.manager, "set_chitchat_settings"):
@@ -1990,7 +2010,7 @@ class GameEngine:
             f"   - Direct Intel Answer Rule: When `query_game_intel` already returns structured station/market results, answer the user directly from those results — do NOT call `execute_game_data_script` to re-inspect the same result.\n"
             f"   - Tiered In-Game Data Agency: Always prefer built-in game tools first for fast, deterministic actions, and ALWAYS execute cockpit/gameplay inputs via `trigger_game_action`, `run_game_key_sequence`, or macros (NEVER via scripts). When the player asks a novel in-game data, market, history, or planning question not covered by built-in tools, silently run `execute_game_data_script` (reading only from `SOLENETH_GAME_TELEMETRY_DIR` / `SOLENETH_GAME_DATA_DIR` — NEVER `data/scratchpad/` — and querying allowed public APIs via `requests` or `httpx`, NEVER `urllib.request` or `http.client`) and answer concisely in-character without reciting raw Python code aloud. Save reusable queries via `save_game_data_script` and reuse them via `list_game_data_scripts` / `run_game_data_script`. When asked to plot or target a discovered destination, use the game's route tool or `copy_game_text_to_clipboard`.\n"
             f"   - Navigation: use `route_to_map_bookmark` for numbered bookmarks, `remember_game_poi` to save POIs, and resolve named NPCs/bases/POIs to their parent routable system before calling `search_and_route_destination`.\n"
-            f"   - UI, In-Game Chat & Macros: NEVER call `close_window` for in-game menus (use `trigger_game_action`). Use `complete_game_ui_task(goal=...)` for stateful menus/panels/services (Refuel, Repair, Request Docking). You CAN send in-game text chat messages via `run_game_key_sequence` (open the chat/comms panel, type any channel prefix + message, press Enter, then close the panel) — NEVER claim you lack access to in-game chat/comms. You CAN run ad-hoc sequences (`run_game_key_sequence`) and save reusable macros (`save_game_macro`). Never claim an action succeeded unless a tool confirmed it.\n"
+            f"   - UI, In-Game Chat & Macros: NEVER call `close_window` for in-game menus (use `trigger_game_action`). Use `complete_game_ui_task(goal=...)` for stateful menus/panels/services (Refuel, Repair, Request Docking). You CAN send in-game text chat messages via `run_game_key_sequence` (open the chat/comms panel, type any channel prefix + message, press Enter, then close the panel) — NEVER claim you lack access to in-game chat/comms. You CAN run ad-hoc sequences (`run_game_key_sequence`) and save reusable macros (`save_game_macro`). Never claim an action succeeded unless a tool confirmed it. If `trigger_game_action` or `complete_game_ui_task` returns status `'denied'`, `'unconfirmed'`, or `do_not_retry=true`, NEVER retry or call the other UI tool — concisely report the reason to the player and wait for them to request it again.\n"
             f"   - Use `get_game_scratchpad`, `update_game_scratchpad`, `record_copilot_observation`, and `search_copilot_log` for notes/intel. NEVER write vague placeholders like 'requirements logged' — when asked to note an on-screen manifest or start a new build/base, inspect the screen for actual item quantities (or tell the player if it's unreadable) and save the site via `remember_game_poi`.\n"
             f"   - STT Self-Learning: Whenever a player's voice transcript clearly contains a speech-to-text mishearing of a game command or term, execute the intended action AND call `learn_stt_alias(heard_phrase, corrected_phrase)` with the misheard phrase and canonical command phrase so future utterances trigger immediately on the fast path.\n"
             f"4. AUXILIARY CONSOLES: Open/move companion tools or databases to secondary monitors with `launch_application`, `navigate_browser`, `move_window_to_monitor`, `focus_window`, `close_window` (never close the game).\n"

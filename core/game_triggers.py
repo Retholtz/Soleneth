@@ -158,6 +158,173 @@ def _is_game_process_actively_running(game_manager: Any, game_id: str) -> bool:
     return bool(getattr(game_manager, "game_mode_enabled", False))
 
 
+def _resolve_ed_neutron_boost_multiplier(
+    raw_event: Optional[Dict[str, Any]],
+    state_snapshot: Optional[Dict[str, Any]],
+    game_manager: Any,
+    active_neutron_route: Optional[Dict[str, Any]] = None,
+) -> float:
+    """Cross-checks live FSD / ship telemetry to determine the exact neutron boost multiplier (6x Mk II vs 4x standard)."""
+    if isinstance(raw_event, dict) and raw_event.get("BoostValue") is not None:
+        try:
+            bv = float(raw_event["BoostValue"])
+            if bv > 1.0:
+                return bv
+        except (TypeError, ValueError):
+            pass
+
+    st = state_snapshot if isinstance(state_snapshot, dict) else {}
+    if st.get("has_mkii_fsd"):
+        return 6.0
+
+    mods = st.get("ship_modules")
+    if isinstance(mods, list):
+        for m in mods:
+            item_low = str((m.get("item") or m.get("Item") or "") if isinstance(m, dict) else m).strip().lower()
+            if "overchargebooster_mkii" in item_low:
+                return 6.0
+
+    plotter = getattr(game_manager, "ed_plotter", None) if game_manager is not None else None
+    p_tel: Dict[str, Any] = {}
+    if plotter is not None:
+        try:
+            raw_ptel = getattr(plotter, "telemetry", None)
+            if isinstance(raw_ptel, dict):
+                p_tel = raw_ptel
+            elif hasattr(plotter, "get_snapshot"):
+                snap = plotter.get_snapshot() or {}
+                if isinstance(snap.get("telemetry"), dict):
+                    p_tel = snap["telemetry"]
+        except Exception:
+            p_tel = {}
+
+    if p_tel.get("has_mkii_fsd"):
+        return 6.0
+
+    if isinstance(active_neutron_route, dict) and active_neutron_route.get("supercharge_multiplier") is not None:
+        try:
+            rm = float(active_neutron_route["supercharge_multiplier"])
+            if rm > 1.0:
+                return rm
+        except (TypeError, ValueError):
+            pass
+
+    ship_blob = " ".join(
+        str(v or "")
+        for v in (
+            st.get("ship_type"),
+            st.get("ship_display_name"),
+            st.get("ship_name"),
+            p_tel.get("ship_type"),
+            p_tel.get("ship_name"),
+        )
+    ).lower()
+    if "caspian" in ship_blob or "explorer_nx" in ship_blob:
+        return 6.0
+
+    if st.get("supercharge_boost_value") is not None:
+        try:
+            sb = float(st["supercharge_boost_value"])
+            if sb > 1.0:
+                return sb
+        except (TypeError, ValueError):
+            pass
+
+    return 4.0
+
+
+ED_NEUTRON_HIGHWAY_QUIET_RANGE_SEC: Tuple[float, float] = (140.0, 210.0)
+ED_RECENT_REFUEL_NOTICE_SUPPRESS_SEC: float = 180.0
+_ED_KGBFOAM_STAR_RE = re.compile(r"^[KGBFOAM](?:[0-9]|\s|\(|$)")
+
+
+def _is_ed_kgbfoam_star(star_class: Any) -> bool:
+    """Returns True for Elite Dangerous scoopable KGBFOAM star classes (never matches MS carbon stars, N, D, L/T/Y, etc.)."""
+    sc = str(star_class or "").strip().upper()
+    if not sc:
+        return False
+    return bool(_ED_KGBFOAM_STAR_RE.match(sc))
+
+
+def _get_active_ed_neutron_route(game_manager: Any) -> Optional[Dict[str, Any]]:
+    """Returns the active Neutron Superhighway route dict if one is active with remaining hops, else None."""
+    plotter = getattr(game_manager, "ed_plotter", None) if game_manager is not None else None
+    if plotter is None or not hasattr(plotter, "get_snapshot"):
+        return None
+    try:
+        snap = plotter.get_snapshot() or {}
+        if snap.get("active_route_type") != "neutron":
+            return None
+        n_cand = (snap.get("routes") or {}).get("neutron")
+        if not isinstance(n_cand, dict):
+            return None
+        n_hops = n_cand.get("hops") or []
+        if any(isinstance(h, dict) and h.get("status") != "completed" for h in n_hops):
+            return n_cand
+    except Exception:
+        return None
+    return None
+
+
+_ED_NEUTRON_BOOST_STYLES: Tuple[Tuple[str, str], ...] = (
+    (
+        "ultra_short",
+        "LENGTH: ULTRA-SHORT (3-8 words max, one punchy line). Give a crisp cockpit confirmation that the supercharge is locked and we can pull clear (e.g., 'Boost locked — clear the cone.' or 'Drive's hot, punch it.'). Do NOT mention the multiplier, percentage, or light-years.",
+    ),
+    (
+        "ultra_short",
+        "LENGTH: ULTRA-SHORT (4-9 words max, one clipped line). Confirm the drive drank the jet stream and we're ready to jump in your own words. Skip all numbers and multipliers, and do NOT say 'pull us clear of the jet cone' verbatim.",
+    ),
+    (
+        "short",
+        "LENGTH: SHORT (1 brisk sentence, ~10-18 words). Focus on ship handling — steadying out of the relativistic plume or shrugging off the turbulence now that the FSD is charged. Do NOT mention the boost multiplier or percentage.",
+    ),
+    (
+        "short",
+        "LENGTH: SHORT (1 conversational sentence, ~10-18 words). Comment on our highway rhythm and momentum — another clean scoop in the books and ready to slingshot forward. Skip citing numbers or multipliers.",
+    ),
+    (
+        "short",
+        "LENGTH: SHORT (1 crisp sentence, ~10-18 words). Confirm the drive is fully supercharged and ready to throw us downrange; you may optionally mention the exact boost strength only if it sounds completely natural.",
+    ),
+    (
+        "long",
+        "LENGTH: LONGER (2-3 vivid sentences). Take a brief breath to appreciate the sheer power or eerie beauty of riding a spinning neutron star's magnetic jet stream as we clear the cone. Keep phrasing fresh and conversational — avoid stock catchphrases or reciting stats unless it flows naturally.",
+    ),
+    (
+        "long",
+        "LENGTH: LONGER (2-3 relaxed sentences). Give a colorful bridge check-in after clearing the plume — comment on how smoothly the drive is handling the highway, how we're eating up the distance, or a touch of dry co-pilot humor. Skip reciting the multiplier unless it genuinely adds to the line.",
+    ),
+)
+
+_ED_NEUTRON_STARTJUMP_STYLES: Tuple[Tuple[str, str], ...] = (
+    (
+        "ultra_short",
+        "LENGTH: ULTRA-SHORT (4-10 words max, one snappy line). Give a quick astrogation callout that we're jumping to the next neutron star. Do NOT recite the destination, remaining light-years, or boost multiplier.",
+    ),
+    (
+        "ultra_short",
+        "LENGTH: ULTRA-SHORT (4-10 words max, one clipped line). Quick readiness cue as the FSD spools up for the next plume (e.g., 'Spooling for the next neutron — brace for the cone.'). Skip all numbers and multipliers.",
+    ),
+    (
+        "short",
+        "LENGTH: SHORT (1 brisk sentence, ~10-18 words). Announce FSD spin-up for the next neutron star with a fresh angle (turbulence prep, clipping the outer tail, or keeping our stride). Do NOT mention the boost multiplier or remaining light-years.",
+    ),
+    (
+        "short",
+        "LENGTH: SHORT (1 conversational sentence, ~10-18 words). Note the jump into the next neutron waypoint and our steady pace along the highway. Skip mentioning the boost multiplier.",
+    ),
+    (
+        "long",
+        "LENGTH: LONGER (2-3 relaxed sentences). Give a warm, varied long-haul nav check-in as the drive charges — remark on our progress across the galaxy, how the ship is holding up, or the rhythm of neutron-hopping. Do NOT recycle stock phrasing like 'shave a massive chunk' and only mention boost strength if it flows naturally.",
+    ),
+    (
+        "long",
+        "LENGTH: LONGER (2-3 atmospheric sentences). Share an evocative co-pilot remark while the FSD spools for the next neutron drop — the hum of the drive, witchspace anticipation, or the sight of another spinning pulsar ahead. Skip reciting the multiplier unless it fits naturally.",
+    ),
+)
+
+
 class GameTriggerEngine:
     """
     Executes declarative `When / If -> Then` automation rules sequentially in a worker thread.
@@ -179,6 +346,12 @@ class GameTriggerEngine:
         self._vr_preset_last: Dict[str, Tuple[str, float]] = {}
         self._queue: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
         self._cooldowns: Dict[str, float] = {}
+        self._ed_neutron_next_allowed_ts: Optional[float] = None
+        self._ed_neutron_route_key: str = ""
+        self._ed_neutron_last_length_bucket: Optional[str] = None
+        self._ed_neutron_last_style_idx: Dict[str, int] = {}
+        self._ed_system_star_classes: Dict[str, str] = {}
+        self._ed_last_fuel_notice_ts: Optional[float] = None
         self._lock = threading.Lock()
         self._running = True
         self._worker = threading.Thread(target=self._worker_loop, daemon=True, name="GameTriggerWorker")
@@ -214,6 +387,15 @@ class GameTriggerEngine:
             return 0
 
         ev_lower = str(event_type).strip().lower()
+        if ev_lower == "startjump" and isinstance(raw_event, dict):
+            sj_sys = str(raw_event.get("StarSystem") or "").strip().lower()
+            sj_cls = str(raw_event.get("StarClass") or "").strip().upper()
+            if sj_sys and sj_cls:
+                with self._lock:
+                    self._ed_system_star_classes[sj_sys] = sj_cls
+                    if len(self._ed_system_star_classes) > 32:
+                        oldest = next(iter(self._ed_system_star_classes))
+                        self._ed_system_star_classes.pop(oldest, None)
         adapter = getattr(self.game_manager, "active_telemetry_adapter", None)
         flags = adapter.get_state_flags() if (adapter and hasattr(adapter, "get_state_flags")) else {}
         now = time.time()
@@ -315,6 +497,91 @@ class GameTriggerEngine:
             except Exception as e:
                 logger.warning("[TRIGGERS] Rule execution error: %s", e)
 
+    def _should_fire_ed_neutron_highway_callout(self, active_neutron_route: Dict[str, Any]) -> bool:
+        """Shared randomized quiet window across StartJump and JetConeBoost on an active Neutron Superhighway."""
+        start_sys = str(active_neutron_route.get("start_system") or "").strip().lower()
+        dest_sys = str(active_neutron_route.get("destination_system") or "").strip().lower()
+        route_key = f"{start_sys}->{dest_sys}"
+        with self._lock:
+            now = float(self._clock())
+            if route_key != self._ed_neutron_route_key:
+                self._ed_neutron_route_key = route_key
+                self._ed_neutron_next_allowed_ts = None
+            if self._ed_neutron_next_allowed_ts is not None and now < self._ed_neutron_next_allowed_ts:
+                return False
+            lo, hi = ED_NEUTRON_HIGHWAY_QUIET_RANGE_SEC
+            self._ed_neutron_next_allowed_ts = now + random.uniform(lo, hi)
+            return True
+
+    def _pick_ed_neutron_style(self, kind: str, styles: Tuple[Tuple[str, str], ...]) -> Tuple[str, str]:
+        """Selects a callout style while avoiding back-to-back length buckets and exact prompt indices."""
+        with self._lock:
+            last_idx = self._ed_neutron_last_style_idx.get(kind)
+            last_bucket = self._ed_neutron_last_length_bucket
+            candidates = [
+                idx for idx in range(len(styles))
+                if idx != last_idx and styles[idx][0] != last_bucket
+            ]
+            if not candidates:
+                candidates = [idx for idx in range(len(styles)) if idx != last_idx]
+            if not candidates:
+                candidates = list(range(len(styles)))
+            chosen_idx = random.choice(candidates)
+            bucket, directive = styles[chosen_idx]
+            self._ed_neutron_last_style_idx[kind] = chosen_idx
+            self._ed_neutron_last_length_bucket = bucket
+            return (bucket, directive)
+
+    def _is_current_system_scoopable(
+        self,
+        state_snapshot: Optional[Dict[str, Any]],
+        active_neutron_route: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Returns True if the ship is currently in a scoopable KGBFOAM system based on live/cached telemetry."""
+        st = state_snapshot if isinstance(state_snapshot, dict) else {}
+        cur_sys = str(st.get("star_system") or "").strip()
+        cur_low = cur_sys.lower()
+
+        # 1. Check live state_snapshot next_star_* (matches current system after jump or when starSystem unset)
+        next_sys = str(st.get("next_star_system") or "").strip().lower()
+        next_cls = str(st.get("next_star_class") or "").strip()
+        if next_cls and (not cur_low or not next_sys or next_sys == cur_low) and _is_ed_kgbfoam_star(next_cls):
+            return True
+
+        # 2. Check recently recorded StartJump destination classes
+        if cur_low:
+            with self._lock:
+                cached_cls = self._ed_system_star_classes.get(cur_low)
+            if _is_ed_kgbfoam_star(cached_cls):
+                return True
+
+        # 3. Check active Neutron Superhighway hop matching current system
+        if cur_low and isinstance(active_neutron_route, dict):
+            for h in (active_neutron_route.get("hops") or []):
+                if not isinstance(h, dict):
+                    continue
+                if str(h.get("system") or "").strip().lower() == cur_low:
+                    if h.get("must_refuel") or _is_ed_kgbfoam_star(h.get("star_class")):
+                        return True
+
+        # 4. Non-blocking check of cached EDSystemIntelManager primary star
+        if cur_sys:
+            try:
+                from core.game_extensions import load_bundled_submodule
+                intel_mod = load_bundled_submodule("elite_dangerous", "system_intel")
+                if intel_mod and hasattr(intel_mod, "get_ed_system_intel_manager"):
+                    snap = intel_mod.get_ed_system_intel_manager().get_cached_system_intel(cur_sys)
+                    if isinstance(snap, dict):
+                        for b in (snap.get("bodies") or []):
+                            if isinstance(b, dict) and str(b.get("kind") or "").lower() == "star":
+                                if _is_ed_kgbfoam_star(b.get("spectral_class") or b.get("subtype")):
+                                    return True
+                                break
+            except Exception:
+                pass
+
+        return False
+
     def execute_trigger_rule(
         self,
         game_id: str,
@@ -351,11 +618,6 @@ class GameTriggerEngine:
 
         # 1. Speak / Voice Callout (supports {field} template placeholders from telemetry state & raw event)
         if action_type == "speak":
-            if self.engine is not None and getattr(self.engine, "tts_manager", None) is not None:
-                try:
-                    self.engine.tts_manager.preempt_ambient("game_alert")
-                except Exception:
-                    pass
             raw_text = str(rule.get("speak_text") or rule.get("action_value") or "").strip()
             if not raw_text:
                 return {"status": "error", "message": "No callout text configured."}
@@ -374,6 +636,217 @@ class GameTriggerEngine:
             except Exception:
                 text = raw_text
             prompt_txt = f"[AUTO-TRIGGER CALLOUT] Deliver this concise in-character update to the player right now: {text}"
+            ev_low = str(
+                (raw_event.get("event") if isinstance(raw_event, dict) else "")
+                or rule.get("event")
+                or rule.get("event_name")
+                or ""
+            ).strip().lower()
+
+            active_neutron_route: Optional[Dict[str, Any]] = None
+            dest_clause = ""
+            rem_clause = ""
+            if ev_low in ("jetconeboost", "startjump", "fuellevel"):
+                active_neutron_route = _get_active_ed_neutron_route(self.game_manager)
+                if active_neutron_route is None and ev_low in ("jetconeboost", "startjump"):
+                    with self._lock:
+                        self._ed_neutron_route_key = ""
+                        self._ed_neutron_next_allowed_ts = None
+                elif active_neutron_route is not None:
+                    route_dest = str(active_neutron_route.get("destination_system") or "").strip()
+                    rem_ly_raw = active_neutron_route.get("remaining_ly")
+                    dest_clause = f" toward {route_dest}" if route_dest else ""
+                    if rem_ly_raw is not None:
+                        try:
+                            rem_f = float(rem_ly_raw)
+                            if rem_f > 0:
+                                rem_clause = f" ({round(rem_f):,} LY remaining)"
+                        except (TypeError, ValueError):
+                            pass
+
+            if ev_low == "jetconeboost":
+                if active_neutron_route is not None and not is_test:
+                    if not self._should_fire_ed_neutron_highway_callout(active_neutron_route):
+                        logger.debug("[TRIGGERS] Throttled routine Neutron Highway JetConeBoost callout '%s'.", rule_name)
+                        return {
+                            "status": "throttled_highway_cadence",
+                            "rule": rule_name,
+                            "message": "Suppressed routine Neutron Highway callout.",
+                        }
+                bv = _resolve_ed_neutron_boost_multiplier(
+                    raw_event, state_snapshot, self.game_manager, active_neutron_route=active_neutron_route
+                )
+                _, style_dir = self._pick_ed_neutron_style("jetconeboost", _ED_NEUTRON_BOOST_STYLES)
+                if active_neutron_route is not None:
+                    prompt_txt = (
+                        f"[AUTO-TRIGGER CALLOUT] Neutron Superhighway supercharge complete{dest_clause}{rem_clause}. "
+                        f"Base event: {text}. "
+                        f"Deliver an in-character callout following this style — {style_dir} "
+                        f"Vary your phrasing naturally and do NOT repeat stock phrases verbatim."
+                    )
+                else:
+                    prompt_txt = (
+                        f"[AUTO-TRIGGER CALLOUT] FSD jet-cone supercharge complete. "
+                        f"Base event: {text}. "
+                        f"Deliver an in-character callout following this style — {style_dir}"
+                    )
+                if bv > 1.0:
+                    pct_inc = int(round((bv - 1.0) * 100))
+                    forbid_4x = " Do NOT say 4x, 4-fold, or 300%." if bv >= 5.5 else ""
+                    prompt_txt += (
+                        f" [Fact guardrail (only if mentioning boost strength — do NOT force it into every line): "
+                        f"FSD boost multiplier is {bv:g}x ({bv:g}-fold / +{pct_inc}% jump range).{forbid_4x}]"
+                    )
+            elif ev_low == "startjump" and isinstance(raw_event, dict):
+                sc_raw = str(raw_event.get("StarClass") or "").strip().upper()
+                dest_sys = str(
+                    raw_event.get("StarSystem")
+                    or (state_snapshot.get("next_star_system") if isinstance(state_snapshot, dict) else "")
+                    or ""
+                ).strip()
+                if dest_sys and sc_raw:
+                    with self._lock:
+                        self._ed_system_star_classes[dest_sys.lower()] = sc_raw
+                        if len(self._ed_system_star_classes) > 32:
+                            oldest = next(iter(self._ed_system_star_classes))
+                            self._ed_system_star_classes.pop(oldest, None)
+
+                is_planned_refuel_hop = False
+                if active_neutron_route is not None and dest_sys:
+                    dest_low = dest_sys.lower()
+                    n_hops = active_neutron_route.get("hops") or []
+                    is_planned_refuel_hop = any(
+                        isinstance(h, dict)
+                        and str(h.get("system") or "").strip().lower() == dest_low
+                        and bool(h.get("must_refuel"))
+                        for h in n_hops
+                    )
+
+                fuel_pct_val: Optional[float] = None
+                if isinstance(state_snapshot, dict) and state_snapshot.get("fuel_pct") is not None:
+                    try:
+                        fuel_pct_val = float(state_snapshot["fuel_pct"])
+                    except (TypeError, ValueError):
+                        fuel_pct_val = None
+
+                if sc_raw == "N":
+                    bv = _resolve_ed_neutron_boost_multiplier(
+                        raw_event, state_snapshot, self.game_manager, active_neutron_route=active_neutron_route
+                    )
+                    pct_inc = int(round((bv - 1.0) * 100))
+                    forbid_4x = " Do NOT say 4x, 4-fold, or 300%." if bv >= 5.5 else ""
+                    neutron_fact = (
+                        f" [Fact guardrail (only if mentioning boost strength — do NOT force it into every line): "
+                        f"StarClass 'N' in Elite Dangerous is a Neutron Star (NOT a carbon star). "
+                        f"This ship's FSD gets a {bv:g}x ({bv:g}-fold / +{pct_inc}%) neutron boost multiplier."
+                        f"{forbid_4x}]"
+                    )
+                else:
+                    neutron_fact = ""
+
+                if active_neutron_route is not None and sc_raw == "N":
+                    if fuel_pct_val is not None and fuel_pct_val < 25.0:
+                        if not is_test:
+                            with self._lock:
+                                self._ed_last_fuel_notice_ts = float(self._clock())
+                        prompt_txt = (
+                            f"[AUTO-TRIGGER CALLOUT] You are riding an active Neutron Superhighway route"
+                            f"{dest_clause}{rem_clause}. Frame Shift Drive is charging for neutron star "
+                            f"{dest_sys or 'ahead'} to ride the jet cone, and fuel reserves are down to "
+                            f"{int(round(fuel_pct_val))}%. Deliver a concise in-character nav update noting the "
+                            f"neutron boost ahead while briefly flagging low fuel.{neutron_fact}"
+                        )
+                    else:
+                        if not is_test:
+                            if not self._should_fire_ed_neutron_highway_callout(active_neutron_route):
+                                logger.debug("[TRIGGERS] Throttled routine Neutron Highway StartJump callout '%s'.", rule_name)
+                                return {
+                                    "status": "throttled_highway_cadence",
+                                    "rule": rule_name,
+                                    "message": "Suppressed routine Neutron Highway callout.",
+                                }
+                        _, style_dir = self._pick_ed_neutron_style("startjump", _ED_NEUTRON_STARTJUMP_STYLES)
+                        prompt_txt = (
+                            f"[AUTO-TRIGGER CALLOUT] Active Neutron Superhighway{dest_clause}{rem_clause}. "
+                            f"Frame Shift Drive is charging for neutron star {dest_sys or 'ahead'}. "
+                            f"Deliver an in-character nav update following this style — {style_dir} "
+                            f"Do NOT warn that the star is non-scoopable or remind about fuel scooping — "
+                            f"fuel stops are already handled on the route.{neutron_fact}"
+                        )
+                elif active_neutron_route is not None and is_planned_refuel_hop:
+                    if not is_test:
+                        with self._lock:
+                            self._ed_last_fuel_notice_ts = float(self._clock())
+                    prompt_txt = (
+                        f"[AUTO-TRIGGER CALLOUT] Frame Shift Drive is charging for scheduled Neutron Superhighway "
+                        f"refuel stop {dest_sys} (Class {sc_raw or 'KGBFOAM'} scoopable star). Deliver a brief "
+                        f"in-character nav update letting the commander know this is our planned fuel-scoop pit stop "
+                        f"to top off the tanks before resuming the neutron highway."
+                    )
+                elif sc_raw == "N":
+                    prompt_txt += neutron_fact
+            elif ev_low == "fuellevel":
+                fuel_pct_val: Optional[float] = None
+                raw_fp = (
+                    (state_snapshot.get("fuel_pct") if isinstance(state_snapshot, dict) and state_snapshot.get("fuel_pct") is not None else None)
+                )
+                if raw_fp is None and isinstance(raw_event, dict):
+                    raw_fp = raw_event.get("fuel_pct")
+                if raw_fp is not None:
+                    try:
+                        fuel_pct_val = float(raw_fp)
+                    except (TypeError, ValueError):
+                        fuel_pct_val = None
+                rule_id_low = str(rule.get("id") or "").strip().lower()
+                is_critical = (fuel_pct_val is not None and fuel_pct_val < 10.0) or (
+                    "critical" in rule_id_low or "_10" in rule_id_low
+                )
+                scooping_fuel = bool(state_snapshot.get("scooping_fuel")) if isinstance(state_snapshot, dict) else False
+                if not scooping_fuel and self.game_manager is not None:
+                    adapter_fl = getattr(self.game_manager, "active_telemetry_adapter", None)
+                    if adapter_fl is not None and hasattr(adapter_fl, "get_state_flags"):
+                        try:
+                            scooping_fuel = bool((adapter_fl.get_state_flags() or {}).get("scooping_fuel"))
+                        except Exception:
+                            pass
+                has_fuel_scoop = state_snapshot.get("has_fuel_scoop") if isinstance(state_snapshot, dict) else None
+                if not is_test:
+                    if scooping_fuel:
+                        logger.debug("[TRIGGERS] Suppressed '%s' while actively scooping fuel.", rule_name)
+                        return {
+                            "status": "suppressed_already_scooping",
+                            "rule": rule_name,
+                            "message": "Suppressed fuel warning while actively fuel scooping.",
+                        }
+                    if not is_critical:
+                        if has_fuel_scoop is not False and self._is_current_system_scoopable(
+                            state_snapshot, active_neutron_route=active_neutron_route
+                        ):
+                            logger.debug("[TRIGGERS] Suppressed routine '%s' in scoopable KGBFOAM system.", rule_name)
+                            return {
+                                "status": "suppressed_scoopable_system",
+                                "rule": rule_name,
+                                "message": "Suppressed routine low-fuel warning in scoopable KGBFOAM system.",
+                            }
+                        if isinstance(active_neutron_route, dict) and active_neutron_route.get("auto_refuel_active"):
+                            logger.debug("[TRIGGERS] Suppressed routine '%s' while auto-refuel stop is active.", rule_name)
+                            return {
+                                "status": "suppressed_recent_refuel_callout",
+                                "rule": rule_name,
+                                "message": "Suppressed routine low-fuel warning while auto-refuel stop is active.",
+                            }
+                        now_mono = float(self._clock())
+                        with self._lock:
+                            last_notice = self._ed_last_fuel_notice_ts
+                        if last_notice is not None and (now_mono - last_notice) < ED_RECENT_REFUEL_NOTICE_SUPPRESS_SEC:
+                            logger.debug("[TRIGGERS] Suppressed routine '%s' after recent refuel callout.", rule_name)
+                            return {
+                                "status": "suppressed_recent_refuel_callout",
+                                "rule": rule_name,
+                                "message": "Suppressed routine low-fuel warning after recent refuel callout.",
+                            }
+                    with self._lock:
+                        self._ed_last_fuel_notice_ts = float(self._clock())
             resolved_voice = None
             resolved_accent = None
             char_id = str(rule.get("character_id") or rule.get("character_role") or "").strip() or None
@@ -391,6 +864,11 @@ class GameTriggerEngine:
                         char_id = rc.get("id") or char_id
             except Exception:
                 pass
+            if self.engine is not None and getattr(self.engine, "tts_manager", None) is not None:
+                try:
+                    self.engine.tts_manager.preempt_ambient("game_alert")
+                except Exception:
+                    pass
             sent = _dispatch_engine_proactive_prompt(
                 self.engine,
                 prompt_txt,
@@ -863,6 +1341,7 @@ class CompanionChitChatManager:
         self._bucket_idx: int = random.randint(0, 2)
         self._relevant_idx: int = random.randint(0, 3)
         self._fact_kind_idx: int = 0
+        self._pop_culture_turn_idx: int = 0
         self._deck_queues: Dict[Tuple[str, str], List[str]] = {}
         self._lock = threading.Lock()
         self._running = True
@@ -891,6 +1370,7 @@ class CompanionChitChatManager:
                 "topic_jokes": False,
                 "topic_facts": True,
                 "topic_relevant": True,
+                "topic_pop_culture": False,
                 "chat_local": False,
                 "chat_system": False,
                 "chat_npc": False,
@@ -910,6 +1390,7 @@ class CompanionChitChatManager:
             "topic_jokes": bool(prof.get("chitchat_topic_jokes", False)),
             "topic_facts": bool(prof.get("chitchat_topic_facts", True)),
             "topic_relevant": bool(prof.get("chitchat_topic_relevant", True)),
+            "topic_pop_culture": bool(prof.get("chitchat_topic_pop_culture", False)),
             "chat_local": bool(prof.get("chitchat_chat_local", False)),
             "chat_system": bool(prof.get("chitchat_chat_system", False)),
             "chat_npc": bool(prof.get("chitchat_chat_npc", False)),
@@ -1143,7 +1624,7 @@ class CompanionChitChatManager:
         """
         if not settings.get("allow_profanity"):
             return False
-        if banter_angle in ("joke", "fact"):
+        if banter_angle in ("joke", "fact", "pop_culture"):
             return False
         now = time.time()
         with self._lock:
@@ -1295,8 +1776,9 @@ class CompanionChitChatManager:
             buckets.append("fact")
         if settings.get("topic_relevant", True):
             buckets.append("relevant")
+        pop_enabled = bool(settings.get("topic_pop_culture", False))
         if not buckets:
-            buckets = ["relevant"]
+            buckets = ["pop_culture"] if pop_enabled else ["relevant"]
 
         rel_pool: List[str] = ["goal_checkin", "recent_discovery_callback"]
         if isinstance(mod.get("news_feed"), dict) and mod["news_feed"].get("url"):
@@ -1310,8 +1792,16 @@ class CompanionChitChatManager:
 
         with self._lock:
             avoid_blob = (hist_blob + " " + " ".join(self._recent_spoken_lines[-40:]).lower()).strip()
-            bucket = buckets[self._bucket_idx % len(buckets)]
-            self._bucket_idx += 1
+            if pop_enabled and buckets != ["pop_culture"]:
+                self._pop_culture_turn_idx += 1
+                if (self._pop_culture_turn_idx % 4) == 0 and (not self._recent_angles or self._recent_angles[-1] != "pop_culture"):
+                    bucket = "pop_culture"
+                else:
+                    bucket = buckets[self._bucket_idx % len(buckets)]
+                    self._bucket_idx += 1
+            else:
+                bucket = buckets[self._bucket_idx % len(buckets)]
+                self._bucket_idx += 1
 
             if bucket == "relevant":
                 recent_cats = list(self._recent_angles[-3:])
@@ -1678,6 +2168,10 @@ class CompanionChitChatManager:
                 f"(theme angle: {theme_seed or 'setting lore'}). Keep it conversational (1-2 sentences), stay strictly in-universe, and do NOT talk about stars/coronas."
             )
 
+        game_title = str((prof or {}).get("display_name") or game_id or "this game").strip()
+        universe_name = str((prof or {}).get("universe_name") or (prof or {}).get("world_name") or "").strip()
+        game_scope_lbl = f"{game_title} ({universe_name})" if universe_name else game_title
+
         angle_hints = {
             "scenic_observation": " Focus on a fresh atmospheric detail of our immediate surroundings or flight vector (NEVER open with 'Quiet stretches...' or generic 'corona/furnace' clichés).",
             "goal_checkin": " Riff specifically on the player's live cargo, plotted route, current system politics/Powerplay, or active goal (NEVER open with 'Quiet stretches...' or talk about stars/coronas).",
@@ -1689,13 +2183,18 @@ class CompanionChitChatManager:
                 "Keep it crisp (1-2 sentences), and NEVER open with 'Quiet stretches...' or talk about stars/coronas."
             ),
             "fact": fact_hint,
+            "pop_culture": (
+                f" Drop ONE clever, playful POP CULTURE reference, wink, or iconic character/quote nod that strictly matches "
+                f"the genre and tone of {game_scope_lbl} (e.g., sci-fi/space-opera films, TV, and books for space games; "
+                f"fantasy/medieval epics for fantasy games — NEVER cross genres like referencing Spock in a medieval fantasy game). "
+                f"You have full creative freedom to pick any fitting franchise or iconic character tied naturally to what is happening right now; "
+                f"rotate franchises and avoid overused clichés like repeating the same Kessel Run or 'bad feeling' line. "
+                f"Keep it crisp (1-2 sentences) and in-character."
+            ),
         }
         angle_part = angle_hints.get(banter_angle, "")
         anti_cliche_rule = " NEVER open with cliché filler like 'Quiet stretches like this...', 'Nice and quiet out here...', or unprompted Generation Ship riffs."
         addr = f" (you may address them as {callsign.split(';')[0].strip()})" if callsign else ""
-        game_title = str((prof or {}).get("display_name") or game_id or "this game").strip()
-        universe_name = str((prof or {}).get("universe_name") or (prof or {}).get("world_name") or "").strip()
-        game_scope_lbl = f"{game_title} ({universe_name})" if universe_name else game_title
         roster_banter_part = ""
         try:
             gm = self.game_manager
@@ -1753,7 +2252,8 @@ class CompanionChitChatManager:
             f"[COMPANION CHIT-CHAT] Game: {game_scope_lbl} (stay strictly in-universe). "
             f"Make a spontaneous, natural 1-2 sentence in-character co-pilot remark{addr} "
             f"fitting the moment. Context: {context_note}.{screen_part}{emotive_part}{angle_part}{anti_cliche_rule}"
-            f"{profanity_rule}{recent_avoid}{route_grounding}{ext_grounding}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant.{roster_banter_part}"
+            f"{profanity_rule}{recent_avoid}{route_grounding}{ext_grounding}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant. "
+            f"NEVER refer to pilots, pirates, traders, authorities, enemies, or crew as 'NPC' or 'NPCs' — always use in-universe roles (e.g. 'a pirate', 'traders', 'local pilots', 'security').{roster_banter_part}"
         )
 
     @staticmethod
@@ -2203,6 +2703,7 @@ class CompanionChitChatManager:
                 code_low.startswith("$comms_entered:")
                 or msg_low.startswith("entered channel:")
                 or code_low.startswith("$station_docking_granted")
+                or code_low.startswith("$station_docking_denied")
                 or code_low.startswith("$station_nofirezone_")
                 or "no fire zone entered" in msg_low
                 or "no fire zone exited" in msg_low

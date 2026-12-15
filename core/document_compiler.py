@@ -879,3 +879,423 @@ def compile_presentation_bundle(
         "chart_pngs": chart_pngs,
         "validation": post_val,
     }
+
+
+def compile_markdown_to_docx(
+    title: str,
+    markdown_content: str,
+    output_dir: Optional[str] = None,
+    filename: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Compiles general-purpose structured Markdown (policy proposals, research reports, briefs)
+    into a styled, print-ready portrait `.docx` file in `data/docx/` (or `output_dir`).
+    """
+    clean_md = str(markdown_content or "").strip()
+    if not clean_md:
+        return {"status": "error", "message": "Cannot compile empty Markdown content to DOCX."}
+
+    import docx
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement, parse_xml
+    from docx.oxml.ns import nsdecls, qn
+    from docx.shared import Inches, Pt, RGBColor
+
+    target_dir = os.path.abspath(output_dir) if output_dir else os.path.abspath(user_data_path("data", "docx"))
+    os.makedirs(target_dir, exist_ok=True)
+
+    clean_title = re.sub(r"[\r\n\t]+", " ", str(title or "Document")).strip() or "Document"
+    if filename:
+        base_fn = os.path.basename(str(filename).strip())
+        if not base_fn.lower().endswith(".docx"):
+            base_fn += ".docx"
+        safe_fn = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", base_fn).strip("._ ") or "Document.docx"
+    else:
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        safe_stem = re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', "_", clean_title).strip("._")[:64] or "Document"
+        safe_fn = f"{ts}_{safe_stem}.docx"
+
+    out_path = os.path.join(target_dir, safe_fn)
+
+    doc = docx.Document()
+    for section in doc.sections:
+        section.page_width = Inches(8.5)
+        section.page_height = Inches(11.0)
+        section.top_margin = Inches(0.85)
+        section.bottom_margin = Inches(0.85)
+        section.left_margin = Inches(0.85)
+        section.right_margin = Inches(0.85)
+        section.different_first_page_header_footer = False
+
+        # Subtle header with document title
+        hdr = section.header
+        hp = hdr.paragraphs[0]
+        hp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        hr = hp.add_run(clean_title)
+        hr.font.name = "Calibri"
+        hr.font.size = Pt(8.5)
+        hr.font.color.rgb = RGBColor(100, 116, 139)
+
+        # Footer with generated date & XML PAGE field
+        ftr = section.footer
+        fp = ftr.paragraphs[0]
+        fp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        fr_lbl = fp.add_run(f"Generated {datetime.datetime.now().strftime('%Y-%m-%d')}   |   Page ")
+        fr_lbl.font.name = "Calibri"
+        fr_lbl.font.size = Pt(8.5)
+        fr_lbl.font.color.rgb = RGBColor(100, 116, 139)
+        fld_run = fp.add_run()
+        fld_run.font.name = "Calibri"
+        fld_run.font.size = Pt(8.5)
+        fld_run.font.color.rgb = RGBColor(100, 116, 139)
+        fld_char1 = OxmlElement("w:fldChar")
+        fld_char1.set(qn("w:fldCharType"), "begin")
+        instr_text = OxmlElement("w:instrText")
+        instr_text.set(qn("xml:space"), "preserve")
+        instr_text.text = "PAGE"
+        fld_char2 = OxmlElement("w:fldChar")
+        fld_char2.set(qn("w:fldCharType"), "separate")
+        fld_char3 = OxmlElement("w:fldChar")
+        fld_char3.set(qn("w:fldCharType"), "end")
+        fld_run._r.append(fld_char1)
+        fld_run._r.append(instr_text)
+        fld_run._r.append(fld_char2)
+        fld_run._r.append(fld_char3)
+
+    normal_style = doc.styles["Normal"]
+    normal_style.font.name = "Calibri"
+    normal_style.font.size = Pt(10.5)
+    normal_style.font.color.rgb = RGBColor(30, 41, 59)
+
+    NAVY = RGBColor(27, 54, 93)      # #1B365D
+    SLATE_BLUE = RGBColor(44, 82, 130)  # #2C5282
+    MUTED = RGBColor(100, 116, 139)
+    BODY = RGBColor(30, 41, 59)
+
+    _INLINE_TOKEN_RE = re.compile(
+        r"(\*\*[^*\n]+?\*\*|__[^_\n]+?__|`[^`\n]+?`|\*[^*\n]+?\*|\[([^\]\n]+?)\]\((https?://[^\s)]+)\))"
+    )
+
+    def _add_formatted_runs(
+        paragraph,
+        text: str,
+        *,
+        base_size_pt: float = 10.5,
+        base_color: RGBColor = BODY,
+        base_bold: bool = False,
+        base_italic: bool = False,
+    ) -> None:
+        pos = 0
+        for m in _INLINE_TOKEN_RE.finditer(text):
+            if m.start() > pos:
+                r = paragraph.add_run(text[pos:m.start()])
+                r.font.name = "Calibri"
+                r.font.size = Pt(base_size_pt)
+                r.font.color.rgb = base_color
+                r.bold = base_bold
+                r.italic = base_italic
+            tok = m.group(0)
+            if (tok.startswith("**") and tok.endswith("**")) or (tok.startswith("__") and tok.endswith("__")):
+                r = paragraph.add_run(tok[2:-2])
+                r.font.name = "Calibri"
+                r.font.size = Pt(base_size_pt)
+                r.font.color.rgb = base_color
+                r.bold = True
+                r.italic = base_italic
+            elif tok.startswith("`") and tok.endswith("`"):
+                r = paragraph.add_run(tok[1:-1])
+                r.font.name = "Consolas"
+                r.font.size = Pt(max(8.5, base_size_pt - 1.0))
+                r.font.color.rgb = RGBColor(15, 23, 42)
+                r.bold = base_bold
+            elif tok.startswith("*") and tok.endswith("*"):
+                r = paragraph.add_run(tok[1:-1])
+                r.font.name = "Calibri"
+                r.font.size = Pt(base_size_pt)
+                r.font.color.rgb = base_color
+                r.bold = base_bold
+                r.italic = True
+            elif m.group(2) is not None and m.group(3) is not None:
+                r_lbl = paragraph.add_run(m.group(2))
+                r_lbl.font.name = "Calibri"
+                r_lbl.font.size = Pt(base_size_pt)
+                r_lbl.font.color.rgb = SLATE_BLUE
+                r_lbl.underline = True
+                r_url = paragraph.add_run(f" ({m.group(3)})")
+                r_url.font.name = "Calibri"
+                r_url.font.size = Pt(max(8.5, base_size_pt - 1.0))
+                r_url.font.color.rgb = MUTED
+            pos = m.end()
+        if pos < len(text):
+            r = paragraph.add_run(text[pos:])
+            r.font.name = "Calibri"
+            r.font.size = Pt(base_size_pt)
+            r.font.color.rgb = base_color
+            r.bold = base_bold
+            r.italic = base_italic
+
+    def _set_cell_margins(cell, top: int = 80, bottom: int = 80, left: int = 110, right: int = 110) -> None:
+        tcPr = cell._tc.get_or_add_tcPr()
+        tcMar = OxmlElement("w:tcMar")
+        for side, val in (("top", top), ("bottom", bottom), ("left", left), ("right", right)):
+            node = OxmlElement(f"w:{side}")
+            node.set(qn("w:w"), str(val))
+            node.set(qn("w:type"), "dxa")
+            tcMar.append(node)
+        tcPr.append(tcMar)
+
+    def _set_table_borders(tbl) -> None:
+        tblPr = tbl._tbl.tblPr
+        borders = parse_xml(
+            f'<w:tblBorders {nsdecls("w")}>'
+            '<w:top w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>'
+            '<w:bottom w:val="single" w:sz="8" w:space="0" w:color="1B365D"/>'
+            '<w:insideH w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/>'
+            '<w:left w:val="none"/><w:right w:val="none"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/>'
+            '</w:tblBorders>'
+        )
+        tblPr.append(borders)
+
+    def _add_styled_markdown_table(table_lines: List[str]) -> None:
+        parsed_rows: List[List[str]] = []
+        for raw_ln in table_lines:
+            stripped = raw_ln.strip()
+            if stripped.startswith("|"):
+                stripped = stripped[1:]
+            if stripped.endswith("|"):
+                stripped = stripped[:-1]
+            cells = [c.strip() for c in stripped.split("|")]
+            parsed_rows.append(cells)
+
+        # Drop GFM separator row (e.g. |---|---|)
+        if len(parsed_rows) >= 2 and all(re.match(r"^:?-{2,}:?$", c or "-") for c in parsed_rows[1]):
+            headers = parsed_rows[0]
+            data_rows = parsed_rows[2:]
+        else:
+            headers = parsed_rows[0]
+            data_rows = parsed_rows[1:]
+
+        ncols = max(len(headers), max((len(r) for r in data_rows), default=0))
+        if ncols <= 0:
+            return
+
+        tbl = doc.add_table(rows=len(data_rows) + 1, cols=ncols)
+        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        _set_table_borders(tbl)
+
+        for c_i in range(ncols):
+            h_txt = headers[c_i] if c_i < len(headers) else ""
+            cell = tbl.cell(0, c_i)
+            shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="1B365D"/>')
+            cell._tc.get_or_add_tcPr().append(shading)
+            _set_cell_margins(cell, top=90, bottom=90, left=110, right=110)
+            p = cell.paragraphs[0]
+            p.paragraph_format.space_before = Pt(1)
+            p.paragraph_format.space_after = Pt(1)
+            _add_formatted_runs(
+                p,
+                h_txt.replace("<br>", "\n").replace("<br/>", "\n"),
+                base_size_pt=9.5,
+                base_color=RGBColor(255, 255, 255),
+                base_bold=True,
+            )
+
+        for r_i, row in enumerate(data_rows, start=1):
+            bg_hex = "FFFFFF" if r_i % 2 == 1 else "F4F7FA"
+            for c_i in range(ncols):
+                val = row[c_i] if c_i < len(row) else ""
+                cell = tbl.cell(r_i, c_i)
+                shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{bg_hex}"/>')
+                cell._tc.get_or_add_tcPr().append(shading)
+                _set_cell_margins(cell, top=75, bottom=75, left=110, right=110)
+                p = cell.paragraphs[0]
+                p.paragraph_format.space_before = Pt(1)
+                p.paragraph_format.space_after = Pt(1)
+                _add_formatted_runs(
+                    p,
+                    val.replace("<br>", "\n").replace("<br/>", "\n"),
+                    base_size_pt=9.2,
+                    base_color=BODY,
+                    base_bold=(c_i == 0),
+                )
+
+        spacer = doc.add_paragraph()
+        spacer.paragraph_format.space_before = Pt(0)
+        spacer.paragraph_format.space_after = Pt(4)
+
+    def _add_heading_para(level: int, text: str) -> None:
+        p = doc.add_paragraph()
+        p.paragraph_format.keep_with_next = True
+        if level == 1:
+            p.paragraph_format.space_before = Pt(4)
+            p.paragraph_format.space_after = Pt(4)
+            pBdr = parse_xml(f'<w:pBdr {nsdecls("w")}><w:bottom w:val="single" w:sz="12" w:space="4" w:color="1B365D"/></w:pBdr>')
+            p._p.get_or_add_pPr().append(pBdr)
+            _add_formatted_runs(p, text, base_size_pt=17.5, base_color=NAVY, base_bold=True)
+        elif level == 2:
+            p.paragraph_format.space_before = Pt(12)
+            p.paragraph_format.space_after = Pt(4)
+            pBdr = parse_xml(f'<w:pBdr {nsdecls("w")}><w:bottom w:val="single" w:sz="6" w:space="2" w:color="CBD5E1"/></w:pBdr>')
+            p._p.get_or_add_pPr().append(pBdr)
+            _add_formatted_runs(p, text, base_size_pt=13.5, base_color=NAVY, base_bold=True)
+        elif level == 3:
+            p.paragraph_format.space_before = Pt(9)
+            p.paragraph_format.space_after = Pt(3)
+            _add_formatted_runs(p, text, base_size_pt=11.5, base_color=SLATE_BLUE, base_bold=True)
+        else:
+            p.paragraph_format.space_before = Pt(6)
+            p.paragraph_format.space_after = Pt(2)
+            _add_formatted_runs(p, text, base_size_pt=10.5, base_color=SLATE_BLUE, base_bold=True)
+
+    lines = clean_md.splitlines()
+    first_nonempty = next((ln.strip() for ln in lines if ln.strip()), "")
+    if not first_nonempty.startswith("# "):
+        _add_heading_para(1, clean_title)
+        p_meta = doc.add_paragraph()
+        p_meta.paragraph_format.space_after = Pt(8)
+        r_meta = p_meta.add_run(f"Prepared {datetime.datetime.now().strftime('%B %d, %Y')}")
+        r_meta.font.size = Pt(9.5)
+        r_meta.font.color.rgb = MUTED
+        r_meta.italic = True
+
+    idx = 0
+    n_lines = len(lines)
+    while idx < n_lines:
+        raw_ln = lines[idx]
+        stripped = raw_ln.strip()
+
+        if not stripped:
+            idx += 1
+            continue
+
+        # Fenced code block
+        if stripped.startswith("```"):
+            idx += 1
+            code_lines: List[str] = []
+            while idx < n_lines and not lines[idx].strip().startswith("```"):
+                code_lines.append(lines[idx])
+                idx += 1
+            if idx < n_lines:
+                idx += 1
+            cp = doc.add_paragraph()
+            cp.paragraph_format.left_indent = Inches(0.2)
+            cp.paragraph_format.right_indent = Inches(0.2)
+            cp.paragraph_format.space_before = Pt(4)
+            cp.paragraph_format.space_after = Pt(6)
+            shd = parse_xml(f'<w:shd {nsdecls("w")} w:fill="F1F5F9"/>')
+            cp._p.get_or_add_pPr().append(shd)
+            cr = cp.add_run("\n".join(code_lines))
+            cr.font.name = "Consolas"
+            cr.font.size = Pt(9.0)
+            cr.font.color.rgb = RGBColor(15, 23, 42)
+            continue
+
+        # Horizontal rule
+        if re.match(r"^(?:-{3,}|\*{3,}|_{3,})$", stripped):
+            hr_p = doc.add_paragraph()
+            hr_p.paragraph_format.space_before = Pt(4)
+            hr_p.paragraph_format.space_after = Pt(6)
+            pBdr = parse_xml(f'<w:pBdr {nsdecls("w")}><w:bottom w:val="single" w:sz="6" w:space="1" w:color="CBD5E1"/></w:pBdr>')
+            hr_p._p.get_or_add_pPr().append(pBdr)
+            idx += 1
+            continue
+
+        # Headings
+        hm = re.match(r"^(#{1,4})\s+(.+)$", stripped)
+        if hm:
+            lvl = len(hm.group(1))
+            _add_heading_para(lvl, hm.group(2).strip())
+            idx += 1
+            continue
+
+        # Pipe table block
+        if "|" in stripped and idx + 1 < n_lines and "|" in lines[idx + 1]:
+            tbl_lines: List[str] = []
+            while idx < n_lines and "|" in lines[idx].strip() and lines[idx].strip():
+                tbl_lines.append(lines[idx])
+                idx += 1
+            _add_styled_markdown_table(tbl_lines)
+            continue
+
+        # Blockquote block
+        if stripped.startswith(">"):
+            bq_parts: List[str] = []
+            while idx < n_lines and lines[idx].strip().startswith(">"):
+                bq_parts.append(re.sub(r"^>\s?", "", lines[idx].strip()))
+                idx += 1
+            bq_p = doc.add_paragraph()
+            bq_p.paragraph_format.left_indent = Inches(0.25)
+            bq_p.paragraph_format.right_indent = Inches(0.15)
+            bq_p.paragraph_format.space_before = Pt(4)
+            bq_p.paragraph_format.space_after = Pt(6)
+            pPr = bq_p._p.get_or_add_pPr()
+            pPr.append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="F4F7FA"/>'))
+            pPr.append(parse_xml(f'<w:pBdr {nsdecls("w")}><w:left w:val="single" w:sz="18" w:space="8" w:color="2C5282"/></w:pBdr>'))
+            _add_formatted_runs(bq_p, " ".join(bq_parts), base_size_pt=10.0, base_color=SLATE_BLUE, base_italic=True)
+            continue
+
+        # Bullet list items (support basic nesting via leading spaces)
+        bm = re.match(r"^(\s*)[-*+]\s+(.+)$", raw_ln)
+        if bm:
+            indent_lvl = min(2, len(bm.group(1)) // 2)
+            bp = doc.add_paragraph(style="List Bullet")
+            bp.paragraph_format.space_before = Pt(1)
+            bp.paragraph_format.space_after = Pt(2.5)
+            if indent_lvl > 0:
+                bp.paragraph_format.left_indent = Inches(0.25 + 0.22 * indent_lvl)
+            _add_formatted_runs(bp, bm.group(2).strip(), base_size_pt=10.2)
+            idx += 1
+            continue
+
+        # Numbered list items
+        nm = re.match(r"^(\s*)(\d+[.)])\s+(.+)$", raw_ln)
+        if nm:
+            indent_lvl = min(2, len(nm.group(1)) // 2)
+            np_p = doc.add_paragraph()
+            np_p.paragraph_format.left_indent = Inches(0.25 + 0.22 * indent_lvl)
+            np_p.paragraph_format.first_line_indent = Inches(-0.18)
+            np_p.paragraph_format.space_before = Pt(1)
+            np_p.paragraph_format.space_after = Pt(2.5)
+            num_run = np_p.add_run(f"{nm.group(2)} ")
+            num_run.bold = True
+            num_run.font.name = "Calibri"
+            num_run.font.size = Pt(10.2)
+            num_run.font.color.rgb = NAVY
+            _add_formatted_runs(np_p, nm.group(3).strip(), base_size_pt=10.2)
+            idx += 1
+            continue
+
+        # Standard paragraph (collect contiguous non-structural lines)
+        para_lines = [stripped]
+        idx += 1
+        while idx < n_lines:
+            nxt = lines[idx]
+            nxt_s = nxt.strip()
+            if (
+                not nxt_s
+                or nxt_s.startswith(("#", ">", "```"))
+                or re.match(r"^(?:-{3,}|\*{3,}|_{3,})$", nxt_s)
+                or re.match(r"^\s*[-*+]\s+", nxt)
+                or re.match(r"^\s*\d+[.)]\s+", nxt)
+                or ("|" in nxt_s and idx + 1 < n_lines and "|" in lines[idx + 1])
+            ):
+                break
+            para_lines.append(nxt_s)
+            idx += 1
+
+        para = doc.add_paragraph()
+        para.paragraph_format.space_before = Pt(0)
+        para.paragraph_format.space_after = Pt(5.5)
+        para.paragraph_format.line_spacing = 1.15
+        _add_formatted_runs(para, " ".join(para_lines), base_size_pt=10.5)
+
+    doc.save(out_path)
+    word_count = len(clean_md.split())
+    return {
+        "status": "success",
+        "file_path": out_path,
+        "filename": safe_fn,
+        "word_count": word_count,
+        "char_count": len(clean_md),
+    }

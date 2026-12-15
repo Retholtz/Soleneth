@@ -1125,6 +1125,7 @@ class TestTypedMacroSchemaAndAdHocSequenceTool(unittest.TestCase):
                 "topic_jokes": False,
                 "topic_facts": True,
                 "topic_relevant": True,
+                "topic_pop_culture": False,
                 "chat_local": False,
                 "chat_system": False,
                 "chat_npc": False,
@@ -1686,7 +1687,7 @@ class TestProjectTrackerConstructionPOIAndCargoManifest(unittest.TestCase):
                 el_adp._parse_event_line(json.dumps({"event": "StartJump", "JumpType": "Hyperspace", "StarSystem": "Deciat", "StarClass": "K"}))
                 self.assertEqual(el_adp.get_state()["next_star_scoopable"], "Scoopable (KGBFOAM)")
                 el_adp._parse_event_line(json.dumps({"event": "StartJump", "JumpType": "Hyperspace", "StarSystem": "HIP 1", "StarClass": "L"}))
-                self.assertEqual(el_adp.get_state()["next_star_scoopable"], "NOT scoopable")
+                self.assertEqual(el_adp.get_state()["next_star_scoopable"], "Brown Dwarf — NOT scoopable")
                 el_adp._poll_status_file()
                 self.assertAlmostEqual(el_adp.get_state()["fuel_pct"], 9.4, places=1)
                 self.assertTrue(any(ev_t == "FuelLevel" for ev_t, _ in fired_events))
@@ -2845,6 +2846,220 @@ class TestProjectTrackerConstructionPOIAndCargoManifest(unittest.TestCase):
                 self.assertEqual(mock_intel.call_count, 2)
                 self.assertEqual(mock_dispatch.call_count, 2)
             mgr.close()
+
+    def test_pop_culture_chitchat_toggle_and_genre_prompt(self):
+        from core.game_manager import GameManager
+        from core.game_triggers import CompanionChitChatManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            games_dir = os.path.join(tmpdir, "games")
+            os.makedirs(games_dir, exist_ok=True)
+            with open(os.path.join(games_dir, "elite_dangerous.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "display_name": "Elite Dangerous",
+                        "universe_name": "Milky Way",
+                        "module_id": "elite_dangerous",
+                    },
+                    f,
+                )
+            with open(os.path.join(games_dir, "crimson_desert.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "display_name": "Crimson Desert",
+                        "universe_name": "Pywel",
+                        "module_id": "crimson_desert",
+                    },
+                    f,
+                )
+            mgr = GameManager(profiles_path=None, games_dir=games_dir)
+            mgr._get_module_local_profile_cfg = lambda *a, **kw: None
+            cc = CompanionChitChatManager(mgr, engine=None)
+            try:
+                res = mgr.set_chitchat_settings("elite_dangerous", frequency="occasional", topic_pop_culture=True)
+                self.assertTrue(res["success"])
+                self.assertTrue(res["topic_pop_culture"])
+                saved = mgr.get_chitchat_settings("elite_dangerous")
+                self.assertTrue(saved["topic_pop_culture"])
+
+                # Only topic_pop_culture enabled -> picks "pop_culture" exclusively
+                only_pop = {
+                    "topic_jokes": False,
+                    "topic_facts": False,
+                    "topic_relevant": False,
+                    "topic_pop_culture": True,
+                }
+                ang_only, _ = cc._pick_idle_banter_angle(only_pop, game_id="elite_dangerous")
+                self.assertEqual(ang_only, "pop_culture")
+
+                # Combined with topic_relevant -> pops up periodically (~1 in 4) without back-to-back repeats
+                mixed = {
+                    "topic_jokes": False,
+                    "topic_facts": False,
+                    "topic_relevant": True,
+                    "topic_pop_culture": True,
+                }
+                rolled = [cc._pick_idle_banter_angle(mixed, game_id="elite_dangerous")[0] for _ in range(8)]
+                self.assertIn("pop_culture", rolled)
+                for a, b in zip(rolled, rolled[1:]):
+                    self.assertFalse(a == "pop_culture" and b == "pop_culture")
+
+                # Prompts embed game title/universe and warn against cross-genre references
+                ed_prompt = cc._build_chitchat_prompt("elite_dangerous", "Cruising in Sol", saved, banter_angle="pop_culture")
+                cd_prompt = cc._build_chitchat_prompt("crimson_desert", "Riding through Pywel", saved, banter_angle="pop_culture")
+                self.assertIn("Elite Dangerous", ed_prompt)
+                self.assertIn("Crimson Desert", cd_prompt)
+                self.assertIn("NEVER cross genres", ed_prompt)
+                self.assertIn("NEVER cross genres", cd_prompt)
+            finally:
+                cc.stop()
+                mgr.close()
+
+    def test_search_and_route_destination_target_mode_vision_and_fallback(self):
+        from core.game_modules import get_module_for_game
+        from core.game_nav import GameNavigator
+
+        mod = get_module_for_game("elite_dangerous")
+        self.assertIsInstance(mod, dict)
+        sr = (mod.get("map_controls") or {}).get("search_routing") or {}
+        self.assertEqual(sr.get("map_open_telemetry_field"), "gui_focus")
+        self.assertEqual(sr.get("map_open_telemetry_value"), 6)
+        self.assertTrue(sr.get("prefer_target_key_first"))
+        self.assertEqual(sr.get("target_verify_telemetry_field"), "destination_name")
+        t_steps = sr.get("target_post_input_keys") or []
+        self.assertEqual(len(t_steps), 12)
+        self.assertEqual(t_steps[2].get("bind_actions"), ["galaxy cam yaw left", "CamYawLeft"])
+        self.assertEqual(t_steps[3].get("bind_actions"), ["ui panel right", "UI_Right"])
+        for down_step in t_steps[4:]:
+            self.assertEqual(down_step.get("bind_actions"), ["ui panel down", "UI_Down"])
+
+        keybinds = {
+            "ui panel up": {"key": "w", "device": "keyboard", "action_id": "UI_Up"},
+            "ui panel down": {"key": "s", "device": "keyboard", "action_id": "UI_Down"},
+            "ui panel right": {"key": "d", "device": "keyboard", "action_id": "UI_Right"},
+            "ui panel select": {"key": "space", "device": "keyboard", "action_id": "UI_Select"},
+            "galaxy map open": {"key": "m", "device": "keyboard", "action_id": "GalaxyMapOpen"},
+            "galaxy cam yaw left": {"key": "q", "device": "keyboard", "action_id": "CamYawLeft"},
+        }
+
+        # 1. Pure-keyboard zero-Vision target path (gui_focus=0 -> opens map, runs Down x8 macro, zero Vision calls)
+        mock_adapter = MagicMock()
+        mock_adapter.get_state.return_value = {
+            "gui_focus": 0,
+            "destination_name": "Byoomi RX-S d4-3235",
+            "route_destination": "Other System",
+            "route_jumps": 7,
+        }
+        nav = GameNavigator(
+            client=MagicMock(),
+            target_process="EliteDangerous64.exe",
+            map_controls=mod["map_controls"],
+            keybinds=keybinds,
+            telemetry_adapter=mock_adapter,
+        )
+
+        sent_keys = []
+        with patch("tools.clipboard.set_clipboard_text", return_value=True), \
+             patch("tools.os_controls.focus_window"), \
+             patch("tools.os_controls.send_directinput_combo"), \
+             patch("tools.os_controls.nudge_mouse_relative"), \
+             patch("core.game_nav.move_mouse_absolute"), \
+             patch("core.game_nav.time.sleep"), \
+             patch("core.game_nav.send_directinput_key", side_effect=lambda k, duration_sec=0.1: sent_keys.append((k, duration_sec))), \
+             patch("core.game_nav.click_mouse_button") as mock_click, \
+             patch.object(nav, "capture_viewport", return_value=(b"jpg", 1920, 1080)) as mock_cap, \
+             patch.object(nav, "is_map_screen", return_value=False) as mock_is_map, \
+             patch.object(nav, "locate_ui_element_point", return_value=(1820, 310)) as mock_locate:
+            res = nav.search_and_route_destination("Byoomi RX-S d4-3235", route_action="target")
+
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["route_action"], "target")
+        self.assertTrue(res["verified"])
+        self.assertEqual(res["route_jumps"], 1)
+        self.assertIn("Target locked and confirmed", res["message"])
+        mock_cap.assert_not_called()
+        mock_is_map.assert_not_called()
+        mock_locate.assert_not_called()
+        mock_click.assert_not_called()
+        self.assertEqual(
+            [k for k, _ in sent_keys],
+            ["m", "w", "space", "s", "space", "q", "d", "s", "s", "s", "s", "s", "s", "s", "s", "space", "m"],
+        )
+        # Verify q hold duration (0.25s) and final target space tap duration (0.12s)
+        self.assertAlmostEqual(sent_keys[5][1], 0.25, places=6)
+        self.assertAlmostEqual(sent_keys[-2][1], 0.12, places=6)
+
+        # 2. Already-open Galaxy Map (gui_focus=6) skips is_map_screen AND skips opening 'm', still closes map at end
+        mock_adapter.get_state.return_value = {
+            "gui_focus": 6,
+            "destination_name": "Byoomi RX-S d4-3235",
+        }
+        sent_keys_open = []
+        with patch("tools.clipboard.set_clipboard_text", return_value=True), \
+             patch("tools.os_controls.focus_window"), \
+             patch("tools.os_controls.send_directinput_combo"), \
+             patch("tools.os_controls.nudge_mouse_relative"), \
+             patch("core.game_nav.move_mouse_absolute"), \
+             patch("core.game_nav.time.sleep"), \
+             patch("core.game_nav.send_directinput_key", side_effect=lambda k, duration_sec=0.1: sent_keys_open.append((k, duration_sec))), \
+             patch("core.game_nav.click_mouse_button"), \
+             patch.object(nav, "capture_viewport", return_value=(b"jpg", 1920, 1080)) as mock_cap2, \
+             patch.object(nav, "is_map_screen", return_value=False) as mock_is_map2, \
+             patch.object(nav, "locate_ui_element_point", return_value=(1820, 310)) as mock_locate2:
+            res_open = nav.search_and_route_destination("Byoomi RX-S d4-3235", route_action="target")
+
+        self.assertEqual(res_open["status"], "success")
+        self.assertTrue(res_open["verified"])
+        mock_cap2.assert_not_called()
+        mock_is_map2.assert_not_called()
+        mock_locate2.assert_not_called()
+        self.assertEqual(
+            [k for k, _ in sent_keys_open],
+            ["w", "space", "s", "space", "q", "d", "s", "s", "s", "s", "s", "s", "s", "s", "space", "m"],
+        )
+
+        # 3. Vision fallback when keyboard target does not verify destination_name initially
+        vision_clicked = {"done": False}
+
+        def _dynamic_state():
+            return {
+                "gui_focus": 6,
+                "destination_name": "Byoomi RX-S d4-3235" if vision_clicked["done"] else "",
+            }
+
+        mock_adapter_fb = MagicMock()
+        mock_adapter_fb.get_state.side_effect = _dynamic_state
+        nav_fb = GameNavigator(
+            client=MagicMock(),
+            target_process="EliteDangerous64.exe",
+            map_controls=mod["map_controls"],
+            keybinds=keybinds,
+            telemetry_adapter=mock_adapter_fb,
+        )
+        click_calls_fb = []
+
+        def _do_click(btn="left", hold_duration=0.06):
+            vision_clicked["done"] = True
+            click_calls_fb.append((btn, hold_duration))
+
+        with patch("tools.clipboard.set_clipboard_text", return_value=True), \
+             patch("tools.os_controls.focus_window"), \
+             patch("tools.os_controls.send_directinput_combo"), \
+             patch("tools.os_controls.nudge_mouse_relative"), \
+             patch("core.game_nav.move_mouse_absolute"), \
+             patch("core.game_nav.time.sleep"), \
+             patch("core.game_nav.send_directinput_key"), \
+             patch("core.game_nav.click_mouse_button", side_effect=_do_click), \
+             patch("core.game_nav.time.time", side_effect=[0.0 + i * 1.0 for i in range(40)]), \
+             patch.object(nav_fb, "capture_viewport", return_value=(b"jpg", 1920, 1080)), \
+             patch.object(nav_fb, "locate_ui_element_point", return_value=(1820, 810)) as mock_locate_fb:
+            res_fb = nav_fb.search_and_route_destination("Byoomi RX-S d4-3235", route_action="target")
+
+        self.assertEqual(res_fb["status"], "success")
+        self.assertEqual(res_fb["route_action"], "target")
+        self.assertTrue(res_fb["verified"])
+        mock_locate_fb.assert_called_once()
+        self.assertEqual(click_calls_fb, [("left", 0.12)])
 
 
 if __name__ == "__main__":

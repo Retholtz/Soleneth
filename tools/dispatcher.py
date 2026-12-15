@@ -1013,6 +1013,23 @@ DELEGATE_HEAVY_TASK_DECLARATION = {
                 "type": "STRING",
                 "enum": ["create", "append", "replace"],
                 "description": "How to write a research_dossier: 'create' (default for new dossiers), 'append' (synthesize only the new section/references and append to target_dossier_path), or 'replace' (output the complete revised dossier to overwrite target_dossier_path in place)."
+            },
+            "use_google_search": {
+                "type": "BOOLEAN",
+                "description": "Whether Tier 3 should run live Google Search grounding to find external websites, benchmarks, courses, or peer policies (default false unless external/web research is requested)."
+            },
+            "project_id": {
+                "type": "STRING",
+                "description": "Optional active project ID to attach uploaded project files and mirror/save outputs into."
+            },
+            "output_format": {
+                "type": "STRING",
+                "enum": ["dossier", "docx", "md"],
+                "description": "Target file format for the generated document: 'dossier' (Markdown in Documents -> Dossiers), 'docx' (styled Word .docx in Documents -> DOCX), or 'md' (project markdown)."
+            },
+            "save_to_documents_hub": {
+                "type": "BOOLEAN",
+                "description": "When project_id is active: true saves to Soleneth Documents Hub AND mirrors into project files; false saves solely in the project folder."
             }
         },
         "required": ["task_type", "title", "instructions"]
@@ -2273,6 +2290,14 @@ class ToolDispatcher:
 
 
     def notify(self, event_type: str, data: dict):
+        if event_type == "chat_event" and isinstance(data, dict) and "workspace_type" not in data:
+            eng = getattr(self, "engine", None)
+            if eng is not None and getattr(eng, "active_workspace_type", "general") == "project":
+                data = {
+                    **data,
+                    "workspace_type": "project",
+                    "context_id": getattr(eng, "active_workspace_context_id", "default"),
+                }
         if self.on_event:
             try:
                 self.on_event(event_type, data)
@@ -3358,13 +3383,19 @@ class ToolDispatcher:
                 title = str(args.get("title", "Heavy_Task")).strip() or "Heavy_Task"
                 instructions = str(args.get("instructions", "")).strip()
                 context_data = str(args.get("context_data", "")).strip()
-                try:
-                    from core.document_viewer import format_active_viewer_context
-                    viewer_ctx = format_active_viewer_context()
-                    if viewer_ctx and viewer_ctx not in context_data and viewer_ctx not in instructions:
-                        context_data = f"{viewer_ctx}\n\n{context_data}".strip()
-                except Exception:
-                    pass
+                eng = getattr(self, "engine", None)
+                in_project_ws = bool(
+                    args.get("project_id")
+                    or (eng is not None and getattr(eng, "active_workspace_type", "") == "project")
+                )
+                if not in_project_ws:
+                    try:
+                        from core.document_viewer import format_active_viewer_context
+                        viewer_ctx = format_active_viewer_context()
+                        if viewer_ctx and viewer_ctx not in context_data and viewer_ctx not in instructions:
+                            context_data = f"{viewer_ctx}\n\n{context_data}".strip()
+                    except Exception:
+                        pass
                 category = str(args.get("category", "general"))
                 open_immediately = bool(args.get("open_immediately", False))
                 execute_if_code = bool(args.get("execute_if_code", True))
@@ -3374,7 +3405,7 @@ class ToolDispatcher:
                 update_mode = str(args.get("update_mode", "create") or "create").strip().lower()
                 target_app = str(args.get("target_app", "")).strip()
                 if not target_app or target_app.lower() in ("chrome", "browser"):
-                    if any(kw in instructions.lower() or kw in title.lower() for kw in ("google doc", "google docs", "docs", "doc")):
+                    if not in_project_ws and any(kw in instructions.lower() or kw in title.lower() for kw in ("google doc", "google docs")):
                         target_app = "google docs"
                     elif not target_app:
                         target_app = "google docs"
@@ -3394,6 +3425,14 @@ class ToolDispatcher:
                     heavy_kwargs["target_dossier_path"] = target_dossier_path
                 if update_mode != "create":
                     heavy_kwargs["update_mode"] = update_mode
+                if "use_google_search" in args:
+                    heavy_kwargs["use_google_search"] = bool(args.get("use_google_search"))
+                if args.get("project_id"):
+                    heavy_kwargs["project_id"] = str(args.get("project_id")).strip()
+                if args.get("output_format"):
+                    heavy_kwargs["output_format"] = str(args.get("output_format")).strip().lower()
+                if "save_to_documents_hub" in args and args.get("save_to_documents_hub") is not None:
+                    heavy_kwargs["save_to_documents_hub"] = bool(args.get("save_to_documents_hub"))
                 result = await self.execute_heavy_task(**heavy_kwargs)
                 from core.model_discovery import resolve_tier_model
                 _, _, t3_label = resolve_tier_model(self.config_getter() if self.config_getter else {}, tier=3)
@@ -3679,35 +3718,209 @@ class ToolDispatcher:
         is_dossier: bool = False,
         target_dossier_path: Optional[str] = None,
         update_mode: str = "create",
+        project_id: Optional[str] = None,
+        output_format: str = "dossier",
+        save_to_documents_hub: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        """Exports heavy-model markdown to disk (or updates an existing dossier in place) and optionally pastes + captures verification snapshot."""
-        export_kwargs: Dict[str, Any] = {
-            "title": title,
-            "content_markdown": markdown_content,
-            "category": category,
-            "open_immediately": open_immediately,
-        }
-        if target_dossier_path or (update_mode and update_mode != "create"):
-            export_kwargs["target_path"] = target_dossier_path
-            export_kwargs["update_mode"] = update_mode
+        """Exports heavy-model markdown to disk (Documents Hub and/or active Project) and optionally pastes externally."""
+        active_pid = str(project_id or "").strip() or None
+        proj_svc = getattr(self, "project_service", None) or getattr(getattr(self, "engine", None), "project_service", None)
+        eff_format = str(output_format or "dossier").strip().lower()
+        if eff_format in ("doc", "docs", "word"):
+            eff_format = "docx"
+        elif eff_format not in ("dossier", "docx", "md"):
+            eff_format = "dossier"
 
-        dossier_res = export_research_dossier(**export_kwargs)
-        if not isinstance(dossier_res, dict) or dossier_res.get("status") != "success":
-            return dossier_res if isinstance(dossier_res, dict) else {"status": "error", "message": "Dossier export failed."}
+        if active_pid and proj_svc:
+            save_hub = bool(save_to_documents_hub) if save_to_documents_hub is not None else False
+            safe_stem = re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', "_", str(title or "Document").strip()).strip("._")[:64] or "Document"
 
+            if not save_hub:
+                if eff_format == "docx":
+                    from core.document_compiler import compile_markdown_to_docx
+                    p_dir = proj_svc.get_project_dir(active_pid)
+                    comp = compile_markdown_to_docx(
+                        title=title,
+                        markdown_content=markdown_content,
+                        output_dir=p_dir,
+                        filename=f"{safe_stem}.docx",
+                    )
+                    if comp.get("status") != "success":
+                        return comp
+                    with open(comp["file_path"], "rb") as f:
+                        raw_bytes = f.read()
+                    meta = proj_svc.add_file(
+                        project_id=active_pid,
+                        filename=comp["filename"],
+                        content_bytes=raw_bytes,
+                        source_type="agent_artifact",
+                    )
+                    saved_fp = comp["file_path"]
+                    saved_fn = meta["filename"]
+                else:
+                    saved_fn = f"{safe_stem}.md"
+                    meta = proj_svc.add_file(
+                        project_id=active_pid,
+                        filename=saved_fn,
+                        content_bytes=markdown_content.encode("utf-8"),
+                        source_type="agent_artifact",
+                    )
+                    saved_fn = meta["filename"]
+                    saved_fp = os.path.join(proj_svc.get_project_dir(active_pid), saved_fn)
+
+                self.notify("project_update", {"project_id": active_pid})
+                return {
+                    "status": "success",
+                    "task_type": task_type,
+                    "format": eff_format if eff_format == "docx" else "md",
+                    "project_id": active_pid,
+                    "saved_to_documents_hub": False,
+                    "file_path": saved_fp,
+                    "filename": saved_fn,
+                    "char_count": len(markdown_content),
+                    "updated": False,
+                    "update_mode": "create",
+                    "pasted": False,
+                    "pasted_to_doc": False,
+                    "directive": (
+                        f"Saved '{saved_fn}' directly inside project '{active_pid}' ({len(markdown_content):,} chars) "
+                        f"via Tier 3 ({heavy_model}). Present a clear, grounded summary to the user."
+                    ),
+                }
+
+            # Dual-save: save into Documents Hub (data/docx or data/dossiers) AND mirror into project files
+            if eff_format == "docx":
+                from core.document_compiler import compile_markdown_to_docx
+                comp = compile_markdown_to_docx(title=title, markdown_content=markdown_content)
+                if comp.get("status") != "success":
+                    return comp
+                hub_fp = comp["file_path"]
+                hub_fn = comp["filename"]
+                mir_res = proj_svc.mirror_file_to_project(
+                    project_id=active_pid,
+                    source_path=hub_fp,
+                    source_type="agent_artifact",
+                    documents_hub_category="docx",
+                    documents_hub_filename=hub_fn,
+                )
+                self.notify("documents_updated", {"category": "docx", "filename": hub_fn})
+                self.notify("project_update", {"project_id": active_pid})
+                return {
+                    "status": "success",
+                    "task_type": task_type,
+                    "format": "docx",
+                    "project_id": active_pid,
+                    "saved_to_documents_hub": True,
+                    "documents_hub_category": "docx",
+                    "file_path": hub_fp,
+                    "filename": hub_fn,
+                    "project_file": mir_res.get("saved"),
+                    "char_count": len(markdown_content),
+                    "updated": False,
+                    "update_mode": "create",
+                    "pasted": False,
+                    "pasted_to_doc": False,
+                    "directive": (
+                        f"Compiled styled Word document '{hub_fn}' into Documents -> DOCX ('{hub_fp}') and mirrored a copy "
+                        f"into project '{active_pid}' via Tier 3 ({heavy_model}). Summarize key findings clearly."
+                    ),
+                }
+            else:
+                export_kwargs = {
+                    "title": title,
+                    "content_markdown": markdown_content,
+                    "category": category,
+                    "open_immediately": False,
+                }
+                if target_dossier_path or (update_mode and update_mode != "create"):
+                    export_kwargs["target_path"] = target_dossier_path
+                    export_kwargs["update_mode"] = update_mode
+                dossier_res = export_research_dossier(**export_kwargs)
+                if not isinstance(dossier_res, dict) or dossier_res.get("status") != "success":
+                    return dossier_res if isinstance(dossier_res, dict) else {"status": "error", "message": "Dossier export failed."}
+                hub_fp = dossier_res["file_path"]
+                hub_fn = dossier_res.get("filename") or os.path.basename(hub_fp)
+                mir_res = proj_svc.mirror_file_to_project(
+                    project_id=active_pid,
+                    source_path=hub_fp,
+                    source_type="agent_artifact",
+                    documents_hub_category="dossiers",
+                    documents_hub_filename=hub_fn,
+                )
+                self.notify("documents_updated", {"category": "dossiers", "filename": hub_fn})
+                self.notify("project_update", {"project_id": active_pid})
+                return {
+                    "status": "success",
+                    "task_type": task_type,
+                    "format": "dossier",
+                    "project_id": active_pid,
+                    "saved_to_documents_hub": True,
+                    "documents_hub_category": "dossiers",
+                    "file_path": hub_fp,
+                    "filename": hub_fn,
+                    "project_file": mir_res.get("saved"),
+                    "char_count": dossier_res.get("char_count", len(markdown_content)),
+                    "updated": bool(dossier_res.get("updated")),
+                    "update_mode": str(dossier_res.get("update_mode") or update_mode or "create"),
+                    "pasted": False,
+                    "pasted_to_doc": False,
+                    "directive": (
+                        f"Saved dossier '{hub_fn}' into Documents -> Dossiers ('{hub_fp}') and mirrored a copy "
+                        f"into project '{active_pid}' via Tier 3 ({heavy_model}). Summarize key findings clearly."
+                    ),
+                }
+
+        # Standard non-project document finalization
+        if eff_format == "docx" and not target_dossier_path:
+            from core.document_compiler import compile_markdown_to_docx
+            comp = compile_markdown_to_docx(title=title, markdown_content=markdown_content)
+            if comp.get("status") != "success":
+                return comp
+            self.notify("documents_updated", {"category": "docx", "filename": comp["filename"]})
+            dossier_res = {
+                "status": "success",
+                "file_path": comp["file_path"],
+                "filename": comp["filename"],
+                "char_count": len(markdown_content),
+                "updated": False,
+                "update_mode": "create",
+            }
+        else:
+            export_kwargs = {
+                "title": title,
+                "content_markdown": markdown_content,
+                "category": category,
+                "open_immediately": open_immediately,
+            }
+            if target_dossier_path or (update_mode and update_mode != "create"):
+                export_kwargs["target_path"] = target_dossier_path
+                export_kwargs["update_mode"] = update_mode
+
+            dossier_res = export_research_dossier(**export_kwargs)
+            if not isinstance(dossier_res, dict) or dossier_res.get("status") != "success":
+                return dossier_res if isinstance(dossier_res, dict) else {"status": "error", "message": "Dossier export failed."}
+
+        inst_low = instructions.lower()
+        title_low = title.lower()
+        refers_to_local_hub = any(
+            kw in inst_low
+            for kw in ("document section", "documents hub", "documents tab", "in docs", "\\documents\\", "/documents/")
+        )
         if paste_to_active_doc is False:
             should_paste = False
         elif paste_to_active_doc is True:
             should_paste = True
+        elif refers_to_local_hub:
+            should_paste = False
         else:
             should_paste = any(
-                kw in instructions.lower() or kw in title.lower()
-                for kw in ("doc", "google doc", "docs", "document canvas", "active doc", "paste")
+                kw in inst_low or kw in title_low
+                for kw in ("google doc", "google docs", "document canvas", "active doc", "paste into", "paste to", "open word")
             )
 
         effective_target = target_app
         if not effective_target or effective_target.lower() in ("chrome", "browser"):
-            if any(kw in instructions.lower() or kw in title.lower() for kw in ("google doc", "google docs", "docs", "doc")):
+            if any(kw in inst_low or kw in title_low for kw in ("google doc", "google docs")):
                 effective_target = "google docs"
             elif not effective_target:
                 effective_target = "google docs"
@@ -3798,6 +4011,10 @@ class ToolDispatcher:
         target_app: str = "chrome",
         target_dossier_path: Optional[str] = None,
         update_mode: str = "create",
+        use_google_search: bool = False,
+        project_id: Optional[str] = None,
+        output_format: str = "dossier",
+        save_to_documents_hub: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
         Executes a complex task on demand using the Tier 3 Heavy Reasoning Model (Gemini 4 Argon).
@@ -3829,12 +4046,80 @@ class ToolDispatcher:
             except Exception as exc:
                 logger.warning("[DISPATCHER] Game Mode check failed in execute_heavy_task: %s", exc)
 
+        resolved_project_id: Optional[str] = str(project_id or "").strip() or None
+        eng = getattr(self, "engine", None)
+        proj_svc = getattr(self, "project_service", None) or (getattr(eng, "project_service", None) if eng is not None else None)
+        if not resolved_project_id and eng is not None and getattr(eng, "active_workspace_type", "") == "project":
+            resolved_project_id = (
+                getattr(eng, "active_workspace_context_id", None)
+                or (proj_svc.data.get("active_project") if proj_svc else None)
+            )
+
+        effective_save_to_hub = save_to_documents_hub
+        if resolved_project_id and effective_save_to_hub is None:
+            effective_save_to_hub = bool(re.search(
+                r"\b(documents?\s+section|in\s+(?:our\s+)?docs|documents?\s*(?:/|\\)\s*docs|documents?\s+hub|dossier|docx|word\s+doc)\b",
+                f"{title} {instructions}",
+                flags=re.IGNORECASE,
+            ))
+
+        effective_output_format = str(output_format or "dossier").strip().lower()
+        if effective_output_format in ("doc", "docs", "word"):
+            effective_output_format = "docx"
+        if resolved_project_id and effective_output_format == "dossier" and effective_save_to_hub:
+            if re.search(r"\b(docs|docx|word\s+doc|document\s+section\s*\(docs\)|\\documents\\docs)\b", f"{title} {instructions}", flags=re.IGNORECASE) and "dossier" not in instructions.lower():
+                effective_output_format = "docx"
+
+        def _attach_project_context(raw_context: str) -> str:
+            if not resolved_project_id or not proj_svc:
+                return raw_context
+            if "=== PROJECT FILE:" in (raw_context or ""):
+                return raw_context
+            try:
+                bundle = proj_svc.collect_project_documents_context(resolved_project_id, max_tokens=60000)
+                doc_txt = (bundle.get("text") or "").strip()
+                if not doc_txt:
+                    return raw_context
+                prefix = (
+                    f"=== AUTHORITATIVE PROJECT DOCUMENTS (project={resolved_project_id}) ===\n"
+                    f"CRITICAL: Base all policy analysis, revisions, and facts verbatim on these uploaded project documents.\n\n"
+                    f"{doc_txt}\n"
+                    f"=== END AUTHORITATIVE PROJECT DOCUMENTS ==="
+                )
+                return f"{prefix}\n\n{raw_context}".strip() if raw_context else prefix
+            except Exception as p_err:
+                logger.warning(f"[HEAVY_TASK] Project doc attachment failed: {p_err}")
+                return raw_context
+
+        def _extract_grounding_sources_markdown(resp: Any) -> str:
+            try:
+                cands = getattr(resp, "candidates", None) or []
+                if not cands:
+                    return ""
+                gm = getattr(cands[0], "grounding_metadata", None)
+                chunks = getattr(gm, "grounding_chunks", None) or []
+                links: List[str] = []
+                seen_uris = set()
+                for ch in chunks:
+                    web = getattr(ch, "web", None)
+                    uri = str(getattr(web, "uri", "") or "").strip() if web else ""
+                    ttl = str(getattr(web, "title", "") or uri).strip() if web else ""
+                    if uri and uri not in seen_uris:
+                        seen_uris.add(uri)
+                        links.append(f"- [{ttl}]({uri})")
+                if not links:
+                    return ""
+                return "\n\n## Verified Web Sources\n" + "\n".join(links[:20])
+            except Exception:
+                return ""
+
         def _auto_attach_referenced_dossiers(
             raw_instructions: str,
             raw_context: str,
             extra_paths: Optional[List[str]] = None,
         ) -> str:
             """If instructions/context mention a local dossier .md path without pasting its contents, inject it so Tier 3 never relies on parametric memory."""
+            raw_context = _attach_project_context(raw_context)
             combined = f"{raw_instructions}\n{raw_context}"
             matches = re.findall(r"(?:[A-Za-z]:[\\/])?[\w./\\-]*dossiers[\\/][\w.-]+\.md", combined, flags=re.IGNORECASE)
             candidates = list(extra_paths or []) + matches
@@ -4022,17 +4307,19 @@ class ToolDispatcher:
             thinking_level=thinking_level,
             thinking_budget=int(cfg.get("tier2_thinking_budget", 2048)),
         )
+        gen_kwargs: Dict[str, Any] = {
+            "thinking_config": thinking_cfg,
+            "temperature": 0.3,
+        }
         if is_gemini4:
-            gen_config = types.GenerateContentConfig(
-                thinking_config=thinking_cfg,
-                max_output_tokens=65536,
-                temperature=0.3
-            )
-        else:
-            gen_config = types.GenerateContentConfig(
-                thinking_config=thinking_cfg,
-                temperature=0.3
-            )
+            gen_kwargs["max_output_tokens"] = 65536
+        if use_google_search:
+            gen_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+            try:
+                gen_kwargs["tool_config"] = types.ToolConfig(include_server_side_tool_invocations=True)
+            except Exception:
+                pass
+        gen_config = types.GenerateContentConfig(**gen_kwargs)
 
         is_correspondence = (
             task_type in ("correspondence", "letter", "email", "document_draft")
@@ -4047,13 +4334,14 @@ class ToolDispatcher:
         )
 
         if is_correspondence:
+            corr_context = _attach_project_context(context_data)
             prompt = (
                 f"You are Soleneth's Tier 3 Reasoning Engine ({tier3_full}). Draft high-caliber, polished, ready-to-use "
                 f"written correspondence for: '{title}'.\n\n"
                 f"Instructions:\n{instructions}\n\n"
             )
-            if context_data:
-                prompt += f"Context & Background Data:\n{context_data}\n\n"
+            if corr_context:
+                prompt += f"Context & Background Data:\n{corr_context}\n\n"
             prompt += (
                 "Formatting & Tone Requirements:\n"
                 "- Produce ONLY the requested correspondence (e.g. letter, email draft, speech, or announcement) formatted cleanly in Markdown.\n"
@@ -4110,6 +4398,9 @@ class ToolDispatcher:
                     target_app=target_app,
                     heavy_model=heavy_model,
                     is_dossier=False,
+                    project_id=resolved_project_id,
+                    output_format=effective_output_format,
+                    save_to_documents_hub=effective_save_to_hub,
                 )
             except Exception as e:
                 logger.error(f"[HEAVY_TASK] Correspondence drafting failed: {e}")
@@ -4225,6 +4516,10 @@ class ToolDispatcher:
                 raw_markdown_content = getattr(response, "text", "") or ""
                 if not raw_markdown_content.strip():
                     return {"status": "error", "message": "Heavy reasoning model returned empty content."}
+                if use_google_search and "## Verified Web Sources" not in raw_markdown_content:
+                    sources_md = _extract_grounding_sources_markdown(response)
+                    if sources_md:
+                        raw_markdown_content = raw_markdown_content.rstrip() + sources_md
 
                 # Extract & persist single-source-of-truth lecture_spec.json under outputs/<job_id>/
                 lecture_spec_path = ""
@@ -4267,6 +4562,9 @@ class ToolDispatcher:
                     is_dossier=True,
                     target_dossier_path=resolved_dossier_target,
                     update_mode=effective_dossier_mode,
+                    project_id=resolved_project_id,
+                    output_format=effective_output_format,
+                    save_to_documents_hub=effective_save_to_hub,
                 )
                 if lecture_spec_path:
                     final_res["job_id"] = job_id

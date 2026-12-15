@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Soleneth</title>
-  <link rel="stylesheet" href="style.css?v=9">
+  <link rel="stylesheet" href="style.css?v=10">
   <link rel="stylesheet" href="roleplay.css?v=1">
 </head>
 <body>
@@ -447,6 +447,10 @@
                         <input type="checkbox" id="chk-game-chitchat-relevant" checked />
                         <span>🧭 Relevant Info</span>
                       </label>
+                      <label class="game-multi-char-label" for="chk-game-chitchat-pop-culture" title="Occasional genre-matched pop culture winks, references, and rare gender-locked ambient radio cameos fitting the active game.">
+                        <input type="checkbox" id="chk-game-chitchat-pop-culture" />
+                        <span>🎬 Pop Culture</span>
+                      </label>
                     </div>
                     <!-- In-Game Chat Window Channel Reactions (dynamically shown per game module ui_capabilities) -->
                     <div id="game-chat-window-row" style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 4px; width: 100%;">
@@ -838,6 +842,9 @@
                     </div>
                   </div>
                   <div class="plotter-accordion-body" id="plotter-body-neutron">
+                    <div class="plotter-edu-banner" id="plotter-edu-neutron">
+                      <strong>Galaxy Map Setup:</strong> Enable <strong>Fastest Routes</strong> and <strong>Use Jet-Cone Boost</strong> in Elite's Galaxy Map Route Settings. Routes plan jump-by-jump using your <strong>laden range (&minus;0.5 LY safety buffer)</strong> so topping off never breaks jumps, with <strong>⛽ REFUEL</strong> stops scheduled automatically.
+                    </div>
                     <div class="plotter-toolbar" id="settings-toolbar-neutron">
                       <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
                         <input type="text" id="inp-settings-neutron-src" placeholder="Source (current)" style="width:145px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
@@ -1807,7 +1814,10 @@
                 <!-- File Dropzone & URL Input -->
                 <div class="ingestion-tray">
                   <div id="file-dropzone" class="dropzone">
-                    <p>📄 Drag &amp; Drop Files (PDF, DOCX, XLSX, PPTX, MD, TXT, CSV, Code)</p>
+                    <div class="dropzone-stack">
+                      <p>📄 Drag &amp; Drop Files (PDF, DOCX, XLSX, PPTX, MD, TXT, CSV, Code)</p>
+                      <button type="button" id="btn-upload-project-doc" class="cyber-btn btn-primary-sm" title="Browse computer files to upload into this project">📤 Upload Document</button>
+                    </div>
                     <input type="file" id="file-upload-input" multiple style="display: none;">
                   </div>
 
@@ -1849,6 +1859,23 @@
                       <button type="button" id="btn-reset-project-chat" class="cyber-btn-small" title="Reset AI turn memory for this project">✨ Reset Memory</button>
                       <button type="button" id="btn-clear-project-chat" class="cyber-btn-small cyber-btn-ghost-sm" title="Clear this project's chat transcript">🗑️ Clear Chat</button>
                     </div>
+                  </div>
+
+                  <!-- Project Reasoning & Search Controls -->
+                  <div class="project-chat-controls-bar">
+                    <label class="proj-ctrl-label" for="project-reasoning-mode" title="Choose thinking profile for this project (Auto starts on Hydrogen Medium and ramps up to Neon for deep deliverables)">
+                      <span>🧠 Thinking:</span>
+                      <select id="project-reasoning-mode" class="hud-select sm proj-reasoning-select">
+                        <option value="auto" selected>Auto (Hydrogen → Neon)</option>
+                        <option value="hydrogen_medium">Hydrogen (Medium)</option>
+                        <option value="hydrogen_high">Hydrogen (High)</option>
+                        <option value="neon_high">Neon (High)</option>
+                      </select>
+                    </label>
+                    <label class="proj-web-toggle" title="Off by default (strictly reviews project docs unless toggled on or explicitly requested in chat)">
+                      <input type="checkbox" id="project-web-search-toggle">
+                      <span>🌐 Web Search</span>
+                    </label>
                   </div>
 
                   <!-- Quick Chips -->
@@ -8924,16 +8951,55 @@
     </div>
   </div>
 
+  <!-- MODAL: In-App Project Document Viewer -->
+  <div id="modal-project-doc-viewer" class="modal-overlay proj-doc-viewer-modal hidden" role="dialog" aria-modal="true" aria-labelledby="projDocViewerTitle">
+    <div class="modal-card proj-doc-viewer-card">
+      <div class="dossier-toolbar">
+        <div class="dossier-toolbar-meta">
+          <div class="dossier-title-row">
+            <span id="projDocViewerTitle" class="dossier-toolbar-title">Document Preview</span>
+          </div>
+          <span id="projDocViewerMeta" class="dossier-toolbar-sub">Loading...</span>
+        </div>
+        <div class="dossier-toolbar-actions">
+          <div class="dossier-zoom-group" title="Document zoom & width">
+            <button type="button" class="hud-btn-ghost sm" id="projDocZoomOutBtn" title="Zoom out">−</button>
+            <select id="projDocZoomSelect" class="hud-select sm dossier-zoom-select" aria-label="Project Document Zoom">
+              <option value="fit" selected>Fit</option>
+              <option value="0.75">75%</option>
+              <option value="0.9">90%</option>
+              <option value="1">100%</option>
+              <option value="1.25">125%</option>
+              <option value="1.5">150%</option>
+              <option value="1.75">175%</option>
+              <option value="2">200%</option>
+            </select>
+            <button type="button" class="hud-btn-ghost sm" id="projDocZoomInBtn" title="Zoom in">+</button>
+          </div>
+          <button type="button" class="hud-btn-secondary sm" id="projDocCopyRichBtn" title="Copy formatted content for Word or Google Docs">📋 COPY FOR WORD/DOCS</button>
+          <button type="button" class="hud-btn-ghost sm" id="projDocCopyRawBtn" title="Copy raw text / Markdown source">MD</button>
+          <button type="button" class="hud-btn-ghost sm" id="projDocThemeBtn" title="Toggle Paper / Dark reading mode">🌙 DARK</button>
+          <button type="button" class="hud-btn-ghost sm" id="projDocOpenExtBtn" title="Open file in external Windows application">↗ OPEN EXTERNAL</button>
+          <button type="button" class="hud-btn-ghost sm" id="projDocPrintBtn" title="Print or Save as PDF">🖨️ PRINT / PDF</button>
+          <button type="button" class="hud-btn-ghost sm" id="projDocCloseBtn" title="Close preview">✕</button>
+        </div>
+      </div>
+      <div class="dossier-viewer-canvas">
+        <article id="projectDocPaperPage" class="dossier-paper-page"></article>
+      </div>
+    </div>
+  </div>
+
   <div id="dossierPrintMount" class="dossier-print-mount" aria-hidden="true"></div>
 
   <script src="voice_library_modal.js?v=p3"></script>
   <script src="settings.js?v=p16"></script>
   <script src="games_tab.js?v=p17"></script>
   <script src="programs_tab.js?v=p11"></script>
-  <script src="projects.js?v=p12"></script>
+  <script src="projects.js?v=p13"></script>
   <script src="edit_character_modal.js?v=p11"></script>
   <script src="roleplay.js?v=p15"></script>
   <script src="main.js?v=p11"></script>
-  <script src="app.js?v=p15"></script>
+  <script src="app.js?v=p16"></script>
 </body>
 </html>

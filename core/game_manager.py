@@ -2297,6 +2297,7 @@ class GameManager:
             f"   - You are exclusively operating within {universe_name} in {game_title}.\n"
             f"   - Speak, react, and advise solely as the player's in-game companion. Stay 100% in-character at all times.\n"
             f"   - NEVER break the 4th wall by naming real-world game developers, studios, publishers, or patch notes — attribute ships, gear, and world updates to in-universe manufacturers, guilds, or factions instead.\n"
+            f"   - NEVER refer to in-world people, pilots, pirates, traders, authorities, enemies, or crew as 'NPC' or 'NPCs' — always call them by their in-universe role (e.g., pirates, raiders, traders, pilots, security, locals, crew).\n"
             f"   - Always check live telemetry `- Systems:` flags (Night Vision, Lights, Hardpoints, Cargo Scoop, Gear, Silent Running) before giving advice — never tell the player to turn on a system that telemetry shows is already ON.\n"
             f"   - NEVER break character to discuss, explain, or troubleshoot real-world software, programming, Python code, system architecture, desktop bugs, or real-world events.\n"
             f"   - HARDWARE, THERMALS & FPS EXCEPTION: Real-time gaming rig performance metrics (CPU and GPU thermals/temperatures, VRAM allocation, and live FPS/frametime) ARE EXPLICITLY ALLOWED during Game Mode. If the player asks about thermals, temps, FPS, frame rates, or hardware status, DO NOT deflect. Invoke `get_hardware_telemetry` immediately and report the metrics directly.\n"
@@ -5284,6 +5285,7 @@ class GameManager:
                 "topic_jokes": False,
                 "topic_facts": True,
                 "topic_relevant": True,
+                "topic_pop_culture": False,
                 "chat_local": False,
                 "chat_system": False,
                 "chat_npc": False,
@@ -5303,6 +5305,7 @@ class GameManager:
             "topic_jokes": bool(profile.get("chitchat_topic_jokes", False)),
             "topic_facts": bool(profile.get("chitchat_topic_facts", True)),
             "topic_relevant": bool(profile.get("chitchat_topic_relevant", True)),
+            "topic_pop_culture": bool(profile.get("chitchat_topic_pop_culture", False)),
             "chat_local": bool(profile.get("chitchat_chat_local", False)),
             "chat_system": bool(profile.get("chitchat_chat_system", False)),
             "chat_npc": bool(profile.get("chitchat_chat_npc", False)),
@@ -5329,6 +5332,7 @@ class GameManager:
         chat_player: bool = True,
         chat_translate: bool = True,
         ship_scan: bool = False,
+        topic_pop_culture: bool = False,
     ) -> Dict[str, Any]:
         profile = self.get_profile(game_id)
         if not profile:
@@ -5343,6 +5347,7 @@ class GameManager:
         profile["chitchat_topic_jokes"] = bool(topic_jokes)
         profile["chitchat_topic_facts"] = bool(topic_facts)
         profile["chitchat_topic_relevant"] = bool(topic_relevant)
+        profile["chitchat_topic_pop_culture"] = bool(topic_pop_culture)
         profile["chitchat_chat_local"] = bool(chat_local)
         profile["chitchat_chat_system"] = bool(chat_system)
         profile["chitchat_chat_npc"] = bool(chat_npc)
@@ -5360,6 +5365,7 @@ class GameManager:
             "topic_jokes": bool(topic_jokes),
             "topic_facts": bool(topic_facts),
             "topic_relevant": bool(topic_relevant),
+            "topic_pop_culture": bool(topic_pop_culture),
             "chat_local": bool(chat_local),
             "chat_system": bool(chat_system),
             "chat_npc": bool(chat_npc),
@@ -5408,6 +5414,7 @@ class GameManager:
             chat_player=cur_settings["chat_player"],
             chat_translate=cur_settings["chat_translate"],
             ship_scan=cur_settings["ship_scan"],
+            topic_pop_culture=cur_settings.get("topic_pop_culture", False),
         )
         res["paused"] = bool(paused)
         res["game_id"] = gid
@@ -5999,6 +6006,9 @@ Format strictly as valid JSON.
         if not profile:
             return {"status": "error", "message": "No active game profile."}
 
+        if "docking" in str(phrase or "").lower():
+            self._last_docking_macro_ts = time.monotonic()
+
         # 1. State-Aware MacroRunner (Checks preconditions, executes sequences or keybinds)
         macro_res = self.macro_runner.execute_action(
             phrase=phrase,
@@ -6007,7 +6017,18 @@ Format strictly as valid JSON.
             vision_client=vision_client or getattr(self, "vision_client", None),
             model_endpoint=model_endpoint,
         )
-        if macro_res.get("status") in ("executed", "condition_skipped", "failed", "element_not_found", "aborted"):
+        if macro_res.get("status") in (
+            "executed",
+            "condition_skipped",
+            "failed",
+            "denied",
+            "unconfirmed",
+            "incomplete",
+            "cannot_complete",
+            "element_not_found",
+            "aborted",
+            "aborted_user_active",
+        ):
             return macro_res
 
         from tools.os_controls import (

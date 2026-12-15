@@ -1043,6 +1043,11 @@ class MacroRunner:
                             err_out["callout"] = ui_res["callout"]
                         elif tel_cfg.get("failure_callout"):
                             err_out["callout"] = tel_cfg["failure_callout"]
+                        if (
+                            (isinstance(ui_res, dict) and (ui_res.get("do_not_retry") or ui_res.get("status") in ("denied", "unconfirmed")))
+                            or bool(tel_cfg.get("no_retry_on_failure"))
+                        ):
+                            err_out["do_not_retry"] = True
                         return err_out
 
         elif action_type == "vision_click":
@@ -1289,6 +1294,8 @@ class MacroRunner:
                             err_res["deny_reason"] = err["deny_reason"]
                         if err.get("callout"):
                             err_res["callout"] = err["callout"]
+                        if err.get("do_not_retry"):
+                            err_res["do_not_retry"] = True
                         return err_res
                     _wait_for_step_condition(step)
             finally:

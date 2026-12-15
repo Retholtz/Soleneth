@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import json
 import random
 import re
 import threading
@@ -34,6 +35,12 @@ FREQUENCY_INTERVALS_SEC: Dict[str, Optional[Tuple[float, float]]] = {
     "lively": (60.0, 180.0),     # 1-3 min
 }
 
+POP_CULTURE_CAMEO_PROB: float = 0.14
+POP_CULTURE_CAMEO_COOLDOWN_SEC: float = 720.0
+_CAMEO_ALLOWED_ACCENTS = frozenset({
+    "default", "american", "british", "scottish", "irish", "australian", "canadian", "french", "german", "nordic",
+})
+
 _LOCALIZED_TOKEN_RE = re.compile(r"^\$[A-Za-z0-9_:#=\-]+;$")
 _CARRIER_CALLSIGN_ONLY_RE = re.compile(r"^[A-Za-z0-9]{3}-[A-Za-z0-9]{3}$")
 _STATION_RECEIVE_TEXT_PREFIXES = ("$station_", "$dockingchatter_", "$docking_", "$comms_station")
@@ -51,16 +58,151 @@ _STATION_SIGNAL_TYPES = (
 
 _FACILITY_SUFFIX_RE = re.compile(
     r"\b([A-Z][a-zA-Z0-9'-]+(?:\s+[A-Z0-9][a-zA-Z0-9'-]+){0,3}\s+"
-    r"(?:Station|City|Orbital|Port|Dock|Hub|Outpost|Settlement|Terminal|Gateway|Base|Enterprise|Ring|Citadel|Keep|Beacon|Depot|Prospect|Landing|Survey|Plant|Refinery|Installation|Carrier|Vision|Point|Reach|Works|Hold|Colony|Exchange|Market))\b"
+    r"(?:Station|City|Orbital|Port|Dock|Hub|Outpost|Settlement|Terminal|Gateway|Base|Enterprise|Ring|Citadel|Keep|Beacon|Depot|Prospect|Landing|Survey|Plant|Refinery|Installation|Carrier|Vision|Point|Reach|Works|Hold|Colony|Exchange|Market|Anchorage|Memorial|Observatory|Sanctuary|Haven|Bastion|Spire|Vista|Harbou?r|Relay|Platform|Starport))\b"
 )
 _DOCKING_TARGET_RE = re.compile(
     r"\b(?:request(?:ing)?\s+docking\s+(?:at|to|with|for)|docking\s+(?:at|to|with|for)|inbound\s+(?:to|for)|approach(?:ing)?\s+(?:to\s+)?|cleared\s+(?:for|at)\s+(?:docking\s+at\s+)?)"
     r"([A-Z][a-zA-Z0-9'-]+(?:\s+[A-Z0-9][a-zA-Z0-9'-]+){0,3})"
 )
 _GENERIC_DOCKING_RE = re.compile(
-    r"\b(?:request(?:ing)?\s+docking|docking\s+(?:clearance|permission|bay|pad)|landing\s+pad|starport)\b",
+    r"\b(?:request(?:ing)?\s+docking|docking\s+(?:clearance|permission|bay|pad)|landing\s+pad|starport|flight\s+control|traffic\s+control|docking\s+control|approach\s+control|orbital\s+station|space\s+station)\b",
     re.IGNORECASE,
 )
+
+_BIO_CLAIM_RE = re.compile(
+    r"\b(?:biolog(?:ical|icals|ics)|bio[\s-]*signals?|biosignals?|exobiolog(?:y|ical)|xenobiolog(?:y|ical)|"
+    r"stratum|bacterium|tussock|frutexa|fonticulua|clypeus|concha|recepta|aleoida|cactoida|osseus|tubus|"
+    r"fumerola|electricae|fungoida|brain\s+trees?|bark\s+mounds?|crystalline\s+shards?|amphora\s+plants?)\b",
+    re.IGNORECASE,
+)
+_BIO_GENUS_TOKENS: Tuple[str, ...] = (
+    "stratum",
+    "bacterium",
+    "tussock",
+    "frutexa",
+    "fonticulua",
+    "clypeus",
+    "concha",
+    "recepta",
+    "aleoida",
+    "cactoida",
+    "osseus",
+    "tubus",
+    "fumerola",
+    "electricae",
+    "fungoida",
+    "anemone",
+)
+_GEO_CLAIM_RE = re.compile(
+    r"\b(?:geologic(?:al|icals|ics)|geo[\s-]*signals?|geosignals?|fumaroles?|geysers?|"
+    r"lava\s+spouts?|silicate\s+vapou?rs?|magma\s+vents?|hydrothermal\s+vents?)\b",
+    re.IGNORECASE,
+)
+_RING_CLAIM_RE = re.compile(
+    r"\b(?:planetary\s+rings?|icy\s+rings?|metallic\s+rings?|metal[\s-]*rich\s+rings?|rocky\s+rings?|"
+    r"ring\s+hotspots?|asteroid\s+rings?|mining\s+(?:in\s+)?the\s+rings?|in\s+the\s+rings?)\b",
+    re.IGNORECASE,
+)
+_TERRAFORMABLE_CLAIM_RE = re.compile(r"\bterraformables?\b", re.IGNORECASE)
+_PLANET_CLASS_CLAIM_PATTERNS: Tuple[Tuple[str, re.Pattern], ...] = (
+    ("water_world", re.compile(r"\bwater\s+worlds?\b", re.IGNORECASE)),
+    ("earth_like", re.compile(r"\b(?:earth[\s-]*like(?:\s+worlds?)?|elws?)\b", re.IGNORECASE)),
+    ("ammonia_world", re.compile(r"\bammonia\s+worlds?\b", re.IGNORECASE)),
+    ("hmc", re.compile(r"\b(?:high[\s-]*metal[\s-]*content(?:\s+(?:worlds?|bod(?:y|ies)|planets?))?|hmcs?)\b", re.IGNORECASE)),
+    ("metal_rich", re.compile(r"\bmetal[\s-]*rich(?:\s+(?:worlds?|bod(?:y|ies)|planets?))\b", re.IGNORECASE)),
+    ("gas_giant", re.compile(r"\bgas\s+giants?\b", re.IGNORECASE)),
+    ("icy", re.compile(r"\bicy\s+(?:worlds?|bod(?:y|ies)|planets?|moons?)\b", re.IGNORECASE)),
+    ("rocky", re.compile(r"\brocky\s+(?:worlds?|bod(?:y|ies)|planets?|moons?)\b", re.IGNORECASE)),
+)
+_NEGATION_PREFIX_RE = re.compile(
+    r"\b(?:no|zero|without|none|lack(?:ing)?|absent|no\s+confirmed|no\s+known)\s+$",
+    re.IGNORECASE,
+)
+_COUNT_WORD_MAP: Dict[str, int] = {
+    "two": 2,
+    "couple": 2,
+    "pair": 2,
+    "both": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "dozen": 12,
+    "several": 2,
+    "multiple": 2,
+    "few": 2,
+    "handful": 3,
+    "many": 3,
+}
+_PRECEDING_COUNT_RE = re.compile(
+    r"(?:\b(\d{1,2})\b|\b(two|couple(?:\s+of)?|pair\s+of|both|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|dozen|several|multiple|few|handful\s+of|many)\b)\s+(?:[a-z-]+\s+){0,2}$",
+    re.IGNORECASE,
+)
+_BODY_DESIGNATION_WORD_RE = re.compile(
+    r"\b(?:planet|moon|body|world)\s+([A-H]\s+\d+(?:\s+[a-z])?|\d+(?:\s+[a-z])?)(?=\b|[\s,.;:!?])"
+)
+_BODY_DESIGNATION_ACTION_RE = re.compile(
+    r"\b(?:orbiting|landing\s+on|scanning|mapping|surveying)\s+(?:the\s+)?([A-H]\s+\d+(?:\s+[a-z])?|\d+\s+[a-z])(?=\b|[\s,.;:!?])"
+)
+_ZERO_PLANET_CLAIM_RE = re.compile(
+    r"\b(?:on|orbiting|approaching|scanning|mapping|landing\s+on)\s+(?:the\s+|this\s+|that\s+|a\s+)?(?:planet|moon|planetary\s+surface|world)\b",
+    re.IGNORECASE,
+)
+
+
+def _classify_planet_category(subtype: str) -> str:
+    s = str(subtype or "").strip().lower()
+    if not s:
+        return ""
+    if "water world" in s:
+        return "water_world"
+    if "earth" in s and "like" in s:
+        return "earth_like"
+    if "ammonia world" in s:
+        return "ammonia_world"
+    if "high metal content" in s or s == "hmc":
+        return "hmc"
+    if "metal-rich" in s or "metal rich" in s:
+        return "metal_rich"
+    if "rocky ice" in s:
+        return "rocky_ice"
+    if "icy" in s:
+        return "icy"
+    if "rocky" in s:
+        return "rocky"
+    if "gas giant" in s or "sudarsky" in s or "helium" in s:
+        return "gas_giant"
+    return ""
+
+
+def _short_body_designation(body_name: str, star_system: str) -> str:
+    b = re.sub(r"\s+", " ", str(body_name or "").strip())
+    sys_c = re.sub(r"\s+", " ", str(star_system or "").strip())
+    if not b:
+        return ""
+    if sys_c and b.lower().startswith(sys_c.lower() + " "):
+        trimmed = b[len(sys_c):].strip()
+        if trimmed:
+            return re.sub(r"\s+", " ", trimmed)
+    return b
+
+
+def _humanize_signal_genus(raw: Any) -> str:
+    try:
+        from .system_intel import _humanize_bio_name
+        return _humanize_bio_name(raw)
+    except Exception:
+        s = str(raw or "").strip()
+        if s.startswith("$") and s.endswith(";"):
+            s = s[1:-1]
+        return re.sub(r"[_\s]+", " ", s).strip()
 
 _MAIL_SLOT_STATION_TOKENS: Tuple[str, ...] = (
     "coriolis",
@@ -123,6 +265,58 @@ def sanitize_mail_slot_references(
     out = _RE_MAIL_SLOT_NOUN.sub("landing pad", out)
     out = _RE_ACCESS_CORRIDOR.sub("approach lane", out)
     return out
+
+
+_RE_AN_NPC_ROLE = re.compile(r"\b(an?)\s+NPC[\s-]+([A-Za-z][A-Za-z'-]*)\b", re.IGNORECASE)
+_RE_NPC_ROLE = re.compile(
+    r"\bNPC[\s-]+(pirates?|raiders?|traders?|pilots?|ships?|vessels?|haulers?|miners?|bounty\s+hunters?|"
+    r"security|authority|patrols?|crew|wingm[ae]n|fighters?|smugglers?|enforcers?|liners?|barges?|taxis?|"
+    r"couriers?|locals?|traffic|commanders?)\b",
+    re.IGNORECASE,
+)
+_RE_NPCS_PLURAL = re.compile(r"\bNPCs\b", re.IGNORECASE)
+_RE_AN_NPC_BARE = re.compile(r"\b(an?)\s+NPC\b", re.IGNORECASE)
+_RE_NPC_BARE = re.compile(r"\bNPC\b")
+
+
+def sanitize_npc_meta_terms(text: str) -> str:
+    """Strips out-of-universe 'NPC'/'NPCs' phrasing from in-character radio and crew dialogue."""
+    raw = str(text or "")
+    if not raw or "npc" not in raw.lower():
+        return raw
+
+    def _rep_an_role(m: re.Match) -> str:
+        art, role = m.group(1), m.group(2)
+        use_an = role[0].lower() in "aeiou"
+        new_art = ("An" if use_an else "A") if art[0].isupper() else ("an" if use_an else "a")
+        return f"{new_art} {role}"
+
+    def _is_sentence_start(s: str, idx: int) -> bool:
+        prefix = s[:idx].rstrip()
+        return (not prefix) or prefix.endswith((".", "!", "?", ":", "\n", "\"", "'", "—"))
+
+    def _rep_role(m: re.Match) -> str:
+        role = m.group(1)
+        if _is_sentence_start(m.string, m.start()):
+            return role[0].upper() + role[1:]
+        return role
+
+    def _rep_an_bare(m: re.Match) -> str:
+        art = m.group(1)
+        return ("A local pilot" if art[0].isupper() else "a local pilot")
+
+    out = _RE_AN_NPC_ROLE.sub(_rep_an_role, raw)
+    out = _RE_NPC_ROLE.sub(_rep_role, out)
+    out = _RE_NPCS_PLURAL.sub(
+        lambda m: "Local pilots" if _is_sentence_start(m.string, m.start()) else "local pilots",
+        out,
+    )
+    out = _RE_AN_NPC_BARE.sub(_rep_an_bare, out)
+    out = _RE_NPC_BARE.sub(
+        lambda m: "Local pilot" if _is_sentence_start(m.string, m.start()) else "local pilot",
+        out,
+    )
+    return re.sub(r" {2,}", " ", out)
 
 _SYNTH_CALLSIGN_PREFIXES: Tuple[str, ...] = (
     "ALP", "VKT", "KIL", "NVX", "SOL", "LKN", "ZPG", "GTM",
@@ -448,6 +642,10 @@ class AmbientRadioEngine:
         self._last_chatter_pad: Optional[int] = None
         self._last_ambient_spoken_ts: float = 0.0
         self._carrier_welcome_cooldown_sec: float = 180.0
+        self._pop_culture_cameo_prob: float = POP_CULTURE_CAMEO_PROB
+        self._pop_culture_cameo_cooldown_sec: float = POP_CULTURE_CAMEO_COOLDOWN_SEC
+        self._last_pop_culture_cameo_ts: float = 0.0
+        self._recent_pop_culture_cameos: Deque[str] = collections.deque(maxlen=15)
         self._running = True
         self._loop_thread: Optional[threading.Thread] = None
 
@@ -496,24 +694,43 @@ class AmbientRadioEngine:
         if etype not in ("ship", "station", "settlement", "carrier"):
             etype = "station"
         key = clean_name.lower()
+        clean_sys = str(star_system or "").strip()
+        idx = self._resolve_journal_indexer()
+        db_rec: Optional[Dict[str, Any]] = None
+        if not clean_sys and idx is not None and hasattr(idx, "lookup_entity"):
+            try:
+                rec = idx.lookup_entity(clean_name)
+                if isinstance(rec, dict):
+                    db_rec = rec
+            except Exception:
+                db_rec = None
         with self._lock:
             existing = self._entity_registry.get(key)
             if existing and existing.get("entity_type") in ("station", "settlement", "carrier") and etype == "ship":
                 return
+            resolved_sys = str(
+                clean_sys
+                or (existing or {}).get("star_system")
+                or (db_rec or {}).get("star_system")
+                or ""
+            ).strip()
             self._entity_registry[key] = {
                 "entity_name": clean_name,
                 "entity_type": etype,
-                "station_type": str(station_type or (existing or {}).get("station_type") or ""),
-                "star_system": str(star_system or (existing or {}).get("star_system") or ""),
-                "market_id": market_id if market_id is not None else (existing or {}).get("market_id"),
+                "station_type": str(station_type or (existing or {}).get("station_type") or (db_rec or {}).get("station_type") or ""),
+                "star_system": resolved_sys,
+                "market_id": (
+                    market_id
+                    if market_id is not None
+                    else (existing or {}).get("market_id", (db_rec or {}).get("market_id"))
+                ),
             }
-        idx = self._resolve_journal_indexer()
         if idx is not None and hasattr(idx, "register_entity"):
             try:
                 idx.register_entity(
                     clean_name,
                     etype,
-                    star_system=star_system,
+                    star_system=resolved_sys,
                     station_type=station_type,
                     market_id=market_id,
                     source_event=source_event,
@@ -571,6 +788,8 @@ class AmbientRadioEngine:
                     "hull_health": None,
                     "cargo_count": None,
                     "cargo_items": None,
+                    "live_bodies": {},
+                    "fss_body_count": None,
                     "last_carrier_visit_ts": {},
                 },
             )
@@ -800,6 +1019,31 @@ class AmbientRadioEngine:
         candidates = fresh if fresh else pool
 
         ship_type, role, topic_hint = random.choice(candidates)
+        sb = system_ctx.get("system_bodies")
+        if isinstance(sb, dict):
+            th_low = topic_hint.lower()
+            bio_bodies = sb.get("bio_bodies") or []
+            geo_bodies = sb.get("geo_bodies") or []
+            ringed_bodies = sb.get("ringed_bodies") or []
+            terraformables = sb.get("terraformable_bodies") or []
+            planets = sb.get("planets") or []
+            needs_bio = any(tok in th_low for tok in ("exobiolog", "biosignal", "stratum", "bacterium", "first-footfall")) and not bio_bodies
+            needs_rings = any(tok in th_low for tok in ("ring", "hotspot", "belt")) and not ringed_bodies
+            needs_tf = "terraformable" in th_low and not terraformables
+            needs_planet = any(tok in th_low for tok in ("planet", "surface", "moon", "canyon")) and not planets
+            if needs_bio or needs_rings or needs_tf or needs_planet:
+                if bio_bodies:
+                    b0 = bio_bodies[0]
+                    topic_hint = f"checking confirmed biological signals on {b0.get('name') or b0.get('short_name') or 'local worlds'}"
+                elif geo_bodies:
+                    g0 = geo_bodies[0]
+                    topic_hint = f"surveying confirmed geological signals on {g0.get('name') or g0.get('short_name') or 'local worlds'}"
+                elif ringed_bodies:
+                    topic_hint = f"scanning rings around {ringed_bodies[0]}"
+                elif planets:
+                    topic_hint = "deep-space FSS scan checks, planetary transit alignment, or fuel scoop thermal management"
+                else:
+                    topic_hint = "deep-space transit check, FSD thermal diagnostics, AFMU maintenance, fuel scoop efficiency, or long-range route plotting"
         callsign = f"{random.choice(_SYNTH_CALLSIGN_PREFIXES)}-{random.randint(10, 99)}"
         if role in _WANTED_ROLES:
             is_wanted = random.random() < 0.50
@@ -858,23 +1102,293 @@ class AmbientRadioEngine:
                         continue
                     etype = str(rec.get("entity_type") or "").lower()
                     rsys = str(rec.get("star_system") or "").strip().lower()
-                    if etype in ("station", "settlement", "carrier") and (not rsys or rsys == sys_low):
+                    if etype in ("station", "settlement", "carrier") and bool(rsys) and rsys == sys_low:
                         _add(rec.get("entity_name"))
 
-        if isinstance(ctx, dict):
-            _add(ctx.get("station_name"))
+        if clean_sys and isinstance(ctx, dict):
+            ctx_sys = str(ctx.get("star_system") or "").strip().lower()
+            ctx_station = str(ctx.get("station_name") or "").strip()
+            if ctx_sys == clean_sys.lower() and ctx_station:
+                with self._lock:
+                    reg = self._entity_registry.get(ctx_station.lower())
+                reg_sys = str((reg or {}).get("star_system") or "").strip().lower()
+                if not reg_sys or reg_sys == ctx_sys:
+                    _add(ctx_station)
 
         return facilities
+
+    def _get_foreign_system_facilities(
+        self,
+        star_system: str,
+        known_facilities: Optional[List[str]] = None,
+    ) -> List[str]:
+        """Returns known station/settlement/carrier names belonging to OTHER star systems (or unknown systems not in `known_facilities`)."""
+        sys_low = str(star_system or "").strip().lower()
+        known_lows = {str(f).strip().lower() for f in (known_facilities or []) if str(f).strip()}
+        seen: set = set()
+        foreign: List[str] = []
+        with self._lock:
+            records = list(self._entity_registry.values())
+        for rec in records:
+            if not isinstance(rec, dict):
+                continue
+            etype = str(rec.get("entity_type") or "").lower()
+            if etype not in ("station", "settlement", "carrier"):
+                continue
+            ename = str(rec.get("entity_name") or "").strip()
+            if not ename:
+                continue
+            el = ename.lower()
+            if el in known_lows or el in seen:
+                continue
+            rsys = str(rec.get("star_system") or "").strip().lower()
+            if (rsys and sys_low and rsys != sys_low) or (not rsys):
+                seen.add(el)
+                foreign.append(ename)
+        return foreign
+
+    @staticmethod
+    def aggregate_system_bodies(
+        star_system: str,
+        intel_cached: Optional[Dict[str, Any]] = None,
+        live_bodies: Optional[Dict[str, Any]] = None,
+        fss_count: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Merges cached EDSM/Spansh bodies with live journal Scan/FSS body records into a ground-truth summary."""
+        clean_sys = str(star_system or "").strip()
+        merged: Dict[str, Dict[str, Any]] = {}
+
+        def _upsert_body(raw_b: Dict[str, Any]) -> None:
+            bname = str(raw_b.get("name") or "").strip()
+            if not bname:
+                return
+            key = bname.lower()
+            existing = merged.get(key) or {}
+            species = list(existing.get("bio_species") or [])
+            for sp in (raw_b.get("bio_species") or []):
+                sp_clean = str(sp or "").strip()
+                if sp_clean and sp_clean not in species:
+                    species.append(sp_clean)
+            rings_val = raw_b.get("rings")
+            has_rings = bool(existing.get("has_rings") or raw_b.get("has_rings") or (isinstance(rings_val, list) and len(rings_val) > 0))
+            tf_state = str(raw_b.get("terraform_state") or existing.get("terraform_state") or "").strip()
+            subtype = str(raw_b.get("subtype") or existing.get("subtype") or "").strip()
+            kind = str(raw_b.get("kind") or existing.get("kind") or "planet").strip().lower()
+            cat = _classify_planet_category(subtype) if kind != "star" else ""
+            tf_bool = bool(tf_state and "not terraformable" not in tf_state.lower() and tf_state.lower() != "none")
+            merged[key] = {
+                "name": bname,
+                "short_name": _short_body_designation(bname, clean_sys),
+                "kind": kind,
+                "subtype": subtype,
+                "category": cat,
+                "terraform_state": tf_state,
+                "terraformable": bool(existing.get("terraformable") or tf_bool),
+                "landable": bool(existing.get("landable") or raw_b.get("landable")),
+                "has_rings": has_rings,
+                "bio_signals": max(int(existing.get("bio_signals") or 0), int(raw_b.get("bio_signals") or 0)),
+                "geo_signals": max(int(existing.get("geo_signals") or 0), int(raw_b.get("geo_signals") or 0)),
+                "bio_species": species,
+            }
+
+        if isinstance(intel_cached, dict):
+            for rb in (intel_cached.get("bodies") or []):
+                if isinstance(rb, dict):
+                    _upsert_body(rb)
+
+        for lb in (live_bodies or {}).values():
+            if isinstance(lb, dict):
+                _upsert_body(lb)
+
+        bodies_list = list(merged.values())
+        stars_list = [b for b in bodies_list if b["kind"] == "star"]
+        planets_list = [b for b in bodies_list if b["kind"] != "star"]
+
+        class_counts: Dict[str, int] = {}
+        for p in planets_list:
+            c = p.get("category") or ""
+            if c:
+                class_counts[c] = class_counts.get(c, 0) + 1
+
+        desig_set: set = set()
+        for b in bodies_list:
+            fn = b["name"].lower()
+            sn = b["short_name"].lower()
+            desig_set.add(fn)
+            if sn:
+                desig_set.add(sn)
+                if len(stars_list) <= 1 and sn.startswith("a ") and len(sn) > 2:
+                    desig_set.add(sn[2:].strip())
+
+        terraformable_bodies = [b["name"] for b in planets_list if b["terraformable"]]
+        ringed_bodies = [b["name"] for b in bodies_list if b["has_rings"]]
+        bio_bodies = [
+            {
+                "name": b["name"],
+                "short_name": b["short_name"],
+                "count": b["bio_signals"],
+                "species": list(b["bio_species"]),
+            }
+            for b in planets_list
+            if b["bio_signals"] > 0
+        ]
+        geo_bodies = [
+            {
+                "name": b["name"],
+                "short_name": b["short_name"],
+                "count": b["geo_signals"],
+            }
+            for b in planets_list
+            if b["geo_signals"] > 0
+        ]
+
+        cached_bc = int((intel_cached or {}).get("body_count") or 0) if isinstance(intel_cached, dict) else 0
+        body_count = max(int(fss_count or 0), cached_bc, len(bodies_list))
+
+        return {
+            "star_system": clean_sys,
+            "has_intel": bool(intel_cached is not None or live_bodies or fss_count is not None),
+            "body_count": body_count,
+            "bodies": bodies_list,
+            "stars": stars_list,
+            "planets": planets_list,
+            "planet_class_counts": class_counts,
+            "known_designations": sorted(desig_set),
+            "terraformable_bodies": terraformable_bodies,
+            "ringed_bodies": ringed_bodies,
+            "bio_bodies": bio_bodies,
+            "geo_bodies": geo_bodies,
+        }
+
+    def _get_established_system_bodies(
+        self,
+        star_system: str,
+        ctx: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Merges cached EDSM/Spansh system bodies with live journal Scan/FSS signals for `star_system`."""
+        clean_sys = str(star_system or "").strip()
+        intel_cached: Optional[Dict[str, Any]] = None
+        if clean_sys:
+            try:
+                from .system_intel import get_ed_system_intel_manager
+                intel_mgr = get_ed_system_intel_manager()
+                intel_cached = intel_mgr.get_cached_system_intel(clean_sys)
+                if not isinstance(intel_cached, dict):
+                    intel_mgr.precache_system(clean_sys)
+                    intel_cached = None
+            except Exception as exc:
+                logger.debug("[AMBIENT_RADIO] system_intel body lookup error for '%s': %s", clean_sys, exc)
+
+        live_bodies_snap: Dict[str, Any] = {}
+        fss_cnt: Optional[int] = None
+        if isinstance(ctx, dict):
+            with self._lock:
+                raw_lb = ctx.get("live_bodies")
+                if isinstance(raw_lb, dict):
+                    live_bodies_snap = {k: dict(v) for k, v in raw_lb.items() if isinstance(v, dict)}
+                fss_cnt = ctx.get("fss_body_count")
+        return self.aggregate_system_bodies(
+            clean_sys,
+            intel_cached=intel_cached,
+            live_bodies=live_bodies_snap,
+            fss_count=fss_cnt,
+        )
+
+    @staticmethod
+    def format_system_bodies_grounding(system_bodies: Optional[Dict[str, Any]]) -> str:
+        """Formats confirmed planet, bio, geo, and ring ground truth into a strict prompt rule."""
+        if not isinstance(system_bodies, dict):
+            return ""
+        bodies = system_bodies.get("bodies") or []
+        if not bodies:
+            return (
+                "System body telemetry: No planets, moons, rings, biological signals, or geological signals are confirmed in this system. "
+                "Do NOT mention or invent specific planet names, planet counts, Water Worlds, Earth-Like worlds, biologicals/exobiology, geological signals, or rings."
+            )
+
+        stars = system_bodies.get("stars") or []
+        planets = system_bodies.get("planets") or []
+        body_count = int(system_bodies.get("body_count") or len(bodies))
+
+        subtype_counts: Dict[str, int] = {}
+        for p in planets:
+            lbl = str(p.get("subtype") or "Planet").strip()
+            subtype_counts[lbl] = subtype_counts.get(lbl, 0) + 1
+        if subtype_counts:
+            p_summary = ", ".join(f"{cnt} {lbl}" for lbl, cnt in subtype_counts.items())
+        else:
+            p_summary = "0 planets/moons — star-only system"
+
+        def _notable_rank(b: Dict[str, Any]) -> Tuple[int, int, int, int, str]:
+            is_notable_world = 1 if b.get("category") in ("earth_like", "water_world", "ammonia_world") else 0
+            return (
+                -(1 if b.get("bio_signals", 0) > 0 else 0),
+                -(1 if b.get("geo_signals", 0) > 0 else 0),
+                -(is_notable_world + (1 if b.get("terraformable") else 0) + (1 if b.get("has_rings") else 0)),
+                0 if b.get("kind") != "star" else 1,
+                b.get("name", ""),
+            )
+
+        notable = sorted(bodies, key=_notable_rank)[:12]
+        body_items: List[str] = []
+        for b in notable:
+            tags: List[str] = []
+            if b.get("subtype"):
+                tags.append(str(b["subtype"]))
+            if b.get("terraformable"):
+                tags.append("Terraformable")
+            if b.get("has_rings"):
+                tags.append("Ringed")
+            if b.get("bio_signals", 0) > 0:
+                sp_list = b.get("bio_species") or []
+                sp_txt = f" ({', '.join(sp_list[:4])})" if sp_list else ""
+                tags.append(f"Bio: {b['bio_signals']}{sp_txt}")
+            if b.get("geo_signals", 0) > 0:
+                tags.append(f"Geo: {b['geo_signals']}")
+            lbl = b.get("name") or b.get("short_name")
+            body_items.append(f"{lbl} [{'; '.join(tags)}]" if tags else lbl)
+
+        bio_bodies = system_bodies.get("bio_bodies") or []
+        if bio_bodies:
+            bio_parts = []
+            for bb in bio_bodies[:8]:
+                sp = bb.get("species") or []
+                sp_note = f" ({', '.join(sp)})" if sp else ""
+                bio_parts.append(f"{bb['name']} ({bb['count']} signals{sp_note})")
+            bio_line = f"Confirmed biological signals ONLY on: {'; '.join(bio_parts)}."
+        else:
+            bio_line = "Confirmed biological signals in this system: NONE — do NOT mention biologicals, exobiology, bio signals, or flora species."
+
+        geo_bodies = system_bodies.get("geo_bodies") or []
+        if geo_bodies:
+            geo_parts = [f"{gb['name']} ({gb['count']} signals)" for gb in geo_bodies[:8]]
+            geo_line = f"Confirmed geological signals ONLY on: {'; '.join(geo_parts)}."
+        else:
+            geo_line = "Confirmed geological signals in this system: NONE — do NOT mention geological signals, fumaroles, geysers, vents, or magma sites."
+
+        ringed = system_bodies.get("ringed_bodies") or []
+        if ringed:
+            ring_line = f"Ringed bodies: {', '.join(ringed[:8])}."
+        else:
+            ring_line = "Planetary rings: NONE — do NOT mention planetary rings, ring hotspots, or ring mining."
+
+        return (
+            f"Confirmed system bodies ({body_count} total, {len(stars)} star(s), {len(planets)} planet/moon(s): {p_summary}): "
+            f"{'; '.join(body_items)}. {bio_line} {geo_line} {ring_line} "
+            f"STRICT SYSTEM DATA RULE: Only mention planets, moons, planet types, counts, rings, biologicals, or geologicals explicitly listed above. "
+            f"NEVER invent planet names, designations, water worlds, counts, biosignals, or geosignals."
+        )
 
     @staticmethod
     def _filter_hallucinated_facilities(
         line: str,
         known_facilities: List[str],
         star_system: str = "",
+        foreign_facilities: Optional[List[str]] = None,
     ) -> Optional[str]:
         """
         Guards NPC radio lines against invented starport/settlement/carrier names.
-        Replaces unknown facility names with an established local facility when available,
+        Replaces unknown or foreign facility names with an established local facility when available,
         or drops the line when the system has no established stations/carriers.
         """
         clean_line = str(line or "").strip()
@@ -913,6 +1427,20 @@ class AmbientRadioEngine:
                 if not _is_allowed(cand):
                     raw_spans.append((m.start(1), m.end(1), cand))
 
+        if foreign_facilities:
+            for fname in foreign_facilities:
+                f_clean = str(fname or "").strip()
+                if len(f_clean) < 4:
+                    continue
+                fl = f_clean.lower()
+                if fl in safe_generic or any(fl == kf or fl in kf or kf in fl for kf in known_lows):
+                    continue
+                if sys_low and (fl == sys_low or fl in sys_low or sys_low in fl):
+                    continue
+                f_pat = re.compile(rf"(?<!\w){re.escape(f_clean)}(?!\w)", re.IGNORECASE)
+                for m in f_pat.finditer(clean_line):
+                    raw_spans.append((m.start(), m.end(), m.group(0)))
+
         if raw_spans:
             if not known_clean:
                 return None
@@ -933,6 +1461,134 @@ class AmbientRadioEngine:
 
         if not known_clean and _GENERIC_DOCKING_RE.search(clean_line):
             return None
+        return clean_line
+
+    @staticmethod
+    def _filter_hallucinated_system_bodies(
+        line: str,
+        system_bodies: Optional[Dict[str, Any]],
+        star_system: str = "",
+    ) -> Optional[str]:
+        """
+        Drops NPC radio lines that invent non-existent planet designations, unconfirmed
+        biological/geological/ring/terraformable features, or false planet class counts.
+        """
+        clean_line = str(line or "").strip()
+        if not clean_line:
+            return None
+        if not isinstance(system_bodies, dict):
+            return clean_line
+
+        def _is_negated(pos: int) -> bool:
+            prefix = clean_line[max(0, pos - 24):pos]
+            return bool(_NEGATION_PREFIX_RE.search(prefix))
+
+        known_desigs = {str(d).strip().lower() for d in (system_bodies.get("known_designations") or []) if str(d).strip()}
+
+        # 1. Extract explicit body designations referenced in the line
+        referenced_desigs: List[str] = []
+        if star_system and star_system.strip():
+            sys_body_re = re.compile(
+                re.escape(star_system.strip()) + r"\s+([A-H](?:\s+\d+(?:\s+[a-z])?)?|\d+(?:\s+[a-z])?)(?=\b|[\s,.;:!?])"
+            )
+            for m in sys_body_re.finditer(clean_line):
+                des = re.sub(r"\s+", " ", m.group(1).strip()).lower()
+                if des:
+                    referenced_desigs.append(des)
+        for pat in (_BODY_DESIGNATION_WORD_RE, _BODY_DESIGNATION_ACTION_RE):
+            for m in pat.finditer(clean_line):
+                des = re.sub(r"\s+", " ", m.group(1).strip()).lower()
+                if des:
+                    referenced_desigs.append(des)
+
+        for des in referenced_desigs:
+            if des not in known_desigs:
+                return None
+
+        # 2. Biological claims guard
+        bio_bodies = system_bodies.get("bio_bodies") or []
+        bio_matches = [m for m in _BIO_CLAIM_RE.finditer(clean_line) if not _is_negated(m.start())]
+        if bio_matches:
+            if not bio_bodies:
+                return None
+            if referenced_desigs:
+                bio_desigs: set = set()
+                for bb in bio_bodies:
+                    for key in ("name", "short_name"):
+                        val = str(bb.get(key) or "").strip().lower()
+                        if val:
+                            bio_desigs.add(val)
+                            if val.startswith("a ") and len(val) > 2:
+                                bio_desigs.add(val[2:].strip())
+                if not any(d in bio_desigs for d in referenced_desigs):
+                    return None
+            all_species_low = " ".join(
+                str(sp).lower()
+                for bb in bio_bodies
+                for sp in (bb.get("species") or [])
+                if str(sp or "").strip()
+            )
+            if all_species_low:
+                low_line = clean_line.lower()
+                for genus in _BIO_GENUS_TOKENS:
+                    if re.search(rf"\b{re.escape(genus)}\b", low_line) and genus not in all_species_low:
+                        return None
+
+        # 3. Geological claims guard
+        geo_bodies = system_bodies.get("geo_bodies") or []
+        geo_matches = [m for m in _GEO_CLAIM_RE.finditer(clean_line) if not _is_negated(m.start())]
+        if geo_matches:
+            if not geo_bodies:
+                return None
+            if referenced_desigs:
+                geo_desigs: set = set()
+                for gb in geo_bodies:
+                    for key in ("name", "short_name"):
+                        val = str(gb.get(key) or "").strip().lower()
+                        if val:
+                            geo_desigs.add(val)
+                            if val.startswith("a ") and len(val) > 2:
+                                geo_desigs.add(val[2:].strip())
+                if not any(d in geo_desigs for d in referenced_desigs):
+                    return None
+
+        # 4. Ring claims guard
+        if any(not _is_negated(m.start()) for m in _RING_CLAIM_RE.finditer(clean_line)):
+            if not (system_bodies.get("ringed_bodies") or []):
+                return None
+
+        # 5. Terraformable claims guard
+        if any(not _is_negated(m.start()) for m in _TERRAFORMABLE_CLAIM_RE.finditer(clean_line)):
+            if not (system_bodies.get("terraformable_bodies") or []):
+                return None
+
+        # 6. Planet class & count guard
+        class_counts = system_bodies.get("planet_class_counts") or {}
+        for cat_key, pattern in _PLANET_CLASS_CLAIM_PATTERNS:
+            for m in pattern.finditer(clean_line):
+                if _is_negated(m.start()):
+                    continue
+                actual_count = int(class_counts.get(cat_key, 0))
+                if cat_key in ("rocky", "icy"):
+                    actual_count += int(class_counts.get("rocky_ice", 0))
+                if actual_count <= 0:
+                    return None
+                pre_window = clean_line[max(0, m.start() - 28):m.start()]
+                m_cnt = _PRECEDING_COUNT_RE.search(pre_window)
+                if m_cnt:
+                    if m_cnt.group(1):
+                        claimed_cnt = int(m_cnt.group(1))
+                    else:
+                        w_key = re.sub(r"\s+of$", "", str(m_cnt.group(2) or "").strip().lower())
+                        claimed_cnt = int(_COUNT_WORD_MAP.get(w_key, 0))
+                    if claimed_cnt > actual_count:
+                        return None
+
+        # 7. Zero-planet guard (confirmed star-only system)
+        if system_bodies.get("has_intel") and not (system_bodies.get("planets") or []):
+            if _ZERO_PLANET_CLAIM_RE.search(clean_line):
+                return None
+
         return clean_line
 
     @staticmethod
@@ -961,6 +1617,12 @@ class AmbientRadioEngine:
                 "Do NOT mention docking requests, flight control, starports, cities, settlements, or stations."
             )
 
+        body_rule = ""
+        if isinstance(system_ctx.get("system_bodies"), dict):
+            formatted_bodies = AmbientRadioEngine.format_system_bodies_grounding(system_ctx["system_bodies"])
+            if formatted_bodies:
+                body_rule = f"{formatted_bodies} "
+
         status_hint = f", legal={legal}" if legal else ""
         topic_hint = str(vessel.get("topic_hint") or "").strip()
         flavor_clause = f"Role flavor ideas: {topic_hint}. " if topic_hint else ""
@@ -971,8 +1633,113 @@ class AmbientRadioEngine:
             f"Examples: {examples}. "
             f"{flavor_clause}"
             f"{facility_rule} "
-            f"Do NOT quote canned Elite NPC lines. Output ONLY the spoken radio dialogue (no stage directions or quotes)."
+            f"{body_rule}"
+            f"Do NOT quote canned game lines, and NEVER use the term 'NPC' or 'NPCs' — refer to everyone in-universe (pilots, pirates, traders, security, locals). "
+            f"Output ONLY the spoken radio dialogue (no stage directions or quotes)."
         )
+
+    def _is_pop_culture_enabled(self, game_id: str) -> bool:
+        if self.game_manager is not None and hasattr(self.game_manager, "get_chitchat_settings"):
+            try:
+                cc = self.game_manager.get_chitchat_settings(game_id) or {}
+                return bool(cc.get("topic_pop_culture", False))
+            except Exception:
+                pass
+        return False
+
+    @staticmethod
+    def _build_grounding_clauses(system_ctx: Dict[str, Any]) -> Tuple[str, str]:
+        known_facilities = [str(x).strip() for x in (system_ctx.get("known_facilities") or []) if str(x).strip()]
+        if known_facilities:
+            fac_list = ", ".join(known_facilities[:15])
+            facility_rule = (
+                f"Established stations, settlements, and fleet carriers in this system: {fac_list}. "
+                f"If mentioning docking, approach, or flight control, you MUST ONLY reference names from this exact list — "
+                f"NEVER invent or name any other station, city, settlement, or carrier."
+            )
+        else:
+            facility_rule = (
+                "This system has NO known stations, settlements, or fleet carriers. "
+                "Do NOT mention docking requests, flight control, starports, cities, settlements, or stations."
+            )
+        body_rule = ""
+        if isinstance(system_ctx.get("system_bodies"), dict):
+            formatted_bodies = AmbientRadioEngine.format_system_bodies_grounding(system_ctx["system_bodies"])
+            if formatted_bodies:
+                body_rule = f"{formatted_bodies} "
+        return facility_rule, body_rule
+
+    @staticmethod
+    def build_pop_culture_cameo_prompt(
+        system_ctx: Dict[str, Any],
+        recent_cameos: Optional[List[str]] = None,
+    ) -> str:
+        system_name = system_ctx.get("star_system") or "this system"
+        allegiance = system_ctx.get("allegiance") or "Independent"
+        economy = system_ctx.get("economy") or "mixed"
+        security = system_ctx.get("security") or "medium"
+        facility_rule, body_rule = AmbientRadioEngine._build_grounding_clauses(system_ctx)
+        recent_list = [str(c).strip() for c in (recent_cameos or []) if str(c).strip()]
+        avoid_clause = f" Avoid reusing these recent characters: {', '.join(recent_list)}." if recent_list else ""
+        return (
+            f"Create ONE entertaining, sci-fi/space-opera POP CULTURE Easter-egg over-the-air radio transmission "
+            f"occurring in Elite Dangerous system {system_name} "
+            f"(allegiance: {allegiance}, economy: {economy}, security: {security}). "
+            f"You have full creative freedom to choose ANY iconic sci-fi/space-opera character, commander, pilot, or AI "
+            f"(either a direct cameo like Elite Dangerous's classic 4th-wall joke pilot callsigns or a playful winking homage — "
+            f"never fantasy/medieval characters). Tie their remark naturally to flying/cruising in {system_name}. "
+            f"NEVER use the term 'NPC' or 'NPCs'.{avoid_clause} "
+            f"{facility_rule} "
+            f"{body_rule}"
+            f"Output ONLY valid JSON with these exact keys: "
+            f'{{"speaker_name": "Character Name or Callsign", "gender": "male"|"female", '
+            f'"accent": "default"|"american"|"british"|"scottish"|"irish"|"australian"|"canadian", '
+            f'"line": "1-2 sentence spoken radio transmission (no quotes or stage directions)"}}. '
+            f'CRITICAL GENDER RULE: "gender" MUST be strictly "male" or "female" matching the character\'s canonical voice '
+            f'presentation (for both humans and droids/AIs/non-humans — e.g., Kirk, Spock, Han Solo, Obi-Wan, C-3PO, HAL 9000 -> "male"; '
+            f'Princess Leia, Ellen Ripley, Uhura, GLaDOS, EDI -> "female").'
+        )
+
+    @staticmethod
+    def parse_pop_culture_cameo_response(raw: str) -> Optional[Dict[str, str]]:
+        txt = str(raw or "").strip()
+        if not txt:
+            return None
+        if txt.startswith("```"):
+            txt = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", txt, flags=re.DOTALL).strip()
+        try:
+            parsed = json.loads(txt)
+        except Exception:
+            m_obj = re.search(r"\{.*\}", txt, flags=re.DOTALL)
+            if not m_obj:
+                return None
+            try:
+                parsed = json.loads(m_obj.group(0))
+            except Exception:
+                return None
+        if not isinstance(parsed, dict):
+            return None
+        speaker = str(parsed.get("speaker_name") or parsed.get("speaker") or "").strip()[:60]
+        if not speaker:
+            return None
+        g_raw = str(parsed.get("gender") or "").strip().lower()
+        if g_raw in ("male", "masculine", "man", "m"):
+            gender = "male"
+        elif g_raw in ("female", "feminine", "woman", "f"):
+            gender = "female"
+        else:
+            return None
+        acc_raw = str(parsed.get("accent") or "default").strip().lower()
+        accent = acc_raw if acc_raw in _CAMEO_ALLOWED_ACCENTS else "default"
+        line = AmbientRadioEngine._trim_to_complete_sentence(str(parsed.get("line") or ""))
+        if not line:
+            return None
+        return {
+            "speaker_name": speaker,
+            "gender": gender,
+            "accent": accent,
+            "line": line,
+        }
 
     @staticmethod
     def _resolve_station_pad_range(station_type: str = "", station_name: str = "") -> Tuple[int, int]:
@@ -1032,6 +1799,7 @@ class AmbientRadioEngine:
             f"({st_type}, {allegiance} allegiance in {system_name}) covering a {angle}. "
             f"Valid landing pads at this facility are Pads {lo}-{hi} "
             f"(if mentioning a pad, use Pad {pad_num} or another pad strictly within {lo}-{hi}; NEVER mention a pad outside {lo}-{hi}).{slot_rule} "
+            f"NEVER refer to pilots, ships, or visitors as 'NPC' or 'NPCs'. "
             f"Sound like authentic flight deck / ATC chatter. Output ONLY the spoken radio line."
         )
 
@@ -1135,6 +1903,7 @@ class AmbientRadioEngine:
             f"You are {speaker_name} ({speaker_role}) aboard the Commander's own {carrier_label} '{carrier_name}'.{persona_note} "
             f"{lead_action}, inventing a light, varied slice-of-life carrier update fitting your role about {slice_topic}.{telem_clause} "
             f"Carriers have exposed open flight-deck pads — NEVER mention a mail slot or enclosed docking corridor. "
+            f"NEVER refer to pilots, visitors, or crew as 'NPC' or 'NPCs'. "
             f"Do NOT use canned boilerplate; sound warm and in-character. Output ONLY the spoken radio transmission."
         )
 
@@ -1157,14 +1926,21 @@ class AmbientRadioEngine:
             return cleaned[:matches[-1].end()].strip()
         return cleaned
 
-    def _generate_radio_line(self, prompt: str, max_tokens: int = 220) -> Optional[str]:
+    def _call_flash_lite(
+        self,
+        prompt: str,
+        *,
+        max_tokens: int = 220,
+        temperature: float = 0.85,
+        json_mode: bool = False,
+        sub_feature: str = "radio_chatter",
+    ) -> Tuple[Optional[str], bool]:
         if callable(self._llm_generator):
             try:
-                out = self._llm_generator(prompt, max_tokens)
-                return self._trim_to_complete_sentence(out) if out else None
+                return self._llm_generator(prompt, max_tokens), False
             except Exception as e:
                 logger.debug("[AMBIENT_RADIO] Custom llm_generator error: %s", e)
-                return None
+                return None, False
 
         cli = None
         if self.engine is not None:
@@ -1172,7 +1948,7 @@ class AmbientRadioEngine:
         if cli is None and self.game_manager is not None:
             cli = getattr(self.game_manager, "vision_client", None)
         if cli is None:
-            return None
+            return None, False
 
         model_name = "gemini-3.1-flash-lite"
         try:
@@ -1189,16 +1965,18 @@ class AmbientRadioEngine:
             from core.api_telemetry import api_feature_context
 
             cfg_kwargs: Dict[str, Any] = {
-                "temperature": 0.85,
+                "temperature": temperature,
                 "max_output_tokens": max_tokens,
             }
+            if json_mode:
+                cfg_kwargs["response_mime_type"] = "application/json"
             if hasattr(genai_types, "ThinkingConfig"):
                 try:
                     cfg_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_budget=0)
                 except Exception:
                     pass
 
-            with api_feature_context("elite_ambient_radio", "radio_chatter"):
+            with api_feature_context("elite_ambient_radio", sub_feature):
                 resp = cli.models.generate_content(
                     model=model_name,
                     contents=prompt,
@@ -1206,7 +1984,7 @@ class AmbientRadioEngine:
                 )
             text = (getattr(resp, "text", None) or "").strip()
             if not text:
-                return None
+                return None, False
             hit_max = False
             try:
                 cands = getattr(resp, "candidates", None) or []
@@ -1215,10 +1993,34 @@ class AmbientRadioEngine:
                     hit_max = "max_tokens" in fin
             except Exception:
                 hit_max = False
-            return self._trim_to_complete_sentence(text, was_truncated=hit_max) or None
+            return text, hit_max
         except Exception as e:
             logger.warning("[AMBIENT_RADIO] LLM generation error (model=%s): %s", model_name, e)
+            return None, False
+
+    def _generate_radio_line(self, prompt: str, max_tokens: int = 220) -> Optional[str]:
+        text, hit_max = self._call_flash_lite(
+            prompt,
+            max_tokens=max_tokens,
+            temperature=0.85,
+            json_mode=False,
+            sub_feature="radio_chatter",
+        )
+        if not text:
             return None
+        return self._trim_to_complete_sentence(text, was_truncated=hit_max) or None
+
+    def _generate_pop_culture_cameo(self, prompt: str, max_tokens: int = 260) -> Optional[Dict[str, str]]:
+        raw, _ = self._call_flash_lite(
+            prompt,
+            max_tokens=max_tokens,
+            temperature=0.9,
+            json_mode=True,
+            sub_feature="pop_culture_cameo",
+        )
+        if not raw:
+            return None
+        return self.parse_pop_culture_cameo_response(raw)
 
     def _synthesize_pcm(self, text: str, voice_name: str, accent: str, pace: str = "natural") -> Optional[bytes]:
         if callable(self._tts_synthesizer):
@@ -1344,6 +2146,23 @@ class AmbientRadioEngine:
         ev_ts = str(raw_event.get("timestamp") or "").strip()
         ctx = self._get_ctx(game_id)
 
+        snap_sys = str(state_snapshot.get("star_system") or "").strip() if isinstance(state_snapshot, dict) else ""
+        if snap_sys:
+            with self._lock:
+                cur_ctx_sys = str(ctx.get("star_system") or "").strip()
+                if not cur_ctx_sys:
+                    ctx["star_system"] = snap_sys
+                elif cur_ctx_sys.lower() != snap_sys.lower() and ev_low not in ("location", "fsdjump", "carrierjump"):
+                    # Sync missed system transition from live telemetry snapshot and clear stale port context
+                    ctx["star_system"] = snap_sys
+                    ctx["station_name"] = ""
+                    ctx["station_type"] = ""
+                    ctx["market_id"] = None
+                    ctx["at_station_instance"] = False
+                    ctx["docked"] = False
+                    ctx["live_bodies"] = {}
+                    ctx["fss_body_count"] = None
+
         if isinstance(state_snapshot, dict):
             if state_snapshot.get("hull_health") is not None:
                 ctx["hull_health"] = state_snapshot.get("hull_health")
@@ -1354,7 +2173,7 @@ class AmbientRadioEngine:
                 ctx["cargo_items"] = state_snapshot.get("cargo_items") if state_snapshot.get("cargo_items") is not None else state_snapshot.get("cargo_manifest")
 
         if ev_low in ("shiptargeted", "shiptargetted", "target_scan"):
-            cur_sys = str(ctx.get("star_system") or "").strip()
+            cur_sys = _pick_field(raw_event, "StarSystem") or str(ctx.get("star_system") or "").strip() or snap_sys
             entry = self.traffic_buffer.record_ship_targeted(raw_event, star_system=cur_sys)
             if entry and entry.get("pilot_name"):
                 self._register_entity(
@@ -1368,7 +2187,7 @@ class AmbientRadioEngine:
             return {"action": "traffic_buffered", "entry": entry} if entry else None
 
         if ev_low == "receivetext":
-            cur_sys = str(ctx.get("star_system") or "").strip()
+            cur_sys = _pick_field(raw_event, "StarSystem") or str(ctx.get("star_system") or "").strip() or snap_sys
             raw_msg = str(raw_event.get("Message") or "").strip().lower()
             if raw_msg.startswith(_STATION_RECEIVE_TEXT_PREFIXES):
                 sender = _pick_field(raw_event, "From_Localised", "From")
@@ -1391,12 +2210,30 @@ class AmbientRadioEngine:
             return {"action": "traffic_buffered", "entry": entry} if entry else None
 
         if ev_low in ("location", "fsdjump", "carrierjump"):
-            new_sys = _pick_field(raw_event, "StarSystem") or str(ctx.get("star_system") or "")
+            prev_sys = str(ctx.get("star_system") or "").strip()
+            new_sys = _pick_field(raw_event, "StarSystem") or prev_sys or snap_sys
+            sys_changed = bool(new_sys and prev_sys and new_sys.lower() != prev_sys.lower())
+            ev_allegiance = _pick_field(raw_event, "SystemAllegiance")
+            ev_economy = _pick_field(raw_event, "SystemEconomy_Localised", "SystemEconomy")
+            ev_security = _pick_field(raw_event, "SystemSecurity_Localised", "SystemSecurity")
+            reset_sys_meta = (ev_low in ("fsdjump", "carrierjump") or sys_changed)
             with self._lock:
+                if reset_sys_meta:
+                    ctx["live_bodies"] = {}
+                    ctx["fss_body_count"] = None
                 ctx["star_system"] = new_sys
-                ctx["allegiance"] = _pick_field(raw_event, "SystemAllegiance") or ctx["allegiance"]
-                ctx["economy"] = _pick_field(raw_event, "SystemEconomy_Localised", "SystemEconomy") or ctx["economy"]
-                ctx["security"] = _pick_field(raw_event, "SystemSecurity_Localised", "SystemSecurity") or ctx["security"]
+                if reset_sys_meta or "SystemAllegiance" in raw_event:
+                    ctx["allegiance"] = ev_allegiance
+                elif ev_allegiance:
+                    ctx["allegiance"] = ev_allegiance
+                if reset_sys_meta or "SystemEconomy_Localised" in raw_event or "SystemEconomy" in raw_event:
+                    ctx["economy"] = ev_economy
+                elif ev_economy:
+                    ctx["economy"] = ev_economy
+                if reset_sys_meta or "SystemSecurity_Localised" in raw_event or "SystemSecurity" in raw_event:
+                    ctx["security"] = ev_security
+                elif ev_security:
+                    ctx["security"] = ev_security
                 if "Docked" in raw_event:
                     ctx["docked"] = bool(raw_event.get("Docked"))
                 if ev_low == "fsdjump":
@@ -1424,6 +2261,13 @@ class AmbientRadioEngine:
                             source_event=ev_low,
                             timestamp=ev_ts,
                         )
+                    else:
+                        ctx["station_name"] = ""
+                        ctx["station_type"] = ""
+                        ctx["market_id"] = None
+                        ctx["at_station_instance"] = False
+                        if not raw_event.get("Docked"):
+                            ctx["docked"] = False
             if ev_low in ("fsdjump", "carrierjump"):
                 self.traffic_buffer.clear()
                 if new_sys and hasattr(self.tts_manager, "clear_stale_system_items"):
@@ -1436,7 +2280,7 @@ class AmbientRadioEngine:
             c_name = _pick_field(raw_event, "Name")
             c_callsign = _pick_field(raw_event, "Callsign")
             c_mid = raw_event.get("CarrierID") if raw_event.get("CarrierID") is not None else raw_event.get("MarketID")
-            cur_sys = str(ctx.get("star_system") or "").strip()
+            cur_sys = _pick_field(raw_event, "StarSystem") or str(ctx.get("star_system") or "").strip() or snap_sys
             for ident in (c_name, c_callsign):
                 if ident:
                     self._register_entity(
@@ -1489,7 +2333,7 @@ class AmbientRadioEngine:
 
         if ev_low == "approachsettlement":
             st_name = _pick_field(raw_event, "Name", "StationName")
-            cur_sys = str(ctx.get("star_system") or "").strip()
+            cur_sys = _pick_field(raw_event, "StarSystem") or str(ctx.get("star_system") or "").strip() or snap_sys
             with self._lock:
                 if st_name:
                     ctx["station_name"] = st_name
@@ -1516,10 +2360,11 @@ class AmbientRadioEngine:
             is_station = bool(raw_event.get("IsStation"))
             if sig_name and (is_station or any(tok in sig_type.lower() for tok in _STATION_SIGNAL_TYPES)):
                 etype = self._classify_structure_type(sig_type, sig_name, default="station")
+                cur_sys = _pick_field(raw_event, "StarSystem") or str(ctx.get("star_system") or "").strip() or snap_sys
                 self._register_entity(
                     sig_name,
                     etype,
-                    star_system=str(ctx.get("star_system") or "").strip(),
+                    star_system=cur_sys,
                     station_type=sig_type,
                     source_event="FSSSignalDiscovered",
                     timestamp=ev_ts,
@@ -1532,10 +2377,11 @@ class AmbientRadioEngine:
             st_type = _pick_field(raw_event, "StationType")
             if st_name:
                 etype = self._classify_structure_type(st_type, st_name, default="station")
+                cur_sys = _pick_field(raw_event, "StarSystem") or str(ctx.get("star_system") or "").strip() or snap_sys
                 self._register_entity(
                     st_name,
                     etype,
-                    star_system=str(ctx.get("star_system") or "").strip(),
+                    star_system=cur_sys,
                     station_type=st_type,
                     market_id=raw_event.get("MarketID"),
                     source_event="DockingRequested",
@@ -1550,7 +2396,7 @@ class AmbientRadioEngine:
             st_name = raw_station_name or _pick_field(raw_event, "Body") or ctx.get("station_name", "")
             st_type = _pick_field(raw_event, "StationType", "BodyType") or ctx.get("station_type", "")
             mid = raw_event.get("MarketID") if raw_event.get("MarketID") is not None else ctx.get("market_id")
-            cur_sys = str(ctx.get("star_system") or "").strip()
+            cur_sys = _pick_field(raw_event, "StarSystem") or str(ctx.get("star_system") or "").strip() or snap_sys
             with self._lock:
                 ctx["in_supercruise"] = False
                 if ev_low == "docked":
@@ -1585,6 +2431,125 @@ class AmbientRadioEngine:
                         dispatch_async=dispatch_async,
                     )
             return {"action": "context_updated", "event": ev_low}
+
+        if ev_low == "fssdiscoveryscan":
+            bc = raw_event.get("BodyCount")
+            if isinstance(bc, int) and bc >= 0:
+                with self._lock:
+                    ctx["fss_body_count"] = bc
+            return {"action": "body_intel_updated", "event": ev_low}
+
+        if ev_low == "scan":
+            bname = str(raw_event.get("BodyName") or "").strip()
+            if not bname or "belt cluster" in bname.lower():
+                return None
+            ev_sys = str(raw_event.get("StarSystem") or "").strip()
+            cur_sys = str(ctx.get("star_system") or "").strip()
+            if ev_sys and cur_sys and ev_sys.lower() != cur_sys.lower():
+                return None
+            parents = raw_event.get("Parents")
+            is_moon = (
+                isinstance(parents, list)
+                and bool(parents)
+                and isinstance(parents[0], dict)
+                and next(iter(parents[0].keys()), "").lower() == "planet"
+            )
+            kind = "star" if raw_event.get("StarType") else ("moon" if is_moon else "planet")
+            subtype = str(raw_event.get("StarType") or raw_event.get("PlanetClass") or "").strip()
+            tf_state = str(raw_event.get("TerraformState") or "").strip()
+            has_rings = bool(raw_event.get("Rings"))
+            landable = bool(raw_event.get("Landable", False))
+            body_id = raw_event.get("BodyID")
+            with self._lock:
+                lb = ctx.setdefault("live_bodies", {})
+                key = bname.lower()
+                cur = dict(lb.get(key) or {})
+                lb[key] = {
+                    "name": bname,
+                    "kind": kind,
+                    "subtype": subtype or cur.get("subtype") or "",
+                    "terraform_state": tf_state or cur.get("terraform_state") or "",
+                    "landable": bool(cur.get("landable") or landable),
+                    "has_rings": bool(cur.get("has_rings") or has_rings),
+                    "body_id": body_id if body_id is not None else cur.get("body_id"),
+                    "bio_signals": int(cur.get("bio_signals") or 0),
+                    "geo_signals": int(cur.get("geo_signals") or 0),
+                    "bio_species": list(cur.get("bio_species") or []),
+                }
+            return {"action": "body_intel_updated", "event": ev_low, "body": bname}
+
+        if ev_low in ("fssbodysignals", "saasignalsfound"):
+            bname = str(raw_event.get("BodyName") or "").strip()
+            if not bname:
+                return None
+            bio_cnt = 0
+            geo_cnt = 0
+            for sig in (raw_event.get("Signals") or []):
+                if not isinstance(sig, dict):
+                    continue
+                t = str(sig.get("Type") or "").lower()
+                try:
+                    cnt = int(sig.get("Count") or 0)
+                except (TypeError, ValueError):
+                    cnt = 0
+                if "biological" in t:
+                    bio_cnt = max(bio_cnt, cnt)
+                elif "geological" in t:
+                    geo_cnt = max(geo_cnt, cnt)
+            genuses: List[str] = []
+            for gen in (raw_event.get("Genuses") or []):
+                raw_g = (gen.get("Name_Localised") or gen.get("Name")) if isinstance(gen, dict) else gen
+                g_lbl = _humanize_signal_genus(raw_g)
+                if g_lbl and g_lbl not in genuses:
+                    genuses.append(g_lbl)
+            with self._lock:
+                lb = ctx.setdefault("live_bodies", {})
+                key = bname.lower()
+                cur = dict(lb.get(key) or {})
+                merged_sp = list(cur.get("bio_species") or [])
+                for g_lbl in genuses:
+                    if g_lbl not in merged_sp:
+                        merged_sp.append(g_lbl)
+                lb[key] = {
+                    "name": cur.get("name") or bname,
+                    "kind": cur.get("kind") or "planet",
+                    "subtype": cur.get("subtype") or "",
+                    "terraform_state": cur.get("terraform_state") or "",
+                    "landable": bool(cur.get("landable")),
+                    "has_rings": bool(cur.get("has_rings")),
+                    "body_id": cur.get("body_id") if cur.get("body_id") is not None else raw_event.get("BodyID"),
+                    "bio_signals": max(int(cur.get("bio_signals") or 0), bio_cnt),
+                    "geo_signals": max(int(cur.get("geo_signals") or 0), geo_cnt),
+                    "bio_species": merged_sp,
+                }
+            return {"action": "body_intel_updated", "event": ev_low, "body": bname}
+
+        if ev_low == "scanorganic":
+            sp_lbl = _humanize_signal_genus(
+                raw_event.get("Species_Localised") or raw_event.get("Genus_Localised") or raw_event.get("Genus")
+            )
+            bname = str(raw_event.get("BodyName") or "").strip()
+            body_ref = raw_event.get("Body")
+            with self._lock:
+                lb = ctx.setdefault("live_bodies", {})
+                key = bname.lower() if bname else ""
+                if not key and body_ref is not None:
+                    for k, rec in lb.items():
+                        if isinstance(rec, dict) and rec.get("body_id") == body_ref:
+                            key = k
+                            bname = str(rec.get("name") or "")
+                            break
+                if key:
+                    cur = dict(lb.get(key) or {})
+                    merged_sp = list(cur.get("bio_species") or [])
+                    if sp_lbl and sp_lbl not in merged_sp:
+                        merged_sp.append(sp_lbl)
+                    cur["name"] = cur.get("name") or bname
+                    cur.setdefault("kind", "planet")
+                    cur["bio_species"] = merged_sp
+                    cur["bio_signals"] = max(int(cur.get("bio_signals") or 0), len(merged_sp), 1)
+                    lb[key] = cur
+            return {"action": "body_intel_updated", "event": ev_low}
 
         return None
 
@@ -1632,6 +2597,7 @@ class AmbientRadioEngine:
                 line = self._generate_radio_line(prompt, max_tokens=300)
                 if line:
                     line = sanitize_mail_slot_references(line, station_type="FleetCarrier", station_name=carrier_name)
+                    line = sanitize_npc_meta_terms(line)
                 if not line:
                     return {"action": "carrier_welcome_skipped", "reason": "no_line"}
                 spoken = self._speak_ambient(
@@ -1693,6 +2659,8 @@ class AmbientRadioEngine:
         else:
             return None
 
+        cameo_prompt = ""
+        try_pop_culture_cameo = False
         if mode == "station":
             prof = self.game_manager.get_profile(game_id) if hasattr(self.game_manager, "get_profile") else None
             carrier_kind = self.match_owned_carrier(
@@ -1742,6 +2710,25 @@ class AmbientRadioEngine:
                 ctx.get("star_system") or "",
                 ctx=ctx,
             )
+            ctx["foreign_facilities"] = self._get_foreign_system_facilities(
+                ctx.get("star_system") or "",
+                known_facilities=ctx.get("known_facilities") or [],
+            )
+            ctx["system_bodies"] = self._get_established_system_bodies(
+                ctx.get("star_system") or "",
+                ctx=ctx,
+            )
+            now_ts = time.time()
+            with self._lock:
+                cameo_cd_ok = (now_ts - self._last_pop_culture_cameo_ts) >= self._pop_culture_cameo_cooldown_sec
+                recent_cameos = list(self._recent_pop_culture_cameos)
+            try_pop_culture_cameo = (
+                self._is_pop_culture_enabled(game_id)
+                and cameo_cd_ok
+                and (random.random() < self._pop_culture_cameo_prob)
+            )
+            if try_pop_culture_cameo:
+                cameo_prompt = self.build_pop_culture_cameo_prompt(ctx, recent_cameos=recent_cameos)
             vessel = self.traffic_buffer.pick_vessel(
                 star_system=ctx.get("star_system") or "",
                 exclude_fn=self.is_non_ship_entity,
@@ -1766,10 +2753,24 @@ class AmbientRadioEngine:
         speaker_label = self.format_speaker_label(emit_channel, sender, station_type=station_type_hint)
 
         def _deliver() -> Dict[str, Any]:
+            nonlocal sender, voice_name, accent, speaker_label
             scope_fn = getattr(self.tts_manager, "ambient_generation_scope", None)
             tok_cap = 300 if emit_channel in ("fleet_carrier", "squadron_carrier") else 220
+            used_prompt = prompt
+            cameo_meta: Optional[Dict[str, str]] = None
             with (scope_fn() if callable(scope_fn) else contextlib.nullcontext()):
-                line = self._generate_radio_line(prompt, max_tokens=tok_cap)
+                line: Optional[str] = None
+                if try_pop_culture_cameo and cameo_prompt:
+                    cameo_meta = self._generate_pop_culture_cameo(cameo_prompt, max_tokens=260)
+                    if cameo_meta:
+                        line = cameo_meta["line"]
+                        used_prompt = cameo_prompt
+                        sender = cameo_meta["speaker_name"]
+                        speaker_label = sender
+                if line is None:
+                    cameo_meta = None
+                    used_prompt = prompt
+                    line = self._generate_radio_line(prompt, max_tokens=tok_cap)
                 if line:
                     st_type_for_line = (
                         "FleetCarrier"
@@ -1781,16 +2782,43 @@ class AmbientRadioEngine:
                         station_type=st_type_for_line,
                         station_name=ctx.get("station_name") or "",
                     )
+                    line = sanitize_npc_meta_terms(line)
                 if mode == "npc" and line:
                     line = self._filter_hallucinated_facilities(
                         line,
                         ctx.get("known_facilities") or [],
                         star_system=ctx.get("star_system") or "",
+                        foreign_facilities=ctx.get("foreign_facilities") or [],
                     ) or ""
                     if not line:
                         return {"action": "npc_skipped", "reason": "hallucinated_facility"}
+                    if isinstance(ctx.get("system_bodies"), dict):
+                        line = self._filter_hallucinated_system_bodies(
+                            line,
+                            ctx["system_bodies"],
+                            star_system=ctx.get("star_system") or "",
+                        ) or ""
+                        if not line:
+                            return {"action": "npc_skipped", "reason": "hallucinated_body_intel"}
                 if not line:
                     return {"action": f"{mode}_skipped", "reason": "no_line"}
+                if cameo_meta is not None:
+                    with self._lock:
+                        self._last_pop_culture_cameo_ts = time.time()
+                        self._recent_pop_culture_cameos.append(cameo_meta["speaker_name"])
+                    pref_acc = cameo_meta["accent"] if cameo_meta["accent"] != "default" else None
+                    try:
+                        voice_name, accent = self.tts_manager.voice_selector.select_voice(
+                            cameo_meta["speaker_name"],
+                            allegiance=allegiance,
+                            gender=cameo_meta["gender"],
+                            preferred_accent=pref_acc,
+                        )
+                    except TypeError:
+                        voice_name, accent = self.tts_manager.voice_selector.select_voice(
+                            cameo_meta["speaker_name"],
+                            allegiance=allegiance,
+                        )
                 queued = self._speak_ambient(
                     game_id=game_id,
                     text=line,
@@ -1801,17 +2829,21 @@ class AmbientRadioEngine:
                     pace=pace,
                     speaker_label=speaker_label,
                 )
-            return {
+            out_res: Dict[str, Any] = {
                 "action": f"{mode}_chatter",
                 "sender": sender,
                 "speaker_label": speaker_label,
                 "channel": emit_channel,
                 "voice": voice_name,
                 "accent": accent,
-                "prompt": prompt,
+                "prompt": used_prompt,
                 "line": line,
                 "queued": queued,
             }
+            if cameo_meta is not None:
+                out_res["pop_culture_cameo"] = True
+                out_res["cameo_gender"] = cameo_meta["gender"]
+            return out_res
 
         if dispatch_async:
             threading.Thread(target=_deliver, daemon=True, name="AmbientRadioTickWorker").start()

@@ -121,6 +121,11 @@ ORCHESTRATOR_ALLOWED_TOOL_NAMES = {
     "list_upcoming_calendar_events",
     "query_user_memory",
     "get_user_profile",
+    "query_project_knowledge_base",
+    "read_project_document",
+    "save_project_artifact",
+    "import_project_url",
+    "create_project_deliverable",
 }
 
 # Only application-whitelist lifecycle tools should trigger an immediate hard-abort on status="blocked".
@@ -165,6 +170,7 @@ OPERATING RULES:
        2. `run_visual_qa_check(pptx_path=..., chart_pngs=..., job_id=...)` passes at `MEDIA_RESOLUTION_LOW` with **0 blocking visual defects**.
      * If either check reports errors/defects, fix the targeted slide/chart in `lecture_spec.json` and re-compile (max 2 repair cycles). Never upload unverified or broken artifacts to Google Workspace; if unresolved after 2 retries, keep locally and notify the user.
    - NEVER write speculative `try: import <unlisted_module>` or `import inspect` probes in `execute_automation_script`: the AST security gatekeeper inspects all imports statically before execution.
+   - **ACTIVE PROJECT MIRRORING:** When working inside an active Soleneth Project workspace, call `create_project_deliverable(..., source_file_path=..., save_to_documents_hub=True)` (or `save_to_documents_hub=False` if not requested for Documents Hub) so compiled `.pptx`/`.docx`/`.xlsx` outputs also appear in the active project's file list.
    - **Step D — Local-First Storage & Optional Cloud Delivery:**
      * **LOCAL-FIRST BY DEFAULT (CRITICAL):** Unless the user explicitly asks to upload/sync to Google Drive, Google Slides, Google Docs, or Google Sheets in their prompt (e.g. "upload to my Drive", "put it in Google Slides"), **keep the verified files saved locally** in `data/{dossiers,docx,pptx,xlsx}/` — the user can review them immediately inside Soleneth's **DOCUMENTS** tab, request edits in place, and click **Sync to Drive** whenever ready!
      * **ONLY when the user explicitly requests Google Workspace / Drive upload in the prompt:**

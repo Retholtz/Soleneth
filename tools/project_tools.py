@@ -52,9 +52,22 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
             "available_files": [f["filename"] for f in files]
         }
 
+    def _notify_safe(event_type: str, payload: Dict[str, Any]) -> None:
+        notify_fn = getattr(dispatcher, "notify", None)
+        if callable(notify_fn):
+            try:
+                notify_fn(event_type, payload)
+            except Exception:
+                pass
+
     # 2. Read Local Document
-    async def read_project_document(filename: str, project_id: Optional[str] = None) -> Dict[str, Any]:
-        """Reads the full text of a specific file inside the project directory (including PDF text extraction)."""
+    async def read_project_document(
+        filename: str,
+        project_id: Optional[str] = None,
+        start_char: int = 0,
+        max_chars: int = 80000,
+    ) -> Dict[str, Any]:
+        """Reads the text of a specific file inside the project directory (including PDF/DOCX/XLSX/PPTX extraction)."""
         pid = _get_target_project(project_id)
         if not pid:
             return {"status": "error", "message": "No active project selected."}
@@ -68,12 +81,24 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
             return {"status": "error", "message": f"File '{filename}' does not exist in project '{pid}'."}
 
         try:
-            content = project_service.extract_file_text(target)
-            return {"status": "success", "filename": filename, "content": content}
+            full_content = project_service.extract_file_text(target) or ""
+            total_chars = len(full_content)
+            start = max(0, int(start_char or 0))
+            limit = max(1000, int(max_chars or 80000))
+            sliced = full_content[start:start + limit]
+            truncated = (start + len(sliced)) < total_chars
+            return {
+                "status": "success",
+                "filename": filename,
+                "content": sliced,
+                "total_chars": total_chars,
+                "start_char": start,
+                "truncated": truncated,
+            }
         except Exception as e:
             return {"status": "error", "message": f"Failed reading file: {e}"}
 
-    # 3. Save Research / Code Artifact
+    # 3. Save Research / Code Artifact (Project Folder Only)
     async def save_project_artifact(filename: str, content: str, project_id: Optional[str] = None) -> Dict[str, Any]:
         """Saves an agent-generated markdown report, notes, or code file into the active project."""
         pid = _get_target_project(project_id)
@@ -96,9 +121,195 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
                 [{"displayName": filename, "textContent": content}]
             )
 
+        _notify_safe("project_update", {"project_id": pid})
         return {"status": "success", "saved": meta}
 
-    # 4. Import Web URL
+    # 4. Create Project Deliverable (Project-Only or Dual-Save to Documents Hub + Project)
+    async def create_project_deliverable(
+        title: str,
+        content_markdown: str = "",
+        format: str = "md",
+        save_to_documents_hub: bool = False,
+        category: str = "general",
+        source_file_path: Optional[str] = None,
+        project_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Creates a formatted project deliverable (.md, dossier, .docx, .pptx, or .xlsx).
+        - If save_to_documents_hub=True: saves into Soleneth's Documents Hub (`data/{dossiers,docx,pptx,xlsx}/`)
+          AND mirrors a copy into `data/projects/<pid>/files/`.
+        - If save_to_documents_hub=False: saves ONLY into `data/projects/<pid>/files/`.
+        """
+        import re
+        import shutil
+        from core.document_viewer import get_category_dir, normalize_category
+
+        pid = _get_target_project(project_id)
+        if not pid or pid not in project_service.data.get("projects", {}):
+            return {"status": "error", "message": "No active project selected."}
+
+        fmt = str(format or "md").strip().lower()
+        if fmt in ("doc", "docs", "word"):
+            fmt = "docx"
+        elif fmt in ("markdown",):
+            fmt = "md"
+        elif fmt in ("dossiers",):
+            fmt = "dossier"
+        elif fmt in ("ppt", "slides", "presentation"):
+            fmt = "pptx"
+        elif fmt in ("xls", "excel", "sheets", "spreadsheet"):
+            fmt = "xlsx"
+
+        clean_title = str(title or "Deliverable").strip() or "Deliverable"
+        safe_stem = re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', "_", clean_title).strip("._")[:64] or "Deliverable"
+
+        if fmt in ("md", "dossier"):
+            body = str(content_markdown or "").strip()
+            if not body:
+                return {"status": "error", "message": "content_markdown is required for markdown/dossier deliverables."}
+
+            if save_to_documents_hub:
+                from tools.dossier_exporter import export_research_dossier
+                d_res = export_research_dossier(
+                    title=clean_title,
+                    content_markdown=body,
+                    category=category or "general",
+                    open_immediately=False,
+                )
+                if d_res.get("status") != "success":
+                    return d_res
+                hub_fp = d_res["file_path"]
+                hub_fn = d_res.get("filename") or os.path.basename(hub_fp)
+                mir_res = project_service.mirror_file_to_project(
+                    project_id=pid,
+                    source_path=hub_fp,
+                    source_type="agent_artifact",
+                    documents_hub_category="dossiers",
+                    documents_hub_filename=hub_fn,
+                )
+                _notify_safe("documents_updated", {"category": "dossiers", "filename": hub_fn})
+                _notify_safe("project_update", {"project_id": pid})
+                return {
+                    "status": "success",
+                    "format": fmt,
+                    "saved_to_documents_hub": True,
+                    "documents_hub_category": "dossiers",
+                    "documents_hub_path": hub_fp,
+                    "project_file": mir_res.get("saved"),
+                    "project_id": pid,
+                }
+            else:
+                fname = f"{safe_stem}.md"
+                meta = project_service.add_file(
+                    project_id=pid,
+                    filename=fname,
+                    content_bytes=body.encode("utf-8"),
+                    source_type="agent_artifact",
+                )
+                _notify_safe("project_update", {"project_id": pid})
+                return {
+                    "status": "success",
+                    "format": "md",
+                    "saved_to_documents_hub": False,
+                    "project_file": meta,
+                    "project_path": os.path.join(project_service.get_project_dir(pid), meta["filename"]),
+                    "project_id": pid,
+                }
+
+        if fmt == "docx":
+            body = str(content_markdown or "").strip()
+            from core.document_compiler import compile_markdown_to_docx
+            if body:
+                if save_to_documents_hub:
+                    comp = compile_markdown_to_docx(title=clean_title, markdown_content=body)
+                    if comp.get("status") != "success":
+                        return comp
+                    hub_fp = comp["file_path"]
+                    hub_fn = comp["filename"]
+                    mir_res = project_service.mirror_file_to_project(
+                        project_id=pid,
+                        source_path=hub_fp,
+                        source_type="agent_artifact",
+                        documents_hub_category="docx",
+                        documents_hub_filename=hub_fn,
+                    )
+                    _notify_safe("documents_updated", {"category": "docx", "filename": hub_fn})
+                    _notify_safe("project_update", {"project_id": pid})
+                    return {
+                        "status": "success",
+                        "format": "docx",
+                        "saved_to_documents_hub": True,
+                        "documents_hub_category": "docx",
+                        "documents_hub_path": hub_fp,
+                        "project_file": mir_res.get("saved"),
+                        "project_id": pid,
+                    }
+                else:
+                    p_dir = project_service.get_project_dir(pid)
+                    comp = compile_markdown_to_docx(
+                        title=clean_title,
+                        markdown_content=body,
+                        output_dir=p_dir,
+                        filename=f"{safe_stem}.docx",
+                    )
+                    if comp.get("status") != "success":
+                        return comp
+                    with open(comp["file_path"], "rb") as f:
+                        raw_bytes = f.read()
+                    meta = project_service.add_file(
+                        project_id=pid,
+                        filename=comp["filename"],
+                        content_bytes=raw_bytes,
+                        source_type="agent_artifact",
+                    )
+                    _notify_safe("project_update", {"project_id": pid})
+                    return {
+                        "status": "success",
+                        "format": "docx",
+                        "saved_to_documents_hub": False,
+                        "project_file": meta,
+                        "project_path": comp["file_path"],
+                        "project_id": pid,
+                    }
+            elif source_file_path and os.path.isfile(source_file_path):
+                fmt = "docx"  # fall through to source_file_path handler below
+            else:
+                return {"status": "error", "message": "Either content_markdown or a valid source_file_path is required for docx."}
+
+        if fmt in ("pptx", "xlsx", "docx"):
+            if not source_file_path or not os.path.isfile(source_file_path):
+                return {"status": "error", "message": f"source_file_path is required and must exist on disk for format='{fmt}'."}
+            hub_cat = normalize_category(fmt)
+            hub_fn = os.path.basename(source_file_path)
+            hub_fp = None
+            if save_to_documents_hub:
+                hub_dir = get_category_dir(hub_cat, ensure_exists=True)
+                dest_fp = os.path.join(hub_dir, hub_fn)
+                if os.path.abspath(source_file_path) != os.path.abspath(dest_fp):
+                    shutil.copy2(source_file_path, dest_fp)
+                hub_fp = dest_fp
+                _notify_safe("documents_updated", {"category": hub_cat, "filename": hub_fn})
+            mir_res = project_service.mirror_file_to_project(
+                project_id=pid,
+                source_path=hub_fp or source_file_path,
+                source_type="agent_artifact",
+                documents_hub_category=hub_cat if save_to_documents_hub else None,
+                documents_hub_filename=hub_fn if save_to_documents_hub else None,
+            )
+            _notify_safe("project_update", {"project_id": pid})
+            return {
+                "status": "success",
+                "format": fmt,
+                "saved_to_documents_hub": bool(save_to_documents_hub),
+                "documents_hub_category": hub_cat if save_to_documents_hub else None,
+                "documents_hub_path": hub_fp,
+                "project_file": mir_res.get("saved"),
+                "project_id": pid,
+            }
+
+        return {"status": "error", "message": f"Unsupported deliverable format: '{format}'."}
+
+    # 5. Import Web URL
     async def import_project_url(url: str, project_id: Optional[str] = None) -> Dict[str, Any]:
         """Scrapes and converts a web page or online documentation directly into a markdown document in the project."""
         pid = _get_target_project(project_id)
@@ -106,6 +317,8 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
             return {"status": "error", "message": "No active project selected."}
 
         res = await project_service.import_url(pid, url)
+        if isinstance(res, dict) and res.get("status") == "success":
+            _notify_safe("project_update", {"project_id": pid})
         return res
 
     # Register tools
@@ -125,12 +338,14 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
 
     dispatcher.register_tool(
         name="read_project_document",
-        description="Reads the complete content of a document stored inside the active project.",
+        description="Reads the content of a document stored inside the active project (with optional character slicing for huge files).",
         parameters={
             "type": "object",
             "properties": {
-                "filename": {"type": "string", "description": "Name of the file to open (e.g. 'notes.md')."},
-                "project_id": {"type": "string", "description": "Optional project identifier."}
+                "filename": {"type": "string", "description": "Name of the file to open (e.g. 'notes.md' or 'policy.docx')."},
+                "project_id": {"type": "string", "description": "Optional project identifier."},
+                "start_char": {"type": "integer", "description": "Optional character offset for paginated reads (default 0)."},
+                "max_chars": {"type": "integer", "description": "Maximum characters to return (default 80000)."}
             },
             "required": ["filename"]
         },
@@ -139,7 +354,7 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
 
     dispatcher.register_tool(
         name="save_project_artifact",
-        description="Saves a generated report, notes, or code file directly into the project repository.",
+        description="Saves a generated markdown report, notes, or code file directly into the active project repository only.",
         parameters={
             "type": "object",
             "properties": {
@@ -150,6 +365,37 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
             "required": ["filename", "content"]
         },
         handler=save_project_artifact
+    )
+
+    dispatcher.register_tool(
+        name="create_project_deliverable",
+        description=(
+            "Creates a polished project deliverable (.md, dossier, styled .docx Word document, .pptx, or .xlsx). "
+            "Set save_to_documents_hub=True ONLY when the user explicitly asks to place the document in Soleneth's "
+            "Documents section (Docs/DOCX, Dossiers, PPTX, XLSX) — which saves it in BOTH Documents Hub and the Project list. "
+            "Keep save_to_documents_hub=False to save solely in the Project folder."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Clear human-readable title for the deliverable."},
+                "content_markdown": {"type": "string", "description": "Full structured Markdown body (for md, dossier, or docx)."},
+                "format": {
+                    "type": "string",
+                    "enum": ["md", "dossier", "docx", "pptx", "xlsx"],
+                    "description": "Output format: 'md', 'dossier' (Documents -> Dossiers), 'docx' (Documents -> DOCX), 'pptx', or 'xlsx'."
+                },
+                "save_to_documents_hub": {
+                    "type": "boolean",
+                    "description": "True to save in Documents Hub AND mirror to project files; False (default) to save only in project files."
+                },
+                "category": {"type": "string", "description": "Optional dossier category (defaults to 'general')."},
+                "source_file_path": {"type": "string", "description": "Optional path to an already-generated .pptx/.xlsx/.docx to mirror."},
+                "project_id": {"type": "string", "description": "Optional project identifier."}
+            },
+            "required": ["title"]
+        },
+        handler=create_project_deliverable
     )
 
     dispatcher.register_tool(

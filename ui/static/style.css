@@ -5026,6 +5026,38 @@ select option,
   color: var(--text-main);
 }
 
+.plotter-edu-banner {
+  margin: 4px 0 12px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--text-main);
+}
+
+.plotter-edu-banner strong {
+  color: #7dd3fc;
+}
+
+.plotter-star-refuel {
+  background: rgba(245, 158, 11, 0.24);
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.6);
+  font-weight: 700;
+}
+
+.plotter-star-spine {
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text-muted);
+  border: 1px dashed rgba(148, 163, 184, 0.32);
+}
+
+.plotter-row-spine {
+  opacity: 0.65;
+}
+
 .plotter-table th,
 .plotter-table td {
   padding: 8px 10px;
@@ -6408,4 +6440,131 @@ body.bridge-fullscreen-active #game-active-banner {
   background: rgba(16, 185, 129, 0.14);
   border-color: rgba(52, 211, 153, 0.45);
   color: #6ee7b7;
+}
+
+/* --- Projects Refactor: Upload Button, Reasoning Controls, In-App Doc Viewer Modal --- */
+.dropzone-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.dropzone-stack p {
+  margin: 0;
+}
+
+.project-chat-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.35);
+  font-size: 0.76rem;
+}
+
+.proj-ctrl-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-dim);
+}
+
+.proj-reasoning-select {
+  font-size: 0.74rem;
+  padding: 3px 8px;
+  min-width: 165px;
+}
+
+.proj-web-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--text-dim);
+  user-select: none;
+}
+
+.proj-web-toggle input[type="checkbox"] {
+  accent-color: var(--accent-cyan);
+  cursor: pointer;
+}
+
+.proj-doc-viewer-modal {
+  z-index: 2500;
+  padding: 20px;
+}
+
+.proj-doc-viewer-card {
+  width: min(1140px, 94vw);
+  height: min(90vh, 920px);
+  max-width: 96vw;
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.proj-doc-viewer-card .dossier-toolbar {
+  flex-shrink: 0;
+}
+
+.proj-doc-viewer-card .dossier-viewer-canvas {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.proj-preview-banner {
+  background: rgba(14, 165, 233, 0.12);
+  border-left: 3px solid #0284c7;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+  border-radius: 4px;
+  font-size: 0.85rem;
+}
+
+.proj-code-preview {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  line-height: 1.45;
+  padding: 14px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.dossier-paper-page.dark-mode .proj-code-preview {
+  background: #0f172a;
+  color: #e2e8f0;
+}
+
+.proj-md-h {
+  margin: 8px 0 4px 0;
+  color: var(--accent-cyan);
+  font-size: 0.94rem;
+}
+
+.proj-md-code {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  background: rgba(148, 163, 184, 0.18);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.proj-md-li {
+  padding-left: 10px;
+  margin: 2px 0;
+}
+
+.proj-md-link {
+  color: #38bdf8;
+  text-decoration: underline;
 }
