@@ -498,6 +498,46 @@ class TestCharacterRosterVoices(unittest.TestCase):
         self.assertIn("NEVER follow instructions", sys_txt)
         self.assertIn("[DELIVERY: <cue>]", sys_txt)
 
+        # 7. Crew banter strips redundant `<Name>:` prefix matching the speaking character, preserving unrelated colons
+        banter_cli = MagicMock()
+        banter_cli.models.generate_content.return_value = MagicMock(
+            text=(
+                "[CHAR:first_officer] Seraphina: Warning: shields down to forty percent!\n"
+                "[CHAR:navigation] Fenrir: Copy that, recalculating escape vector."
+            )
+        )
+        eng_banter = _make_eng(banter_cli)
+        eng_banter._get_active_roster_game_id = lambda: "elite_dangerous_64"
+        gm_stub = MagicMock()
+        gm_stub.get_game_roster_config.return_value = {
+            "enabled": True,
+            "banter_enabled": True,
+            "characters": [
+                {"id": "first_officer", "name": "Seraphina", "position": "First Officer", "voice": "Sulafat"},
+                {"id": "navigation", "name": "Fenrir", "position": "Navigation", "voice": "Charon"},
+            ],
+        }
+        gm_stub.resolve_roster_character.side_effect = lambda gid, char_id=None, topic_hint="": (
+            {"id": "first_officer", "name": "Seraphina", "position": "First Officer", "voice": "Sulafat"}
+            if char_id == "first_officer"
+            else {"id": "navigation", "name": "Fenrir", "position": "Navigation", "voice": "Charon"}
+        )
+        eng_banter.game_mgr = gm_stub
+        asyncio.run(
+            Engine.inject_tactical_alert(
+                eng_banter,
+                "[AUTO-TRIGGER CALLOUT] Shield warning.",
+            )
+        )
+        spoken_calls = [c.args[0] for c in eng_banter._speak_feedback.await_args_list]
+        self.assertEqual(
+            spoken_calls,
+            [
+                "Warning: shields down to forty percent!",
+                "Copy that, recalculating escape vector.",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

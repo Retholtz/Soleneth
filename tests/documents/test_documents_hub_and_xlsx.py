@@ -509,6 +509,79 @@ class TestDocumentsHubAndXlsx(unittest.TestCase):
                 mock_patch.assert_called_once()
                 mock_post.assert_called_once()
 
+    def test_document_context_isolation_in_game_and_campaign_modes_and_hud_strip(self):
+        """Verifies open viewer document context is suppressed in Game/TTRPG modes and stripped cleanly."""
+        import asyncio
+        from pathlib import Path
+        from unittest.mock import MagicMock
+        from core.document_viewer import (
+            clear_active_viewer_document,
+            set_active_viewer_document,
+            strip_active_viewer_context,
+        )
+        from core.engine import SolenethEngine
+
+        md_fp = os.path.join(self.temp_dir, "data", "dossiers", "20261212_200610_Executive_Summary__Sappho.md")
+        with open(md_fp, "w", encoding="utf-8") as f:
+            f.write("# Sappho Summary\n\nContent.\n")
+
+        set_active_viewer_document("dossiers", "20261212_200610_Executive_Summary__Sappho.md", md_fp, "Sappho")
+        try:
+            prefixed = (
+                "[ACTIVE DOCUMENT OPEN IN VIEWER: category=dossiers | filename='20261212_200610_Executive_Summary__Sappho.md' "
+                "| path='C:\\tmp\\doc.md' — If the user asks to edit...]\n\nWhere do we find Faction Associates?"
+            )
+            self.assertEqual(strip_active_viewer_context(prefixed), "Where do we find Faction Associates?")
+            self.assertEqual(strip_active_viewer_context("Normal question"), "Normal question")
+
+            def _make_send_stub(game_active: bool, ws_type: str = "general", ttrpg_active: bool = False):
+                eng = MagicMock(spec=SolenethEngine)
+                eng.is_running = True
+                eng._loop = None
+                eng._kill_playback_flag = False
+                eng._in_active_turn = False
+                eng._text_queue = asyncio.Queue()
+                eng.conn_mgr = MagicMock()
+                eng.audio_ducking_service = None
+                eng._desired_pipeline_mode = MagicMock(return_value="modular")
+                eng.active_workspace_type = ws_type
+                eng.active_workspace_context_id = "default"
+                eng.game_engine = MagicMock()
+                eng.game_engine.is_game_mode_active.return_value = game_active
+                eng.game_mgr = MagicMock()
+                eng.game_mgr.is_game_mode_active.return_value = game_active
+                eng.is_ttrpg_session_active = MagicMock(return_value=ttrpg_active)
+                eng.notify = MagicMock()
+                return eng
+
+            # 1. General chat mode includes active viewer context
+            eng_chat = _make_send_stub(game_active=False, ws_type="general")
+            asyncio.run(SolenethEngine.send_text(eng_chat, "Summarize this file"))
+            queued_chat = eng_chat._text_queue.get_nowait()
+            self.assertIn("[ACTIVE DOCUMENT OPEN IN VIEWER:", queued_chat)
+            self.assertTrue(queued_chat.endswith("Summarize this file"))
+
+            # 2. Game mode suppresses active viewer context completely
+            eng_game = _make_send_stub(game_active=True, ws_type="game")
+            asyncio.run(SolenethEngine.send_text(eng_game, "Where do we find Faction Associates?"))
+            queued_game = eng_game._text_queue.get_nowait()
+            self.assertEqual(queued_game, "Where do we find Faction Associates?")
+            self.assertNotIn("[ACTIVE DOCUMENT OPEN IN VIEWER:", queued_game)
+
+            # 3. TTRPG Campaign mode suppresses active viewer context completely
+            eng_ttrpg = _make_send_stub(game_active=False, ws_type="campaign", ttrpg_active=True)
+            asyncio.run(SolenethEngine.send_text(eng_ttrpg, "I inspect the tavern door"))
+            queued_ttrpg = eng_ttrpg._text_queue.get_nowait()
+            self.assertEqual(queued_ttrpg, "I inspect the tavern door")
+            self.assertNotIn("[ACTIVE DOCUMENT OPEN IN VIEWER:", queued_ttrpg)
+
+            # 4. Floating HUD overlay.html defensively strips any [ACTIVE DOCUMENT OPEN IN VIEWER: ...] prefix
+            overlay_html = Path("ui/static/overlay.html").read_text(encoding="utf-8")
+            self.assertIn("function stripInternalPromptPrefix", overlay_html)
+            self.assertIn("stripInternalPromptPrefix(userText)", overlay_html)
+        finally:
+            clear_active_viewer_document()
+
 
 if __name__ == "__main__":
     unittest.main()

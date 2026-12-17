@@ -30,11 +30,17 @@ from core.game_manager import GameManager
 
 from core.audio_stream import (
 
+    FOLLOW_WINDOWS_DEFAULT_NAME,
+
+    FOLLOW_WINDOWS_DEFAULT_VALUE,
+
     _clean_device_label_to_name,
 
     get_available_audio_devices,
 
     get_windows_audio_fingerprint,
+
+    is_follow_windows_default,
 
     resolve_valid_audio_devices,
 
@@ -516,70 +522,42 @@ class GuiBridge:
 
 
 
-            # Preserve the user's explicitly selected mic/speaker whenever it is still connected,
+            follow_in = is_follow_windows_default(cfg_in_name)
+            follow_out = is_follow_windows_default(cfg_out_name)
 
-            # even if SteamVR or another app temporarily changes Windows' default audio device.
+            # Follow Windows Default when configured; otherwise preserve the user's explicitly
+            # selected mic/speaker whenever it is still connected, even if SteamVR or another
+            # app temporarily changes Windows' default audio device. Fall back to active Windows
+            # default only if the configured device was unplugged.
+            matched_in = None if follow_in else _match_configured_device(cfg_in_name, inputs)
+            selected_in = curr_def_in if follow_in else (matched_in if matched_in is not None else curr_def_in)
 
-            # Only fall back to the active Windows default if no device is configured or it was unplugged.
-
-            matched_in = _match_configured_device(cfg_in_name, inputs)
-
-            selected_in = matched_in if matched_in is not None else curr_def_in
-
-
-
-            matched_out = _match_configured_device(cfg_out_name, outputs)
-
-            selected_out = matched_out if matched_out is not None else curr_def_out
-
-
+            matched_out = None if follow_out else _match_configured_device(cfg_out_name, outputs)
+            selected_out = curr_def_out if follow_out else (matched_out if matched_out is not None else curr_def_out)
 
             if selected_in:
-
                 aud_cfg["input_device_index"] = selected_in["index"]
-
-                aud_cfg["input_device_name"] = selected_in["label"]
-
+                aud_cfg["input_device_name"] = FOLLOW_WINDOWS_DEFAULT_NAME if follow_in else selected_in["label"]
             if selected_out:
-
                 aud_cfg["output_device_index"] = selected_out["index"]
-
-                aud_cfg["output_device_name"] = selected_out["label"]
-
-
+                aud_cfg["output_device_name"] = FOLLOW_WINDOWS_DEFAULT_NAME if follow_out else selected_out["label"]
 
             try:
-
                 save_config_atomic(self._config, self._config_path)
-
             except Exception:
-
                 pass
 
-
-
             # Hot-swap active AudioPipeline streams only if the resolved device index actually changed
-
             if (
-
                 self._engine
-
                 and self._engine.audio
-
                 and selected_in
-
                 and selected_out
-
                 and (
-
                     self._engine.audio.input_device != selected_in["index"]
-
                     or self._engine.audio.output_device != selected_out["index"]
-
                 )
-
             ):
-
                 # Restore any attenuated background app volumes before swapping output devices
                 # so switching Speakers <-> Headphones never orphans a ducked game volume in Windows Mixer.
                 try:
@@ -591,38 +569,23 @@ class GuiBridge:
 
                 self._engine.audio.switch_devices(selected_in["index"], selected_out["index"])
 
-
-
             logger.info(
-
                 f"[AUDIO HOTPLUG] Active hardware updated -> Mic: {aud_cfg.get('input_device_name')} | "
-
                 f"Speaker: {aud_cfg.get('output_device_name')}"
-
             )
 
-
-
             self._on_engine_event(
-
                 "audio_devices_updated",
-
                 {
-
                     "inputs": inputs,
-
                     "outputs": outputs,
-
                     "selected_input_index": aud_cfg.get("input_device_index"),
-
                     "selected_input_name": aud_cfg.get("input_device_name"),
-
+                    "active_input_name": selected_in["name"] if selected_in else "",
                     "selected_output_index": aud_cfg.get("output_device_index"),
-
                     "selected_output_name": aud_cfg.get("output_device_name"),
-
+                    "active_output_name": selected_out["name"] if selected_out else "",
                 },
-
             )
 
         except Exception as e:
@@ -1663,6 +1626,37 @@ class GuiBridge:
 
                     self._config.setdefault("audio", {}).update(aud_cfg)
 
+                stored_aud = self._config.setdefault("audio", {})
+                if "input_device_name" in aud_cfg and is_follow_windows_default(aud_cfg.get("input_device_name")):
+                    stored_aud["input_device_name"] = FOLLOW_WINDOWS_DEFAULT_NAME
+                if "output_device_name" in aud_cfg and is_follow_windows_default(aud_cfg.get("output_device_name")):
+                    stored_aud["output_device_name"] = FOLLOW_WINDOWS_DEFAULT_NAME
+
+                cfg_in_idx = stored_aud.get("input_device_index")
+                cfg_out_idx = stored_aud.get("output_device_index")
+                cfg_in_name_val = stored_aud.get("input_device_name", "")
+                cfg_out_name_val = stored_aud.get("output_device_name", "")
+                needs_live_audio_resolve = (
+                    ("input_device_name" in aud_cfg or "output_device_name" in aud_cfg)
+                    and (
+                        cfg_in_idx is None
+                        or int(cfg_in_idx) < 0
+                        or is_follow_windows_default(cfg_in_name_val)
+                        or cfg_out_idx is None
+                        or int(cfg_out_idx) < 0
+                        or is_follow_windows_default(cfg_out_name_val)
+                    )
+                )
+                if needs_live_audio_resolve:
+                    res_in, res_out = resolve_valid_audio_devices(
+                        int(cfg_in_idx) if isinstance(cfg_in_idx, int) and cfg_in_idx >= 0 else 0,
+                        int(cfg_out_idx) if isinstance(cfg_out_idx, int) and cfg_out_idx >= 0 else 0,
+                        cfg_in_name_val,
+                        cfg_out_name_val,
+                    )
+                    stored_aud["input_device_index"] = res_in
+                    stored_aud["output_device_index"] = res_out
+
                 if self._engine:
 
                     audio_mode = self._config["audio"].get("mode", "always_on")
@@ -1759,6 +1753,13 @@ class GuiBridge:
                             and (new_in != self._engine.audio.input_device or new_out != self._engine.audio.output_device)
 
                         ):
+
+                            try:
+                                ducker = getattr(self._engine, "audio_ducking_service", None) if self._engine else None
+                                if ducker is not None and hasattr(ducker, "restore_all"):
+                                    ducker.restore_all()
+                            except Exception:
+                                pass
 
                             self._engine.audio.switch_devices(int(new_in), int(new_out))
 
@@ -2052,6 +2053,142 @@ class GuiBridge:
         """Enumerates truly active, available microphones and speakers on the system matching Windows System\\Sound."""
 
         return get_available_audio_devices(force_refresh=force_refresh)
+
+    def set_audio_devices(
+        self,
+        input_device_index: Optional[Any] = None,
+        input_device_name: str = "",
+        output_device_index: Optional[Any] = None,
+        output_device_name: str = "",
+    ) -> dict:
+        """Saves microphone/speaker selection and hot-swaps active AudioPipeline immediately."""
+        with self._config_lock:
+            try:
+                avail = get_available_audio_devices(force_refresh=False)
+                inputs = avail.get("inputs", [])
+                outputs = avail.get("outputs", [])
+                curr_def_in = next((d for d in inputs if d.get("is_default")), inputs[0] if inputs else None)
+                curr_def_out = next((d for d in outputs if d.get("is_default")), outputs[0] if outputs else None)
+
+                def _resolve_selection(req_idx: Any, req_name: str, candidates: list, curr_def: Optional[dict]):
+                    req_idx_str = str(req_idx).strip().lower() if req_idx is not None else ""
+                    is_follow = (
+                        req_idx_str == FOLLOW_WINDOWS_DEFAULT_VALUE
+                        or is_follow_windows_default(req_name)
+                    )
+                    if is_follow:
+                        return (
+                            curr_def["index"] if curr_def else None,
+                            FOLLOW_WINDOWS_DEFAULT_NAME,
+                            curr_def["name"] if curr_def else "",
+                        )
+
+                    clean_req = _clean_device_label_to_name(str(req_name or "")).lower()
+                    matched = None
+                    if clean_req:
+                        matched = next((d for d in candidates if d["name"].strip().lower() == clean_req), None)
+                        if matched is None:
+                            matched = next(
+                                (
+                                    d for d in candidates
+                                    if clean_req in d["name"].strip().lower() or d["name"].strip().lower() in clean_req
+                                ),
+                                None,
+                            )
+
+                    parsed_idx = None
+                    try:
+                        if req_idx is not None and str(req_idx).strip() != "":
+                            parsed_idx = int(req_idx)
+                    except (TypeError, ValueError):
+                        parsed_idx = None
+
+                    if matched is None and parsed_idx is not None and parsed_idx >= 0:
+                        matched = next((d for d in candidates if d["index"] == parsed_idx), None)
+
+                    if matched is not None:
+                        return (
+                            matched["index"],
+                            matched.get("label") or matched["name"],
+                            matched["name"],
+                        )
+
+                    if parsed_idx is not None and parsed_idx >= 0:
+                        raw_label = str(req_name or "").strip()
+                        return (
+                            parsed_idx,
+                            raw_label,
+                            _clean_device_label_to_name(raw_label) or raw_label,
+                        )
+
+                    if curr_def is not None:
+                        return (
+                            curr_def["index"],
+                            curr_def.get("label") or curr_def["name"],
+                            curr_def["name"],
+                        )
+                    return (None, "", "")
+
+                resolved_in_idx, stored_in_name, active_in_name = _resolve_selection(
+                    input_device_index, input_device_name, inputs, curr_def_in
+                )
+                resolved_out_idx, stored_out_name, active_out_name = _resolve_selection(
+                    output_device_index, output_device_name, outputs, curr_def_out
+                )
+
+                aud_cfg = self._config.setdefault("audio", {})
+                if resolved_in_idx is not None:
+                    aud_cfg["input_device_index"] = resolved_in_idx
+                aud_cfg["input_device_name"] = stored_in_name
+                if resolved_out_idx is not None:
+                    aud_cfg["output_device_index"] = resolved_out_idx
+                aud_cfg["output_device_name"] = stored_out_name
+
+                save_config_atomic(self._config, self._config_path)
+
+                if (
+                    self._engine
+                    and self._engine.audio
+                    and resolved_in_idx is not None
+                    and resolved_out_idx is not None
+                    and (
+                        self._engine.audio.input_device != resolved_in_idx
+                        or self._engine.audio.output_device != resolved_out_idx
+                    )
+                ):
+                    try:
+                        ducker = getattr(self._engine, "audio_ducking_service", None) if self._engine else None
+                        if ducker is not None and hasattr(ducker, "restore_all"):
+                            ducker.restore_all()
+                    except Exception:
+                        pass
+
+                    switched = self._engine.audio.switch_devices(int(resolved_in_idx), int(resolved_out_idx))
+                    if switched is False:
+                        return {
+                            "success": False,
+                            "error": (
+                                f"Could not open audio device ({active_out_name or resolved_out_idx}). "
+                                "Check Windows Exclusive Mode or device connection."
+                            ),
+                        }
+
+                logger.info(
+                    f"[AUDIO] Devices updated -> Mic: {stored_in_name} (#{resolved_in_idx}) | "
+                    f"Speaker: {stored_out_name} (#{resolved_out_idx})"
+                )
+                return {
+                    "success": True,
+                    "input_device_index": resolved_in_idx,
+                    "input_device_name": stored_in_name,
+                    "active_input_name": active_in_name,
+                    "output_device_index": resolved_out_idx,
+                    "output_device_name": stored_out_name,
+                    "active_output_name": active_out_name,
+                }
+            except Exception as e:
+                logger.error(f"Failed to set audio devices: {e}")
+                return {"success": False, "error": str(e)}
 
 
 

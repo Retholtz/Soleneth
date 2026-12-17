@@ -2477,8 +2477,9 @@
       <!-- ============================================================= -->
       <section id="tab-settings" class="tab-pane hidden" tabindex="0">
           <div class="settings-toolbar">
-            <span style="font-size: 0.8rem; color: var(--text-muted);">Click any section header to expand or collapse settings groups.</span>
+            <span style="font-size: 0.8rem; color: var(--text-muted);">Click any section header to expand or collapse settings groups. Changes save automatically.</span>
             <div style="display: flex; align-items: center; gap: 8px;">
+              <span id="topSaveStatusMsg" class="save-status-text" style="font-size: 0.8rem; color: var(--accent-emerald); font-weight: 500;"></span>
               <button type="button" id="btnSettingsExpandAll" class="hud-btn-ghost sm">EXPAND ALL</button>
               <button type="button" id="btnSettingsCollapseAll" class="hud-btn-ghost sm">COLLAPSE ALL</button>
             </div>
@@ -2492,8 +2493,6 @@
                 <h3 class="card-title">ASSISTANT IDENTITY & AI VOICE</h3>
               </div>
               <div class="header-actions card-header-actions" style="display: flex; align-items: center; gap: 8px;">
-                <span id="topSaveStatusMsg" class="save-status-text" style="font-size: 0.82rem; color: var(--accent-emerald); font-weight: 500;"></span>
-                <button type="button" id="btn-save-settings" class="btn-primary hud-btn-primary sm" title="Save all settings and agent name">SAVE SETTINGS</button>
                 <span class="badge-secure card-tag dpapi"><i class="icon-lock"></i> 🔒 WINDOWS DPAPI SECURE</span>
               </div>
             </div>
@@ -2585,8 +2584,9 @@
                   <div class="input-with-action">
                     <input type="password" id="apiKeyInput" placeholder="**************** (DPAPI Key Stored)">
                     <button type="button" class="hud-btn-secondary" id="toggleKeyVisibilityBtn">SHOW</button>
+                    <button type="button" class="hud-btn-primary sm" id="saveApiKeyBtn" title="Encrypt and save Gemini API Key to Windows DPAPI vault">SAVE KEY</button>
                   </div>
-                  <span class="input-hint" id="apiKeyHint">Stored securely in your Windows user DPAPI vault.</span>
+                  <span class="input-hint" id="apiKeyHint">Stored securely in your Windows user DPAPI vault. Click Save Key after pasting a new key.</span>
                   <div style="margin-top: 6px;">
                     <button type="button" id="btn-open-gemini-key-guide" class="companion-guide-link">
                       🔑 API Key Setup: Getting your Gemini API Key &amp; setting up billing
@@ -3623,11 +3623,12 @@
             </div>
           </div>
 
-          <!-- Save Settings Action Bar -->
+          <!-- Auto-save Status Footer -->
           <div class="settings-actions">
-            <span id="saveStatusMsg" class="save-status-text"></span>
-            <button type="button" class="hud-btn-primary" id="saveSettingsBtn">SAVE ALL SETTINGS</button>
+            <span id="saveStatusMsg" class="save-status-text">✓ All settings save automatically on change</span>
           </div>
+
+          <div id="settingsSaveToast" class="settings-save-toast" role="status" aria-live="polite"></div>
 
       </section>
 

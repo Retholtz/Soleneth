@@ -23,8 +23,6 @@
     "input-tts-speed": "voiceSpeedSlider",
     "voiceAccentSelect": "select-voice-accent",
     "select-voice-accent": "voiceAccentSelect",
-    "topSaveSettingsBtn": "btn-save-settings",
-    "btn-save-settings": "topSaveSettingsBtn",
     "modelSelect": "select-primary-model",
     "select-primary-model": "modelSelect",
     "proModelSelect": "select-heavy-model",
@@ -70,6 +68,120 @@ window.solenethUI = {
   dossierZoom: "fit",
   _isConfigLoaded: false,
   _isConfigLoading: false,
+  FOLLOW_DEFAULT_VAL: "__windows_default__",
+  FOLLOW_DEFAULT_NAME: "Follow Windows Default",
+  _autoSaveTimer: null,
+  _pendingAutoSave: false,
+  _pendingAutoSaveLabel: "Saved",
+  _toastTimer: null,
+
+  isFollowWindowsDefaultName: function(name) {
+    if (!name) return true;
+    let s = String(name).trim();
+    const low = s.toLowerCase();
+    if (!low || low === "default" || low === "system default" || low === "follow windows default" || low === "__windows_default__" || low.startsWith("follow windows default")) {
+      return true;
+    }
+    if (s.endsWith("kHz)") && s.lastIndexOf(" (") !== -1) {
+      s = s.slice(0, s.lastIndexOf(" (")).trim();
+    }
+    const cleaned = s.replace(/\[Default\]/gi, "").replace(/^\[\d+\]\s*/, "").trim().toLowerCase();
+    return !cleaned || cleaned === "default" || cleaned === "system default" || cleaned === "follow windows default" || cleaned === "__windows_default__";
+  },
+
+  showSettingsToast: function(message, isError = false) {
+    const text = String(message || "✓ Saved").trim();
+    const toast = document.getElementById("settingsSaveToast");
+    if (toast) {
+      toast.textContent = text;
+      toast.classList.toggle("error", Boolean(isError));
+      toast.classList.add("visible");
+      if (this._toastTimer) clearTimeout(this._toastTimer);
+      this._toastTimer = setTimeout(() => {
+        toast.classList.remove("visible");
+      }, isError ? 4200 : 2200);
+    }
+    const topMsg = document.getElementById("topSaveStatusMsg");
+    if (topMsg) {
+      topMsg.textContent = text;
+      topMsg.style.color = isError ? "#f87171" : "var(--accent-emerald)";
+      if (this._topMsgTimer) clearTimeout(this._topMsgTimer);
+      this._topMsgTimer = setTimeout(() => {
+        topMsg.textContent = "";
+      }, isError ? 4200 : 2200);
+    }
+  },
+
+  scheduleAutoSave: function(toastLabel = "Saved", delayMs = 100) {
+    if (this._isConfigLoading || !this._isConfigLoaded) return;
+    this._pendingAutoSaveLabel = toastLabel || "Saved";
+    if (this._autoSaveTimer) clearTimeout(this._autoSaveTimer);
+    this._autoSaveTimer = setTimeout(() => {
+      this._autoSaveTimer = null;
+      if (this._isSaving) {
+        this._pendingAutoSave = true;
+        return;
+      }
+      this.saveSettings(true, { skipReload: true, toastLabel: this._pendingAutoSaveLabel });
+    }, delayMs);
+  },
+
+  applyAudioDeviceChange: async function(changedKind = "audio") {
+    this.updateTelemetryDeviceLabels();
+    if (this._isConfigLoading || !this._isConfigLoaded) return;
+    if (!window.pywebview || !window.pywebview.api) return;
+
+    const inSel = document.getElementById("inputDeviceSelect");
+    const outSel = document.getElementById("outputDeviceSelect");
+
+    const readSel = (sel) => {
+      if (!sel || !sel.selectedOptions || !sel.selectedOptions.length) {
+        return { idx: null, name: "" };
+      }
+      const opt = sel.selectedOptions[0];
+      if (sel.value === this.FOLLOW_DEFAULT_VAL) {
+        return { idx: this.FOLLOW_DEFAULT_VAL, name: this.FOLLOW_DEFAULT_NAME };
+      }
+      const parsed = parseInt(sel.value, 10);
+      return {
+        idx: Number.isFinite(parsed) ? parsed : null,
+        name: opt.dataset.deviceName || opt.text || ""
+      };
+    };
+
+    const inChoice = readSel(inSel);
+    const outChoice = readSel(outSel);
+
+    if (typeof window.pywebview.api.set_audio_devices === "function") {
+      try {
+        const res = await window.pywebview.api.set_audio_devices(
+          inChoice.idx,
+          inChoice.name,
+          outChoice.idx,
+          outChoice.name
+        );
+        if (res && res.success) {
+          if (this.currentConfig && this.currentConfig.audio) {
+            this.currentConfig.audio.input_device_index = res.input_device_index;
+            this.currentConfig.audio.input_device_name = res.input_device_name;
+            this.currentConfig.audio.output_device_index = res.output_device_index;
+            this.currentConfig.audio.output_device_name = res.output_device_name;
+          }
+          const targetLabel = changedKind === "mic"
+            ? (inChoice.idx === this.FOLLOW_DEFAULT_VAL ? this.FOLLOW_DEFAULT_NAME : (res.active_input_name || inChoice.name))
+            : (outChoice.idx === this.FOLLOW_DEFAULT_VAL ? this.FOLLOW_DEFAULT_NAME : (res.active_output_name || outChoice.name));
+          const prefix = changedKind === "mic" ? "Microphone" : "Speakers";
+          this.showSettingsToast(`✓ ${prefix}: ${targetLabel}`);
+        } else {
+          this.showSettingsToast(`⚠ ${(res && res.error) || "Failed to switch audio device"}`, true);
+        }
+      } catch (e) {
+        this.showSettingsToast(`⚠ Failed to switch audio device: ${e}`, true);
+      }
+    } else {
+      this.scheduleAutoSave("Audio device saved");
+    }
+  },
 
   init: async function() {
     this._isConfigLoading = true;
@@ -280,6 +392,9 @@ window.solenethUI = {
         const tel = document.getElementById("telTemp");
         if (tel) tel.innerText = val;
       });
+      tempSlider.addEventListener("change", () => {
+        this.scheduleAutoSave("Temperature saved");
+      });
     }
 
     // Agent name real-time sync
@@ -314,6 +429,9 @@ window.solenethUI = {
           if (telSafe) telSafe.innerText = `"${name} stop"`;
         }
       });
+      nameInput.addEventListener("change", () => {
+        this.scheduleAutoSave("Agent name saved");
+      });
     }
 
     // Always-On sub-mode radio buttons (1: always_on, 2: wake_word, 3: wake_sleep_toggle)
@@ -321,6 +439,7 @@ window.solenethUI = {
       radio.addEventListener("change", () => {
         const curAudioMode = document.querySelector("input[name='audioMode']:checked")?.value || "always_on";
         this.updateAudioModeUI(curAudioMode);
+        this.scheduleAutoSave("Listening mode saved");
       });
     });
 
@@ -344,6 +463,13 @@ window.solenethUI = {
           keyInput.placeholder = "**************** (DPAPI Key Stored)";
         }
       });
+
+      keyInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          this.saveSettings(false, { skipReload: false, toastLabel: "API key encrypted & saved" });
+        }
+      });
     }
 
     if (toggleKeyBtn && keyInput) {
@@ -364,14 +490,12 @@ window.solenethUI = {
       });
     }
 
-    // Save Settings buttons (both top and bottom)
-    const btmSaveBtn = document.getElementById("saveSettingsBtn");
-    if (btmSaveBtn) {
-      btmSaveBtn.addEventListener("click", () => this.saveSettings());
-    }
-    const topSaveBtn = document.getElementById("topSaveSettingsBtn") || document.getElementById("btn-save-settings");
-    if (topSaveBtn) {
-      topSaveBtn.addEventListener("click", () => this.saveSettings());
+    // Explicit Save Key button (for DPAPI-encrypted API key)
+    const saveApiKeyBtn = document.getElementById("saveApiKeyBtn");
+    if (saveApiKeyBtn) {
+      saveApiKeyBtn.addEventListener("click", () => {
+        this.saveSettings(false, { skipReload: false, toastLabel: "API key encrypted & saved" });
+      });
     }
 
     // Application Update Check & Modal Controls
@@ -410,11 +534,11 @@ window.solenethUI = {
 
     const inDevSel = document.getElementById("inputDeviceSelect");
     if (inDevSel) {
-      inDevSel.addEventListener("change", () => this.updateTelemetryDeviceLabels());
+      inDevSel.addEventListener("change", () => this.applyAudioDeviceChange("mic"));
     }
     const outDevSel = document.getElementById("outputDeviceSelect");
     if (outDevSel) {
-      outDevSel.addEventListener("change", () => this.updateTelemetryDeviceLabels());
+      outDevSel.addEventListener("change", () => this.applyAudioDeviceChange("speaker"));
     }
 
     // Start / Stop Assistant button
@@ -499,6 +623,7 @@ window.solenethUI = {
     document.querySelectorAll("input[name='audioMode']").forEach(radio => {
       radio.addEventListener("change", (e) => {
         this.updateAudioModeUI(e.target.value);
+        this.scheduleAutoSave("Audio mode saved");
       });
     });
 
@@ -508,6 +633,7 @@ window.solenethUI = {
         this.pttType = e.target.value;
         this.updatePttButtonUI();
         this.log(`PTT Behavior set to: ${this.pttType === "hold" ? "Hold to Speak" : "Toggle on/off"}`);
+        this.scheduleAutoSave("PTT mode saved");
       });
     });
 
@@ -677,6 +803,9 @@ window.solenethUI = {
         this.hudMode = e.target.value;
         if (window.pywebview && window.pywebview.api && window.pywebview.api.set_mode) {
           await window.pywebview.api.set_mode(e.target.value);
+          this.showSettingsToast("✓ HUD mode saved");
+        } else {
+          this.scheduleAutoSave("HUD mode saved");
         }
       });
     }
@@ -835,6 +964,7 @@ window.solenethUI = {
         if (window.pywebview && window.pywebview.api && window.pywebview.api.save_voice_biometrics_settings) {
           await window.pywebview.api.save_voice_biometrics_settings(e.target.checked, threshold);
           this.log(`Target speaker filter ${e.target.checked ? "ENABLED" : "DISABLED"} (Threshold: ${threshold})`);
+          this.showSettingsToast("✓ Voice filter saved");
         }
       });
     }
@@ -851,6 +981,7 @@ window.solenethUI = {
         if (window.pywebview && window.pywebview.api && window.pywebview.api.save_voice_biometrics_settings) {
           await window.pywebview.api.save_voice_biometrics_settings(enabled, threshold);
           this.log(`Speaker verification sensitivity updated to ${threshold}`);
+          this.showSettingsToast("✓ Sensitivity saved");
         }
       });
     }
@@ -865,6 +996,7 @@ window.solenethUI = {
       if (window.pywebview && window.pywebview.api && window.pywebview.api.save_hardware_telemetry_settings) {
         await window.pywebview.api.save_hardware_telemetry_settings(alertsEnabled, cpuTemp, gpuTemp, vramPct, sustainedSec);
         this.log(`Hardware warnings ${alertsEnabled ? "ENABLED" : "DISABLED"} (CPU: ${cpuTemp}°C, GPU: ${gpuTemp}°C, VRAM: ${vramPct}%, Sustained: ${sustainedSec}s)`);
+        this.showSettingsToast("✓ Thermal alerts saved");
       }
     };
 
@@ -942,6 +1074,7 @@ window.solenethUI = {
           voicePace: activePace,
           onSelect: (voiceObj) => {
             this.setSelectedOutputVoice(voiceObj.id, voiceObj);
+            this.scheduleAutoSave("Voice updated");
           },
         });
       });
@@ -952,6 +1085,10 @@ window.solenethUI = {
       voiceAccentSelect.addEventListener("change", () => {
         this.syncGeneralCustomAccentVisibility();
         this.updateVoiceLabels();
+        const customVal = document.getElementById("input-general-custom-accent")?.value.trim();
+        if (voiceAccentSelect.value !== "__custom__" || customVal) {
+          this.scheduleAutoSave("Voice accent saved");
+        }
       });
     }
 
@@ -959,6 +1096,9 @@ window.solenethUI = {
     if (customAccentInput) {
       customAccentInput.addEventListener("input", () => {
         this.updateVoiceLabels();
+      });
+      customAccentInput.addEventListener("change", () => {
+        this.scheduleAutoSave("Voice accent saved");
       });
     }
 
@@ -1003,19 +1143,79 @@ window.solenethUI = {
       speedSlider.addEventListener("input", (e) => {
         applyPaceUi(parseInt(e.target.value, 10));
       });
+      speedSlider.addEventListener("change", () => {
+        this.scheduleAutoSave("Voice pace saved");
+      });
     }
     if (speedVal) {
-      speedVal.addEventListener("click", () => applyPaceUi("natural"));
+      speedVal.addEventListener("click", () => {
+        applyPaceUi("natural");
+        this.scheduleAutoSave("Voice pace saved");
+      });
     }
     if (resetSpeedBtn) {
-      resetSpeedBtn.addEventListener("click", () => applyPaceUi("natural"));
+      resetSpeedBtn.addEventListener("click", () => {
+        applyPaceUi("natural");
+        this.scheduleAutoSave("Voice pace saved");
+      });
     }
     document.querySelectorAll(".slider-ticks-pace [data-pace-stop]").forEach((el) => {
       el.addEventListener("click", () => {
         const idx = parseInt(el.dataset.paceStop, 10);
-        if (Number.isFinite(idx)) applyPaceUi(idx);
+        if (Number.isFinite(idx)) {
+          applyPaceUi(idx);
+          this.scheduleAutoSave("Voice pace saved");
+        }
       });
     });
+
+    // Auto-save remaining Settings controls on change
+    const wireAutoSaveChange = (id, label) => {
+      const el = document.getElementById(id);
+      if (el && !el.dataset.wiredAutoSave) {
+        el.dataset.wiredAutoSave = "1";
+        el.addEventListener("change", () => this.scheduleAutoSave(label));
+      }
+    };
+    const wireModelSelectAutoSave = (selectId, customInputId, label) => {
+      const sel = document.getElementById(selectId);
+      const inp = document.getElementById(customInputId);
+      if (sel && !sel.dataset.wiredAutoSave) {
+        sel.dataset.wiredAutoSave = "1";
+        sel.addEventListener("change", () => {
+          if (sel.value !== "custom" || (inp && inp.value.trim())) {
+            this.scheduleAutoSave(label);
+          }
+        });
+      }
+      if (inp && !inp.dataset.wiredAutoSave) {
+        inp.dataset.wiredAutoSave = "1";
+        inp.addEventListener("change", () => this.scheduleAutoSave(label));
+      }
+    };
+
+    wireAutoSaveChange("input-kill-phrase", "Kill phrase saved");
+    wireAutoSaveChange("stt_endpoint", "STT endpoint saved");
+    wireAutoSaveChange("systemPromptInput", "Instructions saved");
+    wireAutoSaveChange("input-wake-phrase", "Wake phrase saved");
+    wireAutoSaveChange("input-sleep-phrase", "Sleep phrase saved");
+    wireAutoSaveChange("preferredLanguageSelect", "Language saved");
+    wireAutoSaveChange("softwareGateCheck", "Audio gate saved");
+    wireAutoSaveChange("visionFps", "Vision frame rate saved");
+    wireAutoSaveChange("monitorSelect", "Capture source saved");
+    wireAutoSaveChange("visionEndpointSelect", "Vision endpoint saved");
+    wireAutoSaveChange("floatingOverlayMode", "Overlay mode saved");
+    wireAutoSaveChange("minimizeToTrayCheck", "Tray preference saved");
+    wireAutoSaveChange("toggle-boot-startup", "Startup setting saved");
+    wireAutoSaveChange("toggle-start-minimized", "Startup setting saved");
+    wireAutoSaveChange("toggle-auto-check-updates", "Update preference saved");
+    wireAutoSaveChange("slider-moderate-level", "Model settings saved");
+    wireAutoSaveChange("slider-heavy-level", "Model settings saved");
+    wireAutoSaveChange("slider-ttrpg-level", "Model settings saved");
+    wireModelSelectAutoSave("select-primary-model", "input-primary-custom-model", "Model settings saved");
+    wireModelSelectAutoSave("select-moderate-model", "input-moderate-custom-model", "Model settings saved");
+    wireModelSelectAutoSave("select-heavy-model", "input-heavy-custom-model", "Model settings saved");
+    wireModelSelectAutoSave("select-ttrpg-model", "input-ttrpg-custom-model", "Model settings saved");
 
     this.setupPreferencesHandlers();
     this.setupStoredChatsHandlers();
@@ -1377,7 +1577,7 @@ window.solenethUI = {
     }
   },
 
-  selectAudioDeviceOption: function(selectEl, targetIdx, targetName, followNewDefault = false) {
+  selectAudioDeviceOption: function(selectEl, targetIdx, targetName) {
     if (!selectEl || selectEl.options.length === 0) return;
 
     const cleanName = (str) => {
@@ -1389,8 +1589,15 @@ window.solenethUI = {
       return s.replace(/\[Default\]/gi, "").replace(/^\[\d+\]\s*/, "").trim().toLowerCase();
     };
 
-    const targetIsDefault = followNewDefault || !targetName || /\[default\]/i.test(targetName);
-    if (targetIsDefault) {
+    const followOpt = Array.from(selectEl.options).find(o => o.value === this.FOLLOW_DEFAULT_VAL);
+    if (
+      String(targetIdx ?? "") === this.FOLLOW_DEFAULT_VAL
+      || this.isFollowWindowsDefaultName(targetName)
+    ) {
+      if (followOpt) {
+        selectEl.value = followOpt.value;
+        return;
+      }
       const defOpt = Array.from(selectEl.options).find(o => o.dataset.isDefault === "true");
       if (defOpt) {
         selectEl.value = defOpt.value;
@@ -1402,6 +1609,7 @@ window.solenethUI = {
     if (wantedName) {
       // Exact device name match first (handles PortAudio index shifts cleanly)
       for (const opt of selectEl.options) {
+        if (opt.value === this.FOLLOW_DEFAULT_VAL) continue;
         const optBase = (opt.dataset.deviceName || cleanName(opt.innerText)).toLowerCase();
         if (optBase === wantedName) {
           selectEl.value = opt.value;
@@ -1410,6 +1618,7 @@ window.solenethUI = {
       }
       // Substring match fallback
       for (const opt of selectEl.options) {
+        if (opt.value === this.FOLLOW_DEFAULT_VAL) continue;
         const optBase = (opt.dataset.deviceName || cleanName(opt.innerText)).toLowerCase();
         if (optBase && (optBase.includes(wantedName) || wantedName.includes(optBase))) {
           selectEl.value = opt.value;
@@ -1418,15 +1627,19 @@ window.solenethUI = {
       }
     }
 
-    if (targetIdx !== undefined && targetIdx !== null) {
+    if (targetIdx !== undefined && targetIdx !== null && String(targetIdx) !== this.FOLLOW_DEFAULT_VAL) {
       for (const opt of selectEl.options) {
-        if (parseInt(opt.value, 10) === parseInt(targetIdx, 10)) {
+        if (opt.value !== this.FOLLOW_DEFAULT_VAL && parseInt(opt.value, 10) === parseInt(targetIdx, 10)) {
           selectEl.value = opt.value;
           return;
         }
       }
     }
 
+    if (followOpt) {
+      selectEl.value = followOpt.value;
+      return;
+    }
     const defOpt = Array.from(selectEl.options).find(o => o.dataset.isDefault === "true");
     if (defOpt) {
       selectEl.value = defOpt.value;
@@ -1446,10 +1659,8 @@ window.solenethUI = {
       const prevOutOpt = outSelect.selectedOptions[0];
       const prevInIdx = inSelect.value;
       const prevOutIdx = outSelect.value;
-      const prevInText = prevInOpt ? prevInOpt.innerText : (this.currentConfig?.audio?.input_device_name || "");
-      const prevOutText = prevOutOpt ? prevOutOpt.innerText : (this.currentConfig?.audio?.output_device_name || "");
-      const prevInDefaultName = Array.from(inSelect.options).find(o => o.dataset.isDefault === "true")?.dataset.deviceName;
-      const prevOutDefaultName = Array.from(outSelect.options).find(o => o.dataset.isDefault === "true")?.dataset.deviceName;
+      const prevInText = prevInOpt ? (prevInOpt.dataset.deviceName || prevInOpt.innerText) : (this.currentConfig?.audio?.input_device_name || "");
+      const prevOutText = prevOutOpt ? (prevOutOpt.dataset.deviceName || prevOutOpt.innerText) : (this.currentConfig?.audio?.output_device_name || "");
 
       const data = preloadedData || await window.pywebview.api.get_audio_devices(!!forceRefresh);
 
@@ -1457,6 +1668,17 @@ window.solenethUI = {
       outSelect.innerHTML = "";
 
       if (data.inputs && data.inputs.length > 0) {
+        const defIn = data.inputs.find(d => d.is_default) || data.inputs[0];
+        const followInOpt = document.createElement("option");
+        followInOpt.value = this.FOLLOW_DEFAULT_VAL;
+        followInOpt.innerText = defIn?.name
+          ? `${this.FOLLOW_DEFAULT_NAME} (Currently: ${defIn.name})`
+          : this.FOLLOW_DEFAULT_NAME;
+        followInOpt.dataset.deviceName = this.FOLLOW_DEFAULT_NAME;
+        followInOpt.dataset.isFollowDefault = "true";
+        followInOpt.dataset.activeDeviceName = defIn?.name || "";
+        inSelect.appendChild(followInOpt);
+
         data.inputs.forEach(dev => {
           const opt = document.createElement("option");
           opt.value = dev.index;
@@ -1473,6 +1695,17 @@ window.solenethUI = {
       }
 
       if (data.outputs && data.outputs.length > 0) {
+        const defOut = data.outputs.find(d => d.is_default) || data.outputs[0];
+        const followOutOpt = document.createElement("option");
+        followOutOpt.value = this.FOLLOW_DEFAULT_VAL;
+        followOutOpt.innerText = defOut?.name
+          ? `${this.FOLLOW_DEFAULT_NAME} (Currently: ${defOut.name})`
+          : this.FOLLOW_DEFAULT_NAME;
+        followOutOpt.dataset.deviceName = this.FOLLOW_DEFAULT_NAME;
+        followOutOpt.dataset.isFollowDefault = "true";
+        followOutOpt.dataset.activeDeviceName = defOut?.name || "";
+        outSelect.appendChild(followOutOpt);
+
         data.outputs.forEach(dev => {
           const opt = document.createElement("option");
           opt.value = dev.index;
@@ -1488,18 +1721,21 @@ window.solenethUI = {
         outSelect.appendChild(opt);
       }
 
-      const newInDefaultName = data.inputs?.find(d => d.is_default)?.name;
-      const newOutDefaultName = data.outputs?.find(d => d.is_default)?.name;
-      const inDefaultChanged = !!(prevInDefaultName && newInDefaultName && prevInDefaultName !== newInDefaultName);
-      const outDefaultChanged = !!(prevOutDefaultName && newOutDefaultName && prevOutDefaultName !== newOutDefaultName);
+      const targetInIdx = data.selected_input_index !== undefined
+        ? data.selected_input_index
+        : (this.currentConfig?.audio?.input_device_index ?? prevInIdx);
+      const targetInName = data.selected_input_name !== undefined
+        ? data.selected_input_name
+        : (this.currentConfig?.audio?.input_device_name ?? prevInText);
+      const targetOutIdx = data.selected_output_index !== undefined
+        ? data.selected_output_index
+        : (this.currentConfig?.audio?.output_device_index ?? prevOutIdx);
+      const targetOutName = data.selected_output_name !== undefined
+        ? data.selected_output_name
+        : (this.currentConfig?.audio?.output_device_name ?? prevOutText);
 
-      const targetInIdx = data.selected_input_index !== undefined ? data.selected_input_index : prevInIdx;
-      const targetInName = data.selected_input_name || prevInText;
-      const targetOutIdx = data.selected_output_index !== undefined ? data.selected_output_index : prevOutIdx;
-      const targetOutName = data.selected_output_name || prevOutText;
-
-      this.selectAudioDeviceOption(inSelect, targetInIdx, targetInName, inDefaultChanged);
-      this.selectAudioDeviceOption(outSelect, targetOutIdx, targetOutName, outDefaultChanged);
+      this.selectAudioDeviceOption(inSelect, targetInIdx, targetInName);
+      this.selectAudioDeviceOption(outSelect, targetOutIdx, targetOutName);
       this.updateTelemetryDeviceLabels();
     } catch (e) {
       console.error("Failed to load audio devices:", e);
@@ -1791,6 +2027,7 @@ window.solenethUI = {
           const confirmEnable = () => {
             visEnabledEl.checked = true;
             hideCostModal();
+            this.scheduleAutoSave("Live vision enabled");
           };
 
           if (closeBtn) closeBtn.addEventListener("click", cancelEnable);
@@ -1818,7 +2055,12 @@ window.solenethUI = {
                   "High API Cost Warning: Enabling Continuous Live Video Stream will increase your Gemini API cost ~10-fold (60 frames/minute). On-demand vision works without this. Proceed?"
                 );
                 visEnabledEl.checked = Boolean(ok);
+                if (ok) {
+                  this.scheduleAutoSave("Live vision enabled");
+                }
               }
+            } else {
+              this.scheduleAutoSave("Live vision disabled");
             }
           });
         }
@@ -2069,56 +2311,86 @@ window.solenethUI = {
             if (dotSliderDisp) dotSliderDisp.innerText = `${dotSlider.value} px`;
             pushHudPreview();
           });
-          dotPosSel?.addEventListener("change", pushHudPreview);
-          dotMonSel?.addEventListener("change", pushHudPreview);
-          vrHudEnabledChk?.addEventListener("change", pushHudPreview);
-          vrRuntimeSel?.addEventListener("change", pushHudPreview);
-          vrHudAnchorSel?.addEventListener("change", pushHudPreview);
+          dotSlider?.addEventListener("change", () => this.scheduleAutoSave("HUD setting saved"));
+          dotPosSel?.addEventListener("change", () => {
+            pushHudPreview();
+            this.scheduleAutoSave("HUD setting saved");
+          });
+          dotMonSel?.addEventListener("change", () => {
+            pushHudPreview();
+            this.scheduleAutoSave("HUD setting saved");
+          });
+          vrHudEnabledChk?.addEventListener("change", () => {
+            pushHudPreview();
+            this.scheduleAutoSave("VR HUD setting saved");
+          });
+          vrRuntimeSel?.addEventListener("change", () => {
+            pushHudPreview();
+            this.scheduleAutoSave("VR runtime saved");
+          });
+          vrHudAnchorSel?.addEventListener("change", () => {
+            pushHudPreview();
+            this.scheduleAutoSave("VR anchor saved");
+          });
           vrHudDepthSlider?.addEventListener("input", () => {
             if (vrHudDepthDisp) vrHudDepthDisp.innerText = `${parseFloat(vrHudDepthSlider.value).toFixed(2)} m`;
             pushHudPreview();
           });
+          vrHudDepthSlider?.addEventListener("change", () => this.scheduleAutoSave("VR HUD saved"));
           vrHudScaleSlider?.addEventListener("input", () => {
             if (vrHudScaleDisp) vrHudScaleDisp.innerText = `${parseFloat(vrHudScaleSlider.value).toFixed(2)}x`;
             pushHudPreview();
           });
+          vrHudScaleSlider?.addEventListener("change", () => this.scheduleAutoSave("VR HUD saved"));
           vrOpacitySlider?.addEventListener("input", () => {
             if (vrOpacityDisp) vrOpacityDisp.innerText = `${vrOpacitySlider.value}%`;
             pushHudPreview();
           });
+          vrOpacitySlider?.addEventListener("change", () => this.scheduleAutoSave("VR HUD saved"));
           vrHudOffsetXSlider?.addEventListener("input", () => {
             if (vrHudOffsetXDisp) vrHudOffsetXDisp.innerText = fmtSignedM(parseFloat(vrHudOffsetXSlider.value));
             pushHudPreview();
           });
+          vrHudOffsetXSlider?.addEventListener("change", () => this.scheduleAutoSave("VR HUD saved"));
           vrHudOffsetYSlider?.addEventListener("input", () => {
             if (vrHudOffsetYDisp) vrHudOffsetYDisp.innerText = fmtSignedM(parseFloat(vrHudOffsetYSlider.value));
             pushHudPreview();
           });
+          vrHudOffsetYSlider?.addEventListener("change", () => this.scheduleAutoSave("VR HUD saved"));
           vrHudCurvSlider?.addEventListener("input", () => {
             if (vrHudCurvDisp) vrHudCurvDisp.innerText = `${vrHudCurvSlider.value}%`;
             pushHudPreview();
           });
+          vrHudCurvSlider?.addEventListener("change", () => this.scheduleAutoSave("VR HUD saved"));
           vrHudRollSlider?.addEventListener("input", () => {
             if (vrHudRollDisp) vrHudRollDisp.innerText = fmtDeg(parseFloat(vrHudRollSlider.value));
             pushHudPreview();
           });
+          vrHudRollSlider?.addEventListener("change", () => this.scheduleAutoSave("VR HUD saved"));
           vrHudYawSlider?.addEventListener("input", () => {
             if (vrHudYawDisp) vrHudYawDisp.innerText = fmtDeg(parseFloat(vrHudYawSlider.value));
             pushHudPreview();
           });
+          vrHudYawSlider?.addEventListener("change", () => this.scheduleAutoSave("VR HUD saved"));
           vrHudPitchSlider?.addEventListener("input", () => {
             if (vrHudPitchDisp) vrHudPitchDisp.innerText = fmtDeg(parseFloat(vrHudPitchSlider.value));
             pushHudPreview();
           });
-          vrWristAutoHideChk?.addEventListener("change", pushHudPreview);
+          vrHudPitchSlider?.addEventListener("change", () => this.scheduleAutoSave("VR HUD saved"));
+          vrWristAutoHideChk?.addEventListener("change", () => {
+            pushHudPreview();
+            this.scheduleAutoSave("VR HUD saved");
+          });
           vrWristSmoothSlider?.addEventListener("input", () => {
             if (vrWristSmoothDisp) vrWristSmoothDisp.innerText = `${vrWristSmoothSlider.value}%`;
             pushHudPreview();
           });
+          vrWristSmoothSlider?.addEventListener("change", () => this.scheduleAutoSave("VR HUD saved"));
           vrHmdSmoothSlider?.addEventListener("input", () => {
             if (vrHmdSmoothDisp) vrHmdSmoothDisp.innerText = `${vrHmdSmoothSlider.value}%`;
             pushHudPreview();
           });
+          vrHmdSmoothSlider?.addEventListener("change", () => this.scheduleAutoSave("VR HUD saved"));
           document.getElementById("btnToggleOpenXrLayer")?.addEventListener("click", () => {
             const btn = document.getElementById("btnToggleOpenXrLayer");
             const currentlyEnabled = btn?.dataset?.registered === "1";
@@ -2164,9 +2436,12 @@ window.solenethUI = {
               window.pywebview.api.reset_vr_settings().catch(() => {});
             }
             pushHudPreview();
+            this.showSettingsToast("✓ VR defaults restored");
           });
           Object.values(colorFieldMap).forEach(elId => {
-            document.getElementById(elId)?.addEventListener("input", pushHudPreview);
+            const el = document.getElementById(elId);
+            el?.addEventListener("input", pushHudPreview);
+            el?.addEventListener("change", () => this.scheduleAutoSave("HUD colors saved"));
           });
           document.getElementById("btnResetHudColors")?.addEventListener("click", () => {
             Object.entries(colorFieldMap).forEach(([k, elId]) => {
@@ -2174,6 +2449,7 @@ window.solenethUI = {
               if (inp) inp.value = defaultHudColors[k];
             });
             pushHudPreview();
+            this.scheduleAutoSave("HUD colors reset");
           });
         }
 
@@ -2185,6 +2461,7 @@ window.solenethUI = {
             themeSel.dataset.wired = "1";
             themeSel.addEventListener("change", () => {
               this.applyTheme(themeSel.value);
+              this.scheduleAutoSave("Theme saved");
             });
           }
         }
@@ -2273,22 +2550,31 @@ window.solenethUI = {
   },
 
   updateTelemetryDeviceLabels: function() {
+    const formatOpt = (sel) => {
+      if (!sel || !sel.selectedOptions || sel.selectedOptions.length === 0) return "";
+      const opt = sel.selectedOptions[0];
+      if (sel.value === this.FOLLOW_DEFAULT_VAL) {
+        const active = opt.dataset.activeDeviceName;
+        return active ? `${active} (Windows Default)` : this.FOLLOW_DEFAULT_NAME;
+      }
+      return opt.text;
+    };
     const inSel = document.getElementById("inputDeviceSelect");
     const outSel = document.getElementById("outputDeviceSelect");
     if (inSel && inSel.selectedOptions && inSel.selectedOptions.length > 0) {
       const telMic = document.getElementById("telMicName");
-      if (telMic) telMic.innerText = inSel.selectedOptions[0].text;
+      if (telMic) telMic.innerText = formatOpt(inSel);
     }
     if (outSel && outSel.selectedOptions && outSel.selectedOptions.length > 0) {
       const telSpk = document.getElementById("telSpeakerName");
-      if (telSpk) telSpk.innerText = outSel.selectedOptions[0].text;
+      if (telSpk) telSpk.innerText = formatOpt(outSel);
     }
   },
 
   // =========================================================================
   // Saving Settings
   // =========================================================================
-  saveSettings: async function(silent = false) {
+  saveSettings: async function(silent = false, options = {}) {
     if (this._isConfigLoading) {
       for (let i = 0; i < 20 && this._isConfigLoading; i++) {
         await new Promise(r => setTimeout(r, 100));
@@ -2308,6 +2594,8 @@ window.solenethUI = {
       this._isSaving = false;
       return false;
     }
+    const skipReload = Boolean(options && options.skipReload);
+    const toastLabel = options && options.toastLabel ? String(options.toastLabel) : null;
     const saveMsg = document.getElementById("saveStatusMsg");
     const topSaveMsg = document.getElementById("topSaveStatusMsg");
     const updateSaveStatus = (msg) => {
@@ -2362,10 +2650,26 @@ window.solenethUI = {
       const heavyModelVal = tierEndpoints.heavyModelVal;
       const ttrpgModelVal = tierEndpoints.ttrpgModelVal || this.currentConfig?.ttrpg_model_endpoint || "gemini-4-hydrogen:medium";
 
-      const inIdx = (inSel && inSel.value && inSel.value !== "-1" && !isNaN(parseInt(inSel.value, 10))) ? parseInt(inSel.value, 10) : (this.currentConfig?.audio?.input_device_index ?? null);
-      const inName = (inSel && inSel.selectedOptions[0]) ? inSel.selectedOptions[0].text : (this.currentConfig?.audio?.input_device_name || "");
-      const outIdx = (outSel && outSel.value && outSel.value !== "-1" && !isNaN(parseInt(outSel.value, 10))) ? parseInt(outSel.value, 10) : (this.currentConfig?.audio?.output_device_index ?? null);
-      const outName = (outSel && outSel.selectedOptions[0]) ? outSel.selectedOptions[0].text : (this.currentConfig?.audio?.output_device_name || "");
+      const readAudioSel = (sel, fallbackIdx, fallbackName) => {
+        if (!sel || !sel.value || sel.value === "-1") {
+          return { idx: fallbackIdx ?? null, name: fallbackName || "" };
+        }
+        if (sel.value === this.FOLLOW_DEFAULT_VAL) {
+          return { idx: -1, name: this.FOLLOW_DEFAULT_NAME };
+        }
+        const parsed = parseInt(sel.value, 10);
+        const opt = sel.selectedOptions?.[0];
+        return {
+          idx: Number.isFinite(parsed) ? parsed : (fallbackIdx ?? null),
+          name: opt ? (opt.dataset.deviceName || opt.text || "") : (fallbackName || "")
+        };
+      };
+      const inDevPicked = readAudioSel(inSel, this.currentConfig?.audio?.input_device_index, this.currentConfig?.audio?.input_device_name);
+      const outDevPicked = readAudioSel(outSel, this.currentConfig?.audio?.output_device_index, this.currentConfig?.audio?.output_device_name);
+      const inIdx = inDevPicked.idx;
+      const inName = inDevPicked.name;
+      const outIdx = outDevPicked.idx;
+      const outName = outDevPicked.name;
 
       const payload = {
         mode: mode,
@@ -2531,16 +2835,67 @@ window.solenethUI = {
 
       const res = await window.pywebview.api.save_config(payload);
       if (res.success) {
-        updateSaveStatus("✓ Settings Saved (DPAPI Encrypted)");
+        if (this.currentConfig && typeof this.currentConfig === "object") {
+          Object.assign(this.currentConfig, {
+            mode: payload.mode,
+            ptt_type: payload.ptt_type,
+            ptt_key: payload.ptt_key,
+            ptt_key_display: payload.ptt_key_display,
+            ptt_vk: payload.ptt_vk,
+            ptt_modifiers: payload.ptt_modifiers,
+            agent_name: payload.agent_name,
+            wake_phrase: payload.wake_phrase,
+            sleep_phrase: payload.sleep_phrase,
+            kill_phrase: payload.kill_phrase,
+            always_on_mode: payload.always_on_mode,
+            tts_voice: payload.tts_voice,
+            voice_pace: payload.voice_pace,
+            voice_accent: payload.voice_accent,
+            wake_word_enabled: payload.wake_word_enabled,
+            vad_trailing_silence_ms: payload.vad_trailing_silence_ms,
+            software_gate: payload.software_gate,
+            primary_model_endpoint: payload.primary_model_endpoint,
+            tier1_fast_model: payload.tier1_fast_model,
+            tier2_moderate_model: payload.tier2_moderate_model,
+            tier2_moderate_level: payload.tier2_moderate_level,
+            tier3_heavy_model: payload.tier3_heavy_model,
+            tier2_heavy_model: payload.tier2_heavy_model,
+            tier3_thinking_level: payload.tier3_thinking_level,
+            tier2_thinking_level: payload.tier2_thinking_level,
+            ttrpg_model_endpoint: payload.ttrpg_model_endpoint,
+            ttrpg_thinking_level: payload.ttrpg_thinking_level,
+            stt_endpoint: payload.stt_endpoint,
+            stt_model_endpoint: payload.stt_model_endpoint,
+            boot_on_startup: payload.boot_on_startup,
+            start_minimized: payload.start_minimized,
+            auto_check_updates: payload.auto_check_updates,
+          });
+          this.currentConfig.api = Object.assign({}, this.currentConfig.api || {}, payload.api);
+          delete this.currentConfig.api.new_api_key;
+          this.currentConfig.audio = Object.assign({}, this.currentConfig.audio || {}, payload.audio);
+          this.currentConfig.vision = Object.assign({}, this.currentConfig.vision || {}, payload.vision);
+          this.currentConfig.ui = Object.assign({}, this.currentConfig.ui || {}, payload.ui);
+          this.currentConfig.hardware_telemetry = Object.assign({}, this.currentConfig.hardware_telemetry || {}, payload.hardware_telemetry);
+        }
+
+        if (!skipReload) {
+          const keyEl = document.getElementById("apiKeyInput");
+          if (keyEl && (newKey || keyEl.dataset.stored === "true" || keyEl.dataset.hadKey === "true" || this.currentConfig?.api?.has_key)) {
+            keyEl.value = "********************************";
+            keyEl.dataset.stored = "true";
+            keyEl.dataset.hadKey = "true";
+          }
+          await this.loadConfig();
+        }
+
+        const toastText = toastLabel ? (toastLabel.startsWith("✓") ? toastLabel : `✓ ${toastLabel}`) : "✓ Settings saved";
+        this.showSettingsToast(toastText);
         if (!silent) {
-          setTimeout(() => { updateSaveStatus(""); }, 4000);
+          updateSaveStatus("✓ Settings Saved (DPAPI Encrypted)");
+          setTimeout(() => {
+            if (saveMsg) saveMsg.innerText = "✓ All settings save automatically on change";
+          }, 3000);
         }
-        const keyEl = document.getElementById("apiKeyInput");
-        if (keyEl && (keyEl.dataset.stored === "true" || keyEl.dataset.hadKey === "true" || this.currentConfig?.api?.has_key)) {
-          keyEl.value = "********************************";
-          keyEl.dataset.stored = "true";
-        }
-        await this.loadConfig();
 
         // Dynamically reflect floating overlay & mode setting change
         const overlayMode = payload.ui.floating_overlay;
@@ -2556,6 +2911,7 @@ window.solenethUI = {
         return true;
       } else {
         updateSaveStatus("Error: " + res.error);
+        this.showSettingsToast(`⚠ ${res.error || "Failed to save settings"}`, true);
         this.renderChatBubble({
           type: "error",
           content: `Settings Error: ${res.error}`
@@ -2564,6 +2920,7 @@ window.solenethUI = {
       }
     } catch (e) {
       updateSaveStatus("Failed to save: " + e);
+      this.showSettingsToast(`⚠ Failed to save: ${e}`, true);
       this.renderChatBubble({
         type: "error",
         content: `Failed to save settings: ${e}`
@@ -2571,6 +2928,13 @@ window.solenethUI = {
       return false;
     } finally {
       this._isSaving = false;
+      if (this._pendingAutoSave) {
+        this._pendingAutoSave = false;
+        const queuedLabel = this._pendingAutoSaveLabel || "Saved";
+        setTimeout(() => {
+          this.saveSettings(true, { skipReload: true, toastLabel: queuedLabel });
+        }, 0);
+      }
     }
   },
 
@@ -5189,9 +5553,11 @@ async function persistSilenceSetting(val) {
     try {
         if (window.pywebview && window.pywebview.api && window.pywebview.api.update_vad_silence) {
             await window.pywebview.api.update_vad_silence(silenceMs);
+            window.solenethUI?.showSettingsToast?.("✓ Speech pause saved");
         }
     } catch (err) {
         console.error("Failed to persist VAD silence setting:", err);
+        window.solenethUI?.showSettingsToast?.("⚠ Failed to save speech pause", true);
     }
 }
 

@@ -6,10 +6,18 @@ import time
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import threading
+
 import numpy as np
 from google.genai import types
 
-from core.audio_stream import AudioPipeline, resolve_valid_audio_devices
+from core.audio_stream import (
+    FOLLOW_WINDOWS_DEFAULT_NAME,
+    FOLLOW_WINDOWS_DEFAULT_VALUE,
+    AudioPipeline,
+    is_follow_windows_default,
+    resolve_valid_audio_devices,
+)
 from core.connection_manager import ConnectionState
 from core.engine import SolenethEngine
 from core.gui_bridge import GuiBridge
@@ -390,6 +398,194 @@ class TestAudioHotplugPreservesUserChoice(unittest.TestCase):
             bridge._engine.audio.switch_devices.assert_called_once_with(20, 21)
         finally:
             shutil.rmtree(test_dir, ignore_errors=True)
+
+    def test_is_follow_windows_default_distinguishes_sentinel_from_pinned_default_label(self):
+        self.assertTrue(is_follow_windows_default(""))
+        self.assertTrue(is_follow_windows_default("System Default"))
+        self.assertTrue(is_follow_windows_default(FOLLOW_WINDOWS_DEFAULT_NAME))
+        self.assertTrue(is_follow_windows_default(FOLLOW_WINDOWS_DEFAULT_VALUE))
+        self.assertTrue(is_follow_windows_default("Follow Windows Default (Currently: Speakers)"))
+        self.assertFalse(is_follow_windows_default("Headphones (HyperX Cloud) [Default] (48kHz)"))
+
+    def test_resolve_valid_audio_devices_follows_windows_default(self):
+        fake_avail = {
+            "inputs": [
+                {"index": 4, "name": "Headphones Mic (HyperX Cloud)", "is_default": False},
+                {"index": 20, "name": "Microphone (Realtek USB2.0 Audio)", "is_default": True},
+            ],
+            "outputs": [
+                {"index": 8, "name": "Headphones (HyperX Cloud)", "is_default": False},
+                {"index": 21, "name": "Speakers (Realtek USB2.0 Audio)", "is_default": True},
+            ],
+        }
+        with patch("core.audio_stream.get_available_audio_devices", return_value=fake_avail):
+            in_idx, out_idx = resolve_valid_audio_devices(
+                configured_in=4,
+                configured_out=8,
+                configured_in_name=FOLLOW_WINDOWS_DEFAULT_NAME,
+                configured_out_name=FOLLOW_WINDOWS_DEFAULT_NAME,
+            )
+        self.assertEqual(in_idx, 20)
+        self.assertEqual(out_idx, 21)
+
+    def test_sync_active_audio_devices_follows_windows_default_when_reverb_connects(self):
+        test_dir = tempfile.mkdtemp()
+        try:
+            bridge = GuiBridge.__new__(GuiBridge)
+            bridge._last_audio_fp = (
+                (("dac_in", "Headset Microphone (GameDAC)", True),),
+                (("dac_out", "Headset Earphone (GameDAC Hi-Res)", True),),
+            )
+            bridge._config_path = os.path.join(test_dir, "config.json")
+            bridge._config = {
+                "audio": {
+                    "input_device_index": 4,
+                    "input_device_name": FOLLOW_WINDOWS_DEFAULT_NAME,
+                    "output_device_index": 8,
+                    "output_device_name": FOLLOW_WINDOWS_DEFAULT_NAME,
+                }
+            }
+            bridge._on_engine_event = MagicMock()
+            bridge._engine = MagicMock()
+            bridge._engine.audio = MagicMock()
+            bridge._engine.audio.input_device = 4
+            bridge._engine.audio.output_device = 8
+            bridge._engine.audio_ducking_service = MagicMock()
+
+            new_fp = (
+                (("reverb_in", "Microphone (Realtek USB2.0 Audio)", True), ("dac_in", "Headset Microphone (GameDAC)", False)),
+                (("reverb_out", "Speakers (Realtek USB2.0 Audio)", True), ("dac_out", "Headset Earphone (GameDAC Hi-Res)", False)),
+            )
+            avail_with_reverb = {
+                "inputs": [
+                    {
+                        "index": 20,
+                        "name": "Microphone (Realtek USB2.0 Audio)",
+                        "device_id": "reverb_in",
+                        "label": "Microphone (Realtek USB2.0 Audio) [Default] (48kHz)",
+                        "is_default": True,
+                    },
+                    {
+                        "index": 4,
+                        "name": "Headset Microphone (GameDAC)",
+                        "device_id": "dac_in",
+                        "label": "Headset Microphone (GameDAC) (48kHz)",
+                        "is_default": False,
+                    },
+                ],
+                "outputs": [
+                    {
+                        "index": 21,
+                        "name": "Speakers (Realtek USB2.0 Audio)",
+                        "device_id": "reverb_out",
+                        "label": "Speakers (Realtek USB2.0 Audio) [Default] (48kHz)",
+                        "is_default": True,
+                    },
+                    {
+                        "index": 8,
+                        "name": "Headset Earphone (GameDAC Hi-Res)",
+                        "device_id": "dac_out",
+                        "label": "Headset Earphone (GameDAC Hi-Res) (96kHz)",
+                        "is_default": False,
+                    },
+                ],
+            }
+            with patch("core.gui_bridge.get_windows_audio_fingerprint", return_value=new_fp), \
+                 patch("core.gui_bridge.get_available_audio_devices", return_value=avail_with_reverb):
+                bridge._sync_active_audio_devices()
+
+            self.assertEqual(bridge._config["audio"]["input_device_index"], 20)
+            self.assertEqual(bridge._config["audio"]["output_device_index"], 21)
+            self.assertEqual(bridge._config["audio"]["input_device_name"], FOLLOW_WINDOWS_DEFAULT_NAME)
+            self.assertEqual(bridge._config["audio"]["output_device_name"], FOLLOW_WINDOWS_DEFAULT_NAME)
+            bridge._engine.audio_ducking_service.restore_all.assert_called_once()
+            bridge._engine.audio.switch_devices.assert_called_once_with(20, 21)
+            event_payload = bridge._on_engine_event.call_args.args[1]
+            self.assertEqual(event_payload["active_output_name"], "Speakers (Realtek USB2.0 Audio)")
+            self.assertEqual(event_payload["selected_output_name"], FOLLOW_WINDOWS_DEFAULT_NAME)
+        finally:
+            shutil.rmtree(test_dir, ignore_errors=True)
+
+    def test_set_audio_devices_switches_immediately_and_reports_failure(self):
+        test_dir = tempfile.mkdtemp()
+        try:
+            bridge = GuiBridge.__new__(GuiBridge)
+            bridge._config_lock = threading.RLock()
+            bridge._config_path = os.path.join(test_dir, "config.json")
+            bridge._config = {
+                "audio": {
+                    "input_device_index": 4,
+                    "input_device_name": "Headset Microphone (GameDAC)",
+                    "output_device_index": 8,
+                    "output_device_name": "Headset Earphone (GameDAC Hi-Res)",
+                }
+            }
+            bridge._engine = MagicMock()
+            bridge._engine.audio = MagicMock()
+            bridge._engine.audio.input_device = 4
+            bridge._engine.audio.output_device = 8
+            bridge._engine.audio.switch_devices.return_value = True
+            bridge._engine.audio_ducking_service = MagicMock()
+
+            fake_avail = {
+                "inputs": [
+                    {"index": 4, "name": "Headset Microphone (GameDAC)", "label": "Headset Microphone (GameDAC) (48kHz)", "is_default": False},
+                    {"index": 20, "name": "Microphone (Realtek USB2.0 Audio)", "label": "Microphone (Realtek USB2.0 Audio) [Default] (48kHz)", "is_default": True},
+                ],
+                "outputs": [
+                    {"index": 8, "name": "Headset Earphone (GameDAC Hi-Res)", "label": "Headset Earphone (GameDAC Hi-Res) (96kHz)", "is_default": False},
+                    {"index": 21, "name": "Speakers (Realtek USB2.0 Audio)", "label": "Speakers (Realtek USB2.0 Audio) [Default] (48kHz)", "is_default": True},
+                ],
+            }
+            with patch("core.gui_bridge.get_available_audio_devices", return_value=fake_avail):
+                res = bridge.set_audio_devices(
+                    input_device_index=FOLLOW_WINDOWS_DEFAULT_VALUE,
+                    input_device_name=FOLLOW_WINDOWS_DEFAULT_NAME,
+                    output_device_index=21,
+                    output_device_name="Speakers (Realtek USB2.0 Audio)",
+                )
+
+            self.assertTrue(res["success"])
+            self.assertEqual(res["input_device_index"], 20)
+            self.assertEqual(res["input_device_name"], FOLLOW_WINDOWS_DEFAULT_NAME)
+            self.assertEqual(res["output_device_index"], 21)
+            self.assertEqual(res["active_output_name"], "Speakers (Realtek USB2.0 Audio)")
+            bridge._engine.audio_ducking_service.restore_all.assert_called_once()
+            bridge._engine.audio.switch_devices.assert_called_once_with(20, 21)
+
+            bridge._engine.audio.input_device = 20
+            bridge._engine.audio.output_device = 21
+            bridge._engine.audio.switch_devices.return_value = False
+            with patch("core.gui_bridge.get_available_audio_devices", return_value=fake_avail):
+                fail_res = bridge.set_audio_devices(
+                    input_device_index=4,
+                    input_device_name="Headset Microphone (GameDAC)",
+                    output_device_index=8,
+                    output_device_name="Headset Earphone (GameDAC Hi-Res)",
+                )
+            self.assertFalse(fail_res["success"])
+            self.assertIn("Could not open audio device", fail_res["error"])
+        finally:
+            shutil.rmtree(test_dir, ignore_errors=True)
+
+    def test_settings_ui_auto_save_and_follow_default_wiring(self):
+        root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        with open(os.path.join(root_dir, "ui", "static", "index.html"), "r", encoding="utf-8") as f:
+            html = f.read()
+        with open(os.path.join(root_dir, "ui", "static", "app.js"), "r", encoding="utf-8") as f:
+            app_js = f.read()
+
+        self.assertIn('id="settingsSaveToast"', html)
+        self.assertIn('id="saveApiKeyBtn"', html)
+        self.assertNotIn('id="btn-save-settings"', html)
+        self.assertNotIn('id="saveSettingsBtn"', html)
+
+        self.assertIn("__windows_default__", app_js)
+        self.assertIn("set_audio_devices", app_js)
+        self.assertIn("scheduleAutoSave", app_js)
+        self.assertIn("showSettingsToast", app_js)
+        self.assertNotIn("outDefaultChanged", app_js)
+        self.assertNotIn("/\\[default\\]/i.test", app_js)
 
 
 if __name__ == "__main__":

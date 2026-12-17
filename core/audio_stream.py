@@ -1645,6 +1645,10 @@ def get_available_audio_devices(force_refresh: bool = False) -> dict:
         return {"inputs": [], "outputs": [], "error": str(e)}
 
 
+FOLLOW_WINDOWS_DEFAULT_NAME = "Follow Windows Default"
+FOLLOW_WINDOWS_DEFAULT_VALUE = "__windows_default__"
+
+
 def _clean_device_label_to_name(label: str) -> str:
     """Extracts the base device friendly name from a UI label like 'Speakers (Realtek(R) Audio) [Default] (48kHz)'."""
     if not label:
@@ -1658,6 +1662,19 @@ def _clean_device_label_to_name(label: str) -> str:
     return s
 
 
+def is_follow_windows_default(label_or_name: Optional[str]) -> bool:
+    """Returns True if the configured device name/value represents Follow Windows Default."""
+    if not label_or_name:
+        return True
+    raw = str(label_or_name).strip().lower()
+    if raw in ("default", "system default", "follow windows default", FOLLOW_WINDOWS_DEFAULT_VALUE):
+        return True
+    if raw.startswith("follow windows default"):
+        return True
+    cleaned = _clean_device_label_to_name(str(label_or_name)).lower()
+    return cleaned in ("", "default", "system default", "follow windows default", FOLLOW_WINDOWS_DEFAULT_VALUE)
+
+
 def resolve_valid_audio_devices(
     configured_in: int,
     configured_out: int,
@@ -1668,7 +1685,7 @@ def resolve_valid_audio_devices(
     Validates configured audio device indices/names against live System\\Sound endpoints.
     Preserves the user's named device whenever it is still connected (even if another app
     such as SteamVR changed Windows' default), and falls back to the active Windows
-    default only when no device is configured or the configured device was unplugged.
+    default only when Follow Windows Default is selected or the configured device was unplugged.
     """
     avail = get_available_audio_devices()
     inputs = avail.get("inputs", [])
@@ -1679,8 +1696,11 @@ def resolve_valid_audio_devices(
             return configured_idx
 
         default_dev = next((d for d in candidates if d.get("is_default")), candidates[0])
+        if is_follow_windows_default(configured_label):
+            return default_dev["index"]
+
         clean_target = _clean_device_label_to_name(configured_label).lower()
-        if clean_target and clean_target not in ("default", "system default"):
+        if clean_target:
             for d in candidates:
                 if d["name"].strip().lower() == clean_target:
                     return d["index"]

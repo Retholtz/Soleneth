@@ -6568,3 +6568,49 @@ body.bridge-fullscreen-active #game-active-banner {
   color: #38bdf8;
   text-decoration: underline;
 }
+
+/* Subtle floating auto-save pill for Settings */
+.settings-save-toast {
+  position: fixed;
+  bottom: 72px;
+  right: 24px;
+  z-index: 9500;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #34d399;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.settings-save-toast.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.settings-save-toast.error {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #f87171;
+}
+
+:root[data-theme="light"] .settings-save-toast {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(5, 150, 105, 0.4);
+  color: #047857;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
+}
+
+:root[data-theme="light"] .settings-save-toast.error {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(220, 38, 38, 0.4);
+  color: #b91c1c;
+}

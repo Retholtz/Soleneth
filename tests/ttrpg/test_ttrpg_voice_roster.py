@@ -273,7 +273,7 @@ class TestTTRPGVoiceRosterPhase1(unittest.TestCase):
                     voice_style="whispering",
                 )
             )
-            self.assertEqual(dummy_session.sent_texts, ["[DELIVERY: whispering] Stay back."])
+            self.assertEqual(dummy_session.sent_texts, ["[DELIVERY: whispering]\n<speak>\nStay back.\n</speak>"])
             self.assertTrue(len(pcm_chunks) > 0)
             # Pre-warmed session was popped and used without calling live.connect
             dummy_client.aio.live.connect.assert_not_called()

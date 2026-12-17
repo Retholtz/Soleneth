@@ -2013,14 +2013,19 @@
         return `[${lbl}] ${raw}`;
       }
 
+      function stripInternalPromptPrefix(text) {
+        return String(text || "").replace(/^\s*\[ACTIVE DOCUMENT OPEN IN VIEWER:[^\]]*\]\s*/i, "").trim();
+      }
+
       function resetNormalTurn(userText) {
+        const cleanUser = stripInternalPromptPrefix(userText);
         normalTurnState = "listening";
         normalAgentHasChunk = false;
-        normalUserPrompt = userText || "";
+        normalUserPrompt = cleanUser || "";
         normalAgentResponse = "";
 
         if (normalUserText) {
-          normalUserText.innerText = userText ? `"${userText}"` : '"Listening for speech..."';
+          normalUserText.innerText = cleanUser ? `"${cleanUser}"` : '"Listening for speech..."';
         }
         if (normalAgentText) {
           normalAgentText.innerHTML = renderMarkdown("Thinking...");
@@ -2030,18 +2035,19 @@
       }
 
       function updateNormalUserText(userText, state) {
-        if (!userText) return;
+        const cleanUser = stripInternalPromptPrefix(userText);
+        if (!cleanUser) return;
         // Never reset turn if we are speaking or actively answering
         if (state === "speaking" || normalTurnState === "answering") {
           return;
         }
         // If previous turn finished and new prompt arrived, reset for new turn
         if (normalTurnState === "done" || normalTurnState === "idle") {
-          resetNormalTurn(userText);
+          resetNormalTurn(cleanUser);
         } else {
-          normalUserPrompt = userText;
+          normalUserPrompt = cleanUser;
           if (normalUserText) {
-            normalUserText.innerText = `"${userText}"`;
+            normalUserText.innerText = `"${cleanUser}"`;
           }
         }
       }
@@ -2241,7 +2247,8 @@
       }
 
       function addUserTurnToTranscript(userText) {
-        if (!transcriptPane || !userText) return;
+        const cleanUser = stripInternalPromptPrefix(userText);
+        if (!transcriptPane || !cleanUser) return;
 
         // Dim older turns
         const previousTurns = transcriptPane.querySelectorAll(".transcript-turn");
@@ -2263,7 +2270,7 @@
 
         const bodyDiv = document.createElement("div");
         bodyDiv.className = "turn-body";
-        bodyDiv.innerText = `"${userText}"`;
+        bodyDiv.innerText = `"${cleanUser}"`;
 
         turnDiv.appendChild(headerDiv);
         turnDiv.appendChild(bodyDiv);

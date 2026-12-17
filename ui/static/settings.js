@@ -791,6 +791,7 @@ async function loadAudioDuckingUI() {
       const pct = slider ? parseInt(slider.value, 10) : 60;
       const onListen = listenToggle ? listenToggle.checked : false;
       window.pywebview.api.update_audio_ducking_settings(isEnabled, pct, onListen);
+      window.solenethUI?.showSettingsToast?.("✓ Audio ducking saved");
     }
   }
 
@@ -2984,6 +2985,7 @@ function wireDriveSyncControls() {
     const autoSync = chkAuto ? Boolean(chkAuto.checked) : true;
     const st = await window.pywebview.api.set_drive_sync_enabled(enabled, autoSync);
     renderDriveSyncStatus(st);
+    window.solenethUI?.showSettingsToast?.("✓ Sync setting saved");
   };
 
   if (chkEnabled && !chkEnabled.dataset.wiredSync) {
@@ -3172,6 +3174,7 @@ function wireVrHudControls() {
       const decimals = stepStr.includes('.') ? stepStr.split('.')[1].length : 0;
       slider.value = nextV.toFixed(decimals);
       slider.dispatchEvent(new Event('input', { bubbles: true }));
+      slider.dispatchEvent(new Event('change', { bubbles: true }));
     });
   });
 }

@@ -855,6 +855,181 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
         eng_err._handle_tts_failure.assert_called_once()
         self.assertEqual(eng_err._rest_tts_quota_cooldown_until, {})
 
+    def test_gemini4_live_tts_hardening_speak_envelope_leak_abort_and_ceiling(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from core.engine import SolenethEngine, _looks_like_tts_instruction_leak
+        from google.genai import types
+
+        eng = MagicMock(spec=SolenethEngine)
+        eng.is_running = True
+        eng._kill_playback_flag = False
+        eng._text_queue = asyncio.Queue()
+        eng.audio = MagicMock()
+        eng.user_memory = None
+        eng.config_getter = MagicMock(return_value={"api": {}})
+        eng.get_voice_pace = MagicMock(return_value="natural")
+        eng.is_game_economy_mode_active = MagicMock(return_value=False)
+        eng.is_ttrpg_session_active = MagicMock(return_value=False)
+        eng.game_engine = None
+        eng.game_mgr = None
+        eng.notify = MagicMock()
+        eng.kill_audio = MagicMock()
+        eng._handle_tts_failure = MagicMock()
+        eng._resolve_active_feature_tag = SolenethEngine._resolve_active_feature_tag.__get__(eng, SolenethEngine)
+        eng._resolve_live_model_id = MagicMock(return_value="gemini-4-live")
+        eng._build_live_thinking_config = SolenethEngine._build_live_thinking_config
+        eng._build_gemini_live_tts_config = SolenethEngine._build_gemini_live_tts_config.__get__(eng, SolenethEngine)
+        eng._prewarm_tts_live_session = AsyncMock()
+
+        _, _, tts_cfg = eng._build_gemini_live_tts_config("Sulafat", "default", "natural")
+        self.assertEqual(tts_cfg.temperature, 0.15)
+        self.assertIsNotNone(tts_cfg.output_audio_transcription)
+        self.assertEqual(tts_cfg.thinking_config.thinking_level, types.ThinkingLevel.MINIMAL)
+        sys_txt = tts_cfg.system_instruction.parts[0].text
+        self.assertIn("<speak>...</speak>", sys_txt)
+
+        # Leak detector unit checks
+        self.assertTrue(_looks_like_tts_instruction_leak(
+            "You are a pure verbatim text-to-speech engine, not a conversational assistant.",
+            "Docking clamps locked, Commander.",
+        ))
+        self.assertFalse(_looks_like_tts_instruction_leak(
+            "Docking clamps locked, Commander.",
+            "Docking clamps locked, Commander.",
+        ))
+        self.assertFalse(_looks_like_tts_instruction_leak(
+            "Checking system instructions in the manual.",
+            "Checking system instructions in the manual.",
+        ))
+
+        # 1. Leak abort: first response emits leaked instruction transcript -> clears audio buffer & stops before chunk 2
+        leak_sent = []
+        leak_chunks_emitted = []
+
+        def _leak_connect(model=None, config=None):
+            class _Ctx:
+                async def __aenter__(self_c):
+                    class _Sess:
+                        async def send_client_content(self_s, turns=None, turn_complete=True):
+                            leak_sent.append(turns.parts[0].text)
+
+                        def receive(self_s):
+                            async def _gen():
+                                yield SimpleNamespace(
+                                    server_content=SimpleNamespace(
+                                        output_transcription=SimpleNamespace(
+                                            text="You are a pure verbatim text-to-speech engine."
+                                        ),
+                                        model_turn=SimpleNamespace(
+                                            parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"\x01\x02" * 100))]
+                                        ),
+                                        turn_complete=False,
+                                    ),
+                                    usage_metadata=None,
+                                )
+                                yield SimpleNamespace(
+                                    server_content=SimpleNamespace(
+                                        output_transcription=None,
+                                        model_turn=SimpleNamespace(
+                                            parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"\x03\x04" * 100))]
+                                        ),
+                                        turn_complete=True,
+                                    ),
+                                    usage_metadata=None,
+                                )
+                            return _gen()
+                    return _Sess()
+
+                async def __aexit__(self_c, exc_type, exc, tb):
+                    return False
+            return _Ctx()
+
+        cli_leak = MagicMock()
+        cli_leak.aio.live.connect = MagicMock(side_effect=_leak_connect)
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng,
+                text="First sentence here. " + ("Extra words " * 80) + "Second chunk.",
+                tts_engine="gemini_live",
+                voice_name="Sulafat",
+                client=cli_leak,
+                on_pcm_chunk=leak_chunks_emitted.append,
+                voice_style="calm",
+            )
+        )
+        self.assertTrue(leak_sent[0].startswith("[DELIVERY: calm]\n<speak>\n"))
+        self.assertTrue(leak_sent[0].endswith("\n</speak>"))
+        eng.audio.clear_output_buffer.assert_called()
+        self.assertEqual(len(leak_chunks_emitted), 0)
+
+        # 2. Duration safety ceiling stops runaway PCM output for a short utterance
+        eng_ceil = MagicMock(spec=SolenethEngine)
+        eng_ceil.is_running = True
+        eng_ceil._kill_playback_flag = False
+        eng_ceil._text_queue = asyncio.Queue()
+        eng_ceil.audio = None
+        eng_ceil.user_memory = None
+        eng_ceil.config_getter = MagicMock(return_value={"api": {}})
+        eng_ceil.get_voice_pace = MagicMock(return_value="natural")
+        eng_ceil.is_game_economy_mode_active = MagicMock(return_value=False)
+        eng_ceil.is_ttrpg_session_active = MagicMock(return_value=False)
+        eng_ceil.game_engine = None
+        eng_ceil.game_mgr = None
+        eng_ceil.notify = MagicMock()
+        eng_ceil.kill_audio = MagicMock()
+        eng_ceil._handle_tts_failure = MagicMock()
+        eng_ceil._resolve_active_feature_tag = SolenethEngine._resolve_active_feature_tag.__get__(eng_ceil, SolenethEngine)
+        eng_ceil._resolve_live_model_id = MagicMock(return_value="gemini-4-live")
+        eng_ceil._build_live_thinking_config = SolenethEngine._build_live_thinking_config
+        eng_ceil._build_gemini_live_tts_config = SolenethEngine._build_gemini_live_tts_config.__get__(eng_ceil, SolenethEngine)
+        eng_ceil._prewarm_tts_live_session = AsyncMock()
+
+        big_chunk = b"\x11\x22" * 240000  # 480,000 bytes = 10s per packet
+        ceil_emitted = []
+
+        def _ceil_connect(model=None, config=None):
+            class _Ctx:
+                async def __aenter__(self_c):
+                    class _Sess:
+                        async def send_client_content(self_s, turns=None, turn_complete=True):
+                            pass
+
+                        def receive(self_s):
+                            async def _gen():
+                                for _ in range(5):
+                                    yield SimpleNamespace(
+                                        server_content=SimpleNamespace(
+                                            output_transcription=None,
+                                            model_turn=SimpleNamespace(
+                                                parts=[SimpleNamespace(inline_data=SimpleNamespace(data=big_chunk))]
+                                            ),
+                                            turn_complete=False,
+                                        ),
+                                        usage_metadata=None,
+                                    )
+                            return _gen()
+                    return _Sess()
+
+                async def __aexit__(self_c, exc_type, exc, tb):
+                    return False
+            return _Ctx()
+
+        cli_ceil = MagicMock()
+        cli_ceil.aio.live.connect = MagicMock(side_effect=_ceil_connect)
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng_ceil,
+                text="Fuel full.",
+                tts_engine="gemini_live",
+                voice_name="Sulafat",
+                client=cli_ceil,
+                on_pcm_chunk=ceil_emitted.append,
+            )
+        )
+        # For a 2-word line, ceiling is max(14.0, 2*1.05+8.0)=14.0s => 672,000 bytes -> stops on 2nd 480KB packet (< 5 packets)
+        self.assertEqual(len(ceil_emitted), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -139,6 +139,20 @@ def format_active_viewer_context() -> str:
         f"'this file' / 'the presentation' / 'the handout' / 'the spreadsheet', target THIS exact document and its linked_lecture_spec!]"
     )
 
+
+_ACTIVE_VIEWER_CTX_RE = re.compile(
+    r"^\s*\[ACTIVE DOCUMENT OPEN IN VIEWER:[^\]]*\]\s*",
+    re.IGNORECASE,
+)
+
+
+def strip_active_viewer_context(text: Optional[str]) -> str:
+    """Removes any leading `[ACTIVE DOCUMENT OPEN IN VIEWER: ...]` grounding header."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    return _ACTIVE_VIEWER_CTX_RE.sub("", raw, count=1).strip()
+
 DOC_CATEGORIES: Dict[str, Dict[str, Any]] = {
     "dossiers": {
         "subdir": ("data", "dossiers"),
