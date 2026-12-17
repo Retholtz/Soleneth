@@ -149,6 +149,7 @@ def search_past_sessions(query: str, limit: int = 4, db_path: Optional[str] = No
         if not results and q_terms:
             try:
                 import json
+                from core.manifest_indexer import is_isolated_domain_session
                 chats_dir = os.path.join(base_dir, "data", "chats")
                 if os.path.exists(chats_dir):
                     chat_files = [f for f in os.listdir(chats_dir) if f.endswith(".json")]
@@ -158,6 +159,8 @@ def search_past_sessions(query: str, limit: int = 4, db_path: Optional[str] = No
                         try:
                             with open(cpath, "r", encoding="utf-8") as cf:
                                 cdata = json.load(cf)
+                            if is_isolated_domain_session(cdata):
+                                continue
                             turns = cdata.get("turns", [])
                             matched_snippets = []
                             for t in turns:

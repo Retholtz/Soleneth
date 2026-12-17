@@ -4698,6 +4698,9 @@ window.roleplayApp = {
 };
 
 function renderRolePlayStoryBubble(item) {
+    if (item && item.workspace_type && item.workspace_type !== 'campaign') return;
+    if (item && item.context_id && ttrpgData && ttrpgData.active_campaign && String(item.context_id).toLowerCase() !== String(ttrpgData.active_campaign).toLowerCase()) return;
+
     const container = document.getElementById('rpStoryChatHistory');
     if (!container) return;
 

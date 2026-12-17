@@ -1470,7 +1470,7 @@ class SolenethEngine:
 
         # Rolling Session Lifecycle & Compactor (Layer B Context Optimization)
         self.session_lifecycle = SessionLifecycleManager()
-        self.session_lifecycle.on_turn_recorded = lambda r, c: self.session_mgr.append_turn("model" if r == "assistant" else r, c)
+        self.session_lifecycle.on_turn_recorded = self._on_lifecycle_turn_recorded
         self.active_workspace_type: str = "general"
         self.active_workspace_context_id: str = "default"
         self._active_cm = None
@@ -2245,6 +2245,78 @@ class SolenethEngine:
         """Returns True if Soleneth is currently operating in Tabletop Role Play (Live DM) mode."""
         return bool(getattr(self, "_ttrpg_session_active", False))
 
+    def is_effective_game_mode_active(self) -> bool:
+        """
+        Returns True ONLY when Game Mode is active AND TTRPG is NOT active.
+        Ensures TTRPG and Video Game Co-Pilot modes remain strictly mutually exclusive.
+        """
+        if self.is_ttrpg_session_active():
+            return False
+        return bool(
+            (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
+            or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
+        )
+
+    def get_active_domain(self) -> str:
+        """
+        Single source of truth for the active isolated session box:
+        - 'ttrpg': Active tabletop campaign session
+        - 'game': Active video-game co-pilot session
+        - 'project': Active Project reasoning workspace
+        - 'general': Desktop Assistant Chat Window
+        """
+        if self.is_ttrpg_session_active():
+            return "ttrpg"
+        if self.is_effective_game_mode_active():
+            return "game"
+        if getattr(self, "active_workspace_type", "general") == "project":
+            return "project"
+        return "general"
+
+    def _get_domain_workspace_and_context(self) -> Tuple[str, str, str]:
+        """Resolves (workspace_type, context_id, display_name) for the current active domain."""
+        domain = self.get_active_domain()
+        if domain == "ttrpg":
+            svc = getattr(self, "ttrpg_service", None)
+            manifest = (getattr(svc, "manifest", None) or {}) if svc else {}
+            cid = str(
+                getattr(svc, "active_campaign_id", None)
+                or manifest.get("active_campaign")
+                or getattr(self, "active_workspace_context_id", None)
+                or "default"
+            ).strip() or "default"
+            camp_meta = (manifest.get("campaigns") or {}).get(cid, {})
+            title = str(camp_meta.get("title") or cid).strip()
+            return ("campaign", cid, title)
+        if domain == "game":
+            gm = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
+            gid = str(((getattr(gm, "data", None) or {}).get("active_profile")) or "default").strip() or "default"
+            prof = gm.get_profile(gid) if (gm and hasattr(gm, "get_profile")) else {}
+            gname = str((prof or {}).get("display_name") or gid).strip()
+            return ("game", gid, gname)
+        if domain == "project":
+            psvc = getattr(self, "project_service", None)
+            pid = str(
+                getattr(self, "active_workspace_context_id", None)
+                or ((getattr(psvc, "data", None) or {}).get("active_project") if psvc else None)
+                or "default"
+            ).strip() or "default"
+            proj_meta = ((getattr(psvc, "data", None) or {}).get("projects") or {}).get(pid, {}) if psvc else {}
+            pname = str(proj_meta.get("name") or pid).strip()
+            return ("project", pid, pname)
+        return ("general", "default", "Desktop Assistant")
+
+    def _on_lifecycle_turn_recorded(self, role: str, content: str) -> None:
+        """Routes recorded session turns strictly to the active domain's SessionManager file."""
+        sess_mgr = getattr(self, "session_mgr", None)
+        if not sess_mgr:
+            return
+        ws_type, ctx_id, disp_name = self._get_domain_workspace_and_context()
+        target_sid = f"{ws_type}_{ctx_id}".lower().strip()
+        if getattr(sess_mgr, "active_session_id", None) != target_sid and hasattr(sess_mgr, "switch_session"):
+            sess_mgr.switch_session(ws_type, ctx_id, disp_name)
+        sess_mgr.append_turn("model" if role == "assistant" else role, content)
+
     def _get_tier1_fast_model(self, prefer_fast: bool = False) -> str:
         """Returns the resolved non-live REST model ID from Settings (or fast Flash when prefer_fast=True)."""
         if prefer_fast:
@@ -2268,11 +2340,7 @@ class SolenethEngine:
         Economy Mode routes in-game voice through the cached Modular Flash pipeline (~$0.15-$0.25/hr,
         90% context caching + $0 fast-path macros + tiny Data Pops) instead of uncached Live WebSocket.
         """
-        gm_active = bool(
-            (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
-            or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
-        )
-        if not gm_active:
+        if not self.is_effective_game_mode_active():
             return False
         mgr = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
         if mgr is not None and hasattr(mgr, "get_economy_mode"):
@@ -2342,8 +2410,9 @@ class SolenethEngine:
         """
         Applies merged per-game STT Lexicon (module defaults + user/auto-learned entries) and
         records the raw post-wake-strip voice utterance for self-healing.
+        Strictly gated to active Game Mode (never TTRPG, Projects, or General Chat).
         """
-        if not transcript:
+        if not transcript or not self.is_effective_game_mode_active():
             return transcript
         try:
             raw_for_learn = transcript
@@ -2505,24 +2574,62 @@ class SolenethEngine:
         if prev != active_bool:
             self._ttrpg_session_active = active_bool
             self._reset_context_flag = True
+            self._last_proactive_callout = None
+            self._frozen_economy_sys_inst = ""
             if active_bool:
+                # Suspend active game telemetry polling while inside the TTRPG box
+                tel_svc = getattr(self, "telemetry_service", None)
+                if tel_svc is not None and getattr(tel_svc, "enabled", False):
+                    try:
+                        self._telemetry_paused_game_id = getattr(tel_svc, "active_game_id", "") or ""
+                        tel_svc.set_enabled(self._telemetry_paused_game_id, False)
+                    except Exception:
+                        pass
                 if hasattr(self, "dispatcher") and hasattr(self.dispatcher, "set_active_scope"):
                     self.dispatcher.set_active_scope(["ttrpg_tools", "media_tools"])
+                active_cid = "default"
+                camp_title = "Active Campaign"
                 if hasattr(self, "ttrpg_service") and self.ttrpg_service:
                     try:
-                        active_cid = (self.ttrpg_service.manifest or {}).get("active_campaign")
+                        manifest = getattr(self.ttrpg_service, "manifest", None) or {}
+                        active_cid = str(
+                            getattr(self.ttrpg_service, "active_campaign_id", None)
+                            or manifest.get("active_campaign")
+                            or "default"
+                        ).strip() or "default"
+                        camp_meta = (manifest.get("campaigns") or {}).get(active_cid, {})
+                        camp_title = str(camp_meta.get("title") or active_cid).strip()
                         if active_cid and hasattr(self.ttrpg_service, "build_gm_system_prompt"):
                             self.active_system_prompt = self.ttrpg_service.build_gm_system_prompt(active_cid)
                         elif hasattr(self.ttrpg_service, "build_gm_context_prompt"):
                             self.active_system_prompt = self.ttrpg_service.build_gm_context_prompt()
                     except Exception as e:
                         logger.debug(f"[ENGINE] TTRPG prompt refresh error: {e}")
+                self.active_workspace_type = "campaign"
+                self.active_workspace_context_id = active_cid
+                if hasattr(self, "session_mgr") and self.session_mgr:
+                    self.session_mgr.switch_session("campaign", active_cid, camp_title)
+                if hasattr(self, "session_lifecycle") and self.session_lifecycle and hasattr(self.session_lifecycle, "switch_domain"):
+                    self.session_lifecycle.switch_domain("campaign", active_cid, camp_title)
             else:
-                ws_type = getattr(self, "active_workspace_type", "general")
-                if ws_type in ("campaign", "general"):
-                    if hasattr(self, "dispatcher") and hasattr(self.dispatcher, "reset_scope"):
-                        self.dispatcher.reset_scope()
-                    self.active_system_prompt = getattr(self, "base_system_prompt", getattr(self, "_base_system_instruction", ""))
+                self.active_workspace_type = "general"
+                self.active_workspace_context_id = "default"
+                if hasattr(self, "dispatcher") and hasattr(self.dispatcher, "reset_scope"):
+                    self.dispatcher.reset_scope()
+                self.active_system_prompt = getattr(self, "base_system_prompt", getattr(self, "_base_system_instruction", ""))
+                if hasattr(self, "session_lifecycle") and self.session_lifecycle and hasattr(self.session_lifecycle, "switch_domain"):
+                    self.session_lifecycle.switch_domain("general", "default", "Desktop Assistant")
+                if hasattr(self, "session_mgr") and self.session_mgr:
+                    self.session_mgr.switch_session("general", "default", "Desktop Assistant")
+                paused_gid = getattr(self, "_telemetry_paused_game_id", "")
+                self._telemetry_paused_game_id = ""
+                if paused_gid and self.is_effective_game_mode_active():
+                    tel_svc = getattr(self, "telemetry_service", None)
+                    if tel_svc is not None:
+                        try:
+                            tel_svc.set_enabled(paused_gid, True)
+                        except Exception:
+                            pass
             logger.info(f"[ENGINE] Tabletop Role Play Mode transitioned: {prev} -> {active_bool} (Cortex: {self._get_active_cortex_profile()})")
             if self.is_running and hasattr(self, "request_live_session_rotation"):
                 mode_str = "Active" if active_bool else "Inactive"
@@ -2557,18 +2664,45 @@ class SolenethEngine:
         self.active_workspace_type = workspace_type
         self.active_workspace_context_id = context_id
 
-        # 1. Hot-swap conversation history from disk
-        restored_history = self.session_mgr.switch_session(workspace_type, context_id, display_name)
+        ttrpg_active = self.is_ttrpg_session_active()
+        game_active = self.is_effective_game_mode_active()
+
+        # Passive browsing in Role-Play or Games tab when that mode is NOT active must NOT hijack
+        # SessionManager or SessionLifecycleManager away from the user's current desktop/project session.
+        is_passive_campaign_browse = (workspace_type == "campaign" and not ttrpg_active)
+        is_passive_game_browse = (workspace_type == "game" and not game_active)
+
+        if is_passive_campaign_browse or is_passive_game_browse:
+            restored_history: List[Dict[str, Any]] = []
+            if hasattr(self, "session_mgr") and self.session_mgr:
+                target_sid = f"{workspace_type}_{context_id}".lower().strip()
+                if getattr(self.session_mgr, "active_session_id", None) == target_sid:
+                    restored_history = list(getattr(self.session_mgr, "history", []) or [])
+                elif hasattr(self.session_mgr, "get_session_path"):
+                    spath = self.session_mgr.get_session_path(target_sid)
+                    if os.path.exists(spath):
+                        try:
+                            with open(spath, "r", encoding="utf-8") as sf:
+                                sdata = json.load(sf)
+                            raw_h = sdata.get("history", [])
+                            if isinstance(raw_h, list):
+                                restored_history = list(raw_h)
+                        except Exception:
+                            pass
+        else:
+            # 1. Hot-swap conversation history from disk and isolate lifecycle buffer
+            restored_history = self.session_mgr.switch_session(workspace_type, context_id, display_name)
+            if hasattr(self, "session_lifecycle") and self.session_lifecycle and hasattr(self.session_lifecycle, "switch_domain"):
+                self.session_lifecycle.switch_domain(workspace_type, context_id, display_name or "")
 
         # 2. Re-bind Gemini Chat instance with the loaded history (if client/model exists)
-        if hasattr(self, "model") and hasattr(self.model, "start_chat"):
+        if not (is_passive_campaign_browse or is_passive_game_browse) and hasattr(self, "model") and hasattr(self.model, "start_chat"):
             try:
                 self.chat = self.model.start_chat(history=restored_history)
             except Exception as e:
                 logger.debug(f"[ENGINE] Re-binding chat failed: {e}")
 
         # 3. Dynamic Tool & Instruction Fencing
-        ttrpg_active = self.is_ttrpg_session_active()
         if workspace_type == "campaign":
             if hasattr(self, "ttrpg_service") and self.ttrpg_service:
                 self.ttrpg_service.manifest["active_campaign"] = context_id
@@ -2606,13 +2740,18 @@ class SolenethEngine:
                 self.dispatcher.set_active_scope(["project_tools", "media_tools"])
         elif workspace_type == "game":
             self.set_ttrpg_session_active(False)
-            if hasattr(self, "game_engine") and self.game_engine:
-                if hasattr(self.game_engine, "build_game_prompt"):
-                    self.active_system_prompt = self.game_engine.build_game_prompt(context_id)
-                elif hasattr(self.game_engine, "build_system_instruction"):
-                    self.active_system_prompt = self.game_engine.build_system_instruction()
-            if hasattr(self, "dispatcher") and hasattr(self.dispatcher, "set_active_scope"):
-                self.dispatcher.set_active_scope(["game_macros", "hardware_telemetry", "replay_tools"])
+            if game_active:
+                if hasattr(self, "game_engine") and self.game_engine:
+                    if hasattr(self.game_engine, "build_game_prompt"):
+                        self.active_system_prompt = self.game_engine.build_game_prompt(context_id)
+                    elif hasattr(self.game_engine, "build_system_instruction"):
+                        self.active_system_prompt = self.game_engine.build_system_instruction()
+                if hasattr(self, "dispatcher") and hasattr(self.dispatcher, "set_active_scope"):
+                    self.dispatcher.set_active_scope(["game_macros", "hardware_telemetry", "replay_tools"])
+            else:
+                self.active_system_prompt = getattr(self, "base_system_prompt", getattr(self, "_base_system_instruction", ""))
+                if hasattr(self, "dispatcher") and hasattr(self.dispatcher, "reset_scope"):
+                    self.dispatcher.reset_scope()
         else:
             self.set_ttrpg_session_active(False)
             self.active_system_prompt = getattr(self, "base_system_prompt", getattr(self, "_base_system_instruction", ""))
@@ -2620,9 +2759,13 @@ class SolenethEngine:
                 self.dispatcher.reset_scope()
 
         # Only invalidate/rotate the Live session when active mode, system prompt, or tools actually change.
-        # Browsing campaigns or uploading PDFs while TTRPG is inactive must NOT disrupt the desktop assistant.
+        # Browsing campaigns or games while inactive must NOT disrupt the desktop assistant.
         should_invalidate = False
-        if workspace_type in ("project", "game") or prev_type in ("project", "game"):
+        if workspace_type == "project" or prev_type == "project":
+            should_invalidate = (workspace_type != prev_type or context_id != prev_id)
+        elif workspace_type == "game" and game_active:
+            should_invalidate = (prev_type != "game" or context_id != prev_id)
+        elif prev_type == "game" and game_active:
             should_invalidate = (workspace_type != prev_type or context_id != prev_id)
         elif workspace_type == "campaign" and ttrpg_active:
             should_invalidate = (prev_type != "campaign" or prev_id != context_id)
@@ -2681,15 +2824,15 @@ class SolenethEngine:
                     if hasattr(self, "session_lifecycle") and self.session_lifecycle:
                         self.session_lifecycle.record_turn("user", f"{actor_name}: {stashed_action}")
                         self.session_lifecycle.record_turn("assistant", resp_text)
-                    if hasattr(self, "session_mgr") and self.session_mgr:
+                    elif hasattr(self, "session_mgr") and self.session_mgr:
                         self.session_mgr.append_turn("user", f"{actor_name}: {stashed_action}")
                         self.session_mgr.append_turn("model", resp_text)
                     self.notify("chat_event", {
                         "type": "assistant",
                         "agent_name": "Soleneth",
                         "content": resp_text,
-                        "workspace_type": getattr(self, "active_workspace_type", "campaign"),
-                        "context_id": getattr(self, "active_workspace_context_id", "")
+                        "workspace_type": "campaign",
+                        "context_id": getattr(self.ttrpg_service, "active_campaign_id", None) or getattr(self, "active_workspace_context_id", "")
                     })
                     await self.speak_tts(resp_text)
                     return True
@@ -2723,15 +2866,15 @@ class SolenethEngine:
                 if hasattr(self, "session_lifecycle") and self.session_lifecycle:
                     self.session_lifecycle.record_turn("user", parsed.clean_action_text)
                     self.session_lifecycle.record_turn("assistant", resp_text)
-                if hasattr(self, "session_mgr") and self.session_mgr:
+                elif hasattr(self, "session_mgr") and self.session_mgr:
                     self.session_mgr.append_turn("user", parsed.clean_action_text)
                     self.session_mgr.append_turn("model", resp_text)
                 self.notify("chat_event", {
                     "type": "assistant",
                     "agent_name": "Soleneth",
                     "content": resp_text,
-                    "workspace_type": getattr(self, "active_workspace_type", "campaign"),
-                    "context_id": getattr(self, "active_workspace_context_id", "")
+                    "workspace_type": "campaign",
+                    "context_id": getattr(self.ttrpg_service, "active_campaign_id", None) or getattr(self, "active_workspace_context_id", "")
                 })
                 await self.speak_tts(resp_text)
                 return True
@@ -2747,15 +2890,15 @@ class SolenethEngine:
             if hasattr(self, "session_lifecycle") and self.session_lifecycle:
                 self.session_lifecycle.record_turn("user", parsed.clean_action_text)
                 self.session_lifecycle.record_turn("assistant", resp_text)
-            if hasattr(self, "session_mgr") and self.session_mgr:
+            elif hasattr(self, "session_mgr") and self.session_mgr:
                 self.session_mgr.append_turn("user", parsed.clean_action_text)
                 self.session_mgr.append_turn("model", resp_text)
             self.notify("chat_event", {
                 "type": "assistant",
                 "agent_name": "Soleneth",
                 "content": resp_text,
-                "workspace_type": getattr(self, "active_workspace_type", "campaign"),
-                "context_id": getattr(self, "active_workspace_context_id", "")
+                "workspace_type": "campaign",
+                "context_id": getattr(self.ttrpg_service, "active_campaign_id", None) or getattr(self, "active_workspace_context_id", "")
             })
             await self.speak_tts(resp_text)
             return True
@@ -3514,10 +3657,11 @@ class SolenethEngine:
             if state:
                 self._dispatch_state_change(state)
         elif event_type == "chat_event" and isinstance(data, dict):
+            dom_ws, dom_ctx, _ = self._get_domain_workspace_and_context()
             if "workspace_type" not in data:
-                data["workspace_type"] = getattr(self, "active_workspace_type", "general")
+                data["workspace_type"] = dom_ws
             if "context_id" not in data:
-                data["context_id"] = getattr(self, "active_workspace_context_id", "default")
+                data["context_id"] = dom_ctx
             if "session_id" not in data and hasattr(self, "session_mgr") and self.session_mgr:
                 data["session_id"] = self.session_mgr.active_session_id
         if self.on_event:
@@ -3620,26 +3764,36 @@ class SolenethEngine:
                 agent_name = self.config_getter().get("api", {}).get("agent_name", "Soleneth")
             logger.info(f"[PROACTIVE EVENT] [{source}] {alert_text}")
             clean_speaker = str(speaker_label or "").strip()
+            is_game_callout = bool(clean_speaker) or str(source or "").lower() in ("co-pilot", "copilot", "game", "telemetry")
             if clean_speaker:
-                self.notify("chat_event", {
+                evt_payload = {
                     "type": "assistant",
                     "agent_name": clean_speaker,
                     "speaker_name": clean_speaker,
                     "speaker_label": clean_speaker,
                     "proactive": True,
                     "content": alert_text,
-                })
+                }
+                if is_game_callout and self.is_effective_game_mode_active():
+                    _, gid_ctx, _ = self._get_domain_workspace_and_context()
+                    evt_payload["workspace_type"] = "game"
+                    evt_payload["context_id"] = gid_ctx
+                self.notify("chat_event", evt_payload)
             else:
                 content_text = (
                     f"🔔 [{source}] {alert_text}"
                     if source and source != "Background Job" and not str(alert_text).startswith(f"[{source}]")
                     else f"🔔 {alert_text}"
                 )
-                self.notify("chat_event", {
+                evt_payload = {
                     "type": "assistant",
                     "agent_name": agent_name,
-                    "content": content_text
-                })
+                    "content": content_text,
+                }
+                if not is_game_callout:
+                    evt_payload["workspace_type"] = "general"
+                    evt_payload["context_id"] = "default"
+                self.notify("chat_event", evt_payload)
         except Exception as e:
             logger.error(f"[PROACTIVE EVENT ERROR] {e}")
 
@@ -3659,6 +3813,21 @@ class SolenethEngine:
                 pass
 
     def _on_game_mode_changed(self, enabled: bool, game_id: str, game_name: str, is_running: bool = False):
+        if not self.is_ttrpg_session_active():
+            lifecycle = getattr(self, "session_lifecycle", None)
+            sess_mgr = getattr(self, "session_mgr", None)
+            if enabled:
+                gid_clean = str(game_id or "default").strip() or "default"
+                gname_clean = str(game_name or gid_clean).strip()
+                if lifecycle is not None and hasattr(lifecycle, "switch_domain"):
+                    lifecycle.switch_domain("game", gid_clean, gname_clean)
+                if sess_mgr is not None and hasattr(sess_mgr, "switch_session"):
+                    sess_mgr.switch_session("game", gid_clean, gname_clean)
+            elif lifecycle is not None and getattr(lifecycle, "workspace_type", "general") == "game":
+                if hasattr(lifecycle, "switch_domain"):
+                    lifecycle.switch_domain("general", "default", "Desktop Assistant")
+                if sess_mgr is not None and hasattr(sess_mgr, "switch_session"):
+                    sess_mgr.switch_session("general", "default", "Desktop Assistant")
         prof = (
             self.game_engine.manager.get_profile(game_id) or {}
             if (hasattr(self, "game_engine") and hasattr(self.game_engine, "manager") and game_id)
@@ -3955,12 +4124,8 @@ class SolenethEngine:
             logger.warning(f"[ENGINE] Failed to queue whisper: {e}")
 
     def _get_active_roster_game_id(self) -> Optional[str]:
-        """Returns the active game_id if Game Mode is active and a game profile is selected."""
-        is_game = bool(
-            (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
-            or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
-        )
-        if not is_game:
+        """Returns the active game_id ONLY if Game Mode is effectively active (never during TTRPG)."""
+        if not self.is_effective_game_mode_active():
             return None
         gm = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
         if gm and isinstance(getattr(gm, "data", None), dict):
@@ -4034,6 +4199,9 @@ class SolenethEngine:
         """
         clean_prompt = (prompt or "").strip()
         if not clean_prompt or not getattr(self, "is_running", False):
+            return
+        if not self.is_effective_game_mode_active():
+            logger.debug("[TELEMETRY] Suppressed tactical/game alert while not in active Game Mode.")
             return
 
         urgent = self._is_urgent_tactical_alert(clean_prompt)
@@ -4952,15 +5120,8 @@ class SolenethEngine:
         effective_mode = self._desired_pipeline_mode()
         if effective_mode != "modular" and (self.session is None or self.conn_mgr.state != ConnectionState.CONNECTED):
             await self._ensure_live_connected(reason="Typed text sent")
-        in_game_mode = bool(
-            (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
-            or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
-            or getattr(self, "active_workspace_type", "general") == "game"
-        )
-        in_campaign_mode = bool(
-            getattr(self, "active_workspace_type", "general") == "campaign"
-            or (hasattr(self, "is_ttrpg_session_active") and self.is_ttrpg_session_active())
-        )
+        in_game_mode = self.is_effective_game_mode_active()
+        in_campaign_mode = self.is_ttrpg_session_active()
         queued_text = clean_text
         if not in_game_mode and not in_campaign_mode:
             try:
@@ -4972,12 +5133,13 @@ class SolenethEngine:
                 pass
         await self._text_queue.put(queued_text)
         shown_text = (display_text or clean_text).strip()
+        dom_ws, dom_ctx, _ = self._get_domain_workspace_and_context()
         self.notify("chat_event", {
             "type": "user",
             "content": shown_text,
             "source": "text",
-            "workspace_type": getattr(self, "active_workspace_type", "general"),
-            "context_id": getattr(self, "active_workspace_context_id", "default")
+            "workspace_type": dom_ws,
+            "context_id": dom_ctx,
         })
 
     def send_live_audio_buffer(self, audio_bytes: bytes) -> str:
@@ -6576,11 +6738,7 @@ class SolenethEngine:
                 tier1_thinking_budget = int(cfg.get("tier1_thinking_budget", 0))
             except Exception:
                 tier1_thinking_budget = 0
-            gm_chat_on = bool(
-                self.is_game_economy_mode_active()
-                or (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
-                or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
-            )
+            gm_chat_on = self.is_effective_game_mode_active()
             init_think_model = cortex_profile
             init_think_lvl = cortex_thinking_level
             init_think_budget = tier1_thinking_budget
@@ -6614,10 +6772,8 @@ class SolenethEngine:
 
         chat = create_fresh_chat()
         chat_cortex_profile = cortex_profile
-        chat_game_mode_state = bool(
-            getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active()
-            or getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active()
-        )
+        chat_game_mode_state = self.is_effective_game_mode_active()
+        chat_domain = self.get_active_domain()
         self.conn_mgr.set_connected()
 
         # Pre-warm Gemini Live TTS WebSocket & persistent Live STT WebSocket in background
@@ -7146,12 +7302,13 @@ class SolenethEngine:
 
                 # Emit user speech to chat if from voice (text is already emitted in send_text)
                 if source == "voice":
+                    dom_ws, dom_ctx, _ = self._get_domain_workspace_and_context()
                     self.notify("chat_event", {
                         "type": "user",
                         "content": display_user_prompt,
                         "source": source,
-                        "workspace_type": getattr(self, "active_workspace_type", "general"),
-                        "context_id": getattr(self, "active_workspace_context_id", "default"),
+                        "workspace_type": dom_ws,
+                        "context_id": dom_ctx,
                     })
 
                 tier_handled = await self._maybe_handle_tier_control(display_user_prompt, agent_name=agent_name, speak_result=True)
@@ -7171,6 +7328,10 @@ class SolenethEngine:
                 # Gaming Subsystem Interception (Mode toggle or Fast-path macro)
                 if hasattr(self, "game_engine") and self.game_engine:
                     intercept = await self.game_engine.intercept_voice_turn_async(display_user_prompt, agent_name=agent_name)
+                    if intercept.handled and self.is_ttrpg_session_active():
+                        act_t = str(getattr(intercept, "action_type", "") or "")
+                        if not (act_t.startswith("ttrpg_") or act_t.startswith("media_")):
+                            intercept.handled = False
                     if intercept.handled:
                         # Handle Media Actions
                         if intercept.action_type.startswith("media_") and hasattr(self, "media_service") and self.media_service:
@@ -7245,7 +7406,8 @@ class SolenethEngine:
 
                         if intercept.requires_context_reset:
                             chat = create_fresh_chat()
-                            chat_game_mode_state = bool(self.game_engine.is_game_mode_active())
+                            chat_game_mode_state = self.is_effective_game_mode_active()
+                            chat_domain = self.get_active_domain()
                             self._reset_context_flag = False
 
                         # 2. Emit UI event & Spoken feedback
@@ -7281,15 +7443,14 @@ class SolenethEngine:
                         if getattr(intercept, "llm_prompt_context", ""):
                             user_prompt = f"{user_prompt}\n\n{intercept.llm_prompt_context}"
 
-                # Ensure chat session matches current game mode & TTRPG/Primary Cortex state BEFORE TTRPG attribution or Cortex turn
-                current_gm_active = bool(
-                    getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active()
-                    or getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active()
-                )
+                # Ensure chat session matches current domain, game mode & TTRPG/Primary Cortex state BEFORE TTRPG attribution or Cortex turn
+                current_gm_active = self.is_effective_game_mode_active()
+                current_domain = self.get_active_domain()
                 desired_profile = self._get_active_cortex_profile()
                 desired_model, _ = resolve_model_profile(desired_profile, default_model="gemini-4-hydrogen", default_level="instant")
                 if (
                     self._reset_context_flag
+                    or current_domain != chat_domain
                     or current_gm_active != chat_game_mode_state
                     or desired_profile != chat_cortex_profile
                     or desired_model != cortex_model
@@ -7298,7 +7459,8 @@ class SolenethEngine:
                     chat = create_fresh_chat()
                     chat_cortex_profile = cortex_profile
                     chat_game_mode_state = current_gm_active
-                    logger.info(f"[SESSION] Recreated Cortex chat session before turn ({chat_cortex_profile}). Game Mode Active: {current_gm_active}")
+                    chat_domain = current_domain
+                    logger.info(f"[SESSION] Recreated Cortex chat session before turn ({chat_cortex_profile}, domain={current_domain}). Game Mode Active: {current_gm_active}")
 
                 # Single-Mic Tabletop Voice Attribution & Clarification Engine (spoken player turns only)
                 if (
@@ -7476,48 +7638,44 @@ class SolenethEngine:
                 except Exception:
                     pass
                 # Economy Mode Static-Prefix Preservation: attach fresh live telemetry + recent Chit-Chat remarks
-                # to the END of the user turn so `system_instruction` stays 100% byte-identical (90% cache hit)
-                # AND Soleneth remembers what it said in proactive Chit-Chat (both the full latest remark & recent log)!
+                # strictly when Game Mode is effectively active (NEVER in TTRPG, Projects, or General Chat).
                 extra_blocks = []
-                last_pro = getattr(self, "_last_proactive_callout", None)
-                if isinstance(last_pro, tuple) and len(last_pro) == 2:
-                    pro_ts, pro_txt = last_pro
-                    age_sec = time.time() - float(pro_ts or 0.0)
-                    if pro_txt and 0.0 <= age_sec <= 120.0:
-                        extra_blocks.append(
-                            f"[YOUR OWN RECENT SPOKEN CO-PILOT REMARK ({int(age_sec)}s ago) — IF THE PLAYER IS COMMENTING ON OR REACTING TO THIS, CONTINUE THIS EXACT CONVERSATION]:\n\"{pro_txt}\""
-                        )
-                    self._last_proactive_callout = None
-                try:
-                    ge = getattr(self, "game_engine", None)
-                    cc_mgr = getattr(ge, "chitchat_manager", None) if ge else None
-                    recent_cc = list(getattr(cc_mgr, "_recent_spoken_lines", []) or [])[-4:] if cc_mgr else []
-                    if recent_cc:
-                        extra_blocks.append(
-                            "[RECENT CO-PILOT CHIT-CHAT LOG THIS SESSION]:\n" + "\n".join(f"- {x}" for x in recent_cc)
-                        )
-                except Exception:
-                    pass
-                if self.is_game_economy_mode_active():
+                if self.is_effective_game_mode_active():
+                    last_pro = getattr(self, "_last_proactive_callout", None)
+                    if isinstance(last_pro, tuple) and len(last_pro) == 2:
+                        pro_ts, pro_txt = last_pro
+                        age_sec = time.time() - float(pro_ts or 0.0)
+                        if pro_txt and 0.0 <= age_sec <= 120.0:
+                            extra_blocks.append(
+                                f"[YOUR OWN RECENT SPOKEN CO-PILOT REMARK ({int(age_sec)}s ago) — IF THE PLAYER IS COMMENTING ON OR REACTING TO THIS, CONTINUE THIS EXACT CONVERSATION]:\n\"{pro_txt}\""
+                            )
+                        self._last_proactive_callout = None
                     try:
-                        mgr = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
-                        adp = getattr(mgr, "active_telemetry_adapter", None) if mgr else None
-                        if adp and hasattr(adp, "is_active") and adp.is_active():
-                            tel_tail = adp.get_summary_prompt_context()
-                            loc_tail = mgr.format_session_locations_context() if hasattr(mgr, "format_session_locations_context") else ""
-                            if tel_tail:
-                                extra_blocks.append(f"[LIVE SHIP/GAME TELEMETRY]:\n{tel_tail}")
-                            if loc_tail:
-                                extra_blocks.append(loc_tail)
+                        ge = getattr(self, "game_engine", None)
+                        cc_mgr = getattr(ge, "chitchat_manager", None) if ge else None
+                        recent_cc = list(getattr(cc_mgr, "_recent_spoken_lines", []) or [])[-4:] if cc_mgr else []
+                        if recent_cc:
+                            extra_blocks.append(
+                                "[RECENT CO-PILOT CHIT-CHAT LOG THIS SESSION]:\n" + "\n".join(f"- {x}" for x in recent_cc)
+                            )
                     except Exception:
                         pass
+                    if self.is_game_economy_mode_active():
+                        try:
+                            mgr = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
+                            adp = getattr(mgr, "active_telemetry_adapter", None) if mgr else None
+                            if adp and hasattr(adp, "is_active") and adp.is_active():
+                                tel_tail = adp.get_summary_prompt_context()
+                                loc_tail = mgr.format_session_locations_context() if hasattr(mgr, "format_session_locations_context") else ""
+                                if tel_tail:
+                                    extra_blocks.append(f"[LIVE SHIP/GAME TELEMETRY]:\n{tel_tail}")
+                                if loc_tail:
+                                    extra_blocks.append(loc_tail)
+                        except Exception:
+                            pass
                 if extra_blocks:
                     turn_payload = f"{turn_payload}\n\n" + "\n\n".join(extra_blocks)
-                if bool(
-                    self.is_game_economy_mode_active()
-                    or (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
-                    or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
-                ):
+                if self.is_effective_game_mode_active():
                     self._trim_game_mode_chat_history(chat)
                 try:
                     response, ft_ms = await self._stream_chat_message_resilient(
@@ -7666,12 +7824,13 @@ class SolenethEngine:
                             if fn_name not in turn_tools_used:
                                 turn_tools_used.append(fn_name)
 
+                            dom_ws, dom_ctx, _ = self._get_domain_workspace_and_context()
                             self.notify("chat_event", {
                                 "type": "tool",
                                 "name": fn_name,
                                 "content": f"Executing: {fn_name}({json.dumps(fn_args, default=str)})",
-                                "workspace_type": getattr(self, "active_workspace_type", "general"),
-                                "context_id": getattr(self, "active_workspace_context_id", "default"),
+                                "workspace_type": dom_ws,
+                                "context_id": dom_ctx,
                             })
                             self.notify("status", {
                                 "state": "executing",
@@ -7941,12 +8100,13 @@ class SolenethEngine:
                                 except Exception:
                                     pass
 
+                            dom_ws, dom_ctx, _ = self._get_domain_workspace_and_context()
                             chat_evt_payload = {
                                 "type": "assistant",
                                 "agent_name": event_agent_name,
                                 "content": seg_text,
-                                "workspace_type": getattr(self, "active_workspace_type", "general"),
-                                "context_id": getattr(self, "active_workspace_context_id", "default"),
+                                "workspace_type": dom_ws,
+                                "context_id": dom_ctx,
                                 "turn_segment_index": seg_idx,
                                 "turn_segment_count": len(segments),
                             }
@@ -8184,13 +8344,16 @@ class SolenethEngine:
                 if self.session_lifecycle.needs_rotation(duration_override=900.0, turns_override=24):
                     logger.info("[LIFECYCLE] Modular rotation threshold reached. Compacting context via background compactor...")
                     self.session_lifecycle.flush_session_to_disk()
-                    is_gm = bool(
-                        getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active()
-                        or getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active()
-                    )
+                    is_ttrpg = self.is_ttrpg_session_active()
+                    is_gm = self.is_effective_game_mode_active()
                     gm_title = ""
                     gm_ctx = ""
-                    if is_gm and hasattr(self, "game_mgr") and self.game_mgr:
+                    camp_title = ""
+                    if is_ttrpg and hasattr(self, "ttrpg_service") and self.ttrpg_service:
+                        active_cid = (getattr(self.ttrpg_service, "manifest", None) or {}).get("active_campaign", "")
+                        camp_meta = (getattr(self.ttrpg_service, "manifest", None) or {}).get("campaigns", {}).get(active_cid, {})
+                        camp_title = camp_meta.get("title", active_cid) if isinstance(camp_meta, dict) else str(active_cid)
+                    elif is_gm and hasattr(self, "game_mgr") and self.game_mgr:
                         active_id = self.game_mgr.data.get("active_profile", "")
                         prof = self.game_mgr.get_profile(active_id) if active_id else None
                         gm_title = prof.get("display_name", active_id) if prof else ""
@@ -8201,13 +8364,16 @@ class SolenethEngine:
                         client,
                         is_game_mode=is_gm,
                         game_title=gm_title,
-                        active_game_context=gm_ctx
+                        active_game_context=gm_ctx,
+                        is_ttrpg_mode=is_ttrpg,
+                        campaign_title=camp_title,
                     )
                     base_inst = self._build_system_instruction()
                     updated_instruction = self.session_lifecycle.build_compacted_instruction(
                         base_inst,
                         summary=summary,
-                        is_game_mode=is_gm
+                        is_game_mode=is_gm,
+                        is_ttrpg_mode=is_ttrpg,
                     )
                     chat = create_fresh_chat()
                     if hasattr(chat, "_config") and getattr(chat, "_config", None) is not None:
@@ -8560,7 +8726,7 @@ class SolenethEngine:
                 if game_context:
                     base_inst = game_context
 
-        if is_special_mode and base_inst:
+        if is_special_mode and base_inst and not self.is_ttrpg_session_active():
             custom_persona = self._get_user_personality_instruction() if hasattr(self, "_get_user_personality_instruction") else ""
             if isinstance(custom_persona, str) and custom_persona.strip():
                 base_inst = (
@@ -8608,8 +8774,8 @@ class SolenethEngine:
 
         base_inst = self._inject_temporal_anchor(base_inst)
 
-        # Prepend full active project workspace prompt when in Project mode
-        if getattr(self, "active_workspace_type", "general") == "project" and hasattr(self, "project_service") and self.project_service:
+        # Prepend full active project workspace prompt ONLY when the active domain is Project
+        if self.get_active_domain() == "project" and hasattr(self, "project_service") and self.project_service:
             active_pid = getattr(self, "active_workspace_context_id", None) or self.project_service.data.get("active_project")
             projects_map = self.project_service.data.get("projects", {})
             if active_pid and active_pid in projects_map:
@@ -8630,17 +8796,7 @@ class SolenethEngine:
         return apply_accent_directive(base_inst, accent)
 
     def _filter_tools_for_workspace(self, declarations: List[dict]) -> List[dict]:
-        """Filters tool declarations based on active game mode, roleplay campaign, or project context."""
-        active_game_focus = bool(
-            getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active()
-            or getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active()
-        )
-        if active_game_focus:
-            if hasattr(self, "game_engine") and self.game_engine:
-                return self.game_engine.filter_tools(declarations)
-            return [d for d in declarations if d.get("name") in GameEngine.CORE_GAME_TOOL_NAMES]
-
-        ws_type = getattr(self, "active_workspace_type", "general")
+        """Filters tool declarations based on active TTRPG campaign, game mode, or project context."""
         if self.is_ttrpg_session_active():
             ttrpg_allowed = {
                 "roll_dice",
@@ -8686,13 +8842,15 @@ class SolenethEngine:
                 "play_ambient_audio",
                 "stop_ambient_audio",
                 "set_ambient_volume",
-                "remember_user_fact",
-                "forget_user_fact",
-                "query_user_memory",
-                "get_user_profile"
             }
             return [d for d in declarations if d.get("name") in ttrpg_allowed]
 
+        if self.is_effective_game_mode_active():
+            if hasattr(self, "game_engine") and self.game_engine:
+                return self.game_engine.filter_tools(declarations)
+            return [d for d in declarations if d.get("name") in GameEngine.CORE_GAME_TOOL_NAMES]
+
+        ws_type = getattr(self, "active_workspace_type", "general")
         if ws_type == "project":
             project_allowed = {
                 "query_project_knowledge_base",
@@ -8710,6 +8868,7 @@ class SolenethEngine:
                 "forget_user_fact",
                 "query_user_memory",
                 "get_user_profile",
+                "search_past_sessions",
             }
             return [d for d in declarations if d.get("name") in project_allowed]
 
@@ -8853,11 +9012,7 @@ class SolenethEngine:
             turn_sys_inst = self._build_system_instruction()
 
         from core.model_discovery import build_thinking_config, resolve_model_profile
-        game_mode_on = bool(
-            econ_active
-            or (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
-            or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
-        )
+        game_mode_on = self.is_effective_game_mode_active()
         turn_thinking_level: Optional[str] = None
         turn_thinking_budget = tier1_thinking_budget
         think_target_profile: Optional[str] = active_primary
@@ -9500,12 +9655,13 @@ class SolenethEngine:
                         seg_pace = normalize_voice_pace(raw_npc_pace, default="natural") if raw_npc_pace else dm_pace
 
             if emit_chat_events:
+                _, dom_ctx, _ = self._get_domain_workspace_and_context()
                 self.notify("chat_event", {
                     "type": "assistant",
                     "agent_name": evt_agent,
                     "content": seg_text,
-                    "workspace_type": getattr(self, "active_workspace_type", "campaign"),
-                    "context_id": getattr(self, "active_workspace_context_id", "default"),
+                    "workspace_type": "campaign",
+                    "context_id": dom_ctx,
                 })
             combined_spoken_parts.append(seg_text)
             queued_speech_items.append((seg_text, seg_v, seg_acc, seg_pace, seg_style))
@@ -10456,9 +10612,13 @@ class SolenethEngine:
         # 1. Clear session resumption handle to prevent reviving stale persona / system instruction
         self._session_resumption_handle = None
 
-        # 2. Reset lifecycle compactor metrics
+        # 2. Reset lifecycle compactor metrics (hard-clear recent turns on domain/mode/reset switches)
         if hasattr(self, "session_lifecycle") and self.session_lifecycle:
-            self.session_lifecycle.reset_metrics()
+            r_low = str(reason or "").lower()
+            is_boundary_reset = any(
+                k in r_low for k in ("workspace", "reset", "ttrpg", "game mode", "clear")
+            )
+            self.session_lifecycle.reset_metrics(retain_recent=(0 if is_boundary_reset else 2))
 
         # 3. Handle active vs standby vs stopped engine states
         conn_mgr = getattr(self, "conn_mgr", None)
@@ -10595,14 +10755,17 @@ class SolenethEngine:
                 logger.warning(f"[ROTATION] Audio pipeline remained busy for >30s during rotation ({reason}). Aborting rotation.")
                 return False
 
-            # 2. Asynchronous background summarization via gemini-3.8-flash (Two-Tier Game or Desktop)
-            is_gm = bool(
-                getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active()
-                or getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active()
-            )
+            # 2. Asynchronous background summarization via gemini-3.8-flash (TTRPG, Game, or Desktop)
+            is_ttrpg = self.is_ttrpg_session_active()
+            is_gm = self.is_effective_game_mode_active()
             gm_title = ""
             gm_ctx = ""
-            if is_gm and hasattr(self, "game_mgr") and self.game_mgr:
+            camp_title = ""
+            if is_ttrpg and hasattr(self, "ttrpg_service") and self.ttrpg_service:
+                active_cid = (getattr(self.ttrpg_service, "manifest", None) or {}).get("active_campaign", "")
+                camp_meta = (getattr(self.ttrpg_service, "manifest", None) or {}).get("campaigns", {}).get(active_cid, {})
+                camp_title = camp_meta.get("title", active_cid) if isinstance(camp_meta, dict) else str(active_cid)
+            elif is_gm and hasattr(self, "game_mgr") and self.game_mgr:
                 active_id = self.game_mgr.data.get("active_profile", "")
                 prof = self.game_mgr.get_profile(active_id) if active_id else None
                 gm_title = prof.get("display_name", active_id) if prof else ""
@@ -10628,12 +10791,15 @@ class SolenethEngine:
                     client,
                     is_game_mode=is_gm,
                     game_title=gm_title,
-                    active_game_context=gm_ctx
+                    active_game_context=gm_ctx,
+                    is_ttrpg_mode=is_ttrpg,
+                    campaign_title=camp_title,
                 )
                 new_instruction = self.session_lifecycle.build_compacted_instruction(
                     base_inst,
                     summary=summary,
-                    is_game_mode=is_gm
+                    is_game_mode=is_gm,
+                    is_ttrpg_mode=is_ttrpg,
                 )
             new_instruction = apply_accent_directive(new_instruction, voice_accent)
             new_config = self._build_live_config(new_instruction, voice_name, temperature, use_resumption=False)
@@ -11268,13 +11434,20 @@ class SolenethEngine:
         # Flush active session transcript to disk and auto-summarize roleplay turns into campaign journal
         if hasattr(self, "session_lifecycle") and self.session_lifecycle:
             try:
-                if hasattr(self, "ttrpg_service") and self.ttrpg_service and getattr(self.ttrpg_service, "active_state", None):
+                if (
+                    self.is_ttrpg_session_active()
+                    and hasattr(self, "ttrpg_service")
+                    and self.ttrpg_service
+                    and getattr(self.ttrpg_service, "active_state", None)
+                ):
                     try:
                         raw_turns = []
-                        if hasattr(self, "session_lifecycle") and self.session_lifecycle:
+                        if getattr(self.session_lifecycle, "workspace_type", "") == "campaign":
                             raw_turns = self.session_lifecycle.get_raw_turns()
                         sess_mgr = getattr(self, "session_mgr", None) or getattr(self, "session_manager", None)
-                        if (not raw_turns or len(raw_turns) < 2) and sess_mgr:
+                        active_cid = (getattr(self.ttrpg_service, "manifest", None) or {}).get("active_campaign") or ""
+                        expected_sid = f"campaign_{active_cid}".lower().strip()
+                        if (not raw_turns or len(raw_turns) < 2) and sess_mgr and getattr(sess_mgr, "active_session_id", "") == expected_sid:
                             raw_turns = getattr(sess_mgr, "history", [])
                         if raw_turns:
                             sid = (

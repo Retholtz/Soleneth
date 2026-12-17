@@ -248,7 +248,13 @@ class ReflexionEngine:
         if not hasattr(self.engine, "last_user_turn_timestamp"):
             return True
 
-        # Pause background Reflexion completely while Game Mode is active
+        # Pause background Reflexion completely while Game Mode or TTRPG Mode is active
+        if hasattr(self.engine, "is_ttrpg_session_active"):
+            try:
+                if self.engine.is_ttrpg_session_active() is True:
+                    return False
+            except Exception:
+                pass
         ge = getattr(self.engine, "game_engine", None)
         gm = getattr(ge, "manager", None) if ge else getattr(self.engine, "game_manager", None)
         if gm is not None and hasattr(gm, "is_game_mode_active"):
@@ -277,6 +283,9 @@ class ReflexionEngine:
 
                     # Task B: Process queued chat transcripts for facts & manifests
                     self._process_unindexed_sessions()
+
+                    # Task B2: Process isolated per-game transcripts strictly into game_memories (never global memory/Stored Chats)
+                    self._process_unindexed_game_sessions()
 
                     # Task C: Periodic memory reconciliation (persisted across restarts; at most once per 24h)
                     if time.time() - self._last_memory_reconciliation > reconcile_interval:
@@ -421,8 +430,8 @@ class ReflexionEngine:
                     pass
 
     def _process_unindexed_sessions(self):
-        """Scans data/chats for sessions requiring manifest extraction or memory synthesis."""
-        from core.manifest_indexer import get_unprocessed_sessions, index_manifest_card
+        """Scans data/chats for General/Project sessions requiring manifest extraction or memory synthesis."""
+        from core.manifest_indexer import get_unprocessed_sessions, index_manifest_card, is_isolated_domain_session
         from core.user_memory import add_fact_batch
 
         unprocessed = get_unprocessed_sessions(limit=2)
@@ -436,6 +445,10 @@ class ReflexionEngine:
             except Exception as e:
                 print(f"[ERROR] [REFLEXION] Failed reading session {filepath}: {e}")
                 logger.error(f"[REFLEXION] Failed reading session {filepath}: {e}")
+                continue
+
+            if is_isolated_domain_session(session_data):
+                logger.info(f"[REFLEXION] Skipping isolated game/TTRPG transcript in data/chats: {filepath}")
                 continue
 
             turns = session_data.get("turns", [])
@@ -567,6 +580,150 @@ Conversation:
             except Exception as err:
                 print(f"[ERROR] [REFLEXION] Failed processing session {filepath}: {err}")
                 logger.error(f"[REFLEXION] Failed processing session {filepath}: {err}")
+
+    def _process_unindexed_game_sessions(self, game_sessions_dir: Optional[str] = None):
+        """
+        Scans data/game_sessions/ for isolated game transcripts and extracts ONLY per-game
+        memories (`game_facts`) into that game's profile — never touching `chat_index.db` or `user_profile.db`.
+        """
+        if game_sessions_dir is None:
+            lifecycle = getattr(self.engine, "session_lifecycle", None) if self.engine else None
+            game_sessions_dir = getattr(lifecycle, "game_sessions_dir", None)
+        if not game_sessions_dir:
+            try:
+                from core.paths import get_user_data_dir
+                game_sessions_dir = os.path.join(get_user_data_dir(), "data", "game_sessions")
+            except Exception:
+                game_sessions_dir = os.path.join("data", "game_sessions")
+
+        if not os.path.isdir(game_sessions_dir):
+            return
+
+        gm = (
+            getattr(self.engine, "game_mgr", None)
+            or getattr(getattr(self.engine, "game_engine", None), "manager", None)
+            or getattr(self.engine, "game_manager", None)
+        )
+        if gm is None or not hasattr(gm, "add_game_memory"):
+            return
+
+        files = [f for f in os.listdir(game_sessions_dir) if f.endswith(".json")]
+        files.sort(key=lambda fn: os.path.getmtime(os.path.join(game_sessions_dir, fn)))
+
+        processed_cnt = 0
+        for fname in files:
+            if processed_cnt >= 2 or not self._is_engine_idle():
+                break
+            fpath = os.path.join(game_sessions_dir, fname)
+            try:
+                with open(fpath, "r", encoding="utf-8") as f:
+                    session_data = json.load(f)
+            except Exception:
+                continue
+
+            if not isinstance(session_data, dict):
+                continue
+            turns = session_data.get("turns", [])
+            if not isinstance(turns, list):
+                continue
+            if session_data.get("game_memory_processed") is True and session_data.get("game_memory_processed_turns") == len(turns):
+                continue
+
+            session_game_id = str(session_data.get("game_id") or session_data.get("context_id") or "").strip()
+            if not session_game_id or (hasattr(gm, "get_game_memory_enabled") and not gm.get_game_memory_enabled(session_game_id)):
+                continue
+
+            if len(turns) < 2:
+                self._mark_game_session_processed(fpath, session_data, len(turns))
+                continue
+
+            turns_text = "\n".join([f"{t.get('role', 'USER').upper()}: {t.get('text') or t.get('content', '')}" for t in turns])
+            existing_gm_block = ""
+            if hasattr(gm, "get_game_memories"):
+                try:
+                    existing_gms = gm.get_game_memories(session_game_id) or []
+                    gm_lines = [
+                        f"- [{str(m.get('category') or 'general')}] {str(m.get('fact') or '').strip()}"
+                        for m in existing_gms[-40:]
+                        if isinstance(m, dict) and str(m.get("fact") or "").strip()
+                    ]
+                    if gm_lines:
+                        existing_gm_block = (
+                            "\nExisting Game Memories (do NOT duplicate or rephrase these; only emit genuinely NEW facts):\n"
+                            + "\n".join(gm_lines)
+                            + "\n"
+                        )
+                except Exception:
+                    existing_gm_block = ""
+
+            prompt = f"""Analyze the following video game co-pilot session for game '{session_game_id}'.
+Extract ONLY durable in-game facts specific to '{session_game_id}' (faction allegiances, rivalries, character stances, ships/assets, temporary operational locations 'poi', or playstyle preferences).
+Do NOT emit real-world personal user facts.
+{existing_gm_block}
+Strict JSON format:
+{{
+  "game_facts": [
+    {{"category": "allegiance|npc|preference|playstyle|rivalry|lore|asset|poi|general", "fact": "string"}}
+  ]
+}}
+
+Conversation:
+{turns_text[-8000:]}
+"""
+            try:
+                active_client = self._get_genai_client()
+                if not active_client:
+                    continue
+                config = self._build_generate_config(response_mime_type="application/json")
+                from core.api_telemetry import api_feature_context
+                with api_feature_context("script_gen_optimizer", "reflexion_game_memory"):
+                    response = active_client.models.generate_content(
+                        model=self.heavy_model,
+                        contents=prompt,
+                        config=config,
+                    )
+                result = json.loads(response.text)
+                game_facts = result.get("game_facts", []) if isinstance(result, dict) else []
+                added_gm = 0
+                for gf in game_facts:
+                    if isinstance(gf, dict) and str(gf.get("fact") or "").strip():
+                        res_gm = gm.add_game_memory(
+                            game_id=session_game_id,
+                            fact=str(gf["fact"]).strip(),
+                            category=str(gf.get("category") or "preference"),
+                            source="reflexion",
+                        )
+                        if res_gm.get("success") and not res_gm.get("duplicate"):
+                            added_gm += 1
+                if added_gm:
+                    logger.info(f"[REFLEXION] Synthesized {added_gm} isolated game memories for '{session_game_id}' from {fname}")
+                self._mark_game_session_processed(fpath, session_data, len(turns))
+                processed_cnt += 1
+            except Exception as err:
+                logger.error(f"[REFLEXION] Failed processing game session {fpath}: {err}")
+
+    @staticmethod
+    def _mark_game_session_processed(filepath: str, session_data: Dict[str, Any], turn_count: int) -> None:
+        import tempfile
+        updated = dict(session_data)
+        updated["game_memory_processed"] = True
+        updated["game_memory_processed_turns"] = int(turn_count)
+        target_dir = os.path.dirname(os.path.abspath(filepath))
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile("w", dir=target_dir, delete=False, suffix=".tmp", encoding="utf-8") as f:
+                tmp_path = f.name
+                json.dump(updated, f, indent=2)
+            os.replace(tmp_path, filepath)
+            tmp_path = None
+        except Exception:
+            pass
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
 
     def _reconcile_and_prune_memory(self):
         """Uses the heavy model to deduplicate, resolve contradictions, and clean memory."""

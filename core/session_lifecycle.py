@@ -41,6 +41,30 @@ GAME_COMPACTOR_PROMPT = """Summarize the active in-game co-pilot context and tac
 
 Omit conversational pleasantries, greetings, and system metadata. Output only the structured facets above."""
 
+TTRPG_COMPACTOR_PROMPT = """Summarize the active tabletop roleplaying campaign state into the following structured Game Master working-memory facets (keep each concise and under 25 words):
+- ACTIVE CAMPAIGN & SCENE LOCATION: Current campaign title, immediate setting, room, or travel location.
+- PARTY STATUS & CONDITIONS: Active party members, notable injuries, buffs, spell/resource notes, or separated heroes.
+- ACTIVE QUEST / CONFLICT: Current immediate goal, threat, combat state, or investigation focus.
+- KEY RECENT DECISIONS & NPC INTERACTIONS: Important promises, alliances, combat outcomes, or NPC reactions from recent turns.
+- NOTABLE CLUES, LOOT & UNRESOLVED HOOKS: Discovered clues, items, rumors, or immediate choices facing the party.
+
+Stay strictly within the tabletop campaign world. Omit real-world desktop tasks, sci-fi/video-game references, greetings, and system metadata. Output only the structured facets above."""
+
+
+def _make_domain_session_id(workspace_type: str, context_id: str = "default") -> str:
+    ws = str(workspace_type or "general").strip().lower()
+    if ws == "ttrpg":
+        ws = "campaign"
+    ctx_safe = "".join(c if (c.isalnum() or c in ("_", "-")) else "_" for c in str(context_id or "default").strip()).strip("_") or "default"
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    if ws == "game":
+        return f"game_{ctx_safe}_{stamp}"
+    if ws == "campaign":
+        return f"campaign_{ctx_safe}_{stamp}"
+    if ws == "project":
+        return f"project_{ctx_safe}_{stamp}"
+    return f"session_{stamp}"
+
 
 class SessionLifecycleManager:
     """
@@ -54,7 +78,8 @@ class SessionLifecycleManager:
         rotation_threshold_turns: int = DEFAULT_MAX_TURNS,
         rotation_threshold_duration: float = DEFAULT_MAX_DURATION_SECONDS,
         rotation_threshold_tool_chars: int = DEFAULT_MAX_TOOL_CHARS,
-        chats_dir: Optional[str] = None
+        chats_dir: Optional[str] = None,
+        game_sessions_dir: Optional[str] = None,
     ):
         self.rotation_threshold_turns = rotation_threshold_turns
         self.rotation_threshold_duration = rotation_threshold_duration
@@ -64,8 +89,17 @@ class SessionLifecycleManager:
         base_dir = get_user_data_dir()
         self.chats_dir = chats_dir or os.path.join(base_dir, "data", "chats")
         os.makedirs(self.chats_dir, exist_ok=True)
+        if game_sessions_dir is not None:
+            self.game_sessions_dir = game_sessions_dir
+        elif chats_dir is not None:
+            self.game_sessions_dir = os.path.join(os.path.dirname(os.path.abspath(chats_dir)), "game_sessions")
+        else:
+            self.game_sessions_dir = os.path.join(base_dir, "data", "game_sessions")
 
         self._lock = threading.RLock()
+        self.workspace_type: str = "general"
+        self.context_id: str = "default"
+        self.display_name: str = ""
         self.session_id: str = f"session_{time.strftime('%Y%m%d_%H%M%S')}"
         self.active_game_id: str = ""
         self.raw_transcript: List[Dict[str, Any]] = []
@@ -78,6 +112,55 @@ class SessionLifecycleManager:
         self._rotation_in_progress: bool = False
         self.rotation_started_at: float = 0.0
         self.total_rotations: int = 0
+
+    def switch_domain(
+        self,
+        workspace_type: str,
+        context_id: str = "default",
+        display_name: str = "",
+    ) -> None:
+        """
+        Transitions the lifecycle manager into a discrete session domain box
+        (general, project, game, campaign), flushing any pending turns of the previous
+        domain first and hard-clearing in-memory turn buffers so zero context bleeds across boxes.
+        """
+        norm_ws = str(workspace_type or "general").strip().lower()
+        if norm_ws == "ttrpg":
+            norm_ws = "campaign"
+        if norm_ws not in ("general", "project", "game", "campaign"):
+            norm_ws = "general"
+        norm_ctx = str(context_id or "default").strip() or "default"
+        norm_disp = str(display_name or "").strip()
+
+        with self._lock:
+            changed = (
+                norm_ws != self.workspace_type
+                or norm_ctx != self.context_id
+                or (norm_ws == "game" and norm_ctx != self.active_game_id)
+            )
+            has_pending = bool(self.raw_transcript)
+
+        if changed and has_pending:
+            self.flush_session_to_disk(rotate_file=True)
+
+        with self._lock:
+            self.workspace_type = norm_ws
+            self.context_id = norm_ctx
+            self.display_name = norm_disp
+            self.active_game_id = norm_ctx if norm_ws == "game" else ""
+            if changed:
+                self.turn_history.clear()
+                self.raw_transcript.clear()
+                self.last_summary = ""
+                self.turn_count = 0
+                self.tool_execution_chars = 0
+                self.session_start_time = time.time()
+                new_id = _make_domain_session_id(norm_ws, norm_ctx)
+                if new_id == self.session_id:
+                    import datetime
+                    new_id = f"{new_id}_{datetime.datetime.now().strftime('%f')}"
+                self.session_id = new_id
+                logger.info(f"[LIFECYCLE] Switched domain box -> {norm_ws}:{norm_ctx} (session_id={self.session_id})")
 
     @property
     def rotation_in_progress(self) -> bool:
@@ -211,15 +294,26 @@ class SessionLifecycleManager:
         model: str = "gemini-3.8-flash",
         is_game_mode: bool = False,
         game_title: str = "",
-        active_game_context: str = ""
+        active_game_context: str = "",
+        is_ttrpg_mode: bool = False,
+        campaign_title: str = "",
+        active_campaign_context: str = "",
     ) -> str:
         """
         Asynchronously compacts the active conversation history using a fast, non-blocking call to gemini-3.8-flash.
-        When is_game_mode is True, uses the structured Two-Tier Game Compactor schema with game facets.
-        When is_game_mode is False, compacts into 4-6 operational desktop bullet points.
+        Supports three isolated schemas: TTRPG Campaign GM, Video Game Co-Pilot, and Desktop/Project Assistant.
         """
         active_turns = self.get_active_context_turns()
         if not active_turns:
+            if is_ttrpg_mode:
+                camp_label = campaign_title or "Active Campaign"
+                return (
+                    f"- ACTIVE CAMPAIGN & SCENE LOCATION: {camp_label}\n"
+                    f"- PARTY STATUS & CONDITIONS: Ready for action.\n"
+                    f"- ACTIVE QUEST / CONFLICT: Awaiting party action.\n"
+                    f"- KEY RECENT DECISIONS & NPC INTERACTIONS: Session initialized.\n"
+                    f"- NOTABLE CLUES, LOOT & UNRESOLVED HOOKS: None logged yet."
+                )
             if is_game_mode:
                 game_label = game_title or "Active Game"
                 return (
@@ -239,7 +333,19 @@ class SessionLifecycleManager:
             transcript_lines.append(f"{role_label}: {t['content']}")
         transcript_text = "\n".join(transcript_lines)
 
-        if is_game_mode:
+        if is_ttrpg_mode:
+            camp_header = f"Active Campaign: {campaign_title}\n" if campaign_title else ""
+            if active_campaign_context:
+                camp_header += f"Current Campaign Context:\n{active_campaign_context}\n"
+            full_prompt = (
+                f"Below is the recent tabletop roleplaying dialogue and Game Master narration:\n"
+                f"---\n"
+                f"{camp_header}"
+                f"{transcript_text}\n"
+                f"---\n\n"
+                f"{TTRPG_COMPACTOR_PROMPT}"
+            )
+        elif is_game_mode:
             game_header = f"Active Game: {game_title}\n" if game_title else ""
             if active_game_context:
                 game_header += f"Current In-Game Context:\n{active_game_context}\n"
@@ -260,7 +366,7 @@ class SessionLifecycleManager:
                 f"{COMPACTOR_PROMPT}"
             )
 
-        logger.info(f"[LIFECYCLE COMPACTOR] Generating state summary via {model} (is_game_mode={is_game_mode}, {len(active_turns)} turns)...")
+        logger.info(f"[LIFECYCLE COMPACTOR] Generating state summary via {model} (is_ttrpg_mode={is_ttrpg_mode}, is_game_mode={is_game_mode}, {len(active_turns)} turns)...")
 
         summary_text = ""
         if client:
@@ -325,7 +431,18 @@ class SessionLifecycleManager:
 
         # If LLM generation failed or client was None, construct deterministic operational summary
         if not summary_text:
-            if is_game_mode:
+            if is_ttrpg_mode:
+                camp_label = campaign_title or "Active Campaign"
+                recent_user = [t["content"] for t in active_turns if t["role"] == "user"]
+                last_action = recent_user[-1].replace("\n", " ")[:100] if recent_user else "Awaiting party decision."
+                summary_text = (
+                    f"- ACTIVE CAMPAIGN & SCENE LOCATION: {camp_label}\n"
+                    f"- PARTY STATUS & CONDITIONS: Active in scene.\n"
+                    f"- ACTIVE QUEST / CONFLICT: Continuing current campaign encounter.\n"
+                    f"- KEY RECENT DECISIONS & NPC INTERACTIONS: {last_action}\n"
+                    f"- NOTABLE CLUES, LOOT & UNRESOLVED HOOKS: Check campaign journal and state."
+                )
+            elif is_game_mode:
                 game_label = game_title or "Active Game"
                 recent_user = [t["content"] for t in active_turns if t["role"] == "user"]
                 last_order = recent_user[-1].replace("\n", " ")[:100] if recent_user else "Standing by for player orders."
@@ -354,18 +471,27 @@ class SessionLifecycleManager:
         self,
         base_instruction: str,
         summary: Optional[str] = None,
-        is_game_mode: bool = False
+        is_game_mode: bool = False,
+        is_ttrpg_mode: bool = False,
     ) -> str:
         """
         Appends the state summary into the system instruction for the newly rotated session.
-        In Game Mode, applies co-pilot continuous immersion framing.
-        In Desktop Mode, applies desktop operational continuity framing.
+        Applies TTRPG Campaign GM, Game Co-Pilot, or Desktop/Project framing respectively.
         """
         active_summary = summary or self.last_summary
         if not active_summary:
             return base_instruction
 
-        if is_game_mode:
+        if is_ttrpg_mode:
+            compacted_block = (
+                "\n\n================================================================================\n"
+                "ACTIVE TABLETOP CAMPAIGN STATE & GM WORKING MEMORY:\n"
+                "The following structured facets represent the continuous state of our tabletop campaign from previous turns:\n"
+                f"{active_summary}\n\n"
+                "DIRECTIVE: Stay strictly in-character as the Game Master for this campaign. Seamlessly continue narrating without re-introducing the campaign or breaking immersion.\n"
+                "================================================================================\n"
+            )
+        elif is_game_mode:
             compacted_block = (
                 "\n\n================================================================================\n"
                 "ACTIVE IN-GAME TACTICAL STATE & CO-PILOT WORKING MEMORY (TWO-TIER ROTATION):\n"
@@ -386,24 +512,46 @@ class SessionLifecycleManager:
 
     def flush_session_to_disk(self, rotate_file: bool = False) -> Optional[str]:
         """
-        Writes current session turns to raw JSON transcript in data/chats/.
-        By default (`rotate_file=False`), silent background WebSocket rotations append
-        to the SAME logical session file so one continuous play/work session stays
-        in a single unified chat log instead of fragmenting into dozens of tiny files.
-        Pass `rotate_file=True` only when starting a brand-new user conversation.
+        Writes current session turns to raw JSON transcript on disk, isolated by domain:
+        - `campaign` (TTRPG): never written to `data/chats/` (TTRPG lives in `data/sessions/` & campaign journal).
+        - `game`: written to `data/game_sessions/` so Reflexion can extract per-game memories without polluting Stored Chats.
+        - `general` / `project`: written to `data/chats/` for Stored Chats & `chat_index.db`.
         """
         with self._lock:
             if not self.raw_transcript:
                 return None
 
+            ws_type = str(getattr(self, "workspace_type", "general") or "general").strip().lower()
+            if ws_type == "ttrpg":
+                ws_type = "campaign"
+            ctx_id = str(getattr(self, "context_id", "default") or "default").strip() or "default"
+            disp_name = str(getattr(self, "display_name", "") or "").strip()
+            game_id = str(self.active_game_id or "").strip()
+            if ws_type != "campaign" and game_id and ws_type != "game":
+                ws_type = "game"
+                if ctx_id == "default":
+                    ctx_id = game_id
+
+            if ws_type == "campaign":
+                self.raw_transcript.clear()
+                if rotate_file:
+                    new_id = _make_domain_session_id("campaign", ctx_id)
+                    if new_id == self.session_id:
+                        import datetime
+                        new_id = f"{new_id}_{datetime.datetime.now().strftime('%f')}"
+                    self.session_id = new_id
+                return None
+
+            target_dir = self.game_sessions_dir if ws_type == "game" else self.chats_dir
             flushed_count = len(self.raw_transcript)
             current_id = self.session_id
-            filepath = os.path.join(self.chats_dir, f"{current_id}.json")
+            filepath = os.path.join(target_dir, f"{current_id}.json")
             new_turns = list(self.raw_transcript)
 
         # Merge with any previously flushed turns for this same logical session_id
         merged_turns = new_turns
         existing_start_t = None
+        prev_data: Optional[Dict[str, Any]] = None
         if os.path.isfile(filepath):
             try:
                 with open(filepath, "r", encoding="utf-8") as ef:
@@ -425,20 +573,26 @@ class SessionLifecycleManager:
             merged_turns[0]["timestamp"] if merged_turns else self.session_start_time
         )
         end_t = merged_turns[-1]["timestamp"] if merged_turns else time.time()
+        resolved_gid = (game_id or ctx_id) if ws_type == "game" else ""
+        if ws_type == "game" and not resolved_gid and isinstance(prev_data, dict):
+            resolved_gid = str(prev_data.get("game_id", "") or "")
         payload = {
             "session_id": current_id,
+            "workspace_type": ws_type,
+            "context_id": ctx_id,
+            "display_name": disp_name or (resolved_gid if ws_type == "game" else ctx_id),
             "start_time": start_t,
             "end_time": end_t,
-            "game_id": self.active_game_id or (prev_data.get("game_id", "") if os.path.isfile(filepath) and isinstance(locals().get("prev_data"), dict) else ""),
+            "game_id": resolved_gid,
             "turns": merged_turns,
         }
 
         # Perform disk I/O outside self._lock so concurrent turn recording is never blocked
         tmp_path = None
         try:
-            os.makedirs(self.chats_dir, exist_ok=True)
+            os.makedirs(target_dir, exist_ok=True)
             with tempfile.NamedTemporaryFile(
-                "w", dir=self.chats_dir, delete=False, suffix=".tmp", encoding="utf-8"
+                "w", dir=target_dir, delete=False, suffix=".tmp", encoding="utf-8"
             ) as f:
                 tmp_path = f.name
                 json.dump(payload, f, indent=2)
@@ -460,10 +614,10 @@ class SessionLifecycleManager:
         with self._lock:
             if self.session_id == current_id:
                 if rotate_file:
-                    new_id = f"session_{time.strftime('%Y%m%d_%H%M%S')}"
+                    new_id = _make_domain_session_id(ws_type, ctx_id)
                     if new_id == current_id:
                         import datetime
-                        new_id = f"session_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
+                        new_id = f"{new_id}_{datetime.datetime.now().strftime('%f')}"
                     self.session_id = new_id
                 # Preserve any new turns appended while disk I/O was in flight
                 self.raw_transcript = self.raw_transcript[flushed_count:]
@@ -473,7 +627,7 @@ class SessionLifecycleManager:
         """Flushes the current session and starts a fresh chat log file."""
         return self.flush_session_to_disk(rotate_file=True)
 
-    def reset_metrics(self, clear_rotation_lock: bool = False):
+    def reset_metrics(self, clear_rotation_lock: bool = False, retain_recent: int = 2):
         """Resets turn count, elapsed time, and tool chars after successful silent reconnect."""
         # Append unpersisted turns into the same unified session file before resetting WebSocket metrics
         self.flush_session_to_disk(rotate_file=False)
@@ -481,8 +635,12 @@ class SessionLifecycleManager:
             self.turn_count = 0
             self.session_start_time = time.time()
             self.tool_execution_chars = 0
-            # Retain last 2 turns to bridge the prompt continuity (sanitized of any refusals)
-            self.turn_history = sanitize_turn_history(self.turn_history[-2:])
+            if int(retain_recent) <= 0:
+                self.turn_history.clear()
+                self.last_summary = ""
+            else:
+                # Retain last N turns to bridge same-domain prompt continuity (sanitized of any refusals)
+                self.turn_history = sanitize_turn_history(self.turn_history[-int(retain_recent):])
             self.total_rotations += 1
             if clear_rotation_lock:
                 self.rotation_in_progress = False

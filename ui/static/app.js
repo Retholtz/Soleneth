@@ -321,9 +321,6 @@ window.solenethUI = {
             this.loadDossiers();
           } else if (tabKey === "games") {
             targetPane.focus();
-            if (window.pywebview && window.pywebview.api && window.pywebview.api.set_active_workspace) {
-              window.pywebview.api.set_active_workspace("game", "__active__", "Games");
-            }
             if (typeof loadGamesUI === "function") {
               loadGamesUI();
             }
@@ -342,9 +339,6 @@ window.solenethUI = {
             }
           } else if (tabKey === "roleplay") {
             targetPane.focus();
-            if (window.pywebview && window.pywebview.api && window.pywebview.api.set_active_workspace) {
-              window.pywebview.api.set_active_workspace("campaign", "__active__", "Role-Play");
-            }
             if (typeof loadRolePlayUI === "function") {
               loadRolePlayUI();
             }

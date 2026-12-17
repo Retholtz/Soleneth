@@ -38,6 +38,7 @@ PROJECT_AGENT_ALLOWED_TOOLS = {
     "remember_user_fact",
     "query_user_memory",
     "get_user_profile",
+    "search_past_sessions",
 }
 
 _WEB_SEARCH_PATTERNS = re.compile(
@@ -448,6 +449,7 @@ class ProjectReasoningRunner:
         final_answer = ""
         grounding_links: List[Tuple[str, str]] = []
         used_neon = "neon" in model_id.lower()
+        used_tools: List[str] = []
 
         for step in range(1, self.max_iterations + 1):
             gen_config = types.GenerateContentConfig(**cfg_kwargs)
@@ -489,6 +491,8 @@ class ProjectReasoningRunner:
             tool_parts: List[Any] = []
             for fc in fn_calls:
                 fn_name = str(getattr(fc, "name", "") or "").strip()
+                if fn_name and fn_name not in used_tools:
+                    used_tools.append(fn_name)
                 raw_args = getattr(fc, "args", None)
                 fn_args = dict(raw_args) if isinstance(raw_args, dict) else (dict(raw_args) if raw_args else {})
 
@@ -546,6 +550,20 @@ class ProjectReasoningRunner:
                 self.session_mgr.append_turn("model", final_answer)
             except Exception as sess_err:
                 logger.warning("[PROJECT_AGENT] Failed persisting project turn: %s", sess_err)
+
+        try:
+            from core.manifest_indexer import append_project_chat_turn
+            proj_meta = (self.project_service.data.get("projects") or {}).get(project_id, {}) if getattr(self, "project_service", None) else {}
+            proj_name = str(proj_meta.get("name") or project_id).strip()
+            append_project_chat_turn(
+                project_id=project_id,
+                display_name=proj_name,
+                user_text=(display_text or clean_text).strip(),
+                assistant_text=final_answer,
+                tools_used=used_tools,
+            )
+        except Exception as mirror_err:
+            logger.debug("[PROJECT_AGENT] Failed mirroring project turn to Stored Chats: %s", mirror_err)
 
         agent_tag = "Soleneth · Neon" if used_neon else f"Soleneth · {model_label}"
         self.notify("chat_event", {

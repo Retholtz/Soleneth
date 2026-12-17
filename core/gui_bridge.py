@@ -2560,6 +2560,20 @@ class GuiBridge:
 
         try:
 
+            eng = getattr(self, "_engine", getattr(self, "engine", None))
+            if eng is not None:
+                is_ttrpg = bool(getattr(eng, "is_ttrpg_session_active", lambda: False)())
+                is_game = bool(
+                    (getattr(eng, "is_effective_game_mode_active", None) and eng.is_effective_game_mode_active())
+                    or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
+                )
+                if not is_ttrpg and not is_game and getattr(eng, "active_workspace_type", "general") in ("campaign", "game"):
+                    if hasattr(eng, "set_active_workspace"):
+                        eng.set_active_workspace("general", "default", "Desktop Assistant")
+                    else:
+                        eng.active_workspace_type = "general"
+                        eng.active_workspace_context_id = "default"
+
             if not self._engine.is_running:
                 logger.info("[GUI_BRIDGE] Auto-starting engine from typed text message")
                 self.start_assistant()
@@ -5995,19 +6009,45 @@ class GuiBridge:
 
 
 
+    def _sync_game_mode_domain(self, enabled: bool) -> None:
+        eng = getattr(self, "_engine", getattr(self, "engine", None))
+        if eng is None:
+            return
+        if hasattr(eng, "_reset_context_flag"):
+            eng._reset_context_flag = True
+        if hasattr(eng, "_last_proactive_callout"):
+            eng._last_proactive_callout = None
+        if enabled:
+            if hasattr(eng, "is_ttrpg_session_active") and eng.is_ttrpg_session_active():
+                self.set_ttrpg_session_active(False)
+            gm = getattr(self, "game_mgr", None)
+            gid = str(((getattr(gm, "data", None) or {}).get("active_profile")) or "default").strip() or "default"
+            prof = gm.get_profile(gid) if (gm and hasattr(gm, "get_profile")) else {}
+            gname = str((prof or {}).get("display_name") or gid).strip()
+            if hasattr(eng, "session_lifecycle") and eng.session_lifecycle and hasattr(eng.session_lifecycle, "switch_domain"):
+                eng.session_lifecycle.switch_domain("game", gid, gname)
+            if hasattr(eng, "session_mgr") and eng.session_mgr and hasattr(eng.session_mgr, "switch_session"):
+                eng.session_mgr.switch_session("game", gid, gname)
+        else:
+            if not (hasattr(eng, "is_ttrpg_session_active") and eng.is_ttrpg_session_active()):
+                if hasattr(eng, "session_lifecycle") and eng.session_lifecycle and getattr(eng.session_lifecycle, "workspace_type", "general") == "game":
+                    if hasattr(eng.session_lifecycle, "switch_domain"):
+                        eng.session_lifecycle.switch_domain("general", "default", "Desktop Assistant")
+                    if hasattr(eng, "session_mgr") and eng.session_mgr and hasattr(eng.session_mgr, "switch_session"):
+                        eng.session_mgr.switch_session("general", "default", "Desktop Assistant")
+
     def set_game_mode(self, enabled: bool) -> dict:
 
         """Explicitly enables or disables Game Mode."""
 
+        if enabled:
+            eng = getattr(self, "_engine", getattr(self, "engine", None))
+            if eng is not None and hasattr(eng, "is_ttrpg_session_active") and eng.is_ttrpg_session_active():
+                self.set_ttrpg_session_active(False)
+
         res = self.game_mgr.set_game_mode(enabled, user_explicit=True)
 
-        if hasattr(self, "_engine") and self._engine and hasattr(self._engine, "_reset_context_flag"):
-
-            self._engine._reset_context_flag = True
-
-        elif hasattr(self, "engine") and self.engine and hasattr(self.engine, "_reset_context_flag"):
-
-            self.engine._reset_context_flag = True
+        self._sync_game_mode_domain(bool(enabled))
 
         return res
 
@@ -6017,15 +6057,15 @@ class GuiBridge:
 
         """Toggles Game Mode state."""
 
-        res = self.game_mgr.set_game_mode(not self.game_mgr.game_mode_enabled, user_explicit=True)
+        target_enabled = not self.game_mgr.game_mode_enabled
+        if target_enabled:
+            eng = getattr(self, "_engine", getattr(self, "engine", None))
+            if eng is not None and hasattr(eng, "is_ttrpg_session_active") and eng.is_ttrpg_session_active():
+                self.set_ttrpg_session_active(False)
 
-        if hasattr(self, "_engine") and self._engine and hasattr(self._engine, "_reset_context_flag"):
+        res = self.game_mgr.set_game_mode(target_enabled, user_explicit=True)
 
-            self._engine._reset_context_flag = True
-
-        elif hasattr(self, "engine") and self.engine and hasattr(self.engine, "_reset_context_flag"):
-
-            self.engine._reset_context_flag = True
+        self._sync_game_mode_domain(bool(res.get("game_mode_enabled", target_enabled)) if isinstance(res, dict) else bool(target_enabled))
 
         return res
 
@@ -11640,8 +11680,6 @@ class GuiBridge:
         """
         try:
             eng = getattr(self, "_engine", getattr(self, "engine", None))
-            if eng and hasattr(eng, "set_ttrpg_session_active"):
-                eng.set_ttrpg_session_active(active)
 
             with self._config_lock:
                 bio_cfg = self._config.get("audio", {}).get("voice_biometrics", {})
@@ -11649,6 +11687,17 @@ class GuiBridge:
                 threshold = float(bio_cfg.get("threshold", 0.40))
 
             if active:
+                # Enforce mutual exclusion: pause active Game Mode when entering TTRPG adventure
+                if getattr(self, "game_mgr", None) is not None and getattr(self.game_mgr, "game_mode_enabled", False):
+                    try:
+                        self.game_mgr.set_game_mode(False, user_explicit=False)
+                        logger.info("[TTRPG] Suspended Game Mode while Tabletop Role Play session is active.")
+                    except Exception as e_gm:
+                        logger.debug(f"[TTRPG] Game Mode suspend note: {e_gm}")
+
+                if eng and hasattr(eng, "set_ttrpg_session_active"):
+                    eng.set_ttrpg_session_active(True)
+
                 if getattr(self, "_ttrpg_prev_target_speaker_filter", None) is None:
                     self._ttrpg_prev_target_speaker_filter = current_bio
                 if current_bio:
@@ -11659,29 +11708,53 @@ class GuiBridge:
                 self._broadcast_companion_tabs_updated()
                 return {"success": True, "filter_toggled": current_bio, "current_filter": False, "is_adventure_active": True}
             else:
+                # Capture ONLY campaign-domain turns BEFORE set_ttrpg_session_active(False) clears session_lifecycle!
+                campaign_turns = []
+                campaign_sid = "campaign"
+                if eng:
+                    try:
+                        active_cid = ""
+                        if getattr(self, "ttrpg_service", None) is not None:
+                            active_cid = str(
+                                getattr(self.ttrpg_service, "active_campaign_id", None)
+                                or (getattr(self.ttrpg_service, "manifest", None) or {}).get("active_campaign")
+                                or ""
+                            ).strip()
+                        expected_sid = f"campaign_{active_cid}".lower().strip() if active_cid else ""
+                        if (
+                            hasattr(eng, "session_lifecycle")
+                            and eng.session_lifecycle
+                            and getattr(eng.session_lifecycle, "workspace_type", "") == "campaign"
+                        ):
+                            campaign_turns = eng.session_lifecycle.get_raw_turns()
+                            campaign_sid = getattr(eng.session_lifecycle, "session_id", None) or expected_sid or "campaign"
+                        sess_mgr = getattr(eng, "session_mgr", None) or getattr(eng, "session_manager", None)
+                        if (
+                            (not campaign_turns or len(campaign_turns) < 2)
+                            and sess_mgr
+                            and expected_sid
+                            and getattr(sess_mgr, "active_session_id", "") == expected_sid
+                        ):
+                            campaign_turns = list(getattr(sess_mgr, "history", []) or [])
+                            campaign_sid = expected_sid
+                    except Exception as e_cap:
+                        logger.debug(f"[TTRPG] Campaign turn capture note: {e_cap}")
+
+                if eng and hasattr(eng, "set_ttrpg_session_active"):
+                    eng.set_ttrpg_session_active(False)
+
                 prev = getattr(self, "_ttrpg_prev_target_speaker_filter", None)
                 self._ttrpg_prev_target_speaker_filter = None
                 if prev is True:
                     self.save_voice_biometrics_settings(True, threshold)
                     logger.info("[TTRPG] Tabletop session concluded: Restored Target Speaker Filter to ON.")
 
-                # Auto-summarize session turns into campaign journal & recap on conclusion
-                if eng:
+                # Auto-summarize ONLY captured campaign turns into campaign journal & recap on conclusion
+                if campaign_turns and getattr(self, "ttrpg_service", None) is not None:
                     try:
-                        raw_turns = []
-                        if hasattr(eng, "session_lifecycle") and eng.session_lifecycle:
-                            raw_turns = eng.session_lifecycle.get_raw_turns()
-                        sess_mgr = getattr(eng, "session_mgr", None) or getattr(eng, "session_manager", None)
-                        if (not raw_turns or len(raw_turns) < 2) and sess_mgr:
-                            raw_turns = getattr(sess_mgr, "history", [])
-                        if raw_turns:
-                            sid = (
-                                getattr(eng.session_lifecycle, "session_id", None)
-                                or (getattr(sess_mgr, "active_session_id", "campaign") if sess_mgr else "campaign")
-                            )
-                            self.ttrpg_service.auto_summarize_session_to_journal(raw_turns, session_id=sid)
-                            if hasattr(self, "_on_engine_event"):
-                                self._on_engine_event("ttrpg_state_updated", {"status": "success", "session_id": sid})
+                        self.ttrpg_service.auto_summarize_session_to_journal(campaign_turns, session_id=campaign_sid)
+                        if hasattr(self, "_on_engine_event"):
+                            self._on_engine_event("ttrpg_state_updated", {"status": "success", "session_id": campaign_sid})
                     except Exception as e_rp:
                         logger.warning(f"[TTRPG] Auto session notes error on session end: {e_rp}")
 

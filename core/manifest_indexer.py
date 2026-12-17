@@ -7,6 +7,7 @@ into a SQLite repository (data/chat_index.db) and provides keyword/semantic sear
 import json
 import os
 import sqlite3
+import tempfile
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -356,6 +357,116 @@ def get_default_chats_dir() -> str:
     return os.path.join(base_dir, "data", "chats")
 
 
+def is_isolated_domain_session(session_data: Optional[Dict[str, Any]]) -> bool:
+    """
+    Returns True if a session transcript belongs to an isolated Game or TTRPG domain
+    and must NEVER appear in Stored Chats or feed into global chat_index/user_profile.
+    """
+    if not isinstance(session_data, dict):
+        return False
+    ws_type = str(session_data.get("workspace_type") or "").strip().lower()
+    if ws_type in ("game", "campaign", "ttrpg"):
+        return True
+    if str(session_data.get("game_id") or "").strip():
+        return True
+    sid = str(session_data.get("session_id") or "").strip().lower()
+    if sid.startswith(("game_", "campaign_")):
+        return True
+    return False
+
+
+def append_project_chat_turn(
+    project_id: str,
+    display_name: str,
+    user_text: str,
+    assistant_text: str,
+    tools_used: Optional[List[str]] = None,
+    chats_dir: Optional[str] = None,
+) -> Optional[str]:
+    """
+    Mirrors a Project Workspace turn into data/chats/project_<id>_<YYYYMMDD>.json
+    so Projects and Chat Window share Stored Chats and chat_index.db history.
+    """
+    clean_pid = "".join(c if (c.isalnum() or c in ("_", "-")) else "_" for c in str(project_id or "default").strip()).strip("_") or "default"
+    day_tag = time.strftime("%Y%m%d")
+    session_id = f"project_{clean_pid}_{day_tag}"
+    target_chats = chats_dir or get_default_chats_dir()
+    os.makedirs(target_chats, exist_ok=True)
+    filepath = os.path.join(target_chats, f"{session_id}.json")
+
+    now_ts = time.time()
+    prev_data: Dict[str, Any] = {}
+    prev_turns: List[Dict[str, Any]] = []
+    if os.path.isfile(filepath):
+        try:
+            with open(filepath, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                prev_data = loaded
+                if isinstance(loaded.get("turns"), list):
+                    prev_turns = list(loaded["turns"])
+        except Exception:
+            prev_data = {}
+            prev_turns = []
+
+    next_id = len(prev_turns) + 1
+    if str(user_text or "").strip():
+        prev_turns.append({
+            "turn_id": next_id,
+            "timestamp": now_ts,
+            "role": "user",
+            "text": str(user_text).strip(),
+            "tools_used": [],
+        })
+        next_id += 1
+    if str(assistant_text or "").strip():
+        prev_turns.append({
+            "turn_id": next_id,
+            "timestamp": now_ts,
+            "role": "assistant",
+            "text": str(assistant_text).strip(),
+            "tools_used": list(tools_used) if tools_used else [],
+        })
+
+    if not prev_turns:
+        return None
+
+    start_t = prev_data.get("start_time")
+    if start_t is None:
+        start_t = prev_turns[0].get("timestamp", now_ts)
+
+    payload = {
+        "session_id": session_id,
+        "workspace_type": "project",
+        "context_id": str(project_id or "default"),
+        "display_name": str(display_name or project_id or "Project"),
+        "start_time": start_t,
+        "end_time": now_ts,
+        "game_id": "",
+        "turns": prev_turns,
+    }
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", dir=target_chats, delete=False, suffix=".tmp", encoding="utf-8"
+        ) as f:
+            tmp_path = f.name
+            json.dump(payload, f, indent=2)
+        os.replace(tmp_path, filepath)
+        tmp_path = None
+        return filepath
+    except Exception as e:
+        logger.warning(f"[MANIFEST] Failed mirroring project chat turn to {filepath}: {e}")
+        return None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
+
 def get_unprocessed_sessions(
     limit: int = 2,
     chats_dir: Optional[str] = None,
@@ -364,6 +475,7 @@ def get_unprocessed_sessions(
     """
     Scans data/chats for session transcripts that have not yet been indexed
     into session_manifests in chat_index.db.
+    Skips isolated Game and TTRPG sessions so they never pollute chat_index.db.
     Returns a list of resolved filepaths up to the specified limit.
     """
     target_chats = chats_dir or get_default_chats_dir()
@@ -387,10 +499,19 @@ def get_unprocessed_sessions(
         files.sort(key=lambda fn: os.path.getmtime(os.path.join(target_chats, fn)))
         for fname in files:
             sid = os.path.splitext(fname)[0]
-            if sid not in indexed_ids:
-                unprocessed.append(os.path.join(target_chats, fname))
-                if len(unprocessed) >= limit:
-                    break
+            if sid in indexed_ids:
+                continue
+            fpath = os.path.join(target_chats, fname)
+            try:
+                with open(fpath, "r", encoding="utf-8") as cf:
+                    cdata = json.load(cf)
+                if is_isolated_domain_session(cdata):
+                    continue
+            except Exception:
+                pass
+            unprocessed.append(fpath)
+            if len(unprocessed) >= limit:
+                break
 
     return unprocessed
 
@@ -467,6 +588,9 @@ def list_stored_sessions(
                 with open(fpath, "r", encoding="utf-8") as f:
                     raw_data = json.load(f)
 
+                if is_isolated_domain_session(raw_data):
+                    continue
+
                 turns = raw_data.get("turns", [])
                 start_t = raw_data.get("start_time", mtime)
                 end_t = raw_data.get("end_time", mtime)
@@ -482,9 +606,15 @@ def list_stored_sessions(
                 m = manifest_map.get(sid, {})
                 date_str = m.get("date") or time.strftime("%Y-%m-%d", time.localtime(start_t))
                 time_str = time.strftime("%H:%M:%S", time.localtime(start_t))
+                ws_type = str(raw_data.get("workspace_type") or "general").strip().lower()
+                ctx_id = str(raw_data.get("context_id") or "default").strip()
+                disp_name = str(raw_data.get("display_name") or "").strip()
 
                 sessions.append({
                     "session_id": sid,
+                    "workspace_type": ws_type,
+                    "context_id": ctx_id,
+                    "display_name": disp_name or sid,
                     "date": date_str,
                     "time": time_str,
                     "start_time": start_t,
