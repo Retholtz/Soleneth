@@ -1030,6 +1030,180 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
         # For a 2-word line, ceiling is max(14.0, 2*1.05+8.0)=14.0s => 672,000 bytes -> stops on 2nd 480KB packet (< 5 packets)
         self.assertEqual(len(ceil_emitted), 2)
 
+    def test_gemini4_live_tts_speak_tag_allowed_and_accent_leak_blocked_with_preroll_retry(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from core.engine import SolenethEngine, _looks_like_tts_instruction_leak
+
+        # 1. Mirrored <speak> envelope tags must NOT trigger false-positive abort
+        self.assertFalse(_looks_like_tts_instruction_leak(
+            "<speak>\nRemind me to check the bar.",
+            "Remind me to check the bar.",
+        ))
+        self.assertFalse(_looks_like_tts_instruction_leak(
+            "<speak>There usually isn't a shortcut.</speak>",
+            "There usually isn't a shortcut.",
+        ))
+
+        # 2. Leaked accent self-reminders & unscripted chatter MUST trigger abort
+        self.assertTrue(_looks_like_tts_instruction_leak(
+            "Maintain a clear British accent throughout.",
+            "Translation: scratch their paint and they'll deploy the station guns.",
+        ))
+        self.assertTrue(_looks_like_tts_instruction_leak(
+            "Sure, I can read that out loud for you right now.",
+            "Docked safe and sound at Murakami Gateway, Commander.",
+        ))
+
+        def _make_eng():
+            eng = MagicMock(spec=SolenethEngine)
+            eng.is_running = True
+            eng._kill_playback_flag = False
+            eng._text_queue = asyncio.Queue()
+            eng.audio = MagicMock()
+            eng.user_memory = None
+            eng.config_getter = MagicMock(return_value={"api": {}})
+            eng.get_voice_pace = MagicMock(return_value="natural")
+            eng.is_game_economy_mode_active = MagicMock(return_value=False)
+            eng.is_ttrpg_session_active = MagicMock(return_value=False)
+            eng.game_engine = None
+            eng.game_mgr = None
+            eng.notify = MagicMock()
+            eng.kill_audio = MagicMock()
+            eng._handle_tts_failure = MagicMock()
+            eng._resolve_active_feature_tag = SolenethEngine._resolve_active_feature_tag.__get__(eng, SolenethEngine)
+            eng._resolve_live_model_id = MagicMock(return_value="gemini-4-live")
+            eng._build_live_thinking_config = SolenethEngine._build_live_thinking_config
+            eng._build_gemini_live_tts_config = SolenethEngine._build_gemini_live_tts_config.__get__(eng, SolenethEngine)
+            eng._prewarm_tts_live_session = AsyncMock()
+            return eng
+
+        # 3. End-to-end: mirrored <speak> tag + valid PCM emits audio without aborting
+        eng_ok = _make_eng()
+        ok_pcm = []
+
+        def _ok_connect(model=None, config=None):
+            class _Ctx:
+                async def __aenter__(self_c):
+                    class _Sess:
+                        async def send_client_content(self_s, turns=None, turn_complete=True):
+                            pass
+
+                        def receive(self_s):
+                            async def _gen():
+                                yield SimpleNamespace(
+                                    server_content=SimpleNamespace(
+                                        output_transcription=SimpleNamespace(
+                                            text="<speak>\nRemind me to check the bar.\n</speak>"
+                                        ),
+                                        model_turn=SimpleNamespace(
+                                            parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"\x01\x02" * 200))]
+                                        ),
+                                        turn_complete=True,
+                                    ),
+                                    usage_metadata=None,
+                                )
+                            return _gen()
+                    return _Sess()
+
+                async def __aexit__(self_c, exc_type, exc, tb):
+                    return False
+            return _Ctx()
+
+        cli_ok = MagicMock()
+        cli_ok.aio.live.connect = MagicMock(side_effect=_ok_connect)
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng_ok,
+                text="Remind me to check the bar.",
+                tts_engine="gemini_live",
+                voice_name="Sulafat",
+                client=cli_ok,
+                on_pcm_chunk=ok_pcm.append,
+            )
+        )
+        self.assertEqual(ok_pcm, [b"\x01\x02" * 200])
+        eng_ok._handle_tts_failure.assert_not_called()
+
+        # 4. Pre-roll gate discards leaked PCM before retry and emits clean retry PCM
+        eng_retry = _make_eng()
+        retry_pcm = []
+        attempt_num = {"n": 0}
+        leaked_bytes = b"\xaa\xbb" * 100
+        clean_bytes = b"\x11\x22" * 200
+
+        def _retry_connect(model=None, config=None):
+            attempt_num["n"] += 1
+            cur = attempt_num["n"]
+
+            class _Ctx:
+                async def __aenter__(self_c):
+                    class _Sess:
+                        async def send_client_content(self_s, turns=None, turn_complete=True):
+                            pass
+
+                        def receive(self_s):
+                            async def _gen():
+                                if cur == 1:
+                                    # Packet 1: small audio packet arrives BEFORE leak transcription
+                                    yield SimpleNamespace(
+                                        server_content=SimpleNamespace(
+                                            output_transcription=None,
+                                            model_turn=SimpleNamespace(
+                                                parts=[SimpleNamespace(inline_data=SimpleNamespace(data=leaked_bytes))]
+                                            ),
+                                            turn_complete=False,
+                                        ),
+                                        usage_metadata=None,
+                                    )
+                                    # Packet 2: accent self-reminder leaks in output_transcription
+                                    yield SimpleNamespace(
+                                        server_content=SimpleNamespace(
+                                            output_transcription=SimpleNamespace(
+                                                text="Maintain a clear British accent throughout."
+                                            ),
+                                            model_turn=None,
+                                            turn_complete=False,
+                                        ),
+                                        usage_metadata=None,
+                                    )
+                                else:
+                                    yield SimpleNamespace(
+                                        server_content=SimpleNamespace(
+                                            output_transcription=SimpleNamespace(
+                                                text="<speak>\nRemind me to check the bar.\n</speak>"
+                                            ),
+                                            model_turn=SimpleNamespace(
+                                                parts=[SimpleNamespace(inline_data=SimpleNamespace(data=clean_bytes))]
+                                            ),
+                                            turn_complete=True,
+                                        ),
+                                        usage_metadata=None,
+                                    )
+                            return _gen()
+                    return _Sess()
+
+                async def __aexit__(self_c, exc_type, exc, tb):
+                    return False
+            return _Ctx()
+
+        cli_retry = MagicMock()
+        cli_retry.aio.live.connect = MagicMock(side_effect=_retry_connect)
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng_retry,
+                text="Remind me to check the bar.",
+                tts_engine="gemini_live",
+                voice_name="Sulafat",
+                voice_accent="British",
+                client=cli_retry,
+                on_pcm_chunk=retry_pcm.append,
+            )
+        )
+        self.assertEqual(attempt_num["n"], 2)
+        self.assertEqual(retry_pcm, [clean_bytes])
+        eng_retry._handle_tts_failure.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1443,6 +1443,112 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
         self.assertIn("Plotted next hop", res2["ack"])
         mock_nav.search_and_route_destination.assert_called_once_with(destination_name="Trade Dest")
 
+    def test_chitchat_prompt_grounds_empty_and_loaded_cargo(self):
+        from assets.game_modules.elite_dangerous.extension import EliteDangerousExtension
+
+        ext = EliteDangerousExtension()
+        gm = MagicMock()
+        gm.get_callsign.return_value = "Commander"
+        gm.get_profile.return_value = {
+            "display_name": "Elite Dangerous",
+            "module_id": "elite_dangerous",
+            "chitchat_history": [
+                "goal_checkin: Just twelve limpets rattling around the cargo bay, Commander.",
+            ],
+        }
+        gm.is_character_roster_enabled.return_value = False
+        gm.is_crew_banter_enabled.return_value = False
+        gm.active_extensions = {"elite_dangerous": ext}
+        gm.active_telemetry_adapter = None
+        gm.ed_plotter = None
+
+        mgr = CompanionChitChatManager(gm, engine=None)
+        mgr.stop()
+        settings = {
+            "frequency": "chatty",
+            "allow_profanity": False,
+            "emotive_voice": False,
+            "topic_relevant": True,
+        }
+
+        # Case A: Empty hold -> explicit empty grounding + stale anti-repetition warning + extension guidance
+        p_empty = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Event=FSDJump, Location=Los",
+            settings,
+            banter_angle="recent_discovery_callback",
+            state_snapshot={
+                "star_system": "Los",
+                "cargo_count": 0,
+                "cargo_items": [],
+                "cargo_capacity": 4,
+            },
+        )
+        self.assertIn("LIVE CARGO HOLD (ground truth): COMPLETELY EMPTY (0t / 4t capacity)", p_empty)
+        self.assertIn("NEVER carry over cargo mentioned in past remarks", p_empty)
+        self.assertIn("OUTDATED past remarks — NOT current ship state, cargo, or location", p_empty)
+        self.assertIn("Hold is empty (0t).", p_empty)
+
+        # Case B: Loaded hold -> itemized manifest + utility/null-value guidance
+        p_loaded = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Event=FSDJump, Location=Los",
+            settings,
+            banter_angle="goal_checkin",
+            state_snapshot={
+                "star_system": "Los",
+                "cargo_count": 12,
+                "cargo_items": [{"name": "Limpet", "count": 12}],
+                "cargo_capacity": 16,
+            },
+        )
+        self.assertIn("LIVE CARGO HOLD (ground truth — 12t / 16t capacity): Limpet x12", p_loaded)
+        self.assertIn("UTILITY / NULL-VALUE HOLD ONLY", p_loaded)
+        self.assertIn("player's live cargo (only if non-empty)", p_loaded)
+
+        # Case C: Partial state_snapshot missing cargo keys falls back to adapter.get_state()
+        adapter = MagicMock()
+        adapter.get_state.return_value = {
+            "star_system": "Los",
+            "cargo_count": 0,
+            "cargo_items": [],
+            "cargo_capacity": 4,
+        }
+        gm.active_telemetry_adapter = adapter
+        p_fallback = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Event=Docked, Location=Los",
+            settings,
+            banter_angle="goal_checkin",
+            state_snapshot={"star_system": "Los"},
+        )
+        self.assertIn("LIVE CARGO HOLD (ground truth): COMPLETELY EMPTY (0t / 4t capacity)", p_fallback)
+
+        # Case D: Non-cargo game (no cargo keys) and loading screen suppress LIVE CARGO HOLD
+        gm.active_telemetry_adapter = None
+        gm.active_extensions = {}
+        p_non_cargo = mgr._build_chitchat_prompt(
+            "other_game",
+            "Event=SceneChange",
+            settings,
+            state_snapshot={"zone": "Tavern"},
+        )
+        self.assertNotIn("LIVE CARGO HOLD", p_non_cargo)
+
+        gm.active_extensions = {"elite_dangerous": ext}
+        p_loading = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Event=LoadGame",
+            settings,
+            state_snapshot={
+                "in_menu_or_loading": True,
+                "cargo_count": 0,
+                "cargo_items": [],
+                "cargo_capacity": 4,
+            },
+        )
+        self.assertNotIn("LIVE CARGO HOLD", p_loading)
+
 
 if __name__ == "__main__":
     unittest.main()

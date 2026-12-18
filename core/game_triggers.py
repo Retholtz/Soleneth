@@ -2095,6 +2095,103 @@ class CompanionChitChatManager:
             + "."
         )
 
+    def _format_live_cargo_grounding(
+        self,
+        game_id: str,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Builds a strict ground-truth cargo hold summary and guidance for proactive crew banter."""
+        st = dict(state_snapshot or {})
+        if st.get("in_menu_or_loading"):
+            return ""
+        adapter = getattr(self.game_manager, "active_telemetry_adapter", None) if self.game_manager else None
+        cargo_keys = ("cargo_items", "cargo_manifest", "cargo_count", "cargo_used", "cargo_capacity")
+        if adapter is not None and any(st.get(k) is None for k in cargo_keys) and hasattr(adapter, "get_state"):
+            try:
+                full_st = adapter.get_state()
+                if isinstance(full_st, dict):
+                    for k in cargo_keys:
+                        if st.get(k) is None and full_st.get(k) is not None:
+                            st[k] = full_st.get(k)
+            except Exception:
+                pass
+
+        c_items = st.get("cargo_items") if st.get("cargo_items") is not None else st.get("cargo_manifest")
+        c_count = st.get("cargo_count") if st.get("cargo_count") is not None else st.get("cargo_used")
+        if c_items is None and c_count is None:
+            return ""
+
+        c_cap = st.get("cargo_capacity")
+        cap_part = ""
+        if c_cap is not None and not isinstance(c_cap, bool):
+            try:
+                cap_int = int(c_cap)
+                if cap_int > 0:
+                    cap_part = f" / {cap_int}t capacity"
+            except (TypeError, ValueError):
+                pass
+
+        item_entries: List[str] = []
+        item_total = 0
+        if isinstance(c_items, list):
+            for it in c_items:
+                if not isinstance(it, dict):
+                    continue
+                name = str(it.get("name") or it.get("Name_Localised") or it.get("Name") or "").strip()
+                raw_cnt = it.get("count") if it.get("count") is not None else it.get("Count", 0)
+                try:
+                    cnt = int(raw_cnt or 0)
+                except (TypeError, ValueError):
+                    cnt = 0
+                if name and cnt > 0:
+                    item_total += cnt
+                    if len(item_entries) < 8:
+                        item_entries.append(f"{name} x{cnt}")
+        elif isinstance(c_items, dict):
+            for k, v in c_items.items():
+                name = str(k or "").strip()
+                try:
+                    cnt = int(v or 0)
+                except (TypeError, ValueError):
+                    cnt = 0
+                if name and cnt > 0:
+                    item_total += cnt
+                    if len(item_entries) < 8:
+                        item_entries.append(f"{name} x{cnt}")
+
+        top_items = ", ".join(item_entries)
+        if c_count is not None and not isinstance(c_count, bool):
+            try:
+                count_i = max(0, int(c_count))
+            except (TypeError, ValueError):
+                count_i = max(0, item_total)
+        else:
+            count_i = max(0, item_total)
+
+        cargo_info = self._resolve_cargo_context(game_id, st)
+        if not top_items and count_i <= 0:
+            grounding = (
+                f" LIVE CARGO HOLD (ground truth): COMPLETELY EMPTY (0t{cap_part}). "
+                f"STRICT ACCURACY: Our cargo hold is EMPTY — NEVER invent cargo, NEVER claim we are carrying limpets/canisters/goods, "
+                f"and NEVER carry over cargo mentioned in past remarks."
+            )
+        elif top_items:
+            tons_lbl = f"{count_i}t" if count_i > 0 else "loaded"
+            grounding = (
+                f" LIVE CARGO HOLD (ground truth — {tons_lbl}{cap_part}): {top_items}. "
+                f"STRICT ACCURACY: If you mention cargo or tonnage, ONLY cite the exact items and counts listed here — "
+                f"NEVER invent items or carry over old cargo from past remarks."
+            )
+        else:
+            grounding = (
+                f" LIVE CARGO HOLD (ground truth): {count_i}t onboard{cap_part} (manifest unspecified). "
+                f"STRICT ACCURACY: Do not invent specific cargo item names or carry over old cargo from past remarks."
+            )
+
+        if isinstance(cargo_info, dict) and str(cargo_info.get("prompt_guidance") or "").strip():
+            grounding += f" {str(cargo_info['prompt_guidance']).strip()}"
+        return grounding
+
     def _build_chitchat_prompt(
         self,
         game_id: str,
@@ -2129,7 +2226,9 @@ class CompanionChitChatManager:
             session_recent = list(self._recent_topics[-12:])
         avoid_bits = list(dict.fromkeys(session_spoken + hist_entries + session_recent))
         recent_avoid = (
-            f" STRICT ANTI-REPETITION (last {min(len(avoid_bits), 45)} remarks) — do NOT repeat, paraphrase, or recycle ANY of these past jokes, facts, headlines, or star/corona observations: {'; '.join(avoid_bits[-45:])}."
+            f" STRICT ANTI-REPETITION (OUTDATED past remarks — NOT current ship state, cargo, or location; "
+            f"NEVER pull facts, cargo items, or callbacks from this list; do NOT repeat, paraphrase, or recycle ANY of these last {min(len(avoid_bits), 45)} remarks): "
+            f"{'; '.join(avoid_bits[-45:])}."
             if avoid_bits
             else ""
         )
@@ -2174,7 +2273,7 @@ class CompanionChitChatManager:
 
         angle_hints = {
             "scenic_observation": " Focus on a fresh atmospheric detail of our immediate surroundings or flight vector (NEVER open with 'Quiet stretches...' or generic 'corona/furnace' clichés).",
-            "goal_checkin": " Riff specifically on the player's live cargo, plotted route, current system politics/Powerplay, or active goal (NEVER open with 'Quiet stretches...' or talk about stars/coronas).",
+            "goal_checkin": " Riff specifically on the player's live cargo (only if non-empty), plotted route, current system politics/Powerplay, or active goal (NEVER open with 'Quiet stretches...' or talk about stars/coronas).",
             "recent_discovery_callback": " Call back specifically to a recent port, ship loadout quirk, trade profit, or session milestone from the context (NEVER open with 'Quiet stretches...' or talk about stars/coronas).",
             "game_news": news_hint or " Share a casual in-universe rumor or current-events remark.",
             "joke": (
@@ -2241,6 +2340,7 @@ class CompanionChitChatManager:
             except Exception:
                 st_chk = {}
         route_grounding = self._format_live_route_grounding(st_chk)
+        cargo_grounding = self._format_live_cargo_grounding(game_id, st_chk)
         ext_grounding = self._get_extension_chitchat_grounding(game_id, st_chk, event_type=event_type)
         loading_guard = (
             " GAME IS CURRENTLY LOADING / AT MAIN MENU: Keep banter fun and general, "
@@ -2252,7 +2352,7 @@ class CompanionChitChatManager:
             f"[COMPANION CHIT-CHAT] Game: {game_scope_lbl} (stay strictly in-universe). "
             f"Make a spontaneous, natural 1-2 sentence in-character co-pilot remark{addr} "
             f"fitting the moment. Context: {context_note}.{screen_part}{emotive_part}{angle_part}{anti_cliche_rule}"
-            f"{profanity_rule}{recent_avoid}{route_grounding}{ext_grounding}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant. "
+            f"{profanity_rule}{recent_avoid}{route_grounding}{cargo_grounding}{ext_grounding}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant. "
             f"NEVER refer to pilots, pirates, traders, authorities, enemies, or crew as 'NPC' or 'NPCs' — always use in-universe roles (e.g. 'a pirate', 'traders', 'local pilots', 'security').{roster_banter_part}"
         )
 
@@ -2320,12 +2420,14 @@ class CompanionChitChatManager:
                 prof = None
         st = dict(state_snapshot or {})
         adapter = getattr(self.game_manager, "active_telemetry_adapter", None) if self.game_manager else None
-        if adapter is not None and st.get("cargo_items") is None and st.get("cargo_manifest") is None and hasattr(adapter, "get_state"):
+        cargo_keys = ("cargo_items", "cargo_manifest", "cargo_count", "cargo_used", "cargo_capacity")
+        if adapter is not None and any(st.get(k) is None for k in cargo_keys) and hasattr(adapter, "get_state"):
             try:
-                full_st = adapter.get_state() or {}
-                for k in ("cargo_items", "cargo_manifest", "cargo_count", "cargo_used"):
-                    if st.get(k) is None and full_st.get(k) is not None:
-                        st[k] = full_st.get(k)
+                full_st = adapter.get_state()
+                if isinstance(full_st, dict):
+                    for k in cargo_keys:
+                        if st.get(k) is None and full_st.get(k) is not None:
+                            st[k] = full_st.get(k)
             except Exception:
                 pass
 
@@ -3224,6 +3326,16 @@ class CompanionChitChatManager:
                 ]
                 if cargo_items:
                     ctx_parts.append(f"Cargo hold: {', '.join(cargo_items)}")
+                elif st.get("cargo_count") is not None and int(st.get("cargo_count") or 0) == 0:
+                    c_cap = st.get("cargo_capacity")
+                    cap_str = ""
+                    if c_cap is not None and not isinstance(c_cap, bool):
+                        try:
+                            if int(c_cap) > 0:
+                                cap_str = f" / {int(c_cap)}t"
+                        except (TypeError, ValueError):
+                            pass
+                    ctx_parts.append(f"Cargo hold: Empty (0{cap_str or 't'})")
                 ctrl_pow = str(st.get("controlling_power") or "").strip()
                 pp_state = str(st.get("powerplay_state") or "").strip()
                 if ctrl_pow:
