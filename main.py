@@ -69,6 +69,7 @@ install_genai_telemetry_hooks()
 
 from core.config_manager import load_config
 from core.gui_bridge import GuiBridge
+from core.logger import get_logger, install_exception_hooks, setup_logging
 from core.paths import (
     get_app_dir,
     get_logs_dir,
@@ -193,6 +194,9 @@ def main():
     base_dir = get_app_dir()
     get_user_data_dir()
     get_logs_dir()
+    setup_logging()
+    install_exception_hooks()
+    main_logger = get_logger("Main")
     webview_cache_dir = get_webview_cache_dir()
     os.environ["WEBVIEW2_USER_DATA_FOLDER"] = webview_cache_dir
 
@@ -387,6 +391,7 @@ def main():
     )
 
     print("[HUD] WebView window initialized. Launching Soleneth...")
+    main_logger.info("WebView window initialized. Launching Soleneth...")
 
     try:
         # Start GUI main loop (blocks until window is closed)
@@ -394,6 +399,7 @@ def main():
     finally:
         import logging
         print("\n[SHUTDOWN] Window closed. Stopping assistant engine...")
+        main_logger.info("[SHUTDOWN] Window closed. Stopping assistant engine...")
         shutdown_watchdog = threading.Timer(4.0, os._exit, args=(0,))
         shutdown_watchdog.daemon = True
         shutdown_watchdog.start()
@@ -488,6 +494,7 @@ def main():
             logging.getLogger("Soleneth.ApiTelemetry").info("\n%s", report_txt)
         except Exception:
             pass
+        main_logger.info("[SHUTDOWN] Clean exit.")
         try:
             logging.shutdown()
         except Exception:

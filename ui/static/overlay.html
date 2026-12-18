@@ -353,7 +353,7 @@
 
     .mode-segment-btn.active {
       background: rgba(0, 210, 255, 0.22);
-      color: #fff;
+      color: var(--text-main);
       border-color: rgba(0, 210, 255, 0.55);
       box-shadow: 0 0 8px rgba(0, 210, 255, 0.3);
       font-weight: bold;
@@ -477,7 +477,7 @@
     .exchange-body {
       font-size: 12px;
       line-height: 1.45;
-      color: #f1f5f9;
+      color: var(--text-main);
       overflow-y: auto;
       word-break: break-word;
       user-select: text;
@@ -697,7 +697,7 @@
     }
 
     .turn-body {
-      color: #f1f5f9;
+      color: var(--text-main);
       font-size: 12.5px;
       user-select: text;
     }
@@ -2903,6 +2903,35 @@
           console.warn("[OVERLAY INIT ERROR]", e);
         }
       }
+
+      let _overlayJsErrorCount = 0;
+      function reportOverlayJsError(source, message, detail) {
+        if (_overlayJsErrorCount >= 20) return;
+        _overlayJsErrorCount++;
+        try {
+          if (window.pywebview && window.pywebview.api && window.pywebview.api.log_overlay_error) {
+            window.pywebview.api.log_overlay_error(
+              String(source || "overlay"),
+              String(message || "Unknown overlay error"),
+              String(detail || "")
+            );
+          }
+        } catch (_) {}
+      }
+
+      window.addEventListener("error", function(ev) {
+        const msg = ev && ev.message ? ev.message : "Script error";
+        const src = ev && ev.filename ? `${ev.filename}:${ev.lineno || 0}` : "window.error";
+        const detail = ev && ev.error && ev.error.stack ? ev.error.stack : "";
+        reportOverlayJsError(src, msg, detail);
+      });
+
+      window.addEventListener("unhandledrejection", function(ev) {
+        const reason = ev ? ev.reason : "Unhandled promise rejection";
+        const msg = reason && reason.message ? reason.message : String(reason || "Unhandled rejection");
+        const detail = reason && reason.stack ? reason.stack : "";
+        reportOverlayJsError("unhandledrejection", msg, detail);
+      });
 
       if (window.pywebview && window.pywebview.api) {
         initOverlay();

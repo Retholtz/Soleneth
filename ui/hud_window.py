@@ -12,9 +12,12 @@ import webview
 from pathlib import Path
 from typing import Optional
 
+from core.logger import get_logger
 from core.paths import get_resource_dir, get_webview_cache_dir
 from core.screen_stream import ensure_thread_desktop
 from ui.tray import SystemTrayManager
+
+logger = get_logger("HudWindow")
 
 
 _CACHED_USER32 = None
@@ -110,7 +113,7 @@ def force_foreground_window(hwnd: int, maximize: bool = False):
             if attached:
                 user32.AttachThreadInput(cur_thread_id, fore_thread_id, False)
     except Exception as e:
-        print(f"[HUD] force_foreground_window error: {e}")
+        logger.warning("force_foreground_window error: %s", e)
 
 
 def _get_overlay_hwnd(window: Optional[webview.Window]) -> Optional[int]:
@@ -323,7 +326,7 @@ def apply_hud_window_shape(window: Optional[webview.Window], mode: str):
         except Exception:
             pass
     except Exception as e:
-        print(f"[HUD SHAPE ERROR] Failed to apply window shape: {e}")
+        logger.warning("Failed to apply window shape: %s", e)
 
 
 def get_monitor_work_areas() -> list:
@@ -479,6 +482,7 @@ class HUDBridge:
         self._dot_last_phys_rect = None
         self._vr_manager = None
         self._vr_hud_captions = []
+        self._last_vr_capture_source = None
 
     @property
     def _mini_size(self) -> tuple[int, int]:
@@ -615,7 +619,7 @@ class HUDBridge:
             try:
                 fn()
             except Exception as err:
-                print(f"[HUD DOT UI ERROR] {err}")
+                logger.warning("HUD DOT UI error: %s", err)
 
         try:
             if getattr(host, "InvokeRequired", False) and hasattr(host, "BeginInvoke"):
@@ -624,7 +628,7 @@ class HUDBridge:
             else:
                 _safe()
         except Exception as err:
-            print(f"[HUD DOT DISPATCH ERROR] {err}")
+            logger.warning("HUD DOT dispatch error: %s", err)
 
     @staticmethod
     def _build_dot_bitmap(phys_d: int, hex_color: str, sd_mod=None, sd2d_mod=None):
@@ -708,7 +712,7 @@ class HUDBridge:
             import System.Drawing.Drawing2D as SD2D
             u32 = _get_user32()
         except Exception as err:
-            print(f"[HUD DOT IMPORT ERROR] {err}")
+            logger.warning("HUD DOT import error: %s", err)
             return
 
         Color = SD.Color
@@ -808,11 +812,24 @@ class HUDBridge:
         Soleneth's native Pillow HUD renderer if the desktop window is hidden, occluded
         behind an Exclusive Fullscreen game, or returns an all-black PrintWindow buffer.
         """
-        from ui.vr_overlay_manager import capture_hwnd_rgba, render_vr_hud_fallback_rgba
+        from ui.vr_overlay_manager import (
+            capture_hwnd_rgba,
+            get_last_capture_status,
+            render_vr_hud_fallback_rgba,
+        )
 
         frame = capture_hwnd_rgba(_get_overlay_hwnd(self._window))
         if frame is not None:
+            if getattr(self, "_last_vr_capture_source", None) != "live":
+                self._last_vr_capture_source = "live"
+                logger.info("VR HUD capture switched to live WebView2 PrintWindow (%dx%d).", frame[1], frame[2])
             return frame
+
+        reason = get_last_capture_status()
+        fallback_tag = f"fallback:{reason}"
+        if getattr(self, "_last_vr_capture_source", None) != fallback_tag:
+            self._last_vr_capture_source = fallback_tag
+            logger.warning("VR HUD capture using native Pillow fallback (reason=%s).", reason)
 
         cfg = self._bridge.get_raw_config() or {}
         ui_cfg = cfg.get("ui", {}) or {}
@@ -828,6 +845,17 @@ class HUDBridge:
             colors=colors,
             caption_lines=list(self._vr_hud_captions),
         )
+
+    def log_overlay_error(self, source: str, message: str, detail: str = "") -> dict:
+        """Receives unhandled JS errors from overlay.html and writes them to soleneth_debug.log."""
+        clean_src = str(source or "overlay")[:200]
+        clean_msg = str(message or "")[:1000]
+        clean_det = str(detail or "").strip()[:2000]
+        if clean_det:
+            logger.error("[OVERLAY JS] [%s] %s | %s", clean_src, clean_msg, clean_det)
+        else:
+            logger.error("[OVERLAY JS] [%s] %s", clean_src, clean_msg)
+        return {"success": True}
 
     def _persist_vr_manager_state(self, payload: dict) -> None:
         """Persists VROverlayManager per-headset/per-game profiles, presets, and active snapshot to config."""
@@ -1526,7 +1554,7 @@ class HUDBridge:
                 self._suppress_move_save_until = time.monotonic() + 0.6
                 self._save_bridge_overlay_pos(cx, cy, mode=drag_mode)
             except Exception as e:
-                print(f"[HUD DRAG ERROR] {e}")
+                logger.warning("HUD drag error: %s", e)
             finally:
                 with drag_lock:
                     self._is_native_dragging = False
@@ -1843,16 +1871,19 @@ class HudWindow:
         # 3. Wire window close, minimize, and restore events
         def on_closing():
             if getattr(self, "_is_closing_permanently", False) or _is_windows_shutting_down():
+                logger.info("[CLOSE] Main window closing permanently (forced/OS shutdown).")
                 self._cleanup_before_window_close(destroy_main=False)
                 return True
             cfg = self.bridge.get_raw_config().get("ui", {})
             if cfg.get("minimize_to_tray", True):
+                logger.info("[CLOSE] Main window close intercepted by minimize_to_tray=True; hiding to tray.")
                 self.window.hide()
                 overlay_mode = cfg.get("floating_overlay", "on_minimize")
                 if overlay_mode == "on_minimize":
                     self.bridge.show_overlay()
                 return False  # Cancels window destruction to keep running in tray
             else:
+                logger.info("[CLOSE] Main window closing (minimize_to_tray=False); exiting Soleneth.")
                 self._cleanup_before_window_close(destroy_main=False)
                 return True
 
@@ -1891,7 +1922,7 @@ class HudWindow:
                 if hwnd:
                     force_foreground_window(hwnd, maximize=True)
             except Exception as e:
-                print(f"[HUD] Tray maximize error: {e}")
+                logger.warning("Tray maximize error: %s", e)
 
         self.tray = SystemTrayManager(
             on_open_main=self.bridge.restore_main_window,
@@ -1911,7 +1942,7 @@ class HudWindow:
             try:
                 self.on_init(self.window)
             except Exception as e:
-                print(f"[HUD] Error during window initialization hook: {e}")
+                logger.warning("Error during window initialization hook: %s", e)
         else:
             try:
                 from main import initialize_window
@@ -1973,7 +2004,7 @@ class HudWindow:
                     disp_mon.register_on_system_resume(self.bridge.handle_companion_system_resume)
                 disp_mon.start()
             except Exception as exc:
-                print(f"[HUD] DisplayPowerMonitor init skipped: {exc}")
+                logger.info("DisplayPowerMonitor init skipped: %s", exc)
 
     def _register_windows_shutdown_hooks(self):
         """Registers WinForms FormClosing & SystemEvents.SessionEnding hooks to allow clean OS shutdown."""
@@ -1991,7 +2022,7 @@ class HudWindow:
                         pass
                 native_form.FormClosing += _on_native_form_closing
         except Exception as e:
-            print(f"[HUD] Could not attach native FormClosing hook: {e}")
+            logger.warning("Could not attach native FormClosing hook: %s", e)
 
         try:
             from Microsoft.Win32 import SystemEvents
@@ -2005,7 +2036,7 @@ class HudWindow:
             self._session_ending_handler = _on_session_ending
             SystemEvents.SessionEnding += self._session_ending_handler
         except Exception as e:
-            print(f"[HUD] Could not attach SystemEvents.SessionEnding hook: {e}")
+            logger.warning("Could not attach SystemEvents.SessionEnding hook: %s", e)
 
     def _cleanup_before_window_close(self, destroy_main: bool = True):
         """Idempotently tears down tray, overlay, timers, and optionally destroys the main window."""
@@ -2018,27 +2049,40 @@ class HudWindow:
         if hasattr(self.bridge, "_is_shutting_down"):
             self.bridge._is_shutting_down = True
 
-        # Latch and restore any ducked audio sessions BEFORE arming the 2.5s os._exit(0) watchdog
-        # so WebView2 teardown stalls can never leave background apps stuck ducked.
+        logger.info("[CLOSE] _cleanup_before_window_close(destroy_main=%s) started.", destroy_main)
+
+        # Guarantee process termination if any COM/WinForms/WebView2 teardown call stalls
+        # (only arm when a real native WinForms handle exists so test mocks don't terminate the runner).
+        # Armed BEFORE audio ducking / VR teardown so a hung USB audio endpoint cannot block exit.
+        has_native_ui = getattr(self.window, "native", None) is not None or getattr(self.overlay_window, "native", None) is not None
+        if has_native_ui:
+            watchdog = threading.Timer(3.5, os._exit, args=(0,))
+            watchdog.daemon = True
+            watchdog.start()
+            self._shutdown_watchdog = watchdog
+
+        # Latch and restore any ducked audio sessions with a bounded join so a stalled Windows
+        # Core Audio / COM call (e.g. VR USB audio endpoint disappearing) never hangs shutdown.
         try:
             eng = getattr(self.bridge, "_engine", None)
             duck_svc = getattr(eng, "audio_ducking_service", None) if eng is not None else None
             if duck_svc is not None:
-                if hasattr(duck_svc, "shutdown"):
-                    duck_svc.shutdown()
-                elif hasattr(duck_svc, "restore_all"):
-                    duck_svc.restore_all()
+                def _run_duck_shutdown():
+                    try:
+                        if hasattr(duck_svc, "shutdown"):
+                            duck_svc.shutdown()
+                        elif hasattr(duck_svc, "restore_all"):
+                            duck_svc.restore_all()
+                    except Exception:
+                        pass
+
+                duck_t = threading.Thread(target=_run_duck_shutdown, daemon=True, name="AudioDuckingShutdown")
+                duck_t.start()
+                duck_t.join(timeout=1.2)
+                if duck_t.is_alive():
+                    logger.warning("[CLOSE] Audio ducking shutdown exceeded 1.2s timeout; continuing exit.")
         except Exception:
             pass
-
-        # Guarantee process termination if a live WinForms/WebView2 loop blocks Application.Exit
-        # (only arm when a real native WinForms handle exists so test mocks don't terminate the runner)
-        has_native_ui = getattr(self.window, "native", None) is not None or getattr(self.overlay_window, "native", None) is not None
-        if has_native_ui:
-            watchdog = threading.Timer(2.5, os._exit, args=(0,))
-            watchdog.daemon = True
-            watchdog.start()
-            self._shutdown_watchdog = watchdog
 
         if getattr(self, "_session_ending_handler", None) is not None:
             try:
@@ -2290,6 +2334,7 @@ class HudWindow:
         self._clear_stale_webview_cache(storage_dir)
         self._ensure_webview_pdf_default_preference(storage_dir)
         print(f"[HUD] Launching pywebview window from {self.html_url}...")
+        logger.info("Launching pywebview window from %s", self.html_url)
         self.tray.start()
         try:
             webview.start(

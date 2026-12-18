@@ -600,6 +600,36 @@ window.solenethUI = {
       });
     }
 
+    // Export diagnostic log files (.zip) from Settings footer
+    const exportLogsSettingsBtn = document.getElementById("btnExportLogsSettings");
+    if (exportLogsSettingsBtn) {
+      exportLogsSettingsBtn.addEventListener("click", async () => {
+        if (!window.pywebview?.api?.export_log_files_dialog) {
+          this.showSettingsToast("Log export is unavailable in this environment", true);
+          return;
+        }
+        const origText = exportLogsSettingsBtn.textContent;
+        exportLogsSettingsBtn.disabled = true;
+        exportLogsSettingsBtn.textContent = "Exporting...";
+        try {
+          const res = await window.pywebview.api.export_log_files_dialog();
+          if (res && res.cancelled) {
+            return;
+          }
+          if (res && res.success) {
+            this.showSettingsToast("✓ Exported log files (.zip)");
+          } else {
+            this.showSettingsToast((res && res.error) || "Failed to export log files", true);
+          }
+        } catch (err) {
+          this.showSettingsToast(`Failed to export log files: ${err}`, true);
+        } finally {
+          exportLogsSettingsBtn.disabled = false;
+          exportLogsSettingsBtn.textContent = origText;
+        }
+      });
+    }
+
     // Clear Logs button
     const clearLogsBtn = document.getElementById("clearLogsBtn");
     if (clearLogsBtn) {

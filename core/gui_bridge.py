@@ -60,6 +60,8 @@ from core.logger import (
 
     open_logs_folder,
 
+    export_diagnostic_logs_zip,
+
 )
 
 from security.crypto import protect_secret, unprotect_secret
@@ -817,6 +819,7 @@ class GuiBridge:
 
 
             if event_type == "status" and isinstance(data, dict):
+                self._last_status_event = dict(data)
                 st_str = str(data.get("state") or "standby")
                 self._companion_last_status = {
                     "state": st_str,
@@ -3868,6 +3871,16 @@ class GuiBridge:
 
                 self.set_mode(cur_mode, persist=False)
 
+                last_status = getattr(self, "_last_status_event", None)
+                if isinstance(last_status, dict) and self._is_window_ready(overlay_win):
+                    try:
+                        status_payload = json.dumps({"type": "status", "data": last_status})
+                        overlay_win.evaluate_js(
+                            f"if (window.solenethOverlay && window.solenethOverlay.handleEvent) {{ window.solenethOverlay.handleEvent({status_payload}); }}"
+                        )
+                    except Exception:
+                        pass
+
             return {"success": True}
 
         except Exception as e:
@@ -4337,6 +4350,82 @@ class GuiBridge:
         ok = open_logs_folder()
 
         return {"success": ok}
+
+
+
+    def export_log_files_dialog(self) -> dict:
+
+        """Prompts the user for a .zip destination and exports logs plus redacted diagnostics."""
+
+        try:
+
+            import webview
+
+            win = getattr(self, "_window", None)
+
+            if not win:
+
+                return {"success": False, "error": "Main window not available for file picker."}
+
+            default_name = f"Soleneth_Logs_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+
+            dest = win.create_file_dialog(
+
+                webview.SAVE_DIALOG,
+
+                save_filename=default_name,
+
+                file_types=("Soleneth Diagnostic Archive (*.zip)", "All files (*.*)"),
+
+            )
+
+            if not dest:
+
+                return {"success": False, "cancelled": True}
+
+            out_path = dest[0] if isinstance(dest, (list, tuple)) else str(dest)
+
+            out_path = str(out_path or "").strip()
+
+            if not out_path:
+
+                return {"success": False, "cancelled": True}
+
+            if not out_path.lower().endswith(".zip"):
+
+                out_path += ".zip"
+
+            res = export_diagnostic_logs_zip(
+
+                out_path,
+
+                bridge=self,
+
+                hud_bridge=getattr(self, "_hud_bridge", None),
+
+            )
+
+            if res.get("success"):
+
+                logger.info(
+
+                    "[LOG EXPORT] Exported diagnostic zip to %s (%s bytes, files=%s)",
+
+                    res.get("exported_path"),
+
+                    res.get("size_bytes"),
+
+                    res.get("files_included"),
+
+                )
+
+            return res
+
+        except Exception as e:
+
+            logger.error("[LOG EXPORT] Failed to export diagnostic zip: %s", e)
+
+            return {"success": False, "error": f"Export failed: {e}"}
 
 
 

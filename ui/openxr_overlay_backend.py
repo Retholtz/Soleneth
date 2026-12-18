@@ -622,10 +622,16 @@ class CompositeVRBackend(VROverlayBackend):
                 "openxr_extx_overlay": False,
             }
         )
+        openvr_diag = (
+            self._openvr.get_diagnostics()
+            if hasattr(self._openvr, "get_diagnostics")
+            else {}
+        )
         return {
             "vr_runtime_pref": self._preference,
             "active_backend": self._active.name if self._active is not None else "none",
             "openvr_installed": self._openvr.is_available(),
+            "openvr_controller_diag": openvr_diag.get("controller_diag", {}),
             **xr_diag,
         }
 
@@ -668,6 +674,16 @@ class CompositeVRBackend(VROverlayBackend):
         if self._active is None:
             return False
         return self._active.poll_events()
+
+    def consume_recenter_request(self) -> Optional[str]:
+        if self._active is not None and hasattr(self._active, "consume_recenter_request"):
+            return self._active.consume_recenter_request()
+        return None
+
+    def is_hmd_idle(self) -> bool:
+        if self._active is not None and hasattr(self._active, "is_hmd_idle"):
+            return bool(self._active.is_hmd_idle())
+        return False
 
     def get_fov_tangents(self) -> Tuple[float, float, float, float]:
         if self._active is None:

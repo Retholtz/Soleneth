@@ -401,6 +401,62 @@ def apply_local_euler_deg(
     )
 
 
+def _summarize_pose(pose: Optional[List[List[float]]]) -> Optional[Dict[str, Any]]:
+    """Extracts a compact [x, y, z] position and horizontal yaw (degrees) from a 3x4 pose matrix."""
+    if pose is None:
+        return None
+    try:
+        pos = [round(float(pose[0][3]), 3), round(float(pose[1][3]), 3), round(float(pose[2][3]), 3)]
+        fwd_x = -float(pose[0][2])
+        fwd_z = -float(pose[2][2])
+        yaw_deg = round(math.degrees(math.atan2(-fwd_x, -fwd_z)), 1)
+        return {"pos": pos, "yaw_deg": yaw_deg}
+    except Exception:
+        return None
+
+
+def compute_wrist_facing_metrics(
+    hmd_pose: Optional[List[List[float]]],
+    controller_pose: Optional[List[List[float]]],
+    local_overlay_mat: List[List[float]],
+) -> Optional[Tuple[float, float]]:
+    """
+    Computes `(facing_dot, gaze_dot)` between a wrist-docked overlay and the HMD eyes.
+    Returns None if either pose is missing or degenerate.
+    """
+    if hmd_pose is None or controller_pose is None or local_overlay_mat is None:
+        return None
+    try:
+        world_ov = _mat34_mul(controller_pose, local_overlay_mat)
+        ox, oy, oz = float(world_ov[0][3]), float(world_ov[1][3]), float(world_ov[2][3])
+        nx, ny, nz = float(world_ov[0][2]), float(world_ov[1][2]), float(world_ov[2][2])
+        n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if n_len < 1e-6:
+            return None
+        nx, ny, nz = nx / n_len, ny / n_len, nz / n_len
+
+        hx, hy, hz = float(hmd_pose[0][3]), float(hmd_pose[1][3]), float(hmd_pose[2][3])
+        # HMD forward is local -Z
+        fx, fy, fz = -float(hmd_pose[0][2]), -float(hmd_pose[1][2]), -float(hmd_pose[2][2])
+        f_len = math.sqrt(fx * fx + fy * fy + fz * fz)
+        if f_len < 1e-6:
+            return None
+        fx, fy, fz = fx / f_len, fy / f_len, fz / f_len
+
+        # Vector from overlay to eyes
+        vx, vy, vz = hx - ox, hy - oy, hz - oz
+        dist = math.sqrt(vx * vx + vy * vy + vz * vz)
+        if dist < 1e-4:
+            return (1.0, 1.0)
+        vx, vy, vz = vx / dist, vy / dist, vz / dist
+
+        facing_dot = nx * vx + ny * vy + nz * vz
+        gaze_dot = fx * (-vx) + fy * (-vy) + fz * (-vz)
+        return (facing_dot, gaze_dot)
+    except Exception:
+        return None
+
+
 def is_wrist_overlay_facing_user(
     hmd_pose: Optional[List[List[float]]],
     controller_pose: Optional[List[List[float]]],
@@ -412,42 +468,13 @@ def is_wrist_overlay_facing_user(
     eyes so the HUD automatically appears when glancing at your wrist and hides
     when your arm/wrist drops down. Uses hysteresis to prevent edge flicker.
     """
-    if hmd_pose is None or controller_pose is None:
+    metrics = compute_wrist_facing_metrics(hmd_pose, controller_pose, local_overlay_mat)
+    if metrics is None:
         return False
-    try:
-        world_ov = _mat34_mul(controller_pose, local_overlay_mat)
-        ox, oy, oz = float(world_ov[0][3]), float(world_ov[1][3]), float(world_ov[2][3])
-        nx, ny, nz = float(world_ov[0][2]), float(world_ov[1][2]), float(world_ov[2][2])
-        n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
-        if n_len < 1e-6:
-            return False
-        nx, ny, nz = nx / n_len, ny / n_len, nz / n_len
-
-        hx, hy, hz = float(hmd_pose[0][3]), float(hmd_pose[1][3]), float(hmd_pose[2][3])
-        # HMD forward is local -Z
-        fx, fy, fz = -float(hmd_pose[0][2]), -float(hmd_pose[1][2]), -float(hmd_pose[2][2])
-        f_len = math.sqrt(fx * fx + fy * fy + fz * fz)
-        if f_len < 1e-6:
-            return False
-        fx, fy, fz = fx / f_len, fy / f_len, fz / f_len
-
-        # Vector from overlay to eyes
-        vx, vy, vz = hx - ox, hy - oy, hz - oz
-        dist = math.sqrt(vx * vx + vy * vy + vz * vz)
-        if dist < 1e-4:
-            return True
-        vx, vy, vz = vx / dist, vy / dist, vz / dist
-
-        # 1) Is the screen/palm side of the wrist facing the user's eyes?
-        facing_dot = nx * vx + ny * vy + nz * vz
-        # 2) Is the user's head looking roughly toward the wrist (not straight ahead with hand at side)?
-        gaze_dot = fx * (-vx) + fy * (-vy) + fz * (-vz)
-
-        if currently_visible:
-            return facing_dot >= 0.35 and gaze_dot >= 0.30
-        return facing_dot >= 0.50 and gaze_dot >= 0.45
-    except Exception:
-        return False
+    facing_dot, gaze_dot = metrics
+    if currently_visible:
+        return facing_dot >= 0.18 and gaze_dot >= 0.20
+    return facing_dot >= 0.32 and gaze_dot >= 0.30
 
 
 def _mat34_mul(a: List[List[float]], b: List[List[float]]) -> List[List[float]]:
@@ -547,6 +574,31 @@ def resolve_vr_hud_transform(
 
 
 _ROUNDED_MASK_CACHE: Dict[Tuple[int, int, int], Any] = {}
+_LAST_CAPTURE_STATUS: str = "init"
+
+
+def get_last_capture_status() -> str:
+    """Returns the most recent capture_hwnd_rgba() status tag for diagnostics."""
+    return _LAST_CAPTURE_STATUS
+
+
+def is_blank_or_uniform_capture(rgba_arr) -> Tuple[bool, str]:
+    """
+    Detects blank/unpainted WebView2 PrintWindow captures (all-black frames or
+    solid-color background rectangles like #121620 / #202020 / #808080) so VR
+    can seamlessly fall back to Soleneth's native Pillow HUD renderer.
+    """
+    if rgba_arr is None or getattr(rgba_arr, "ndim", 0) < 3 or rgba_arr.shape[0] < 1 or rgba_arr.shape[1] < 1:
+        return (True, "invalid_rect")
+    rgb = rgba_arr[:, :, :3]
+    if int(rgb.max()) <= 3:
+        return (True, "all_black")
+    h, w = int(rgb.shape[0]), int(rgb.shape[1])
+    inner = rgb[4:-4, 4:-4] if (h > 12 and w > 12) else rgb
+    ptp = int((inner.max(axis=(0, 1)) - inner.min(axis=(0, 1))).max())
+    if ptp <= 6:
+        return (True, "uniform_blank")
+    return (False, "ok")
 
 
 def _get_rounded_rect_alpha_mask(width: int, height: int, radius_px: int):
@@ -590,7 +642,9 @@ def capture_hwnd_rgba(hwnd: Optional[int], corner_radius_logical: int = 14) -> O
     using `PrintWindow(..., PW_RENDERFULLCONTENT)` with GIL-releasing ctypes calls.
     Returns `(rgba_bytes, width, height)` or None if unavailable.
     """
+    global _LAST_CAPTURE_STATUS
     if sys.platform != "win32" or not hwnd:
+        _LAST_CAPTURE_STATUS = "no_hwnd"
         return None
     try:
         import ctypes
@@ -656,14 +710,17 @@ def capture_hwnd_rgba(hwnd: Optional[int], corner_radius_logical: int = 14) -> O
 
         h = int(hwnd)
         if not user32.IsWindow(h) or not user32.IsWindowVisible(h) or user32.IsIconic(h):
+            _LAST_CAPTURE_STATUS = "hidden_or_iconic"
             return None
 
         rect = wintypes.RECT()
         if not user32.GetWindowRect(h, ctypes.byref(rect)):
+            _LAST_CAPTURE_STATUS = "invalid_rect"
             return None
         w = int(rect.right - rect.left)
         h_px = int(rect.bottom - rect.top)
         if w < 16 or h_px < 16 or w > 4096 or h_px > 4096:
+            _LAST_CAPTURE_STATUS = "invalid_rect"
             return None
 
         hdc_screen = user32.GetDC(None)
@@ -681,6 +738,7 @@ def capture_hwnd_rgba(hwnd: Optional[int], corner_radius_logical: int = 14) -> O
         if not hbmp or not bits_ptr.value:
             gdi32.DeleteDC(hdc_mem)
             user32.ReleaseDC(None, hdc_screen)
+            _LAST_CAPTURE_STATUS = "dib_failed"
             return None
 
         try:
@@ -690,6 +748,7 @@ def capture_hwnd_rgba(hwnd: Optional[int], corner_radius_logical: int = 14) -> O
             if not ok:
                 ok = bool(user32.PrintWindow(h, hdc_mem, 0))
             if not ok:
+                _LAST_CAPTURE_STATUS = "printwindow_failed"
                 return None
 
             buf_size = w * h_px * 4
@@ -713,11 +772,14 @@ def capture_hwnd_rgba(hwnd: Optional[int], corner_radius_logical: int = 14) -> O
                 pass
             rad_px = max(0, int(round(corner_radius_logical * dpi_scale)))
             rgba[:, :, 3] = _get_rounded_rect_alpha_mask(w, h_px, rad_px)
-            # Reject all-black PrintWindow captures (e.g. occluded/unpainted WebView2 behind
-            # Exclusive Fullscreen games or GPU DirectComposition mismatch) so VR never shows
-            # a solid black rectangle and can seamlessly use the native fallback renderer.
-            if int(rgba[:, :, :3].max()) <= 3:
+            # Reject all-black or solid uniform PrintWindow captures (e.g. occluded/unpainted
+            # WebView2 behind Exclusive Fullscreen games or GPU DirectComposition mismatch) so VR
+            # never shows a solid grey/black rectangle and seamlessly uses the native fallback renderer.
+            is_blank, blank_reason = is_blank_or_uniform_capture(rgba)
+            if is_blank:
+                _LAST_CAPTURE_STATUS = blank_reason
                 return None
+            _LAST_CAPTURE_STATUS = "live"
             return (rgba.tobytes(), w, h_px)
         finally:
             try:
@@ -728,6 +790,7 @@ def capture_hwnd_rgba(hwnd: Optional[int], corner_radius_logical: int = 14) -> O
             gdi32.DeleteDC(hdc_mem)
             user32.ReleaseDC(None, hdc_screen)
     except Exception:
+        _LAST_CAPTURE_STATUS = "exception"
         return None
 
 
@@ -864,6 +927,14 @@ class VROverlayBackend:
     def poll_events(self) -> bool:
         """Polls compositor events. Returns False if the VR runtime requested shutdown."""
         return True
+
+    def consume_recenter_request(self) -> Optional[str]:
+        """Returns and clears any runtime-initiated recenter reason (e.g. SeatedZeroPoseReset)."""
+        return None
+
+    def is_hmd_idle(self) -> bool:
+        """Returns True if the runtime reports the HMD is currently idle/on-desk."""
+        return False
 
     def get_fov_tangents(self) -> Tuple[float, float, float, float]:
         return DEFAULT_FOV_TANGENTS
@@ -1212,8 +1283,11 @@ class OpenVROverlayBackend(VROverlayBackend):
         self._last_dims: Dict[str, Tuple[int, int]] = {}
         self._fov_tangents = DEFAULT_FOV_TANGENTS
         self._logged_errors: set = set()
+        self._logged_upload_paths: set = set()
         self._hmd_model_name: str = "default_hmd"
         self._quit_cooldown_until: float = 0.0
+        self._pending_recenter_reason: Optional[str] = None
+        self._last_controller_diag: Dict[str, str] = {}
         self._d3d11 = _D3D11TextureUploader() if (use_d3d11 and sys.platform == "win32") else None
 
     def _log_once(self, tag: str, msg: str, *args) -> None:
@@ -1250,12 +1324,13 @@ class OpenVROverlayBackend(VROverlayBackend):
             self._openvr = openvr
             self._vr_sys = openvr.init(openvr.VRApplication_Overlay)
             self._vr_overlay = openvr.IVROverlay()
+            adapter_idx = -1
             if self._d3d11 is not None and hasattr(self._vr_sys, "getDXGIOutputInfo"):
                 try:
                     adapter_idx = int(self._vr_sys.getDXGIOutputInfo())
                     self._d3d11.set_adapter_index(adapter_idx)
                 except Exception:
-                    pass
+                    adapter_idx = -1
             try:
                 l_proj = self._vr_sys.getProjectionRaw(openvr.Eye_Left)
                 r_proj = self._vr_sys.getProjectionRaw(openvr.Eye_Right)
@@ -1272,7 +1347,12 @@ class OpenVROverlayBackend(VROverlayBackend):
                 self._hmd_model_name = model_str or "default_hmd"
             except Exception:
                 self._hmd_model_name = "default_hmd"
-            logger.info("Connected to OpenVR overlay compositor (HMD=%s, FOV tangents=%s).", self._hmd_model_name, self._fov_tangents)
+            logger.info(
+                "Connected to OpenVR overlay compositor (HMD=%s, dxgi_adapter=%s, FOV tangents=%s).",
+                self._hmd_model_name,
+                adapter_idx,
+                self._fov_tangents,
+            )
             return True
         except Exception as exc:
             logger.debug("OpenVR connect skipped/retrying: %s", exc)
@@ -1302,6 +1382,35 @@ class OpenVROverlayBackend(VROverlayBackend):
                 pass
         self._vr_sys = None
         self._hmd_model_name = "default_hmd"
+        self._pending_recenter_reason = None
+        self._last_controller_diag.clear()
+
+    def get_diagnostics(self) -> Dict[str, Any]:
+        return {"controller_diag": dict(self._last_controller_diag)}
+
+    def consume_recenter_request(self) -> Optional[str]:
+        reason = self._pending_recenter_reason
+        self._pending_recenter_reason = None
+        return reason
+
+    def is_hmd_idle(self) -> bool:
+        if self._vr_sys is None or self._openvr is None:
+            return False
+        fn = getattr(self._vr_sys, "getTrackedDeviceActivityLevel", None)
+        if not callable(fn):
+            return False
+        try:
+            hmd_idx = getattr(self._openvr, "k_unTrackedDeviceIndex_Hmd", 0)
+            lvl = fn(hmd_idx)
+            idle_levels = {
+                getattr(self._openvr, "k_EDeviceActivityLevel_Idle", None),
+                getattr(self._openvr, "k_EDeviceActivityLevel_Idle_Timeout", None),
+                getattr(self._openvr, "k_EDeviceActivityLevel_Standby", None),
+            }
+            idle_levels.discard(None)
+            return lvl in idle_levels
+        except Exception:
+            return False
 
     def get_hmd_model_name(self) -> str:
         return self._hmd_model_name or "default_hmd"
@@ -1311,11 +1420,25 @@ class OpenVROverlayBackend(VROverlayBackend):
             return False
         try:
             ev = self._openvr.VREvent_t()
+            ev_quit = getattr(self._openvr, "VREvent_Quit", None)
+            ev_seated_reset = getattr(self._openvr, "VREvent_SeatedZeroPoseReset", None)
+            ev_standing_reset = getattr(self._openvr, "VREvent_StandingZeroPoseReset", None)
+            ev_user_started = getattr(self._openvr, "VREvent_TrackedDeviceUserInteractionStarted", None)
+            hmd_idx = getattr(self._openvr, "k_unTrackedDeviceIndex_Hmd", 0)
+
             while self._vr_sys.pollNextEvent(ev):
-                if ev.eventType == self._openvr.VREvent_Quit:
+                et = getattr(ev, "eventType", None)
+                if ev_quit is not None and et == ev_quit:
                     logger.info("Received OpenVR quit event; releasing VR overlays.")
                     self._quit_cooldown_until = time.monotonic() + 8.0
                     return False
+                if (ev_seated_reset is not None and et == ev_seated_reset) or (
+                    ev_standing_reset is not None and et == ev_standing_reset
+                ):
+                    self._pending_recenter_reason = "steamvr_zero_pose_reset"
+                elif ev_user_started is not None and et == ev_user_started:
+                    if getattr(ev, "trackedDeviceIndex", hmd_idx) == hmd_idx:
+                        self._pending_recenter_reason = "hmd_worn_started"
             return True
         except Exception:
             return False
@@ -1341,26 +1464,81 @@ class OpenVROverlayBackend(VROverlayBackend):
         except Exception:
             return None
 
+    def _resolve_controller_device_index(self, anchor: str, poses=None) -> int:
+        invalid = getattr(self._openvr, "k_unTrackedDeviceIndexInvalid", 0xFFFFFFFF)
+        if self._vr_sys is None or self._openvr is None or anchor not in ("wrist_left", "wrist_right"):
+            return invalid
+        role = (
+            self._openvr.TrackedControllerRole_LeftHand
+            if anchor == "wrist_left"
+            else self._openvr.TrackedControllerRole_RightHand
+        )
+        ctrl_idx = self._vr_sys.getTrackedDeviceIndexForControllerRole(role)
+        if ctrl_idx is not None and ctrl_idx != invalid:
+            self._last_controller_diag[anchor] = f"role_ok(idx={ctrl_idx})"
+            return int(ctrl_idx)
+
+        cls_fn = getattr(self._vr_sys, "getTrackedDeviceClass", None)
+        ctrl_cls = getattr(self._openvr, "TrackedDeviceClass_Controller", None)
+        if not callable(cls_fn) or ctrl_cls is None:
+            self._last_controller_diag[anchor] = "not_found(no_device_class_api)"
+            return invalid
+
+        max_devs = int(getattr(self._openvr, "k_unMaxTrackedDeviceCount", 64) or 64)
+        prop_hint = getattr(self._openvr, "Prop_ControllerRoleHint_Int32", None)
+        get_int_prop = getattr(self._vr_sys, "getInt32TrackedDeviceProperty", None)
+        is_conn_fn = getattr(self._vr_sys, "isTrackedDeviceConnected", None)
+
+        valid_controllers: List[int] = []
+        for idx in range(1, max_devs):
+            try:
+                if cls_fn(idx) != ctrl_cls:
+                    continue
+                if poses is not None and idx < len(poses):
+                    if not getattr(poses[idx], "bDeviceIsConnected", True) or not getattr(poses[idx], "bPoseIsValid", False):
+                        continue
+                elif callable(is_conn_fn) and not is_conn_fn(idx):
+                    continue
+                if prop_hint is not None and callable(get_int_prop):
+                    try:
+                        if get_int_prop(idx, prop_hint) == role:
+                            self._last_controller_diag[anchor] = f"scan_hint(idx={idx})"
+                            return idx
+                    except Exception:
+                        pass
+                valid_controllers.append(idx)
+            except Exception:
+                continue
+
+        if valid_controllers:
+            chosen = (
+                valid_controllers[1]
+                if (anchor == "wrist_right" and len(valid_controllers) > 1)
+                else valid_controllers[0]
+            )
+            self._last_controller_diag[anchor] = f"scan_fallback(idx={chosen}, found={len(valid_controllers)})"
+            return chosen
+
+        self._last_controller_diag[anchor] = "not_found(controllers_detected=0)"
+        return invalid
+
     def get_controller_pose(self, anchor: str) -> Optional[List[List[float]]]:
         if self._vr_sys is None or self._openvr is None or anchor not in ("wrist_left", "wrist_right"):
             return None
         try:
-            role = (
-                self._openvr.TrackedControllerRole_LeftHand
-                if anchor == "wrist_left"
-                else self._openvr.TrackedControllerRole_RightHand
-            )
-            ctrl_idx = self._vr_sys.getTrackedDeviceIndexForControllerRole(role)
-            if ctrl_idx == self._openvr.k_unTrackedDeviceIndexInvalid:
-                return None
             pose_array = (self._openvr.TrackedDevicePose_t * self._openvr.k_unMaxTrackedDeviceCount)()
             poses = self._vr_sys.getDeviceToAbsoluteTrackingPose(
                 self._openvr.TrackingUniverseSeated,
                 0.0,
                 pose_array,
             )
+            ctrl_idx = self._resolve_controller_device_index(anchor, poses=poses)
+            invalid = getattr(self._openvr, "k_unTrackedDeviceIndexInvalid", 0xFFFFFFFF)
+            if ctrl_idx == invalid or ctrl_idx < 0 or ctrl_idx >= len(poses):
+                return None
             ctrl = poses[ctrl_idx]
             if not getattr(ctrl, "bPoseIsValid", False):
+                self._last_controller_diag[anchor] = f"pose_invalid(idx={ctrl_idx})"
                 return None
             m = ctrl.mDeviceToAbsoluteTracking.m
             return [[float(m[r][c]) for c in range(4)] for r in range(3)]
@@ -1427,6 +1605,10 @@ class OpenVROverlayBackend(VROverlayBackend):
                     vr_tex.eColorSpace = self._openvr.ColorSpace_Auto
                     self._vr_overlay.setOverlayTexture(handle, vr_tex)
                     self._last_dims[key] = (w, h)
+                    upload_tag = (key, "d3d11")
+                    if upload_tag not in self._logged_upload_paths:
+                        self._logged_upload_paths.add(upload_tag)
+                        logger.info("OpenVR first D3D11 texture upload succeeded (%s, %dx%d).", key, w, h)
                     return
                 except Exception as exc:
                     self._log_once(
@@ -1448,6 +1630,10 @@ class OpenVROverlayBackend(VROverlayBackend):
             c_buf = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
             self._vr_overlay.setOverlayRaw(handle, c_buf, w, h, 4)
             self._last_dims[key] = (w, h)
+            upload_tag = (key, "raw")
+            if upload_tag not in self._logged_upload_paths:
+                self._logged_upload_paths.add(upload_tag)
+                logger.info("OpenVR first SetOverlayRaw upload succeeded (%s, %dx%d).", key, w, h)
         except Exception as exc:
             self._log_once(
                 f"raw:{key}",
@@ -1486,19 +1672,17 @@ class OpenVROverlayBackend(VROverlayBackend):
                     hmd_mat,
                 )
             elif anchor in ("wrist_left", "wrist_right"):
-                role = (
-                    self._openvr.TrackedControllerRole_LeftHand
-                    if anchor == "wrist_left"
-                    else self._openvr.TrackedControllerRole_RightHand
-                )
-                ctrl_idx = self._vr_sys.getTrackedDeviceIndexForControllerRole(role)
-                if ctrl_idx != self._openvr.k_unTrackedDeviceIndexInvalid:
+                ctrl_idx = self._resolve_controller_device_index(anchor)
+                invalid = getattr(self._openvr, "k_unTrackedDeviceIndexInvalid", 0xFFFFFFFF)
+                if ctrl_idx != invalid:
                     self._vr_overlay.setOverlayTransformTrackedDeviceRelative(handle, ctrl_idx, hmd_mat)
                 else:
+                    fb_mat = _build_billboard_matrix34(pos=(0.0, -0.12, -1.25), target=(0.0, 0.0, 0.0))
+                    self._vr_overlay.setOverlayWidthInMeters(handle, float(max(0.30, width_m)))
                     self._vr_overlay.setOverlayTransformTrackedDeviceRelative(
                         handle,
                         self._openvr.k_unTrackedDeviceIndex_Hmd,
-                        hmd_mat,
+                        self._to_hmd_mat34(fb_mat),
                     )
             else:
                 self._vr_overlay.setOverlayTransformTrackedDeviceRelative(
@@ -1608,6 +1792,12 @@ class VROverlayManager:
         self._dot_pulse_phase = 0.0
         self._last_dot_frame_t = 0.0
         self._last_hud_frame_t = 0.0
+        self._last_recenter_reason: str = "none"
+        self._was_hmd_idle: bool = False
+        self._wrist_controller_tracked: bool = False
+        self._wrist_status_reason: str = "n/a"
+        self._last_logged_wrist_state: Optional[str] = None
+        self._logged_no_hmd_pose: bool = False
 
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -1662,6 +1852,10 @@ class VROverlayManager:
                 "wrist_auto_hide": self._wrist_auto_hide,
                 "wrist_smoothing": self._wrist_smoothing,
                 "hmd_smoothing": self._hmd_smoothing,
+                "cockpit_recenter_pose": _summarize_pose(self._hud_recenter_pose),
+                "last_recenter_reason": self._last_recenter_reason,
+                "wrist_controller_tracked": self._wrist_controller_tracked,
+                "wrist_status_reason": self._wrist_status_reason,
                 "headset_key": self._active_headset_key,
                 "headset_name": self._active_headset_name,
                 "game_id": self._active_game_id,
@@ -2363,7 +2557,15 @@ class VROverlayManager:
             except Exception:
                 pass
         try:
-            self._backend.disconnect()
+            def _disconnect_backend():
+                try:
+                    self._backend.disconnect()
+                except Exception:
+                    pass
+
+            disc_t = threading.Thread(target=_disconnect_backend, daemon=True, name="VRBackendDisconnect")
+            disc_t.start()
+            disc_t.join(timeout=1.0)
         except Exception:
             pass
         with self._lock:
@@ -2492,9 +2694,38 @@ class VROverlayManager:
             self._backend.disconnect()
             with self._lock:
                 self._connected = False
+                self._hud_recenter_pose = None
+                self._dot_recenter_pose = None
+                self._last_recenter_reason = "disconnected"
+            self._smoothed_hmd_pose = None
+            self._smoothed_hud_world_mat = None
+            self._smoothed_dot_world_mat = None
+            self._was_hmd_idle = False
+            self._last_logged_wrist_state = None
+            self._logged_no_hmd_pose = False
             self._dot_shown_in_vr = False
             self._hud_shown_in_vr = False
             return 2.0
+
+        auto_recenter_reason: Optional[str] = None
+        backend_recenter = (
+            self._backend.consume_recenter_request()
+            if hasattr(self._backend, "consume_recenter_request")
+            else None
+        )
+        is_idle = (
+            bool(self._backend.is_hmd_idle())
+            if hasattr(self._backend, "is_hmd_idle")
+            else False
+        )
+        if self._was_hmd_idle and not is_idle:
+            backend_recenter = backend_recenter or "hmd_idle_to_active"
+        self._was_hmd_idle = is_idle
+        if backend_recenter:
+            recenter_req = True
+            dot_recenter_req = True
+            auto_recenter_reason = backend_recenter
+            logger.info("Auto-recentering VR cockpit overlays (reason=%s).", backend_recenter)
 
         dt = 0.016 if self._last_step_t is None else max(0.004, min(0.15, now_t - self._last_step_t))
         self._last_step_t = now_t
@@ -2521,10 +2752,23 @@ class VROverlayManager:
                     if pose is not None:
                         dot_recenter_pose = pose
                         recenter_pose = pose
+                        reason = auto_recenter_reason or ("manual_recenter" if dot_recenter_req else "initial_auto")
                         with self._lock:
                             self._dot_recenter_pose = pose
                             self._hud_recenter_pose = pose
+                            self._last_recenter_reason = reason
+                        self._logged_no_hmd_pose = False
+                        logger.info(
+                            "Latched VR cockpit recenter pose (reason=%s, pose=%s, hmd_idle=%s).",
+                            reason,
+                            _summarize_pose(pose),
+                            is_idle,
+                        )
                         dot_pose_dirty = True
+                        hud_pose_dirty = True
+                    elif not self._logged_no_hmd_pose:
+                        self._logged_no_hmd_pose = True
+                        logger.warning("VR cockpit auto-anchor skipped: get_hmd_pose() returned None; using raw TrackingUniverseSeated origin.")
 
                 dot_uses_smoothed_hmd = (dot_anchor == "hmd" and hmd_smoothing > 0.0 and self._smoothed_hmd_pose is not None)
                 if dot_pose_dirty or self._last_dot_local_mat is None:
@@ -2562,14 +2806,30 @@ class VROverlayManager:
                         )
 
                 if dot_should_show:
-                    if dot_anchor in ("wrist_left", "wrist_right") and wrist_smoothing > 0.0 and ctrl_p_dot is not None:
-                        target_world = _mat34_mul(ctrl_p_dot, self._last_dot_local_mat)
-                        self._smoothed_dot_world_mat = smooth_matrix34(
-                            self._smoothed_dot_world_mat, target_world, smoothing=wrist_smoothing, dt=dt
-                        )
-                        self._backend.set_overlay_transform(
-                            self.DOT_KEY, "cockpit", self._smoothed_dot_world_mat, self._last_dot_width_m, curvature=0.0
-                        )
+                    if dot_anchor in ("wrist_left", "wrist_right"):
+                        if ctrl_p_dot is not None and wrist_smoothing > 0.0:
+                            target_world = _mat34_mul(ctrl_p_dot, self._last_dot_local_mat)
+                            self._smoothed_dot_world_mat = smooth_matrix34(
+                                self._smoothed_dot_world_mat, target_world, smoothing=wrist_smoothing, dt=dt
+                            )
+                            self._backend.set_overlay_transform(
+                                self.DOT_KEY, "cockpit", self._smoothed_dot_world_mat, self._last_dot_width_m, curvature=0.0
+                            )
+                        elif ctrl_p_dot is None:
+                            fb_dot_mat, fb_dot_w = resolve_vr_dot_transform(
+                                position=dot_pos,
+                                anchor="hmd",
+                                depth_m=dot_depth,
+                                inset=dot_inset,
+                                fov_tangents=self._backend.get_fov_tangents(),
+                                dot_size=dot_size,
+                                vr_scale=dot_scale,
+                                offset_x=dot_x,
+                                offset_y=dot_y,
+                            )
+                            self._backend.set_overlay_transform(
+                                self.DOT_KEY, "hmd", fb_dot_mat, fb_dot_w, curvature=0.0
+                            )
                     elif dot_uses_smoothed_hmd and self._last_dot_local_mat is not None:
                         dot_world = _mat34_mul(self._smoothed_hmd_pose, self._last_dot_local_mat)
                         self._backend.set_overlay_transform(
@@ -2627,10 +2887,22 @@ class VROverlayManager:
                     pose = self._backend.get_hmd_pose()
                     if pose is not None:
                         recenter_pose = pose
+                        reason = auto_recenter_reason or ("manual_recenter" if recenter_req else "initial_auto")
                         with self._lock:
                             self._hud_recenter_pose = pose
                             self._dot_recenter_pose = pose
+                            self._last_recenter_reason = reason
+                        self._logged_no_hmd_pose = False
+                        logger.info(
+                            "Latched VR cockpit recenter pose (reason=%s, pose=%s, hmd_idle=%s).",
+                            reason,
+                            _summarize_pose(pose),
+                            is_idle,
+                        )
                         hud_pose_dirty = True
+                    elif not self._logged_no_hmd_pose:
+                        self._logged_no_hmd_pose = True
+                        logger.warning("VR cockpit auto-anchor skipped: get_hmd_pose() returned None; using raw TrackingUniverseSeated origin.")
 
                 eff_curv = hud_curv if hud_mode in ("normal", "max") else 0.0
                 hud_uses_smoothed_hmd = (hud_anchor == "hmd" and hmd_smoothing > 0.0 and self._smoothed_hmd_pose is not None)
@@ -2657,24 +2929,103 @@ class VROverlayManager:
                 ctrl_p_hud = None
                 if hud_anchor in ("wrist_left", "wrist_right"):
                     ctrl_p_hud = self._backend.get_controller_pose(hud_anchor)
+                    ctrl_tracked = ctrl_p_hud is not None
                     if wrist_auto_hide:
                         hmd_p = self._backend.get_hmd_pose()
+                        metrics = compute_wrist_facing_metrics(hmd_p, ctrl_p_hud, self._last_hud_local_mat)
                         hud_should_show = is_wrist_overlay_facing_user(
                             hmd_p,
                             ctrl_p_hud,
                             self._last_hud_local_mat,
                             currently_visible=self._hud_shown_in_vr,
                         )
+                        if not ctrl_tracked:
+                            wrist_state_tag = "no_controller_pose"
+                            wrist_reason = "no_controller_pose"
+                        elif hmd_p is None:
+                            wrist_state_tag = "no_hmd_pose"
+                            wrist_reason = "no_hmd_pose"
+                        elif hud_should_show:
+                            wrist_state_tag = "tracked_visible"
+                            wrist_reason = (
+                                f"tracked_visible(facing={metrics[0]:.2f},gaze={metrics[1]:.2f})"
+                                if metrics is not None
+                                else "tracked_visible"
+                            )
+                        else:
+                            wrist_state_tag = "auto_hidden"
+                            wrist_reason = (
+                                f"auto_hidden(facing={metrics[0]:.2f},gaze={metrics[1]:.2f})"
+                                if metrics is not None
+                                else "auto_hidden"
+                            )
+                    else:
+                        hud_should_show = True
+                        if ctrl_tracked:
+                            wrist_state_tag = "tracked_visible"
+                            wrist_reason = "tracked_visible(auto_hide=off)"
+                        else:
+                            wrist_state_tag = "fallback_no_controller"
+                            wrist_reason = "fallback_no_controller"
+
+                    with self._lock:
+                        self._wrist_controller_tracked = ctrl_tracked
+                        self._wrist_status_reason = wrist_reason
+
+                    if wrist_state_tag != self._last_logged_wrist_state:
+                        self._last_logged_wrist_state = wrist_state_tag
+                        diag_detail = ""
+                        if hasattr(self._backend, "get_diagnostics"):
+                            try:
+                                diag_detail = str(self._backend.get_diagnostics().get("openvr_controller_diag") or self._backend.get_diagnostics().get("controller_diag") or "")
+                            except Exception:
+                                diag_detail = ""
+                        if wrist_state_tag in ("no_controller_pose", "fallback_no_controller"):
+                            logger.warning(
+                                "Wrist HUD ('%s') has no tracked controller pose (%s; diag=%s).",
+                                hud_anchor,
+                                wrist_reason,
+                                diag_detail,
+                            )
+                        else:
+                            logger.info(
+                                "Wrist HUD ('%s') state -> %s (%s).",
+                                hud_anchor,
+                                wrist_state_tag,
+                                wrist_reason,
+                            )
+                else:
+                    self._last_logged_wrist_state = None
+                    with self._lock:
+                        self._wrist_controller_tracked = False
+                        self._wrist_status_reason = "n/a"
 
                 if hud_should_show:
-                    if hud_anchor in ("wrist_left", "wrist_right") and wrist_smoothing > 0.0 and ctrl_p_hud is not None:
-                        target_world = _mat34_mul(ctrl_p_hud, self._last_hud_local_mat)
-                        self._smoothed_hud_world_mat = smooth_matrix34(
-                            self._smoothed_hud_world_mat, target_world, smoothing=wrist_smoothing, dt=dt
-                        )
-                        self._backend.set_overlay_transform(
-                            self.HUD_KEY, "cockpit", self._smoothed_hud_world_mat, self._last_hud_width_m, curvature=eff_curv
-                        )
+                    if hud_anchor in ("wrist_left", "wrist_right"):
+                        if ctrl_p_hud is not None and wrist_smoothing > 0.0:
+                            target_world = _mat34_mul(ctrl_p_hud, self._last_hud_local_mat)
+                            self._smoothed_hud_world_mat = smooth_matrix34(
+                                self._smoothed_hud_world_mat, target_world, smoothing=wrist_smoothing, dt=dt
+                            )
+                            self._backend.set_overlay_transform(
+                                self.HUD_KEY, "cockpit", self._smoothed_hud_world_mat, self._last_hud_width_m, curvature=eff_curv
+                            )
+                        elif ctrl_p_hud is None:
+                            self._smoothed_hud_world_mat = None
+                            fb_mat, fb_w = resolve_vr_hud_transform(
+                                anchor="hmd",
+                                depth_m=hud_depth,
+                                offset_x=hud_ox,
+                                offset_y=hud_oy,
+                                hud_mode=hud_mode,
+                                vr_scale=hud_scale,
+                                yaw_deg=hud_yaw,
+                                pitch_deg=hud_pitch,
+                                roll_deg=hud_roll,
+                            )
+                            self._backend.set_overlay_transform(
+                                self.HUD_KEY, "hmd", fb_mat, fb_w, curvature=eff_curv
+                            )
                     elif hud_uses_smoothed_hmd and self._last_hud_local_mat is not None:
                         hud_world = _mat34_mul(self._smoothed_hmd_pose, self._last_hud_local_mat)
                         self._backend.set_overlay_transform(
@@ -2692,7 +3043,7 @@ class VROverlayManager:
                     if self._hud_refresh_ticks > 0:
                         self._hud_refresh_ticks -= 1
                         if (
-                            not (hud_anchor in ("wrist_left", "wrist_right") and wrist_smoothing > 0.0)
+                            not (hud_anchor in ("wrist_left", "wrist_right") and (wrist_smoothing > 0.0 or ctrl_p_hud is None))
                             and not hud_uses_smoothed_hmd
                             and self._last_hud_local_mat is not None
                         ):
