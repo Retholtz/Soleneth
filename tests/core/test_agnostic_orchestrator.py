@@ -18,7 +18,6 @@ from core.engine import (
     DOSSIER_GENERATION_DIRECTIVE,
     build_accent_directive,
     build_accent_reminder,
-    build_live_accent_anchor_turns,
     resolve_accent_language_code,
 )
 from core.game_engine import GameEngine
@@ -52,11 +51,11 @@ class TestAgnosticOrchestrator(unittest.IsolatedAsyncioTestCase):
         self.test_dir = tempfile.mkdtemp()
         self.mock_config = {
             "primary_model_endpoint": "gemini-3.8-live",
-            "tier2_moderate_model": "gemini-4-hydrogen:medium",
+            "tier2_moderate_model": "gemini-helium:medium",
             "tier3_heavy_model": "gemini-4-argon:medium",
             "api": {
                 "live_model_id": "gemini-3.8-live",
-                "moderate_model_id": "gemini-4-hydrogen:medium",
+                "moderate_model_id": "gemini-helium:medium",
                 "pro_model_id": "gemini-4-argon:medium",
             },
         }
@@ -77,6 +76,91 @@ class TestAgnosticOrchestrator(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("delegate_moderate_task", GameEngine.CORE_GAME_TOOL_NAMES)
         self.assertNotIn("send_email_draft", ORCHESTRATOR_ALLOWED_TOOL_NAMES)
         self.assertIn("workflow_orchestration", DOSSIER_GENERATION_DIRECTIVE)
+        self.assertIn("ANTI-DEFLECTION RULE", DOSSIER_GENERATION_DIRECTIVE)
+        self.assertIn('task_type="analysis"', DOSSIER_GENERATION_DIRECTIVE)
+        self.assertIn("use_google_search=True", DOSSIER_GENERATION_DIRECTIVE)
+        self.assertIn("ON-DEMAND SCREEN VISION", DOSSIER_GENERATION_DIRECTIVE)
+        self.assertIn("inspect_screen_context", DOSSIER_GENERATION_DIRECTIVE)
+
+    async def test_live_receive_loop_attaches_screenshot_in_function_response_parts(self):
+        from core.engine import SolenethEngine
+        from google.genai import types
+
+        eng = SolenethEngine()
+        eng.is_running = True
+        eng.notify = MagicMock()
+        eng.dispatcher.dispatch = AsyncMock(return_value={
+            "status": "success",
+            "captured_target": "active_window",
+            "mime_type": "image/jpeg",
+            "image_bytes": b"\xff\xd8\xff\xe0fakejpeg",
+        })
+
+        fake_fc = SimpleNamespace(id="fc_vis_1", name="inspect_screen_context", args={"target": "active_window"})
+        fake_msg = SimpleNamespace(
+            usage_metadata=None,
+            tool_call=SimpleNamespace(function_calls=[fake_fc]),
+            session_resumption_update=None,
+            go_away=None,
+            server_content=None,
+        )
+
+        class FakeSession:
+            def __init__(self):
+                self.send_tool_response = AsyncMock()
+                self.send_realtime_input = AsyncMock()
+                self._yielded = False
+
+            def receive(self):
+                async def _gen():
+                    if not self._yielded:
+                        self._yielded = True
+                        yield fake_msg
+                    eng.is_running = False
+                return _gen()
+
+        fake_session = FakeSession()
+        eng.session = fake_session
+        await eng._receive_loop(
+            fake_session,
+            kill_phrase="Soleneth stop",
+            agent_name="Soleneth",
+            model_id="gemini-live-1",
+        )
+
+        fake_session.send_realtime_input.assert_not_called()
+        fake_session.send_tool_response.assert_awaited_once()
+        fr_list = fake_session.send_tool_response.call_args.kwargs["function_responses"]
+        self.assertEqual(len(fr_list), 1)
+        fr = fr_list[0]
+        self.assertIsInstance(fr, types.FunctionResponse)
+        self.assertEqual(fr.name, "inspect_screen_context")
+        self.assertEqual(len(fr.parts), 1)
+        self.assertEqual(fr.parts[0].inline_data.data, b"\xff\xd8\xff\xe0fakejpeg")
+        self.assertEqual(fr.parts[0].inline_data.mime_type, "image/jpeg")
+
+    async def test_execute_moderate_task_defaults_search_on_analysis_and_tags_feature(self):
+        captured_ctx = {}
+
+        def fake_gen(**kwargs):
+            from core.api_telemetry import _CURRENT_CONTEXT
+            captured_ctx["ctx"] = _CURRENT_CONTEXT.get()
+            captured_ctx["tools"] = kwargs["config"].tools
+            return SimpleNamespace(text="Gemini Live 1 succeeded Gemini 4 Live.")
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = fake_gen
+        self.dispatcher.genai_client = mock_client
+
+        res = await self.dispatcher.execute_moderate_task(
+            task_type="analysis",
+            title="Compare Live models",
+            instructions="Compare Gemini Live 1 and Gemini 4 Live.",
+        )
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(captured_ctx["ctx"]["feature_tag"], "tier2_reasoning")
+        self.assertEqual(captured_ctx["ctx"]["sub_action"], "moderate_analysis")
+        self.assertTrue(any(getattr(t, "google_search", None) is not None for t in (captured_ctx["tools"] or [])))
 
     async def test_orchestrator_checklist_argon_handoff_and_multimodal_verify(self):
         """
@@ -211,7 +295,7 @@ class TestAgnosticOrchestrator(unittest.IsolatedAsyncioTestCase):
         orch = TaskOrchestrator(self.dispatcher, max_iterations=5)
         res = await orch.run(
             client=mock_client,
-            model="gemini-4-hydrogen",
+            model="gemini-helium",
             thinking_level="medium",
             title="Word Task",
             instructions="Open Word and write a memo.",
@@ -273,16 +357,16 @@ class TestTierOverrideRerunAndAccentLock(unittest.IsolatedAsyncioTestCase):
 
     def test_parse_tier_control_commands(self):
         self.assertEqual(
-            self.engine.parse_tier_control_command("Soleneth, rerun that last request using Hydrogen"),
-            {"action": "rerun", "tier": "hydrogen"},
+            self.engine.parse_tier_control_command("Soleneth, rerun that last request using Helium"),
+            {"action": "rerun", "tier": "helium"},
         )
         self.assertEqual(
             self.engine.parse_tier_control_command("Hey Soleneth, retry that previous question with Argon"),
             {"action": "rerun", "tier": "argon"},
         )
         self.assertEqual(
-            self.engine.parse_tier_control_command("Soleneth, use Hydrogen for this next task"),
-            {"action": "override_next", "tier": "hydrogen", "inline_task": None},
+            self.engine.parse_tier_control_command("Soleneth, use Helium for this next task"),
+            {"action": "override_next", "tier": "helium", "inline_task": None},
         )
         inline = self.engine.parse_tier_control_command("Use Argon to deep dive into geothermal heat pumps")
         self.assertEqual(inline["action"], "override_inline")
@@ -299,18 +383,18 @@ class TestTierOverrideRerunAndAccentLock(unittest.IsolatedAsyncioTestCase):
     async def test_sticky_next_turn_override_and_rerun_flow(self):
         self.engine.dispatcher.dispatch = AsyncMock(return_value={
             "status": "success",
-            "answer": "Hydrogen solved the valve puzzle cleanly.",
+            "answer": "Helium solved the valve puzzle cleanly.",
         })
 
         # 1. Arm sticky override
-        r1 = await self.engine._maybe_handle_tier_control("Soleneth, use Hydrogen for this next task", speak_result=True)
+        r1 = await self.engine._maybe_handle_tier_control("Soleneth, use Helium for this next task", speak_result=True)
         self.assertTrue(r1["handled"])
-        self.assertEqual(self.engine._pending_tier_override, "hydrogen")
+        self.assertEqual(self.engine._pending_tier_override, "helium")
 
-        # 2. Next turn consumes sticky override and routes to Hydrogen + records routable prompt
+        # 2. Next turn consumes sticky override and routes to Helium + records routable prompt
         r2 = await self.engine._maybe_handle_tier_control("How do I solve the three-valve clockwork door?", speak_result=True)
         self.assertTrue(r2["handled"])
-        self.assertEqual(r2["tier"], "hydrogen")
+        self.assertEqual(r2["tier"], "helium")
         self.assertIsNone(self.engine._pending_tier_override)
         self.assertEqual(self.engine._last_routable_user_prompt, "How do I solve the three-valve clockwork door?")
 
@@ -337,12 +421,10 @@ class TestTierOverrideRerunAndAccentLock(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resolve_accent_language_code("Australian"), "en-AU")
         self.assertEqual(resolve_accent_language_code("Indian"), "en-IN")
         self.assertIsNone(resolve_accent_language_code("default"))
-        anchors = build_live_accent_anchor_turns("British")
-        self.assertEqual(len(anchors), 2)
-        self.assertEqual(anchors[0].role, "user")
-        self.assertEqual(anchors[1].role, "model")
         live_cfg = self.engine._build_live_config(voice_name="Sulafat")
         self.assertEqual(live_cfg.speech_config.language_code, "en-GB")
+        self.assertIsNotNone(live_cfg.context_window_compression)
+        self.assertIsNotNone(live_cfg.context_window_compression.sliding_window)
 
 
 if __name__ == "__main__":

@@ -1863,12 +1863,12 @@
 
                   <!-- Project Reasoning & Search Controls -->
                   <div class="project-chat-controls-bar">
-                    <label class="proj-ctrl-label" for="project-reasoning-mode" title="Choose thinking profile for this project (Auto starts on Hydrogen Medium and ramps up to Neon for deep deliverables)">
+                    <label class="proj-ctrl-label" for="project-reasoning-mode" title="Choose thinking profile for this project (Auto starts on Helium Medium and ramps up to Neon for deep deliverables)">
                       <span>🧠 Thinking:</span>
                       <select id="project-reasoning-mode" class="hud-select sm proj-reasoning-select">
-                        <option value="auto" selected>Auto (Hydrogen → Neon)</option>
-                        <option value="hydrogen_medium">Hydrogen (Medium)</option>
-                        <option value="hydrogen_high">Hydrogen (High)</option>
+                        <option value="auto" selected>Auto (Helium → Neon)</option>
+                        <option value="helium_medium">Helium (Medium)</option>
+                        <option value="helium_high">Helium (High)</option>
                         <option value="neon_high">Neon (High)</option>
                       </select>
                     </label>
@@ -2523,7 +2523,7 @@
                         <button type="button" id="btn-browse-voice-library" class="btn-secondary-sm" style="white-space: nowrap; padding: 6px 11px;">Browse Library</button>
                       </div>
                     </div>
-                    <span class="field-hint input-hint" id="voiceSelectHint">Powered exclusively by Gemini 4 Live voices (2,000+ voices in library).</span>
+                    <span class="field-hint input-hint" id="voiceSelectHint">Powered exclusively by Gemini Live 1 voices (2,000+ voices in library).</span>
                   </div>
                   <div class="form-group" id="killPhraseGroup">
                     <label for="input-kill-phrase">Voice Playback Kill Phrase</label>
@@ -2643,24 +2643,24 @@
                 <div class="form-group full">
                   <label for="select-primary-model">Primary Model Endpoint</label>
                   <select id="select-primary-model" class="form-control hud-select">
-                    <option value="gemini-4-live" selected>4.0 - Live (Default)</option>
+                    <option value="gemini-live-1" selected>Gemini Live 1</option>
                     <option value="custom">Custom</option>
                   </select>
                   <div id="primary-custom-model-group" class="custom-endpoint-group" style="display: none; margin-top: 8px;">
-                    <input type="text" id="input-primary-custom-model" class="form-control hud-input" placeholder="Enter custom Tier 1 endpoint (e.g. gemini-4-live)" autocomplete="off" />
+                    <input type="text" id="input-primary-custom-model" class="form-control hud-input" placeholder="Enter custom Tier 1 endpoint (e.g. gemini-live-1)" autocomplete="off" />
                   </div>
                   <span class="field-hint input-hint">Primary front-end engine for casual conversation, live desktop vision, and sub-second voice.</span>
                 </div>
 
-                <!-- Tier 2 Moderate Model Dropdown (Hydrogen) + Reasoning Slider -->
+                <!-- Tier 2 Moderate Model Dropdown (Helium) + Reasoning Slider -->
                 <div class="form-group full" style="margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border-subtle);">
                   <label for="select-moderate-model">Tier 2 Moderate Model Endpoint</label>
                   <select id="select-moderate-model" name="tier2_moderate_model" class="form-control hud-select">
-                    <option value="gemini-4-hydrogen" selected>4.0 - Hydrogen (Default)</option>
+                    <option value="gemini-helium" selected>Gemini Helium</option>
                     <option value="custom">Custom</option>
                   </select>
                   <div id="moderate-custom-model-group" class="custom-endpoint-group" style="display: none; margin-top: 8px;">
-                    <input type="text" id="input-moderate-custom-model" class="form-control hud-input" placeholder="Enter custom Tier 2 endpoint (e.g. gemini-4.5-hydrogen)" autocomplete="off" />
+                    <input type="text" id="input-moderate-custom-model" class="form-control hud-input" placeholder="Enter custom Tier 2 endpoint (e.g. gemini-helium)" autocomplete="off" />
                   </div>
                   <div class="tier-reasoning-slider-box" style="margin-top: 10px;">
                     <div class="slider-header">
@@ -2682,8 +2682,8 @@
                 <div class="form-group full" style="margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border-subtle);">
                   <label for="select-heavy-model">Tier 3 Heavy Model Endpoint</label>
                   <select id="select-heavy-model" name="tier3_heavy_model" class="form-control hud-select">
-                    <option value="gemini-4-neon" selected>4.0 - Neon (Default)</option>
-                    <option value="gemini-4-carbon">4.0 - Carbon</option>
+                    <option value="gemini-4-neon" selected>Gemini Neon (Default)</option>
+                    <option value="gemini-4-carbon">Gemini Carbon</option>
                     <option value="custom">Custom</option>
                   </select>
                   <div id="heavy-custom-model-group" class="custom-endpoint-group" style="display: none; margin-top: 8px;">
@@ -2710,12 +2710,12 @@
                   <label for="select-ttrpg-model">TTRPG Game Master Model Endpoint</label>
                   <select id="select-ttrpg-model" name="ttrpg_model_endpoint" class="form-control hud-select">
                     <option value="gemini-3.8-flash">Gemini 3.8 Flash (Fastest)</option>
-                    <option value="gemini-4-hydrogen" selected>Gemini 4.0 Hydrogen (Default)</option>
-                    <option value="gemini-4-neon">Gemini 4.0 Neon</option>
-                    <option value="custom">Custom Endpoint</option>
+                    <option value="gemini-helium" selected>Gemini Helium (Default)</option>
+                    <option value="gemini-4-neon">Gemini Neon</option>
+                    <option value="custom">Custom</option>
                   </select>
                   <div id="ttrpg-custom-model-group" class="custom-endpoint-group" style="display: none; margin-top: 8px;">
-                    <input type="text" id="input-ttrpg-custom-model" class="form-control hud-input" placeholder="Enter custom TTRPG endpoint (e.g. gemini-4.5-hydrogen)" autocomplete="off" />
+                    <input type="text" id="input-ttrpg-custom-model" class="form-control hud-input" placeholder="Enter custom TTRPG endpoint (e.g. gemini-helium)" autocomplete="off" />
                   </div>
                   <div id="ttrpg-reasoning-slider-box" class="tier-reasoning-slider-box" style="margin-top: 10px;">
                     <div class="slider-header">
@@ -8690,7 +8690,7 @@
             <div class="selected-voice-card selected-voice-card-compact" id="ttrpg-npc-voice-card">
               <div class="selected-voice-info">
                 <div class="selected-voice-name" id="ttrpg-npc-voice-display-name">Algenib</div>
-                <div class="selected-voice-sub" id="ttrpg-npc-voice-subtitle">Gemini 4 Live voice</div>
+                <div class="selected-voice-sub" id="ttrpg-npc-voice-subtitle">Gemini Live 1 voice</div>
               </div>
               <div class="selected-voice-actions">
                 <button type="button" id="btn-ttrpg-npc-test-voice" class="vl-play-btn" title="Preview selected voice and accent">▶</button>

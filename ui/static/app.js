@@ -1300,7 +1300,7 @@ window.solenethUI = {
     if (subEl) {
       subEl.innerText = meta && window.VoiceLibraryModal
         ? window.VoiceLibraryModal.formatSubtitle(meta)
-        : "Gemini 4 Live voice";
+        : "Gemini Live 1 voice";
     }
     this.updateVoiceLabels();
   },
@@ -1885,9 +1885,9 @@ window.solenethUI = {
         populateModelDropdowns({}, cfg);
       }
 
-      const activePrimary = cfg.primary_model_endpoint || api.model_id || cfg.tier1_fast_model || "gemini-4-live";
+      const activePrimary = cfg.primary_model_endpoint || api.model_id || cfg.tier1_fast_model || "gemini-live-1";
       const primSel = document.getElementById("select-primary-model") || document.getElementById("modelSelect") || document.querySelector('select[name="primary_model_endpoint"]');
-      const activeModerate = cfg.tier2_moderate_model || api.moderate_model_id || "gemini-4-hydrogen:medium";
+      const activeModerate = cfg.tier2_moderate_model || api.moderate_model_id || "gemini-helium:medium";
       const modSel = document.getElementById("select-moderate-model") || document.querySelector('select[name="tier2_moderate_model"]');
       const activeHeavy = cfg.tier3_heavy_model || cfg.tier2_heavy_model || api.pro_model_id || "gemini-4-neon:high";
       const heavySel = document.getElementById("select-heavy-model") || document.getElementById("proModelSelect") || document.querySelector('select[name="tier3_heavy_model"]') || document.querySelector('select[name="tier2_heavy_model"]');
@@ -2661,18 +2661,18 @@ window.solenethUI = {
       const tierEndpoints = typeof readTierEndpointsFromUI === "function"
         ? readTierEndpointsFromUI(this.currentConfig)
         : {
-            primaryModelVal: (document.getElementById("select-primary-model") || document.getElementById("modelSelect") || document.querySelector('select[name="primary_model_endpoint"]'))?.value || this.currentConfig?.primary_model_endpoint || "gemini-4-live",
-            moderateModelVal: this.currentConfig?.tier2_moderate_model || "gemini-4-hydrogen:medium",
+            primaryModelVal: (document.getElementById("select-primary-model") || document.getElementById("modelSelect") || document.querySelector('select[name="primary_model_endpoint"]'))?.value || this.currentConfig?.primary_model_endpoint || "gemini-live-1",
+            moderateModelVal: this.currentConfig?.tier2_moderate_model || "gemini-helium:medium",
             modLevel: this.currentConfig?.tier2_moderate_level || "medium",
             heavyModelVal: this.currentConfig?.tier3_heavy_model || this.currentConfig?.tier2_heavy_model || "gemini-4-neon:high",
             heavyLevel: this.currentConfig?.tier3_thinking_level || this.currentConfig?.tier2_thinking_level || "high",
-            ttrpgModelVal: this.currentConfig?.ttrpg_model_endpoint || "gemini-4-hydrogen:medium",
+            ttrpgModelVal: this.currentConfig?.ttrpg_model_endpoint || "gemini-helium:medium",
             ttrpgLevel: this.currentConfig?.ttrpg_thinking_level || "medium"
           };
       const primaryModelVal = tierEndpoints.primaryModelVal;
       const moderateModelVal = tierEndpoints.moderateModelVal;
       const heavyModelVal = tierEndpoints.heavyModelVal;
-      const ttrpgModelVal = tierEndpoints.ttrpgModelVal || this.currentConfig?.ttrpg_model_endpoint || "gemini-4-hydrogen:medium";
+      const ttrpgModelVal = tierEndpoints.ttrpgModelVal || this.currentConfig?.ttrpg_model_endpoint || "gemini-helium:medium";
 
       const readAudioSel = (sel, fallbackIdx, fallbackName) => {
         if (!sel || !sel.value || sel.value === "-1") {
@@ -2747,7 +2747,7 @@ window.solenethUI = {
           moderate_model_id: moderateModelVal,
           stt_model_id: sttModelVal,
           tts_model_id: ttsModelVal,
-          live_model_id: primaryModelVal.includes("live") ? primaryModelVal : "gemini-4-live",
+          live_model_id: primaryModelVal.includes("live") ? primaryModelVal : "gemini-live-1",
           stt_endpoint: sttModelVal,
           tts_endpoint: ttsModelVal,
           pro_model_id: heavyModelVal,
@@ -5626,12 +5626,12 @@ if (typeof window.collectSettingsPayload !== "function") {
     const tierVals = typeof readTierEndpointsFromUI === "function"
       ? readTierEndpointsFromUI()
       : {
-          primaryModelVal: "gemini-4-live",
-          moderateModelVal: "gemini-4-hydrogen:medium",
+          primaryModelVal: "gemini-live-1",
+          moderateModelVal: "gemini-helium:medium",
           modLevel: "medium",
           heavyModelVal: "gemini-4-neon:high",
           heavyLevel: "high",
-          ttrpgModelVal: "gemini-4-hydrogen:medium",
+          ttrpgModelVal: "gemini-helium:medium",
           ttrpgLevel: "medium"
         };
     const sttEl = document.getElementById("stt_endpoint") || document.querySelector('select[name="stt_endpoint"]') || document.getElementById("sttSelect") || document.getElementById("select-stt-model");

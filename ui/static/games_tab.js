@@ -6753,7 +6753,7 @@ function setRosterSelectedVoiceCard(voiceId) {
     if (voiceInput) voiceInput.value = chosen;
 
     let displayName = chosen;
-    let subtitle = 'Gemini 4 Live voice';
+    let subtitle = 'Gemini Live 1 voice';
     const vObj = (typeof window !== 'undefined' && window.VoiceLibraryModal && typeof window.VoiceLibraryModal.findVoice === 'function')
         ? window.VoiceLibraryModal.findVoice(chosen)
         : null;

@@ -7,7 +7,7 @@ Before uploading `.pptx` / `.docx` artifacts to Google Workspace:
 2. When Microsoft PowerPoint COM (`win32com.client`) or LibreOffice (`soffice`) is
    available on the host, exports slide thumbnails and composes compact 4-up (2x2)
    contact sheets so the entire deck is visually inspected in minimal API calls.
-3. Calls Hydrogen (`gemini-4-hydrogen`) with `MEDIA_RESOLUTION_LOW` (~280 tokens/image)
+3. Calls Helium (`gemini-helium`) with `MEDIA_RESOLUTION_LOW` (~280 tokens/image)
    under `api_feature_context("document_builder", "visual_qa")` to check ONLY for:
    - clipped or overlapping text
    - broken / jagged / discontinuous chart curves
@@ -305,7 +305,7 @@ def run_visual_qa_gate(
 def run_bounded_visual_qa_with_repair(
     *,
     client: Any,
-    model: str = "gemini-4-hydrogen",
+    model: str = "gemini-helium",
     chart_pngs: Optional[Sequence[str]] = None,
     pptx_path: Optional[str] = None,
     qa_dir: Optional[str] = None,
@@ -356,7 +356,7 @@ def log_pipeline_cost_receipt(
 ) -> Dict[str, Any]:
     """
     Queries `api_usage_log` since `since_ts` and logs a single consolidated USD cost receipt
-    attributing `dossier_creation` (Neon) and `document_builder` (Hydrogen + Visual QA).
+    attributing `dossier_creation` (Neon) and `document_builder` (Helium + Visual QA).
     """
     import datetime as _dt
     since_utc = _dt.datetime.fromtimestamp(float(since_ts), tz=_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")

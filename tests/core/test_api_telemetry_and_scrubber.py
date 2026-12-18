@@ -308,7 +308,7 @@ class TestWorkOrderV2TelemetryAndScrubber(unittest.TestCase):
         """
         Verifies:
         1. Continuous 1 FPS live video streaming defaults OFF (vision.enabled=False).
-        2. On-demand Live WebSocket linger defaults to 60.0s (not 300.0s).
+        2. On-demand Live WebSocket linger defaults to 105.0s (under 120s server inactivity timeout).
         3. record_live_session_usage meters Gemini Live `response_token_count` into --cost-report.
         """
         import os
@@ -325,7 +325,7 @@ class TestWorkOrderV2TelemetryAndScrubber(unittest.TestCase):
                  patch("core.engine.SteamService", return_value=MagicMock()), \
                  patch("core.engine.GameEngine", return_value=MagicMock()):
                 eng = SolenethEngine(config_getter=lambda: {"audio": {"mode": "ptt"}})
-            self.assertEqual(eng._linger_seconds, 60.0)
+            self.assertEqual(eng._linger_seconds, 105.0)
 
             db_path = os.path.join(tmp, "telemetry.db")
             fake_live_resp = SimpleNamespace(
@@ -584,7 +584,7 @@ class TestWorkOrderV2TelemetryAndScrubber(unittest.TestCase):
 
         # Live modality-aware cost: 35,581 text in @ $0.75 + 318 audio out @ $12.00 + 127 thoughts @ $4.50
         live_text_cost = calculate_api_cost_usd(
-            model_name="gemini-4-live",
+            model_name="gemini-live-1",
             prompt_token_count=35581,
             prompt_audio_tokens=0,
             prompt_image_tokens=0,
@@ -596,12 +596,78 @@ class TestWorkOrderV2TelemetryAndScrubber(unittest.TestCase):
 
         # Backward compatibility when prompt_audio_tokens is omitted
         legacy_live_cost = calculate_api_cost_usd(
-            model_name="gemini-4-live",
+            model_name="gemini-live-1",
             prompt_token_count=1_000_000,
             candidates_token_count=500_000,
             thoughts_token_count=500_000,
         )
         self.assertAlmostEqual(legacy_live_cost, 15.00, places=4)
+
+    def test_live_audio_token_delta_on_warm_cached_turns_and_tier2_tag(self):
+        import os
+        from core.api_telemetry import VALID_FEATURE_TAGS, record_live_session_usage
+
+        self.assertIn("tier2_reasoning", VALID_FEATURE_TAGS)
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "telemetry.db")
+            # Warm turn where cumulative prompt_audio_tokens=4103 exceeds uncached delta (976),
+            # but only 172 new audio tokens arrived since prior turn (3931).
+            warm_resp = SimpleNamespace(
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=50463,
+                    cached_content_token_count=49487,
+                    tool_use_prompt_token_count=0,
+                    response_token_count=358,
+                    thoughts_token_count=167,
+                    total_token_count=50988,
+                    prompt_tokens_details=[SimpleNamespace(modality="AUDIO", token_count=4103)],
+                ),
+                candidates=[],
+            )
+            row = record_live_session_usage(
+                warm_resp,
+                model_name="gemini-live-1",
+                feature_tag="casual_chat",
+                db_path=db_path,
+                prev_prompt_audio_tokens=3931,
+            )
+            self.assertEqual(row["prompt_audio_tokens"], 172)
+            expected = round(
+                ((976 - 172) / 1e6) * 0.75
+                + (49487 / 1e6) * 0.075
+                + (172 / 1e6) * 3.00
+                + (358 / 1e6) * 12.00
+                + (167 / 1e6) * 4.50,
+                6,
+            )
+            self.assertAlmostEqual(row["estimated_cost_usd"], expected, places=6)
+
+            # Mid-session cache miss (cached=0) must STILL compute delta from prior cumulative audio count
+            miss_resp = SimpleNamespace(
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=27196,
+                    cached_content_token_count=0,
+                    tool_use_prompt_token_count=0,
+                    response_token_count=186,
+                    thoughts_token_count=97,
+                    total_token_count=27479,
+                    prompt_tokens_details=[
+                        SimpleNamespace(modality="AUDIO", token_count=3238),
+                        SimpleNamespace(modality="IMAGE", token_count=273),
+                    ],
+                ),
+                candidates=[],
+            )
+            miss_row = record_live_session_usage(
+                miss_resp,
+                model_name="gemini-live-1",
+                feature_tag="casual_chat",
+                db_path=db_path,
+                prev_prompt_audio_tokens=3100,
+                prev_prompt_image_tokens=0,
+            )
+            self.assertEqual(miss_row["prompt_audio_tokens"], 138)
+            self.assertEqual(miss_row["prompt_image_tokens"], 273)
 
 
 if __name__ == "__main__":

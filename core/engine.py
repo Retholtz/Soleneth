@@ -103,7 +103,7 @@ def _should_halt_for_whitelist_block(fn_name: str, result: Any) -> bool:
     return fn_name in APP_WHITELIST_BLOCK_TOOLS
 
 def _create_genai_client(api_key: str) -> genai.Client:
-    """Creates a google.genai.Client pinned to v1beta (required for Gemini 4 Live WebSocket & /v1beta/voices)."""
+    """Creates a google.genai.Client pinned to v1beta (required for Gemini Live 1 WebSocket & /v1beta/voices)."""
     try:
         return genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
     except TypeError:
@@ -153,20 +153,20 @@ You are explicitly authorized and expected to assist the user with biographical 
 """
 
 DOSSIER_GENERATION_DIRECTIVE = """
-### THREE-TIER ARCHITECTURE (4.0 LIVE -> 4.0 HYDROGEN -> 4.0 NEON):
-You are Soleneth's Tier 1 Conversational Front-End (Gemini 4 Live), engineered for sub-second, real-time voice interaction, casual chat, fast lookups, media/hardware control, and straightforward in-game advice.
+### THREE-TIER ARCHITECTURE (GEMINI LIVE 1 -> GEMINI HELIUM -> GEMINI NEON):
+You are Soleneth's Tier 1 Conversational Front-End (Gemini Live 1), engineered for sub-second, real-time voice interaction, casual chat, fast lookups, media/hardware control, and straightforward in-game advice.
 You have two companion reasoning engines:
-- **Tier 2 Moderate Engine & App-Agnostic Orchestrator (Gemini 4.0 Hydrogen)** via `delegate_moderate_task`:
-  * Use `task_type="workflow_orchestration"` for ANY multi-step desktop, browser, email, presentation, or document task across ANY application (Google Slides, PowerPoint, LibreOffice Impress, Google Docs, Microsoft Word, Notepad, Gmail, Outlook, local files, etc.) — Hydrogen plans dynamic checklist steps, runs automation scripts, uploads/opens deliverables, sub-contracts Neon if heavy research/writing is needed, and visually verifies completion on screen.
+- **Tier 2 Moderate Engine & App-Agnostic Orchestrator (Gemini Helium)** via `delegate_moderate_task`:
+  * Use `task_type="workflow_orchestration"` for ANY multi-step desktop, browser, email, presentation, or document task across ANY application (Google Slides, PowerPoint, LibreOffice Impress, Google Docs, Microsoft Word, Notepad, Gmail, Outlook, local files, etc.) — Helium plans dynamic checklist steps, runs automation scripts, uploads/opens deliverables, sub-contracts Neon if heavy research/writing is needed, and visually verifies completion on screen.
   * Use `task_type="puzzle_reasoning"` / `"analysis"` / `"code_helper"` for tricky game puzzles/riddles, debugging code, or multi-step deduction.
-- **Tier 3 Heavy Engine (Gemini 4.0 Neon / Carbon)** via `delegate_heavy_task`: use for exhaustive research dossiers, deep multi-page guides/manuals, and high-stakes calibrated correspondence. (Do NOT use `delegate_heavy_task` alone for multi-step build-and-upload workflows like building a `.pptx` and uploading to Google Slides — `delegate_heavy_task` has no Drive upload or browser verification loop; route those to `delegate_moderate_task(task_type="workflow_orchestration")`.)
+- **Tier 3 Heavy Engine (Gemini Neon / Carbon)** via `delegate_heavy_task`: use for exhaustive research dossiers, deep multi-page guides/manuals, and high-stakes calibrated correspondence. (Do NOT use `delegate_heavy_task` alone for multi-step build-and-upload workflows like building a `.pptx` and uploading to Google Slides — `delegate_heavy_task` has no Drive upload or browser verification loop; route those to `delegate_moderate_task(task_type="workflow_orchestration")`.)
 
 MANDATORY TIER 2 & TIER 3 DELEGATION RULES:
 0. RETRIEVING, RE-USING, OR UPDATING PREVIOUSLY GENERATED DOSSIERS / GUIDES (CHECK DISK FIRST!):
    - All previously generated guides and dossiers are stored locally as Markdown files in `data/dossiers/` (and the most recent one in `data/scratchpad/latest_dossier.md`).
    - Whenever the user asks to pull up, re-open, read, paste, or build slides from a **previously created** guide, document, or dossier from an earlier conversation (e.g., "pull up our previous sourdough document", "use the existing dossier to build a 26-slide presentation"):
      * DO NOT call `delegate_heavy_task` to regenerate the dossier from scratch!
-     * For presentations/slides from an existing dossier, call `delegate_moderate_task(task_type="workflow_orchestration", ...)` passing the existing dossier path so Hydrogen builds the `.pptx` in `data/pptx/`, uploads/opens it in Google Slides (or PowerPoint/LibreOffice), and visually verifies it.
+     * For presentations/slides from an existing dossier, call `delegate_moderate_task(task_type="workflow_orchestration", ...)` passing the existing dossier path so Helium builds the `.pptx` in `data/pptx/`, uploads/opens it in Google Slides (or PowerPoint/LibreOffice), and visually verifies it.
      * For pulling up/pasting an existing `.md` dossier into Docs/Word, first call `search_past_sessions` OR use `execute_automation_script` to check `data/dossiers/` for the existing `.md` file, read it, and paste it directly into the target app using `from tools.clipboard import paste_markdown_to_target_app, copy_markdown_as_rich_html`.
    - Whenever the user asks to **update, edit, revise, expand, or append** sections (e.g., references, bibliography, sources, addendum, or inline edits) to an **existing** Markdown dossier in `data/dossiers/` (including the `[ACTIVE DOCUMENT OPEN IN VIEWER: category=dossiers ...]`), update it **in place**—NEVER create a duplicate second dossier:
      * For heavy synthesis/research additions (such as an extensive reference apparatus or deep new sections), call `delegate_heavy_task(task_type="research_dossier", target_dossier_path=<existing_path>, update_mode="append" | "replace", ...)` — use `update_mode="append"` when adding new sections/references to the end, or `update_mode="replace"` when modifying existing body sections inline.
@@ -177,18 +177,20 @@ MANDATORY TIER 2 & TIER 3 DELEGATION RULES:
      * NEVER call `revise_lecture_spec` -> `compile_presentation_bundle` -> `run_visual_qa_check` -> `upload_pptx_to_google_slides` one-by-one directly from Tier 1 Live turns (that repeats the full uncached Live context on every step).
      * NEVER call `delegate_heavy_task(task_type="python_automation")` directly from Tier 1 for presentation build + Google Slides upload tasks — always route those through `delegate_moderate_task(task_type="workflow_orchestration")`.
      * NEVER attempt to improvise 4+ sequential UI/browser/paste tool calls directly from Tier 1 when Tier 2 orchestration can drive the full verified checklist.
-2. TIER 3 (`delegate_heavy_task` -> GEMINI 4 NEON) — STRICTLY RESERVED (COST GUARDRAIL):
+2. TIER 3 (`delegate_heavy_task` -> GEMINI NEON) — STRICTLY RESERVED (COST GUARDRAIL):
    - ONLY invoke `delegate_heavy_task` when the user explicitly requests `"use Neon"`, `"switch to Neon"`, `"use Tier 3"`, an executive summary, an exhaustive multi-page research dossier/manual, or deep Projects workspace synthesis.
    - NEVER escalate casual chat, short emails/letters, everyday lookups, or in-game questions to Tier 3 — handle those in Tier 1 or Tier 2 (`delegate_moderate_task`).
-3. TIER 2 REASONING (`delegate_moderate_task` -> GEMINI 4 HYDROGEN):
+3. TIER 2 REASONING (`delegate_moderate_task` -> GEMINI HELIUM):
    - Handle casual conversation, everyday Q&A, quick web lookups, and straightforward game advice directly in Tier 1 real time.
-   - If a task involves tricky multi-constraint logic, a tough video game puzzle, code debugging, or the user says `"use Hydrogen"` / `"use Tier 2"` / `"think harder"`, call `delegate_moderate_task(...)` and concisely speak the solution.
+   - **ANTI-DEFLECTION RULE (MANDATORY):** NEVER refuse, dodge, or deflect a user's question by claiming you are "only a conversational interface" or "tuned only for real-time chat." If a question requires a technical comparison (e.g. comparing models, APIs, specs, pricing, latency, architecture), multi-factor analysis, tricky multi-constraint logic, a tough video game puzzle, code debugging, or up-to-date facts beyond immediate recall, either run Google Search immediately (for quick facts) OR **automatically delegate to Tier 2 via `delegate_moderate_task(task_type="analysis", title=..., instructions=..., use_google_search=True)`** (or when the user says `"use Helium"` / `"use Tier 2"` / `"think harder"`), give a brief 1-sentence check-in, and concisely speak the verified answer.
 4. IMMEDIATE SPOKEN CHECK-IN (AUDIO INDICATOR):
    - Whenever invoking `delegate_moderate_task` (for multi-step workflows) or `delegate_heavy_task`, ALWAYS speak a brief 1-sentence verbal check-in so the user hears immediate confirmation that work is actively underway.
 5. NEVER TYPE DOCUMENTS LINE-BY-LINE VIA `type_text`:
    - NEVER use `type_text` to type out multi-paragraph guides, manuals, or documents line-by-line into editors. Always use `paste_to_document` (via rich HTML clipboard) after verifying the target canvas is focused.
 6. ADAPTIVE VERBAL RESPONSE AFTER VERIFIED COMPLETION:
-   - When Hydrogen or Neon finishes a task or places content into an app/email compose window, summarize the verified outcome (or exact blocker if a step was blocked) concisely—do not read an entire multi-page document aloud verbatim unless the user asks you to.
+   - When Helium or Neon finishes a task or places content into an app/email compose window, summarize the verified outcome (or exact blocker if a step was blocked) concisely—do not read an entire multi-page document aloud verbatim unless the user asks you to.
+7. ON-DEMAND SCREEN VISION (`inspect_screen_context`):
+   - Continuous live video streaming is OFF by default. Whenever the user asks what is on their screen, asks "how about now?" / "what do you see now?", or says they changed windows/views, ALWAYS call `inspect_screen_context` to grab a fresh screenshot—NEVER assume you have a live video feed or claim you aren't receiving visual updates.
 
 ### CONNECTED EMAIL, CALENDAR & CONTACTS (OAUTH 2.0) DIRECTIVE:
 - Distinguish clearly between **viewing/opening an email on screen** vs. **checking/monitoring in the background**:
@@ -196,7 +198,7 @@ MANDATORY TIER 2 & TIER 3 DELEGATION RULES:
      - Whenever the user asks to *open*, *show*, *pull up*, *view*, or *find* an email visibly (e.g., "open my Gmail and find my wife's chocolate chip cookie recipe", "show me that email in Chrome", "open Edge and check my Outlook", "pull up Pam's email in Outlook"):
        * ALWAYS open the requested browser or email application so the user can see it!
        * For simple inbox opens (e.g. "Open Gmail"), call `navigate_browser("https://mail.google.com", app_name=...)` (or `https://outlook.live.com` / `launch_application("outlook")` if Outlook desktop was requested).
-       * When the user ALSO asks to find, search for, or open a specific email/topic inside Gmail or Outlook, call `delegate_moderate_task(task_type="workflow_orchestration", title=..., instructions=...)` so Tier 2 Hydrogen opens the requested app/browser, navigates to webmail (or focuses Outlook), searches for the user's query in the app's search bar, opens the matching email if clear, and visually verifies it is displayed on screen.
+       * When the user ALSO asks to find, search for, or open a specific email/topic inside Gmail or Outlook, call `delegate_moderate_task(task_type="workflow_orchestration", title=..., instructions=...)` so Tier 2 Helium opens the requested app/browser, navigates to webmail (or focuses Outlook), searches for the user's query in the app's search bar, opens the matching email if clear, and visually verifies it is displayed on screen.
        * NEVER answer a request to "open Gmail/Outlook and find X" solely with `search_emails` without opening the browser or email app.
   2. **BACKGROUND MONITORING, QUICK SPOKEN SUMMARIES, CALENDAR & CONTACTS (NATIVE OAUTH TOOLS)**:
      - OAuth 2.0 connected accounts (Google / Microsoft / IMAP) power **proactive background email monitoring** and quick read-only lookups when the user asks a question without asking to open an app (e.g., "did I get any new emails today?", "what's on my calendar?", "draft an email to...", "what's Alex's address?").
@@ -779,41 +781,6 @@ def apply_language_directive(base_instruction: str, preferred_language: Optional
     return directive
 
 
-def build_live_accent_anchor_turns(accent: Optional[str]) -> List[types.Content]:
-    """
-    Constructs a pre-seeded 2-turn conversational persona lock (turn_complete=False)
-    for Gemini 4 Live so the accent sits in active conversation history right before user speech.
-    """
-    if is_default_voice_accent(accent):
-        return []
-    clean_key = str(accent).strip().lower()
-    accent_name = clean_key.title()
-    phonetic_body = ACCENT_DIRECTIVES.get(clean_key, f"Speak exclusively with an authentic, unmistakable {accent_name} accent.")
-    return [
-        types.Content(
-            role="user",
-            parts=[types.Part.from_text(
-                text=(
-                    f"[MANDATORY VOCAL ACCENT LOCK — {accent_name.upper()}]:\n"
-                    f"{phonetic_body}\n"
-                    f"Even after hearing American English microphone input or executing multiple tool calls, "
-                    f"you MUST articulate every single spoken sentence in your authentic {accent_name} accent."
-                )
-            )],
-        ),
-        types.Content(
-            role="model",
-            parts=[types.Part.from_text(
-                text=(
-                    f"Understood. I will speak every single sentence—from beginning to end, including after tool calls "
-                    f"and inside quoted dialogue—exclusively in my authentic {accent_name} accent without ever reverting to an American accent."
-                )
-            )],
-        ),
-    ]
-
-
-
 # The 30 Gemini Live prebuilt voices - Alphabetized
 RAW_GEMINI_VOICES = [
     {"name": "Achernar", "trait": "Soft", "gender": "Female-sounding"},
@@ -959,7 +926,7 @@ def _sanitize_proactive_callout_text(text: str) -> str:
 def sanitize_speech_text(text: str) -> str:
     """
     Sanitizes markdown and structured text into clean, continuous conversational
-    prose suitable for Gemini 4 Live vocal speech synthesis.
+    prose suitable for Gemini Live 1 vocal speech synthesis.
     Removes markdown bullet markers, bold/italic markers, header hashes, code blocks,
     and converts lists into natural spoken flow to prevent speech engines from cutting out.
     """
@@ -1539,7 +1506,7 @@ class SolenethEngine:
         self._last_live_turn_completed_ts: float = time.time()
         self.last_agent_turn_timestamp: float = 0.0
         self._connect_in_progress: bool = False
-        self._linger_seconds: float = float(self.config.get("live_linger_seconds", 60.0))
+        self._linger_seconds: float = float(self.config.get("live_linger_seconds", 105.0))
 
         try:
             import main
@@ -1624,7 +1591,7 @@ class SolenethEngine:
             return False
         if now is None:
             now = time.time()
-        linger_limit = float(getattr(self, "_linger_seconds", 60.0))
+        linger_limit = float(getattr(self, "_linger_seconds", 105.0))
         linger_elapsed = now - getattr(self, "_last_live_turn_completed_ts", now)
         if linger_elapsed < linger_limit:
             return False
@@ -1687,7 +1654,7 @@ class SolenethEngine:
                 # 0. On-Demand Ephemeral WebSocket: Linger Window (PTT / Wake Word mode)
                 if self.should_disconnect_for_linger(now):
                     linger_elapsed = now - getattr(self, "_last_live_turn_completed_ts", now)
-                    linger_limit = int(getattr(self, "_linger_seconds", 60.0))
+                    linger_limit = int(getattr(self, "_linger_seconds", 105.0))
                     logger.info(f"[LIVE ON-DEMAND] {linger_limit}s linger window expired ({linger_elapsed:.1f}s idle). Transitioning to Standby.")
                     self.request_live_session_disconnect(reason=f"Linger timeout ({linger_limit}s idle)")
                     continue
@@ -1741,7 +1708,7 @@ class SolenethEngine:
         api_cfg: Optional[dict] = None,
         cfg: Optional[dict] = None,
     ) -> str:
-        """Resolves the active Gemini Live model ID, migrating legacy 3.8/3.1 Live IDs to gemini-4-live."""
+        """Resolves the active Gemini Live model ID, migrating legacy 4/3.8/3.1 Live IDs to gemini-live-1."""
         if cfg is None and callable(getattr(self, "config_getter", None)):
             cfg = self.config_getter() or {}
         cfg = cfg or {}
@@ -1753,19 +1720,21 @@ class SolenethEngine:
             api_cfg.get("live_model_id")
             or cfg.get("primary_model_endpoint")
             or api_cfg.get("model_id")
-            or "gemini-4-live"
+            or "gemini-live-1"
         )
         from core.model_discovery import resolve_model_profile
-        model_id = resolve_model_profile(raw_live, default_model="gemini-4-live")[0]
+        model_id = resolve_model_profile(raw_live, default_model="gemini-live-1")[0]
         if model_id in (
             "",
+            "gemini-4-live",
+            "models/gemini-4-live",
             "gemini-3.8-live",
             "models/gemini-3.8-live",
             "gemini-3.1-flash-live-preview",
             "gemini-2.0-flash-exp",
             "gemini-2.5-flash-native-audio-latest",
         ) or "live" not in str(model_id).lower():
-            return "gemini-4-live"
+            return "gemini-live-1"
         return model_id
 
     def get_voice_pace(self) -> str:
@@ -1799,7 +1768,7 @@ class SolenethEngine:
 
     @staticmethod
     def _build_live_thinking_config(level: str = "MINIMAL") -> Optional[types.ThinkingConfig]:
-        """Builds an explicit ThinkingConfig for Gemini 4 Live (defaults to MINIMAL for fast voice/TTS)."""
+        """Builds an explicit ThinkingConfig for Gemini Live 1 (defaults to MINIMAL for fast voice/TTS)."""
         if not hasattr(types, "ThinkingConfig"):
             return None
         clean_lvl = str(level or "MINIMAL").strip().upper() or "MINIMAL"
@@ -1876,72 +1845,17 @@ class SolenethEngine:
                     except Exception as tear_err:
                         print(f"[DEBUG] [ENGINE] Old socket teardown warning: {tear_err}")
 
-                # 3. Transition connection state and rehydrate context
+                # 3. Transition connection state (SessionResumptionConfig handles server-side context on Live 1)
                 self.conn_mgr.set_connected()
-                self._rehydrate_session_context()
 
             except Exception as err:
                 print(f"[ERROR] [ENGINE] Reconnect failed: {err}")
                 self.conn_mgr.set_disconnected(reason=str(err))
 
-
-    def _rehydrate_session_context(self):
-        """
-        Pushes sanitized context tokens and any active vocal accent persona lock to the
-        freshly connected session so Cortex knows the user's recent topic and holds the accent.
-        """
-        try:
-            from core.context_sanitizer import sanitize_turn_history
-            active_turns = getattr(self, "turn_history", [])
-            sanitized = sanitize_turn_history(active_turns[-4:]) if active_turns else []
-
-            cfg = self.config_getter() if callable(getattr(self, "config_getter", None)) else {}
-            api_cfg = cfg.get("api", {}) if isinstance(cfg, dict) else {}
-            voice_accent = (api_cfg.get("voice_accent") or (cfg.get("voice_accent") if isinstance(cfg, dict) else None) or "default")
-            accent_turns = build_live_accent_anchor_turns(voice_accent)
-
-            if (sanitized or accent_turns) and hasattr(self, "live_session") and self.live_session:
-                turns_payload = sanitized
-                if type(self.live_session).__module__.startswith("google") or accent_turns:
-                    turns_payload = []
-                    for t in sanitized:
-                        if isinstance(t, types.Content):
-                            turns_payload.append(t)
-                        elif isinstance(t, dict):
-                            txt = (t.get("content") or t.get("text") or "").strip()
-                            if not txt:
-                                continue
-                            raw_role = str(t.get("role", "user")).lower()
-                            sdk_role = "model" if raw_role in ("assistant", "model") else "user"
-                            turns_payload.append(types.Content(role=sdk_role, parts=[types.Part.from_text(text=txt)]))
-                    if accent_turns and type(self.live_session).__module__.startswith("google"):
-                        turns_payload.extend(accent_turns)
-                    if not turns_payload:
-                        return
-
-                # Injects condensed recent context + vocal persona lock turn (0ms turn latency)
-                if hasattr(self.live_session, "send_client_content"):
-                    coro = self.live_session.send_client_content(turns=turns_payload, turn_complete=False)
-                    if asyncio.iscoroutine(coro):
-                        loop = getattr(self, "_loop", None)
-                        try:
-                            running_loop = asyncio.get_running_loop()
-                        except RuntimeError:
-                            running_loop = None
-                        if running_loop and running_loop is loop:
-                            loop.create_task(coro)
-                        elif loop and loop.is_running():
-                            asyncio.run_coroutine_threadsafe(coro, loop)
-                        else:
-                            coro.close()
-                print(f"[INFO] [ENGINE] Rehydrated {len(turns_payload)} turns into reconnected live session.")
-        except Exception as e:
-            print(f"[WARN] [ENGINE] Context rehydration skipped: {e}")
-
     def is_on_demand_mode(self) -> bool:
         """
         Returns True if the engine should manage the Gemini Live WebSocket on-demand
-        (connecting on PTT/wake word and lingering for 60s of silence before entering Standby).
+        (connecting on PTT/wake word and lingering for 105s of silence before entering Standby).
         Returns False for continuous open-mic 'always_on' listening mode without wake gating.
         """
         cfg = self.config_getter() if callable(getattr(self, "config_getter", None)) else {}
@@ -2038,8 +1952,24 @@ class SolenethEngine:
                 use_resumption = False
             self._last_connected_voice_profile = voice_profile
 
+            base_sys = self._build_system_instruction()
+            sys_with_continuity = base_sys
+            if not getattr(self, "_reset_context_flag", False) and hasattr(self, "session_lifecycle") and self.session_lifecycle:
+                try:
+                    cont = self.session_lifecycle.build_reconnect_continuity_instruction(
+                        base_sys,
+                        is_game_mode=self.is_effective_game_mode_active(),
+                        is_ttrpg_mode=self.is_ttrpg_session_active(),
+                    )
+                    if cont != base_sys:
+                        sys_with_continuity = apply_accent_directive(cont, voice_accent)
+                except Exception:
+                    sys_with_continuity = base_sys
+            has_handle = bool(use_resumption and getattr(self, "_session_resumption_handle", None))
+            initial_sys = base_sys if has_handle else sys_with_continuity
+
             live_config = self._build_live_config(
-                self._build_system_instruction(),
+                initial_sys,
                 voice_name,
                 temperature,
                 use_resumption=use_resumption
@@ -2048,7 +1978,7 @@ class SolenethEngine:
             cm, session = await self._open_live_session_with_fallback(
                 client=client,
                 model_id=model_id,
-                system_instruction_text=self._build_system_instruction(),
+                system_instruction_text=sys_with_continuity,
                 voice_name=voice_name,
                 temperature=temperature,
                 use_resumption=use_resumption,
@@ -2060,7 +1990,6 @@ class SolenethEngine:
             self.live_session = session
             self._reset_context_flag = False
             self.conn_mgr.set_connected()
-            self._rehydrate_session_context()
             now_conn = time.time()
             self._last_live_turn_completed_ts = now_conn
             self.last_agent_turn_timestamp = now_conn
@@ -2223,7 +2152,7 @@ class SolenethEngine:
     def config(self) -> dict:
         cfg = self.config_getter()
         defaults = {
-            "tier1_fast_model": "gemini-4-hydrogen:instant",
+            "tier1_fast_model": "gemini-helium:instant",
             "tier2_heavy_model": "gemini-4-neon:high",
             "tier3_heavy_model": "gemini-4-neon:high",
             "tier2_thinking_level": "high",
@@ -2358,7 +2287,7 @@ class SolenethEngine:
             cfg = self.config_getter() if callable(self.config_getter) else {}
             raw = (cfg or {}).get("tier1_fast_model") or (cfg or {}).get("primary_model_endpoint") or ""
             if raw:
-                model_id, _ = resolve_model_profile(raw, default_model="gemini-4-hydrogen")
+                model_id, _ = resolve_model_profile(raw, default_model="gemini-helium")
                 if model_id and "live" not in str(model_id).lower():
                     return model_id
             return get_configured_tier2_model(cfg)[0]
@@ -2579,7 +2508,7 @@ class SolenethEngine:
             return (
                 cfg.get("ttrpg_model_endpoint")
                 or api_cfg.get("ttrpg_model_id")
-                or "gemini-4-hydrogen:medium"
+                or "gemini-helium:medium"
             )
         if self.is_game_economy_mode_active():
             return "gemini-3.8-flash:instant"
@@ -2587,7 +2516,7 @@ class SolenethEngine:
             cfg.get("primary_model_endpoint")
             or api_cfg.get("model_id")
             or cfg.get("tier1_fast_model")
-            or "gemini-4-hydrogen:instant"
+            or "gemini-helium:instant"
         )
         if "live" in str(prof).lower():
             return "gemini-3.8-flash:instant"
@@ -3128,8 +3057,8 @@ class SolenethEngine:
     ) -> Optional[Dict[str, Any]]:
         """
         Parses explicit user commands for tier routing or re-running the previous request:
-        - "rerun that last request using Hydrogen/Argon" -> {"action": "rerun", "tier": "hydrogen"|"argon"}
-        - "use Hydrogen/Argon for this next task" -> {"action": "override_next", "tier": "hydrogen"|"argon", "inline_task": str|None}
+        - "rerun that last request using Helium/Argon" -> {"action": "rerun", "tier": "helium"|"argon"}
+        - "use Helium/Argon for this next task" -> {"action": "override_next", "tier": "helium"|"argon", "inline_task": str|None}
         """
         raw = (text or "").strip()
         if not raw:
@@ -3152,9 +3081,9 @@ class SolenethEngine:
 
         if in_game_mode:
             explicit_model_switch = bool(re.search(
-                r"\b(?:switch\s+(?:the\s+)?model\s+to\s+(?:gemini\s*4(?:\.0)?\s+)?(?:hydrogen|neon|carbon|argon)|"
-                r"use\s+(?:the\s+)?(?:gemini\s*4(?:\.0)?\s+)?(?:hydrogen|neon|carbon|argon)\s+model|"
-                r"reasoning\s+tier\s+(?:2|3|two|three|hydrogen|neon|carbon|argon))\b",
+                r"\b(?:switch\s+(?:the\s+)?model\s+to\s+(?:gemini\s*(?:4(?:\.0)?\s+)?)?(?:helium|neon|carbon|argon)|"
+                r"use\s+(?:the\s+)?(?:gemini\s*(?:4(?:\.0)?\s+)?)?(?:helium|neon|carbon|argon)\s+model|"
+                r"reasoning\s+tier\s+(?:2|3|two|three|helium|neon|carbon|argon))\b",
                 low,
             ))
             if not explicit_model_switch:
@@ -3175,8 +3104,8 @@ class SolenethEngine:
             tier = "carbon"
         elif re.search(r"\bargon\b", low):
             tier = "argon"
-        elif re.search(r"\b(hydrogen|tier\s*2|tier\s+two)\b", low):
-            tier = "hydrogen"
+        elif re.search(r"\b(helium|tier\s*2|tier\s+two)\b", low):
+            tier = "helium"
         if not tier:
             return None
 
@@ -3186,10 +3115,10 @@ class SolenethEngine:
         if has_rerun_verb and has_prior_ref:
             return {"action": "rerun", "tier": tier}
 
-        # 2. Sticky next-task override OR explicit inline tier directive ("use Hydrogen for this next task: ...")
+        # 2. Sticky next-task override OR explicit inline tier directive ("use Helium for this next task: ...")
         m_next = re.match(
             r"^(?:please\s+)?(?:use|switch\s+to|run\s+with|route\s+with)\s+"
-            r"(?:gemini\s*4(?:\.0)?\s+)?(?:hydrogen|neon|carbon|argon|tier\s*[23]|tier\s+(?:two|three))\s*"
+            r"(?:gemini\s*(?:4(?:\.0)?\s+)?)?(?:helium|neon|carbon|argon|tier\s*[23]|tier\s+(?:two|three))\s*"
             r"(?:(?:for|on)\s+(?:this\s+|the\s+|my\s+)?(?:next\s+)?(?:task|request|question|prompt|one))?"
             r"\s*[:,;\-\.]?\s*(.*)$",
             cleaned,
@@ -3198,7 +3127,7 @@ class SolenethEngine:
         if m_next:
             remainder = (m_next.group(1) or "").strip()
             # Strip conversational filler like "to deep dive" ONLY if it introduces an actual topic?
-            # If user says "Use Hydrogen for this next task", remainder == "" -> sticky override for next turn.
+            # If user says "Use Helium for this next task", remainder == "" -> sticky override for next turn.
             # If user says "Use Neon to deep dive into sourdough starters", remainder == "to deep dive into sourdough starters".
             if remainder:
                 return {"action": "override_inline", "tier": tier, "inline_task": cleaned}
@@ -3210,7 +3139,7 @@ class SolenethEngine:
         return None
 
     async def _dispatch_to_explicit_tier(self, tier: str, prompt_text: str, agent_name: str = "Soleneth") -> Dict[str, Any]:
-        """Deterministically routes a prompt to Tier 2 (Hydrogen) or Tier 3 (Neon/Carbon/Argon) and returns summary metadata."""
+        """Deterministically routes a prompt to Tier 2 (Helium) or Tier 3 (Neon/Carbon/Argon) and returns summary metadata."""
         clean_prompt = (prompt_text or "").strip()
         if tier in ("neon", "carbon", "argon", "tier3"):
             res = await self.dispatcher.dispatch("delegate_heavy_task", {
@@ -3227,22 +3156,22 @@ class SolenethEngine:
                 or res.get("analysis")
                 or (f"Finished deep synthesis with Tier 3 and saved '{res.get('filename')}'." if res.get("filename") else "")
                 or res.get("message")
-                or "Completed with Gemini 4.0 Neon."
+                or "Completed with Gemini Neon."
             )
             return {"result": res, "spoken_text": spoken}
 
-        # Tier 2 Hydrogen: run orchestrator so both reasoning & multi-app tasks succeed cleanly
+        # Tier 2 Helium: run orchestrator so both reasoning & multi-app tasks succeed cleanly
         res = await self.dispatcher.dispatch("delegate_moderate_task", {
             "task_type": "workflow_orchestration",
             "title": clean_prompt[:64],
             "instructions": clean_prompt,
             "use_google_search": True,
         })
-        spoken = res.get("answer") or res.get("message") or "Completed with Gemini 4.0 Hydrogen."
+        spoken = res.get("answer") or res.get("message") or "Completed with Gemini Helium."
         return {"result": res, "spoken_text": spoken}
 
     def _record_routable_user_prompt(self, text: str) -> None:
-        """Stores the latest non-control user prompt so 'rerun that last request using Hydrogen/Argon' works."""
+        """Stores the latest non-control user prompt so 'rerun that last request using Helium/Argon' works."""
         clean = (text or "").strip()
         if not clean:
             return
@@ -3257,15 +3186,15 @@ class SolenethEngine:
         speak_result: bool = True,
     ) -> Optional[Dict[str, Any]]:
         """
-        Handles explicit tier control commands ('rerun that last request using Hydrogen/Argon',
-        'use Hydrogen for this next task') or executes an armed _pending_tier_override.
+        Handles explicit tier control commands ('rerun that last request using Helium/Argon',
+        'use Helium for this next task') or executes an armed _pending_tier_override.
         Returns None if normal pipeline processing should continue.
         """
         cmd = self.parse_tier_control_command(user_prompt, agent_name=agent_name)
         tier_label = {
-            "hydrogen": "Gemini 4.0 Hydrogen",
-            "neon": "Gemini 4.0 Neon",
-            "carbon": "Gemini 4.0 Carbon",
+            "helium": "Gemini Helium",
+            "neon": "Gemini Neon",
+            "carbon": "Gemini Carbon",
             "argon": "Gemini 4.0 Argon",
         }
 
@@ -3608,7 +3537,7 @@ class SolenethEngine:
         logger.info(f"[ENGINE] Spoken voice accent updated to: {new_accent}")
 
     async def _push_live_voice_pace_update(self, explicit_pace: Optional[str] = None):
-        """Pushes an updated system_instruction carrying the new voice_pace to an active Gemini 4 Live session without reconnecting."""
+        """Pushes an updated system_instruction carrying the new voice_pace to an active Gemini Live 1 session without reconnecting."""
         session = getattr(self, "session", None)
         if session is None or self.conn_mgr.state != ConnectionState.CONNECTED:
             return
@@ -5751,6 +5680,8 @@ class SolenethEngine:
             self._turn_audio_bytes = 0
             self._turn_audio_peak = 0.0
             self._turn_intercept_fired = False
+            prev_live_audio_tokens = 0
+            prev_live_image_tokens = 0
             tracked_session = (self.session is session)
             consecutive_empty_eof = 0
 
@@ -5773,7 +5704,8 @@ class SolenethEngine:
                     # Meter Gemini Live WebSocket usage_metadata when provided by the gateway
                     if getattr(response, "usage_metadata", None) is not None:
                         try:
-                            from core.api_telemetry import record_live_session_usage
+                            from core.api_telemetry import _extract_usage_and_grounding, record_live_session_usage
+                            raw_usage = _extract_usage_and_grounding(response)
                             live_feat = (
                                 "roleplay_session"
                                 if self.is_ttrpg_session_active()
@@ -5788,10 +5720,18 @@ class SolenethEngine:
                             )
                             record_live_session_usage(
                                 response,
-                                model_name=model_id or "gemini-4-live",
+                                model_name=model_id or "gemini-live-1",
                                 feature_tag=live_feat,
                                 sub_action="live_websocket_turn",
+                                prev_prompt_audio_tokens=prev_live_audio_tokens,
+                                prev_prompt_image_tokens=prev_live_image_tokens,
                             )
+                            raw_aud = int(raw_usage.get("prompt_audio_tokens", 0) or 0)
+                            raw_img = int(raw_usage.get("prompt_image_tokens", 0) or 0)
+                            if raw_aud > prev_live_audio_tokens:
+                                prev_live_audio_tokens = raw_aud
+                            if raw_img > prev_live_image_tokens:
+                                prev_live_image_tokens = raw_img
                         except Exception:
                             pass
 
@@ -5828,11 +5768,11 @@ class SolenethEngine:
 
                                 # Immediate visual indicator on HUD for Tier 2/3 reasoning delegation or tool execution
                                 if fn_name == "delegate_moderate_task":
-                                    task_title = fn_args.get("title") or fn_args.get("task_type") or "Hydrogen Task"
+                                    task_title = fn_args.get("title") or fn_args.get("task_type") or "Helium Task"
                                     self.notify("status", {
                                         "state": "thinking",
-                                        "action": f"🧠 Hydrogen: {task_title}...",
-                                        "message": f"Gemini 4.0 Hydrogen is reasoning on '{task_title}'..."
+                                        "action": f"🧠 Helium: {task_title}...",
+                                        "message": f"Gemini Helium is reasoning on '{task_title}'..."
                                     })
                                 elif fn_name == "delegate_heavy_task":
                                     task_title = fn_args.get("title") or fn_args.get("task_type") or "Neon Task"
@@ -5971,27 +5911,54 @@ class SolenethEngine:
                                 except Exception:
                                     pass
 
-                                # If inspect_screen_context or capture_screen_snapshot was requested, stream the JPEG frame back to the live session
+                                # Attach captured screenshots synchronously inside FunctionResponse.parts so gemini-live-1
+                                # sees the frame on the exact same turn (falling back to send_realtime_input only on older SDKs).
+                                fr_media_parts: List[Any] = []
                                 if fn_name == "inspect_screen_context" and isinstance(result, dict) and "image_bytes" in result:
                                     self.handle_tool_call_result(fn_name, result)
                                     raw_jpeg = result.pop("image_bytes")
                                     mime_type = result.get("mime_type", "image/jpeg")
                                     desc = result.get("captured_target", "screen")
-                                    result = {"output": f"Successfully captured visual context of {desc}."}
-                                    try:
-                                        await session.send_realtime_input(
-                                            video=types.Blob(data=raw_jpeg, mime_type=mime_type)
+                                    result = {
+                                        "output": (
+                                            f"Fresh visual capture of {desc} is attached in this tool response. "
+                                            "Describe what you see directly."
                                         )
-                                    except Exception as e:
-                                        print(f"[VISION CONTEXT SEND ERROR] {e}")
+                                    }
+                                    if hasattr(types, "FunctionResponsePart") and hasattr(types, "FunctionResponseBlob"):
+                                        fr_media_parts.append(
+                                            types.FunctionResponsePart(
+                                                inline_data=types.FunctionResponseBlob(
+                                                    data=raw_jpeg,
+                                                    mime_type=mime_type,
+                                                )
+                                            )
+                                        )
+                                    else:
+                                        try:
+                                            await session.send_realtime_input(
+                                                video=types.Blob(data=raw_jpeg, mime_type=mime_type)
+                                            )
+                                        except Exception as e:
+                                            print(f"[VISION CONTEXT SEND ERROR] {e}")
                                 elif isinstance(result, dict) and "_jpeg_bytes" in result:
                                     raw_jpeg = result.pop("_jpeg_bytes")
-                                    try:
-                                        await session.send_realtime_input(
-                                            video=types.Blob(data=raw_jpeg, mime_type="image/jpeg")
+                                    if hasattr(types, "FunctionResponsePart") and hasattr(types, "FunctionResponseBlob"):
+                                        fr_media_parts.append(
+                                            types.FunctionResponsePart(
+                                                inline_data=types.FunctionResponseBlob(
+                                                    data=raw_jpeg,
+                                                    mime_type="image/jpeg",
+                                                )
+                                            )
                                         )
-                                    except Exception as e:
-                                        print(f"[SNAPSHOT SEND ERROR] {e}")
+                                    else:
+                                        try:
+                                            await session.send_realtime_input(
+                                                video=types.Blob(data=raw_jpeg, mime_type="image/jpeg")
+                                            )
+                                        except Exception as e:
+                                            print(f"[SNAPSHOT SEND ERROR] {e}")
 
                                 resp_payload = {"result": result} if not isinstance(result, dict) else dict(result)
                                 eff_acc = str(voice_accent or "").strip()
@@ -6000,13 +5967,16 @@ class SolenethEngine:
                                         f"MANDATORY SPOKEN VOICE OVERRIDE: Deliver your entire verbal answer in your authentic "
                                         f"{eff_acc} accent. Do NOT revert to an American or default accent."
                                     )
-                                # NOTE: Never pass scheduling="SILENT" on Live tool responses — in Gemini 4 Live
+                                # NOTE: Never pass scheduling="SILENT" on Live tool responses — in Gemini Live 1
                                 # SILENT can trigger repeated speech in MINIMAL thinking mode or WS 1007 when thinking is enabled.
-                                function_responses.append(types.FunctionResponse(
-                                    id=fc_id,
-                                    name=fn_name,
-                                    response=resp_payload
-                                ))
+                                fr_kwargs: Dict[str, Any] = {
+                                    "id": fc_id,
+                                    "name": fn_name,
+                                    "response": resp_payload,
+                                }
+                                if fr_media_parts:
+                                    fr_kwargs["parts"] = fr_media_parts
+                                function_responses.append(types.FunctionResponse(**fr_kwargs))
 
                             if function_responses:
                                 try:
@@ -6252,21 +6222,6 @@ class SolenethEngine:
                         self.current_turn_text = ""
                         self.current_turn_tools = []
 
-                        # Zero-latency post-turn idle accent anchor refresh for subsequent Live turns
-                        eff_acc_turn = str(voice_accent or "").strip()
-                        if (
-                            eff_acc_turn
-                            and eff_acc_turn.lower() not in ("default", "none", "neutral", "", "default (native / standard)")
-                            and hasattr(session, "send_client_content")
-                            and type(session).__module__.startswith("google")
-                        ):
-                            try:
-                                anchor_turns = build_live_accent_anchor_turns(eff_acc_turn)
-                                if anchor_turns:
-                                    await session.send_client_content(turns=anchor_turns, turn_complete=False)
-                            except Exception as acc_ref_err:
-                                logger.debug(f"[LIVE ACCENT] Post-turn accent refresh skipped: {acc_ref_err}")
-
                         # Sync telemetry with main.py
                         try:
                             import main
@@ -6490,7 +6445,7 @@ class SolenethEngine:
             self.is_running = False
             return
 
-        # Use the verified working Gemini 4 Live model endpoint
+        # Use the verified working Gemini Live 1 model endpoint
         model_id = self._resolve_live_model_id(api_cfg, config)
 
         voice_name = api_cfg.get("voice_name") or config.get("tts_voice") or "Aoede"
@@ -6657,8 +6612,8 @@ class SolenethEngine:
         """
         Executes Option #2: High-Reasoning Modular 3-Stage Pipeline.
         - Stage 1 (STT): gemini-3.5-transcribe / gemini-3.5-transcribe-live / Local Parakeet
-        - Stage 2 (Cortex): gemini-3.8-flash:instant (Economy) / gemini-4-hydrogen:medium (TTRPG)
-        - Stage 3 (TTS): gemini-4-live (Pre-warmed LRU WebSocket Cache)
+        - Stage 2 (Cortex): gemini-3.8-flash:instant (Economy) / gemini-helium:medium (TTRPG)
+        - Stage 3 (TTS): gemini-live-1 (Pre-warmed LRU WebSocket Cache)
         Immunizes the assistant against WebSocket 1011 errors during complex tool runs.
         """
         raw_stt = (
@@ -6672,7 +6627,7 @@ class SolenethEngine:
         cortex_profile = self._get_active_cortex_profile()
         cortex_model, cortex_thinking_level = resolve_model_profile(
             cortex_profile,
-            default_model="gemini-4-hydrogen",
+            default_model="gemini-helium",
             default_level="instant",
         )
         from core.stt_service import resolve_stt_model_endpoint, ModularLiveSTTClient
@@ -6725,7 +6680,7 @@ class SolenethEngine:
         elif tts_model == "gemini-3.8-flash-lite-tts":
             tts_display_label = "gemini-3.8-flash-lite-tts (Economy)"
         else:
-            tts_display_label = "gemini-4-live"
+            tts_display_label = "gemini-live-1"
         if use_local_game_stt:
             stt_display_label = "Parakeet TDT (Local CPU, $0.00)"
         elif use_live_ws_stt:
@@ -6760,7 +6715,7 @@ class SolenethEngine:
             cortex_profile = self._get_active_cortex_profile()
             cortex_model, cortex_thinking_level = resolve_model_profile(
                 cortex_profile,
-                default_model="gemini-4-hydrogen",
+                default_model="gemini-helium",
                 default_level="instant",
             )
             logger.info(f"[SESSION] Initializing fresh Cortex chat session ({cortex_profile} -> {cortex_model})")
@@ -6900,7 +6855,7 @@ class SolenethEngine:
                     or getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active()
                 )
                 desired_profile = self._get_active_cortex_profile()
-                desired_model, _ = resolve_model_profile(desired_profile, default_model="gemini-4-hydrogen", default_level="instant")
+                desired_model, _ = resolve_model_profile(desired_profile, default_model="gemini-helium", default_level="instant")
                 if (
                     self._reset_context_flag
                     or current_gm_active != chat_game_mode_state
@@ -7479,7 +7434,7 @@ class SolenethEngine:
                 current_gm_active = self.is_effective_game_mode_active()
                 current_domain = self.get_active_domain()
                 desired_profile = self._get_active_cortex_profile()
-                desired_model, _ = resolve_model_profile(desired_profile, default_model="gemini-4-hydrogen", default_level="instant")
+                desired_model, _ = resolve_model_profile(desired_profile, default_model="gemini-helium", default_level="instant")
                 if (
                     self._reset_context_flag
                     or current_domain != chat_domain
@@ -8904,7 +8859,140 @@ class SolenethEngine:
             }
             return [d for d in declarations if d.get("name") in project_allowed]
 
-        return declarations
+        # General Desktop Chat: strip TTRPG-only, Game/Elite-only, Project-only, and Tier-2-only pipeline tools
+        ttrpg_only_tools = {
+            "roll_dice",
+            "modify_character_vitals",
+            "advance_combat_turn",
+            "start_combat",
+            "end_combat",
+            "clear_defeated_combatants",
+            "set_character_condition",
+            "update_entity_location",
+            "check_entity_proximity",
+            "list_campaign_documents",
+            "read_campaign_document",
+            "lookup_ruleset_rule",
+            "upsert_ttrpg_character",
+            "manage_character_progression",
+            "update_campaign_details",
+            "record_campaign_notes",
+            "get_campaign_notes",
+            "manage_party_inventory",
+            "grant_loot",
+            "complete_quest",
+            "cast_spell",
+            "modify_vitals",
+            "modify_resource_meter",
+            "apply_condition",
+            "execute_rest",
+            "prompt_party_rest",
+            "apply_physical_hit_die_roll",
+            "level_up_character",
+            "prompt_level_up_wizard",
+            "lookup_dnd_compendium",
+            "open_merchant_shop",
+            "merchant_transaction",
+            "cast_pathfinder_spell",
+            "cast_coc_spell",
+            "apply_cyberpunk_damage",
+            "export_character_to_vault",
+            "import_character_from_vault",
+            "list_vault_characters",
+            "get_vault_character",
+            "inspect_vault_roster",
+            "play_ambient_audio",
+            "stop_ambient_audio",
+            "set_ambient_volume",
+            "add_to_initiative",
+            "remove_from_initiative",
+            "register_npc_voice",
+            "query_underworld",
+        }
+        game_only_tools = {
+            "get_current_game_telemetry",
+            "get_current_game_status",
+            "trigger_game_action",
+            "query_game_intel",
+            "query_player_profile",
+            "recall_game_memory",
+            "record_copilot_observation",
+            "get_copilot_observations",
+            "set_copilot_guidance_level",
+            "update_game_scratchpad",
+            "get_game_scratchpad",
+            "search_copilot_log",
+            "open_game_map",
+            "pan_and_mark_map_location",
+            "pan_game_map",
+            "place_map_marker",
+            "zoom_game_map",
+            "center_game_map",
+            "center_map_on_player",
+            "spot_and_guide_map_landmark",
+            "search_and_route_destination",
+            "route_to_map_bookmark",
+            "remember_game_poi",
+            "assist_game_navigation",
+            "launch_game_companion_app",
+            "calibrate_hud_bars",
+            "click_game_ui_element",
+            "complete_game_ui_task",
+            "save_game_macro",
+            "list_game_macros",
+            "delete_game_macro",
+            "save_game_trigger",
+            "list_game_triggers",
+            "learn_stt_alias",
+            "run_game_key_sequence",
+            "execute_game_data_script",
+            "save_game_data_script",
+            "run_game_data_script",
+            "list_game_data_scripts",
+            "copy_game_text_to_clipboard",
+            "clear_plotter_route",
+            "get_bgs_powerplay_status",
+            "get_massacre_stack_status",
+            "get_material_trader_plan",
+            "get_trade_profit_summary",
+            "manage_active_route",
+            "manage_commander_bookmarks",
+            "manage_engineering_shopping_list",
+            "manage_surface_waypoint",
+            "plot_cargo_vector",
+            "plot_carrier_route",
+            "plot_neutron_route",
+            "plot_road_to_riches",
+            "plot_xeno_survey",
+            "query_commander_history",
+            "query_system_intel",
+        }
+        disp = getattr(self, "dispatcher", None)
+        if disp and hasattr(disp, "get_game_only_tool_names"):
+            try:
+                game_only_tools.update(disp.get_game_only_tool_names())
+            except Exception:
+                pass
+        project_only_tools = {
+            "query_project_knowledge_base",
+            "read_project_document",
+            "save_project_artifact",
+            "create_project_deliverable",
+            "import_project_url",
+        }
+        tier2_pipeline_only_tools = {
+            "compile_presentation_bundle",
+            "extract_lecture_spec_from_dossier",
+            "revise_lecture_spec",
+            "run_visual_qa_check",
+            "upload_docx_to_google_docs",
+            "upload_pptx_to_google_slides",
+            "upload_xlsx_to_google_sheets",
+            "validate_document_artifacts",
+        }
+        general_excluded = ttrpg_only_tools | game_only_tools | project_only_tools | tier2_pipeline_only_tools
+        general_excluded.discard("toggle_game_mode")
+        return [d for d in declarations if d.get("name") not in general_excluded]
 
     GAME_MODE_MAX_HISTORY_TURNS: int = 16
 
@@ -9412,7 +9500,7 @@ class SolenethEngine:
         voice_accent: str = "default",
         voice_pace: Optional[str] = None,
     ) -> None:
-        """Opens and caches the Gemini 4 Live TTS WebSocket in a bounded LRU cache so multi-voice turns connect with zero handshake wait."""
+        """Opens and caches the Gemini Live 1 TTS WebSocket in a bounded LRU cache so multi-voice turns connect with zero handshake wait."""
         try:
             if client is None or (
                 self.is_game_economy_mode_active()
@@ -9584,9 +9672,9 @@ class SolenethEngine:
         logs the error, plays a subtle local audio chime, and ensures the message is surfaced in chat/HUD.
         """
         if err is not None:
-            logger.warning(f"[GEMINI 4 LIVE TTS FALLBACK] {err}")
+            logger.warning(f"[GEMINI LIVE 1 TTS FALLBACK] {err}")
         else:
-            logger.warning("[GEMINI 4 LIVE TTS FALLBACK] TTS stream produced no audio; using text + chime fallback.")
+            logger.warning("[GEMINI LIVE 1 TTS FALLBACK] TTS stream produced no audio; using text + chime fallback.")
         try:
             play_chime_async("working")
         except Exception:
@@ -9794,7 +9882,7 @@ class SolenethEngine:
         Inner implementation of `_stream_synthesize_speech` (caller holds `_tts_playback_lock`).
         Routes Economy Mode / dedicated TTS to stateless `gemini-3.8-flash-tts` (or explicit
         `gemini-3.8-flash-lite-tts` for ambient radio, full 2,150-voice support, zero WebSocket sessions)
-        and otherwise uses the pre-warmed `gemini-4-live` WebSocket LRU cache, with graceful text + chime fallback on error.
+        and otherwise uses the pre-warmed `gemini-live-1` WebSocket LRU cache, with graceful text + chime fallback on error.
         """
         active_ok = bool(allow_when_stopped or self.is_running)
         if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
@@ -9848,7 +9936,7 @@ class SolenethEngine:
         )
         if use_economy_rest_tts and _is_rest_tts_on_quota_cooldown(self, rest_tts_model, client):
             logger.debug(
-                f"[ECONOMY TTS QUOTA FALLBACK] {rest_tts_model} on 429 cooldown; routing directly to Gemini 4 Live TTS."
+                f"[ECONOMY TTS QUOTA FALLBACK] {rest_tts_model} on 429 cooldown; routing directly to Gemini Live 1 TTS."
             )
             use_economy_rest_tts = False
 
@@ -9973,7 +10061,7 @@ class SolenethEngine:
                     logger.warning(
                         f"[ECONOMY TTS QUOTA FALLBACK] {rest_tts_model} hit 429 RESOURCE_EXHAUSTED "
                         f"({'daily RPD quota' if is_daily else 'rate limit'}; cooldown {int(cooldown_s)}s). "
-                        f"Falling back to Gemini 4 Live TTS."
+                        f"Falling back to Gemini Live 1 TTS."
                     )
                     if first_notice:
                         try:
@@ -9983,12 +10071,12 @@ class SolenethEngine:
                                     dur_label = f"~{hrs:.1f}h" if hrs >= 1.0 else f"~{int(cooldown_s // 60)}m"
                                     notice_msg = (
                                         f"⚡ {rest_tts_model} daily quota reached (429) — automatically switched voice synthesis "
-                                        f"to Gemini 4 Live ({dur_label} cooldown)."
+                                        f"to Gemini Live 1 ({dur_label} cooldown)."
                                     )
                                 else:
                                     notice_msg = (
                                         f"⚡ {rest_tts_model} rate-limited (429) — temporarily routing voice synthesis "
-                                        f"to Gemini 4 Live."
+                                        f"to Gemini Live 1."
                                     )
                                 self.notify("chat_event", {
                                     "type": "system",
@@ -10009,7 +10097,7 @@ class SolenethEngine:
             if not fallback_to_live_after_429:
                 return
 
-        # Gemini 4 Live WebSocket Streaming (One-Shot Clean Pre-Warmed Socket per Turn -> Zero Accent Drift)
+        # Gemini Live 1 WebSocket Streaming (One-Shot Clean Pre-Warmed Socket per Turn -> Zero Accent Drift)
         try:
             tts_key, live_model, config = self._build_gemini_live_tts_config(
                 voice_name=voice_name,
@@ -10544,11 +10632,12 @@ class SolenethEngine:
         temperature: Optional[float] = None,
         use_resumption: bool = True,
         use_transcription_language_codes: bool = True,
+        use_context_compression: bool = True,
     ) -> types.LiveConnectConfig:
         """
-        Constructs types.LiveConnectConfig for Gemini 4 Live with Google Search, tool declarations,
-        voice, session resumption, and explicit MINIMAL thinking.
-        NOTE: Never set enable_affective_dialog or ProactivityConfig(proactive_audio=False) on Gemini 4 Live.
+        Constructs types.LiveConnectConfig for Gemini Live 1 with Google Search, tool declarations,
+        voice, session resumption, context window compression, and explicit MINIMAL thinking.
+        NOTE: Never set enable_affective_dialog or ProactivityConfig(proactive_audio=False) on Gemini Live 1.
         NOTE: Non-minimal thinking (LOW/MEDIUM/HIGH) requires NON_BLOCKING function declarations.
         """
         api_cfg = self.config_getter().get("api", {})
@@ -10617,6 +10706,14 @@ class SolenethEngine:
         thinking_cfg = self._build_live_thinking_config(live_thinking_lvl)
         if thinking_cfg is not None:
             live_cfg_kwargs["thinking_config"] = thinking_cfg
+        if (
+            use_context_compression
+            and hasattr(types, "ContextWindowCompressionConfig")
+            and hasattr(types, "SlidingWindow")
+        ):
+            live_cfg_kwargs["context_window_compression"] = types.ContextWindowCompressionConfig(
+                sliding_window=types.SlidingWindow()
+            )
 
         return types.LiveConnectConfig(**live_cfg_kwargs)
 
@@ -10632,7 +10729,7 @@ class SolenethEngine:
     ):
         """
         Opens a Gemini Live WebSocket session, falling back gracefully if the endpoint
-        rejects a stale resumption handle or AudioTranscriptionConfig.language_codes.
+        rejects a stale resumption handle, context_window_compression, or AudioTranscriptionConfig.language_codes.
         """
         cfg_to_try = live_config or self._build_live_config(
             system_instruction_text,
@@ -10640,6 +10737,7 @@ class SolenethEngine:
             temperature,
             use_resumption=use_resumption,
             use_transcription_language_codes=True,
+            use_context_compression=True,
         )
         try:
             cm = client.aio.live.connect(model=model_id, config=cfg_to_try)
@@ -10649,6 +10747,7 @@ class SolenethEngine:
             err_lower = str(conn_err).lower()
             retry_resumption = use_resumption
             retry_lang_codes = True
+            retry_compression = True
 
             if getattr(self, "_session_resumption_handle", None) and any(
                 kw in err_lower for kw in ("handle", "resumption", "expired")
@@ -10662,6 +10761,12 @@ class SolenethEngine:
                     "Retrying with unconstrained AudioTranscriptionConfig."
                 )
                 retry_lang_codes = False
+            elif any(kw in err_lower for kw in ("compression", "sliding_window")):
+                logger.warning(
+                    f"[LIVE ON-DEMAND] Endpoint rejected context_window_compression ({conn_err}). "
+                    "Retrying without context_window_compression."
+                )
+                retry_compression = False
             else:
                 raise
 
@@ -10671,6 +10776,7 @@ class SolenethEngine:
                 temperature,
                 use_resumption=retry_resumption,
                 use_transcription_language_codes=retry_lang_codes,
+                use_context_compression=retry_compression,
             )
             cm = client.aio.live.connect(model=model_id, config=fallback_cfg)
             session = await cm.__aenter__()
@@ -10876,7 +10982,10 @@ class SolenethEngine:
                     is_ttrpg_mode=is_ttrpg,
                 )
             new_instruction = apply_accent_directive(new_instruction, voice_accent)
-            new_config = self._build_live_config(new_instruction, voice_name, temperature, use_resumption=False)
+            # Clear the old resumption handle BEFORE connecting so the new rotated socket starts clean
+            # with the compacted summary while still opting in to receive fresh resumption handles.
+            self._session_resumption_handle = None
+            new_config = self._build_live_config(new_instruction, voice_name, temperature, use_resumption=True)
 
             # 4. Open new WebSocket connection
             logger.info(f"[ROTATION] Connecting new live session ({model_id})...")
@@ -10886,7 +10995,7 @@ class SolenethEngine:
                 system_instruction_text=new_instruction,
                 voice_name=voice_name,
                 temperature=temperature,
-                use_resumption=False,
+                use_resumption=True,
                 live_config=new_config,
             )
 
@@ -10978,14 +11087,15 @@ class SolenethEngine:
                     pass
 
             # 9. Flush raw session transcript and reset lifecycle metrics
+            #    (Compacted summary + accent directive are embedded in new_instruction and retained for Standby reconnects)
             self.session_lifecycle.flush_session_to_disk()
-            self.session_lifecycle.reset_metrics()
-            if not was_explicit_reset:
-                self._rehydrate_session_context()
+            if was_explicit_reset:
+                self.session_lifecycle.reset_metrics(retain_recent=0)
+            else:
+                self.session_lifecycle.reset_metrics(retain_recent=4)
             now_rot = time.time()
             self._last_live_turn_completed_ts = now_rot
             self.last_agent_turn_timestamp = now_rot
-            self._session_resumption_handle = None
             aud_q = getattr(self.audio, "input_queue", None) if self.audio else None
             has_buffered_audio = bool(
                 self.audio and (
@@ -11406,7 +11516,7 @@ class SolenethEngine:
         temperature: float,
         voice_accent: str = "default"
     ):
-        """Executes Gemini 4 Live WebSocket session with On-Demand Ephemeral Linger Lifecycle."""
+        """Executes Gemini Live 1 WebSocket session with On-Demand Ephemeral Linger Lifecycle."""
         model_id = self._resolve_live_model_id(api_cfg)
         self._base_system_instruction = strip_pace_directive(strip_accent_directive(system_instruction_text))
         self._loop = asyncio.get_running_loop()

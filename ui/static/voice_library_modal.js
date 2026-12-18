@@ -89,11 +89,11 @@
   }
 
   function formatSubtitle(voice) {
-    if (!voice) return "Gemini 4 Live voice";
+    if (!voice) return "Gemini Live 1 voice";
     const desc = String(voice.description || voice.trait || "").trim();
     const pitch = voice.pitch ? `${voice.pitch} pitch` : "";
     const lang = voice.language_label && !voice.is_studio_classic ? voice.language_label : "";
-    return [desc, pitch, lang].filter(Boolean).join(" · ") || "Gemini 4 Live voice";
+    return [desc, pitch, lang].filter(Boolean).join(" · ") || "Gemini Live 1 voice";
   }
 
   function ensureDom() {
@@ -340,7 +340,7 @@
     if (!els.currentName) return;
     const v = findVoice(state.currentVoiceId);
     els.currentName.textContent = v ? v.display_name : (state.currentVoiceId || "Achernar");
-    els.currentSub.textContent = v ? formatSubtitle(v) : "Gemini 4 Live voice";
+    els.currentSub.textContent = v ? formatSubtitle(v) : "Gemini Live 1 voice";
     const isPlaying = normId(state.playingVoiceId) === normId(state.currentVoiceId);
     const isLoading = normId(state.loadingPreviewVoiceId) === normId(state.currentVoiceId);
     els.currentPlayBtn.textContent = isLoading ? "⏳" : (isPlaying ? "⏹" : "▶");

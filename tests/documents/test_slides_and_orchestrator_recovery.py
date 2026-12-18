@@ -134,7 +134,7 @@ class TestOrchestratorAstBlockRecovery(unittest.IsolatedAsyncioTestCase):
         orch = TaskOrchestrator(self.dispatcher, max_iterations=5)
         res = await orch.run(
             client=mock_client,
-            model="gemini-4-hydrogen",
+            model="gemini-helium",
             thinking_level="medium",
             title="Build Slides",
             instructions="Create a slide deck.",
@@ -160,7 +160,7 @@ class TestOrchestratorAstBlockRecovery(unittest.IsolatedAsyncioTestCase):
         orch = TaskOrchestrator(self.dispatcher, max_iterations=5)
         res = await orch.run(
             client=mock_client,
-            model="gemini-4-hydrogen",
+            model="gemini-helium",
             thinking_level="medium",
             title="Open PowerPoint",
             instructions="Open PowerPoint.",

@@ -107,32 +107,7 @@ class TestSessionCompactorAndRotationContinuity(unittest.IsolatedAsyncioTestCase
         self.assertIsNotNone(cfg.thinking_config)
         self.assertEqual(cfg.thinking_config.thinking_budget, 0)
 
-    def test_rehydrate_converts_turns_for_google_sdk_session(self):
-        engine = SolenethEngine()
-        engine.turn_history = [
-            {"role": "user", "content": "Hello DM", "timestamp": 1.0},
-            {"role": "assistant", "content": "Welcome hero", "timestamp": 2.0},
-        ]
-
-        class FakeGoogleSession:
-            __module__ = "google.genai.live"
-
-            def __init__(self):
-                self.send_client_content = MagicMock(return_value=None)
-
-        fake_session = FakeGoogleSession()
-        engine.live_session = fake_session
-        engine._rehydrate_session_context()
-
-        fake_session.send_client_content.assert_called_once()
-        turns = fake_session.send_client_content.call_args.kwargs["turns"]
-        self.assertEqual(len(turns), 2)
-        self.assertTrue(all(isinstance(t, types.Content) for t in turns))
-        self.assertEqual(turns[0].role, "user")
-        self.assertEqual(turns[1].role, "model")
-        self.assertEqual(turns[1].parts[0].text, "Welcome hero")
-
-    async def test_rotate_live_session_rehydrates_except_on_explicit_reset(self):
+    async def test_rotate_live_session_skips_turn_seeding_and_embeds_summary_in_system_instruction(self):
         async def _run_rotation(reason: str, reset_flag: bool):
             engine = SolenethEngine()
             engine.is_running = True
@@ -150,6 +125,7 @@ class TestSessionCompactorAndRotationContinuity(unittest.IsolatedAsyncioTestCase
             engine._active_recv_task = None
 
             new_session = MagicMock()
+            new_session.send_client_content = MagicMock()
             new_cm = MagicMock()
             new_cm.__aenter__ = AsyncMock(return_value=new_session)
             new_cm.__aexit__ = AsyncMock(return_value=None)
@@ -158,20 +134,76 @@ class TestSessionCompactorAndRotationContinuity(unittest.IsolatedAsyncioTestCase
 
             with patch.object(engine.session_lifecycle, "generate_session_summary", new=AsyncMock(return_value="- Summary")), \
                  patch.object(engine, "_build_system_instruction", return_value="Base"), \
-                 patch.object(engine, "_receive_loop", new=AsyncMock(return_value=None)), \
-                 patch.object(engine, "_rehydrate_session_context") as mock_rehydrate:
+                 patch.object(engine, "_receive_loop", new=AsyncMock(return_value=None)):
                 ok = await engine.rotate_live_session(
                     client=mock_client,
-                    model_id="gemini-3.1-flash-live-preview",
+                    model_id="gemini-live-1",
                     kill_phrase="Soleneth stop",
                     agent_name="Soleneth",
                     reason=reason,
                 )
                 self.assertTrue(ok)
-                return mock_rehydrate.call_count
+                new_session.send_client_content.assert_not_called()
+                cfg = mock_client.aio.live.connect.call_args.kwargs["config"]
+                sys_txt = cfg.system_instruction.parts[0].text
+                return sys_txt
 
-        self.assertEqual(await _run_rotation("Lifecycle threshold after turn", False), 1)
-        self.assertEqual(await _run_rotation("User Context Reset", True), 0)
+        lifecycle_sys = await _run_rotation("Lifecycle threshold after turn", False)
+        reset_sys = await _run_rotation("User Context Reset", True)
+        self.assertIn("- Summary", lifecycle_sys)
+        self.assertNotIn("- Summary", reset_sys)
+
+    def test_reconnect_continuity_instruction_preserves_summary_and_recent_turns(self):
+        mgr = SessionLifecycleManager(chats_dir=self.chats_dir)
+        mgr.last_summary = "- Prior topic: 577 Foundation English Paper Piecing Wreath Ornament workshop."
+        mgr.record_turn("user", "Tell me about the 577 Foundation event.")
+        mgr.record_turn("assistant", "It runs Saturday from 9am to noon.")
+        inst = mgr.build_reconnect_continuity_instruction("Base prompt")
+        self.assertIn("577 Foundation English Paper Piecing Wreath Ornament", inst)
+        self.assertIn("RECENT CONVERSATION TURNS", inst)
+        self.assertIn("Saturday from 9am to noon", inst)
+
+    async def test_rotate_live_session_opts_into_fresh_resumption_handle_and_keeps_summary(self):
+        engine = SolenethEngine()
+        engine.is_running = True
+        engine._reset_context_flag = False
+        engine._session_resumption_handle = "stale_old_handle"
+        engine.session_lifecycle = SessionLifecycleManager(chats_dir=self.chats_dir)
+        engine.session_lifecycle.record_turn("user", "577 event details")
+        engine.session_lifecycle.record_turn("assistant", "Workshop on Saturday.")
+        engine.conn_mgr = MagicMock()
+        engine.audio = MagicMock()
+        engine.audio.is_output_empty.return_value = True
+        engine.audio.is_speaking = False
+        engine.audio._is_in_speech = False
+        engine.audio_player.is_playing = False
+        engine._active_cm = None
+        engine._active_recv_task = None
+
+        new_session = MagicMock()
+        new_cm = MagicMock()
+        new_cm.__aenter__ = AsyncMock(return_value=new_session)
+        new_cm.__aexit__ = AsyncMock(return_value=None)
+        mock_client = MagicMock()
+        mock_client.aio.live.connect.return_value = new_cm
+
+        engine.session_lifecycle.last_summary = "- 577 Foundation workshop"
+        with patch.object(engine.session_lifecycle, "generate_session_summary", new=AsyncMock(return_value="- 577 Foundation workshop")), \
+             patch.object(engine, "_build_system_instruction", return_value="Base"), \
+             patch.object(engine, "_receive_loop", new=AsyncMock(return_value=None)):
+            ok = await engine.rotate_live_session(
+                client=mock_client,
+                model_id="gemini-live-1",
+                kill_phrase="Soleneth stop",
+                agent_name="Soleneth",
+                reason="Lifecycle threshold after turn",
+            )
+        self.assertTrue(ok)
+        cfg = mock_client.aio.live.connect.call_args.kwargs["config"]
+        self.assertIsNotNone(cfg.session_resumption)
+        self.assertIsNone(cfg.session_resumption.handle)
+        self.assertIn("577 Foundation workshop", engine.session_lifecycle.last_summary)
+        self.assertGreaterEqual(len(engine.session_lifecycle.turn_history), 2)
 
 
 class TestEngineAudioTelemetryAndDMDirectives(unittest.IsolatedAsyncioTestCase):

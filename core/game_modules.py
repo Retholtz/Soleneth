@@ -1213,7 +1213,7 @@ def auto_build_game_module(
     game_id: str,
     game_manager=None,
     genai_client=None,
-    model_endpoint: str = "gemini-4-hydrogen",
+    model_endpoint: str = "gemini-helium",
     target_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
@@ -1264,7 +1264,7 @@ def auto_build_game_module(
             from google.genai import types
             from core.model_discovery import resolve_model_profile
 
-            resolved_model = resolve_model_profile(model_endpoint, default_model="gemini-4-hydrogen")[0]
+            resolved_model = resolve_model_profile(model_endpoint, default_model="gemini-helium")[0]
             prompt = (
                 f'For the PC video game "{draft["display_name"]}", return strictly a JSON object with:\n'
                 f'  "universe_name": short setting/world name (e.g. "Pywel", "Night City", "Milky Way"),\n'

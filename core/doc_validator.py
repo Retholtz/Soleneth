@@ -1,6 +1,6 @@
 """
 core/doc_validator.py - Zero-Token Deterministic Validator & Schema Contract
-for Soleneth's Multi-Model Document & Presentation Pipeline (Neon -> Hydrogen -> Workspace).
+for Soleneth's Multi-Model Document & Presentation Pipeline (Neon -> Helium -> Workspace).
 
 Validates:
 1. `lecture_spec.json` schema, module-to-slide range integrity, bullet word/count bounds,

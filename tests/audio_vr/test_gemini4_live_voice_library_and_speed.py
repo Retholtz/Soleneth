@@ -74,10 +74,10 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
                 "voice_accent": "Voice Default (Native)",
             },
         })
-        self.assertEqual(migrated["primary_model_endpoint"], "gemini-4-live")
-        self.assertEqual(migrated["tier1_fast_model"], "gemini-4-live")
-        self.assertEqual(migrated["api"]["model_id"], "gemini-4-live")
-        self.assertEqual(migrated["api"]["live_model_id"], "gemini-4-live")
+        self.assertEqual(migrated["primary_model_endpoint"], "gemini-live-1")
+        self.assertEqual(migrated["tier1_fast_model"], "gemini-live-1")
+        self.assertEqual(migrated["api"]["model_id"], "gemini-live-1")
+        self.assertEqual(migrated["api"]["live_model_id"], "gemini-live-1")
 
         # Legacy TTS endpoints & non-Gemini voices cleanly normalized
         self.assertEqual(migrated["tts_endpoint"], "gemini_live")
@@ -104,9 +104,10 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
         self.assertEqual(normalize_voice_pace("invalid"), "natural")
 
     def test_gemini4_live_pricing_and_thinking_billing(self):
-        self.assertEqual(get_model_pricing_per_million("gemini-4-live"), (3.00, 0.30, 12.00))
+        self.assertEqual(get_model_pricing_per_million("gemini-live-1"), (3.00, 0.30, 12.00))
+        self.assertEqual(get_model_pricing_per_million("gemini-helium"), (1.50, 0.075, 7.50))
         cost = calculate_api_cost_usd(
-            model_name="gemini-4-live",
+            model_name="gemini-live-1",
             prompt_token_count=1_000_000,
             cached_content_token_count=0,
             candidates_token_count=500_000,
@@ -155,7 +156,7 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
                 voice_accent="Voice Default (Native)",
                 tts_pace="natural",
             )
-            self.assertEqual(live_model, "gemini-4-live")
+            self.assertEqual(live_model, "gemini-live-1")
             self.assertEqual(tts_cfg.thinking_config.thinking_level, types.ThinkingLevel.MINIMAL)
             self.assertIsNone(tts_cfg.enable_affective_dialog)
             self.assertEqual(tts_cfg.speech_config.language_code, "en-GB")
@@ -635,7 +636,7 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
             eng._resolve_active_feature_tag = SolenethEngine._resolve_active_feature_tag.__get__(eng, SolenethEngine)
             eng._extract_pcm_24k_from_audio_bytes = SolenethEngine._extract_pcm_24k_from_audio_bytes
             eng._split_economy_tts_chunks = SolenethEngine._split_economy_tts_chunks
-            eng._resolve_live_model_id = MagicMock(return_value="gemini-4-live")
+            eng._resolve_live_model_id = MagicMock(return_value="gemini-live-1")
             eng._build_live_thinking_config = MagicMock(return_value=None)
             eng._build_gemini_live_tts_config = SolenethEngine._build_gemini_live_tts_config.__get__(eng, SolenethEngine)
             eng._prewarm_tts_live_session = AsyncMock()
@@ -675,7 +676,7 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
 
             return _live_connect
 
-        # 1. Immediate 429 on Chunk 0 -> fails fast (1 attempt, no 0.25s retry), falls back to gemini-4-live, notifies once
+        # 1. Immediate 429 on Chunk 0 -> fails fast (1 attempt, no 0.25s retry), falls back to gemini-live-1, notifies once
         eng = _make_engine("AIzaTier1Key")
         live_calls = []
         cli_tier1 = MagicMock()
@@ -699,7 +700,7 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
         )
         self.assertEqual(cli_tier1.aio.models.generate_content.await_count, 1)
         self.assertEqual(len(live_calls), 1)
-        self.assertEqual(live_calls[0]["model"], "gemini-4-live")
+        self.assertEqual(live_calls[0]["model"], "gemini-live-1")
         self.assertIn("Frame shift drive charging, Commander.", live_calls[0]["sent_texts"][0])
         self.assertEqual(b"".join(emitted_1), live_pcm)
         eng._handle_tts_failure.assert_not_called()
@@ -710,9 +711,9 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
         ]
         self.assertEqual(len(chat_notices), 1)
         self.assertIn("gemini-3.8-flash-tts", chat_notices[0])
-        self.assertIn("Gemini 4 Live", chat_notices[0])
+        self.assertIn("Gemini Live 1", chat_notices[0])
 
-        # 2. Subsequent crew turn during cooldown bypasses flash-tts REST directly to gemini-4-live without duplicate notice
+        # 2. Subsequent crew turn during cooldown bypasses flash-tts REST directly to gemini-live-1 without duplicate notice
         cli_tier1.aio.models.generate_content.reset_mock()
         emitted_2 = []
         asyncio.run(
@@ -793,7 +794,7 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
         )
         self.assertEqual(b"".join(emitted_t2), rest_pcm)
 
-        # 5. Mid-utterance 429 on Chunk 1 only forwards unspoken Chunk 1+ to gemini-4-live (no double-speak of Chunk 0)
+        # 5. Mid-utterance 429 on Chunk 1 only forwards unspoken Chunk 1+ to gemini-live-1 (no double-speak of Chunk 0)
         eng_mid = _make_engine("AIzaMidChunkKey")
         mid_live_calls = []
         chunk1_sent = "First telemetry check is nominal across all subsystems and capacitor banks stay safely online."
@@ -877,7 +878,7 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
         eng.kill_audio = MagicMock()
         eng._handle_tts_failure = MagicMock()
         eng._resolve_active_feature_tag = SolenethEngine._resolve_active_feature_tag.__get__(eng, SolenethEngine)
-        eng._resolve_live_model_id = MagicMock(return_value="gemini-4-live")
+        eng._resolve_live_model_id = MagicMock(return_value="gemini-live-1")
         eng._build_live_thinking_config = SolenethEngine._build_live_thinking_config
         eng._build_gemini_live_tts_config = SolenethEngine._build_gemini_live_tts_config.__get__(eng, SolenethEngine)
         eng._prewarm_tts_live_session = AsyncMock()
@@ -980,7 +981,7 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
         eng_ceil.kill_audio = MagicMock()
         eng_ceil._handle_tts_failure = MagicMock()
         eng_ceil._resolve_active_feature_tag = SolenethEngine._resolve_active_feature_tag.__get__(eng_ceil, SolenethEngine)
-        eng_ceil._resolve_live_model_id = MagicMock(return_value="gemini-4-live")
+        eng_ceil._resolve_live_model_id = MagicMock(return_value="gemini-live-1")
         eng_ceil._build_live_thinking_config = SolenethEngine._build_live_thinking_config
         eng_ceil._build_gemini_live_tts_config = SolenethEngine._build_gemini_live_tts_config.__get__(eng_ceil, SolenethEngine)
         eng_ceil._prewarm_tts_live_session = AsyncMock()
@@ -1072,7 +1073,7 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
             eng.kill_audio = MagicMock()
             eng._handle_tts_failure = MagicMock()
             eng._resolve_active_feature_tag = SolenethEngine._resolve_active_feature_tag.__get__(eng, SolenethEngine)
-            eng._resolve_live_model_id = MagicMock(return_value="gemini-4-live")
+            eng._resolve_live_model_id = MagicMock(return_value="gemini-live-1")
             eng._build_live_thinking_config = SolenethEngine._build_live_thinking_config
             eng._build_gemini_live_tts_config = SolenethEngine._build_gemini_live_tts_config.__get__(eng, SolenethEngine)
             eng._prewarm_tts_live_session = AsyncMock()

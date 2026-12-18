@@ -1039,7 +1039,7 @@ DELEGATE_HEAVY_TASK_DECLARATION = {
 DELEGATE_MODERATE_TASK_DECLARATION = {
     "name": "delegate_moderate_task",
     "description": (
-        "Delegates tasks and reasoning to the Tier 2 Moderate Engine / Orchestrator (Gemini 4.0 Hydrogen). "
+        "Delegates tasks and reasoning to the Tier 2 Moderate Engine / Orchestrator (Gemini Helium). "
         "Use `task_type='workflow_orchestration'` for ANY app-agnostic multi-step desktop, browser, email, presentation, or document task "
         "(e.g. building PowerPoint/Google Slides/LibreOffice `.pptx` decks with charts and uploading to Google Slides, opening Google Docs / Word / Notepad / Gmail, planning checklist steps, sub-contracting Neon if heavy writing is needed, pasting, and visually verifying the screen). "
         "Use `puzzle_reasoning`, `analysis`, `correspondence`, or `code_helper` for moderate reasoning, game puzzles, or debugging."
@@ -1061,7 +1061,7 @@ DELEGATE_MODERATE_TASK_DECLARATION = {
             },
             "instructions": {
                 "type": "STRING",
-                "description": "Full user goal, target app(s), requirements, or problem details for Gemini 4.0 Hydrogen."
+                "description": "Full user goal, target app(s), requirements, or problem details for Gemini Helium."
             },
             "context_data": {
                 "type": "STRING",
@@ -1069,11 +1069,11 @@ DELEGATE_MODERATE_TASK_DECLARATION = {
             },
             "use_google_search": {
                 "type": "BOOLEAN",
-                "description": "Whether Gemini 4.0 Hydrogen should also search the web while reasoning (default false)."
+                "description": "Whether Gemini Helium should search the web while reasoning (defaults to true for analysis/comparison/factual queries; set false only for purely local/offline puzzles or code)."
             },
             "enable_tools": {
                 "type": "BOOLEAN",
-                "description": "Forces Hydrogen tool-calling orchestration loop even outside 'workflow_orchestration'."
+                "description": "Forces Helium tool-calling orchestration loop even outside 'workflow_orchestration'."
             }
         },
         "required": ["title", "instructions"]
@@ -2123,6 +2123,74 @@ class ToolDispatcher:
         print(msg)
         logger.info(msg)
 
+    def get_game_only_tool_names(self) -> set:
+        """Returns all tool names restricted to active Game Mode (never includes toggle_game_mode)."""
+        ge = getattr(self, "game_engine", None)
+        game_only_tools = {
+            "get_current_game_telemetry",
+            "get_current_game_status",
+            "trigger_game_action",
+            "query_game_intel",
+            "query_player_profile",
+            "recall_game_memory",
+            "record_copilot_observation",
+            "get_copilot_observations",
+            "set_copilot_guidance_level",
+            "update_game_scratchpad",
+            "get_game_scratchpad",
+            "search_copilot_log",
+            "open_game_map",
+            "pan_and_mark_map_location",
+            "pan_game_map",
+            "place_map_marker",
+            "zoom_game_map",
+            "center_game_map",
+            "center_map_on_player",
+            "spot_and_guide_map_landmark",
+            "search_and_route_destination",
+            "route_to_map_bookmark",
+            "remember_game_poi",
+            "assist_game_navigation",
+            "launch_game_companion_app",
+            "calibrate_hud_bars",
+            "click_game_ui_element",
+            "complete_game_ui_task",
+            "save_game_macro",
+            "list_game_macros",
+            "delete_game_macro",
+            "save_game_trigger",
+            "list_game_triggers",
+            "learn_stt_alias",
+            "run_game_key_sequence",
+            "execute_game_data_script",
+            "save_game_data_script",
+            "run_game_data_script",
+            "list_game_data_scripts",
+            "copy_game_text_to_clipboard",
+            # Elite Dangerous bundled extension tools
+            "clear_plotter_route",
+            "get_bgs_powerplay_status",
+            "get_massacre_stack_status",
+            "get_material_trader_plan",
+            "get_trade_profit_summary",
+            "manage_active_route",
+            "manage_commander_bookmarks",
+            "manage_engineering_shopping_list",
+            "manage_surface_waypoint",
+            "plot_cargo_vector",
+            "plot_carrier_route",
+            "plot_neutron_route",
+            "plot_road_to_riches",
+            "plot_xeno_survey",
+            "query_commander_history",
+            "query_system_intel",
+        }
+        game_only_tools.update(self._game_only_tool_names)
+        if ge and hasattr(ge, "get_extra_game_only_tool_names"):
+            game_only_tools.update(ge.get_extra_game_only_tool_names())
+        game_only_tools.discard("toggle_game_mode")
+        return game_only_tools
+
     def get_core_declarations(self) -> List[dict]:
         """Returns baseline tools that must always be available to Cortex."""
         # Returns inspect_screen_context, google_search, query_user_memory,
@@ -2170,51 +2238,7 @@ class ToolDispatcher:
         gm = getattr(eng, "game_mgr", None) if eng else (ge.manager if ge else None)
         is_gm = bool((ge and ge.is_game_mode_active()) or (gm and gm.is_game_mode_active()))
 
-        game_only_tools = {
-            "get_current_game_telemetry",
-            "get_current_game_status",
-            "trigger_game_action",
-            "query_game_intel",
-            "query_player_profile",
-            "recall_game_memory",
-            "record_copilot_observation",
-            "get_copilot_observations",
-            "set_copilot_guidance_level",
-            "update_game_scratchpad",
-            "get_game_scratchpad",
-            "search_copilot_log",
-            "open_game_map",
-            "pan_and_mark_map_location",
-            "pan_game_map",
-            "place_map_marker",
-            "zoom_game_map",
-            "center_game_map",
-            "center_map_on_player",
-            "spot_and_guide_map_landmark",
-            "search_and_route_destination",
-            "route_to_map_bookmark",
-            "remember_game_poi",
-            "assist_game_navigation",
-            "launch_game_companion_app",
-            "calibrate_hud_bars",
-            "click_game_ui_element",
-            "complete_game_ui_task",
-            "save_game_macro",
-            "list_game_macros",
-            "delete_game_macro",
-            "save_game_trigger",
-            "list_game_triggers",
-            "learn_stt_alias",
-            "run_game_key_sequence",
-            "execute_game_data_script",
-            "save_game_data_script",
-            "run_game_data_script",
-            "list_game_data_scripts",
-            "copy_game_text_to_clipboard",
-        }
-        game_only_tools.update(self._game_only_tool_names)
-        if ge and hasattr(ge, "get_extra_game_only_tool_names"):
-            game_only_tools.update(ge.get_extra_game_only_tool_names())
+        game_only_tools = self.get_game_only_tool_names()
         for name_key, d in self._custom_declarations.items():
             if not is_gm and name_key in game_only_tools:
                 continue
@@ -3613,15 +3637,15 @@ class ToolDispatcher:
         title: str,
         instructions: str,
         context_data: str = "",
-        use_google_search: bool = False,
+        use_google_search: Optional[bool] = None,
         enable_tools: bool = False,
     ) -> Dict[str, Any]:
         """
         Executes a moderate reasoning or app-agnostic workflow orchestration task using Tier 2
-        (Gemini 4.0 Hydrogen: Low/Medium/High/Extra).
-        - For `workflow_orchestration` (or `enable_tools=True`): runs Hydrogen's Plan -> Act -> Visually Verify
+        (Gemini Helium: Low/Medium/High/Extra).
+        - For `workflow_orchestration` (or `enable_tools=True`): runs Helium's Plan -> Act -> Visually Verify
           multi-turn tool loop across any target application and sub-contracts Argon if heavy writing is needed.
-        - Otherwise: runs fast single-turn Hydrogen reasoning for puzzles, debugging, or structured analysis.
+        - Otherwise: runs fast single-turn Helium reasoning for puzzles, debugging, or structured analysis.
         """
         client = self._get_or_init_genai_client()
         if not client:
@@ -3649,6 +3673,11 @@ class ToolDispatcher:
             "content": f"🧠 [TIER 2] {action_verb} '{title}' via {mod_model} (level: {mod_level})..."
         })
 
+        if use_google_search is None:
+            effective_search = not is_orchestration and str(task_type or "").lower() not in ("puzzle_reasoning",)
+        else:
+            effective_search = bool(use_google_search)
+
         if is_orchestration:
             try:
                 from core.orchestrator import TaskOrchestrator
@@ -3660,7 +3689,7 @@ class ToolDispatcher:
                     title=title,
                     instructions=instructions,
                     context_data=context_data,
-                    use_google_search=use_google_search,
+                    use_google_search=bool(use_google_search),
                 )
             except Exception as e:
                 logger.error(f"[MODERATE_ORCHESTRATOR] Failed ({mod_model}): {e}", exc_info=True)
@@ -3678,19 +3707,23 @@ class ToolDispatcher:
             "thinking_config": build_thinking_config(mod_model, thinking_level=mod_level),
             "temperature": 0.4,
         }
-        if use_google_search:
+        if effective_search:
             gen_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
 
-        try:
-            loop = asyncio.get_running_loop()
-            response = await loop.run_in_executor(
-                None,
-                lambda: client.models.generate_content(
+        sub_action = f"moderate_{str(task_type or 'analysis').strip().lower() or 'analysis'}"
+
+        def _run_moderate_call():
+            from core.api_telemetry import api_feature_context
+            with api_feature_context("tier2_reasoning", sub_action):
+                return client.models.generate_content(
                     model=mod_model,
                     contents=prompt,
                     config=types.GenerateContentConfig(**gen_kwargs),
-                ),
-            )
+                )
+
+        try:
+            loop = asyncio.get_running_loop()
+            response = await loop.run_in_executor(None, _run_moderate_call)
             answer_text = (getattr(response, "text", "") or "").strip()
             if not answer_text:
                 return {"status": "error", "message": "Tier 2 Moderate reasoning returned an empty response."}
@@ -4283,7 +4316,7 @@ class ToolDispatcher:
         heavy_model, thinking_level, tier3_full = resolve_tier_model(cfg, tier=3)
         tier3_short = tier3_full
         hm_low = str(heavy_model).lower()
-        is_gemini4 = any(k in hm_low for k in ("neon", "argon", "hydrogen", "carbon", "gemini-4")) or thinking_level in ("low", "medium", "high", "xhigh")
+        is_gemini4 = any(k in hm_low for k in ("neon", "argon", "helium", "carbon", "gemini-4")) or thinking_level in ("low", "medium", "high", "xhigh")
 
         # Visual HUD & Audio working indicator
         self.notify("status", {

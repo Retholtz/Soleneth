@@ -152,7 +152,18 @@ class ProjectFileMetadata:
         return out
 
 
-VALID_PROJECT_REASONING_MODES = ("auto", "hydrogen_medium", "hydrogen_high", "neon_high")
+VALID_PROJECT_REASONING_MODES = ("auto", "helium_medium", "helium_high", "neon_high")
+
+_LEGACY_PROJECT_REASONING_MAP = {
+    "hydrogen_medium": "helium_medium",
+    "hydrogen_high": "helium_high",
+}
+
+
+def normalize_project_reasoning_mode(raw_mode: Any) -> str:
+    clean_mode = str(raw_mode or "auto").strip().lower()
+    clean_mode = _LEGACY_PROJECT_REASONING_MAP.get(clean_mode, clean_mode)
+    return clean_mode if clean_mode in VALID_PROJECT_REASONING_MODES else "auto"
 
 
 class ProjectService:
@@ -258,6 +269,7 @@ class ProjectService:
             proj["custom_instructions"] = custom_instructions.strip()
         if reasoning_mode is not None:
             clean_mode = str(reasoning_mode).strip().lower()
+            clean_mode = _LEGACY_PROJECT_REASONING_MAP.get(clean_mode, clean_mode)
             if clean_mode in VALID_PROJECT_REASONING_MODES:
                 proj["reasoning_mode"] = clean_mode
 
@@ -273,8 +285,7 @@ class ProjectService:
 
     def get_reasoning_mode(self, project_id: str) -> str:
         proj = self.data.get("projects", {}).get(project_id, {})
-        mode = str(proj.get("reasoning_mode") or "auto").strip().lower()
-        return mode if mode in VALID_PROJECT_REASONING_MODES else "auto"
+        return normalize_project_reasoning_mode(proj.get("reasoning_mode"))
 
     def delete_project(self, project_id: str) -> bool:
         if project_id not in self.data["projects"]:

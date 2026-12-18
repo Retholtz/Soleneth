@@ -43,25 +43,25 @@ def apply_startup_configuration(cfg: dict):
 
 DEFAULT_CURATED_MODELS: Dict[str, List[Dict[str, str]]] = {
     "primary_options": [
-        {"id": "gemini-4-live", "display_name": "4.0 - Live (Default)", "label": "4.0 - Live (Default)"},
+        {"id": "gemini-live-1", "display_name": "Gemini Live 1", "label": "Gemini Live 1"},
         {"id": "custom", "display_name": "Custom", "label": "Custom"}
     ],
     "tier1_options": [
-        {"id": "gemini-4-live", "display_name": "4.0 - Live (Default)", "label": "4.0 - Live (Default)"},
+        {"id": "gemini-live-1", "display_name": "Gemini Live 1", "label": "Gemini Live 1"},
         {"id": "custom", "display_name": "Custom", "label": "Custom"}
     ],
     "tier2_moderate_options": [
-        {"id": "gemini-4-hydrogen", "display_name": "4.0 - Hydrogen (Default)", "label": "4.0 - Hydrogen (Default)"},
+        {"id": "gemini-helium", "display_name": "Gemini Helium", "label": "Gemini Helium"},
         {"id": "custom", "display_name": "Custom", "label": "Custom"}
     ],
     "tier2_options": [
-        {"id": "gemini-4-neon", "display_name": "4.0 - Neon (Default)", "label": "4.0 - Neon (Default)"},
-        {"id": "gemini-4-carbon", "display_name": "4.0 - Carbon", "label": "4.0 - Carbon"},
+        {"id": "gemini-4-neon", "display_name": "Gemini Neon (Default)", "label": "Gemini Neon (Default)"},
+        {"id": "gemini-4-carbon", "display_name": "Gemini Carbon", "label": "Gemini Carbon"},
         {"id": "custom", "display_name": "Custom", "label": "Custom"}
     ],
     "tier3_options": [
-        {"id": "gemini-4-neon", "display_name": "4.0 - Neon (Default)", "label": "4.0 - Neon (Default)"},
-        {"id": "gemini-4-carbon", "display_name": "4.0 - Carbon", "label": "4.0 - Carbon"},
+        {"id": "gemini-4-neon", "display_name": "Gemini Neon (Default)", "label": "Gemini Neon (Default)"},
+        {"id": "gemini-4-carbon", "display_name": "Gemini Carbon", "label": "Gemini Carbon"},
         {"id": "custom", "display_name": "Custom", "label": "Custom"}
     ],
     "stt_options": [
@@ -69,7 +69,7 @@ DEFAULT_CURATED_MODELS: Dict[str, List[Dict[str, str]]] = {
         {"id": "primary_flash_stt", "label": "Gemini Flash Multimodal Audio (REST One-Shot Fallback)"}
     ],
     "tts_options": [
-        {"id": "gemini_live", "label": "Gemini 4 Live Native Voice"}
+        {"id": "gemini_live", "label": "Gemini Live 1 Native Voice"}
     ]
 }
 
@@ -437,7 +437,7 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     cfg["idle_timeout_seconds"] = idle_timeout
     audio_cfg["idle_timeout_seconds"] = idle_timeout
 
-    # TTS & Voice settings (Gemini 4 Live exclusive)
+    # TTS & Voice settings (Gemini Live 1 exclusive)
     tts_endpoint = "gemini_live"
     cfg["tts_endpoint"] = tts_endpoint
     cfg["tts_model_endpoint"] = tts_endpoint
@@ -545,6 +545,8 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     legacy_live_ids = (
         None,
         "",
+        "gemini-4-live",
+        "models/gemini-4-live",
         "gemini-3.1-flash-live-preview",
         "gemini-3.8-live",
         "models/gemini-3.8-live",
@@ -553,7 +555,7 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "gemini-3.1-flash-tts-preview",
     )
     if api_cfg.get("live_model_id") in legacy_live_ids:
-        api_cfg["live_model_id"] = "gemini-4-live"
+        api_cfg["live_model_id"] = "gemini-live-1"
 
     vad_silence = int(cfg.get("vad_trailing_silence_ms") or audio_cfg.get("vad_trailing_silence_ms") or 800)
     cfg["vad_trailing_silence_ms"] = vad_silence
@@ -566,51 +568,76 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
         for opt_key, opt_val in DEFAULT_CURATED_MODELS.items():
             if opt_key not in cfg["models"] or not cfg["models"][opt_key]:
                 cfg["models"][opt_key] = copy.deepcopy(opt_val)
-        # Upgrade legacy/pre-Gemini-4 curated lists cleanly
+        # Upgrade legacy curated lists cleanly to Gemini Live 1 / Gemini Helium / Gemini Neon
         p_opts = cfg["models"].get("primary_options") or []
         t1_opts = cfg["models"].get("tier1_options") or []
         if (
-            not any(str(o.get("id", "")).lower() == "gemini-4-live" for o in p_opts if isinstance(o, dict))
+            not any(str(o.get("id", "")).lower() == "gemini-live-1" for o in p_opts if isinstance(o, dict))
             or not any(str(o.get("id", "")).lower() == "custom" for o in t1_opts if isinstance(o, dict))
-            or any(str(o.get("id", "")).lower() == "gemini-3.8-live" for o in p_opts if isinstance(o, dict))
+            or any(str(o.get("id", "")).lower() in ("gemini-4-live", "gemini-3.8-live") for o in p_opts if isinstance(o, dict))
         ):
             cfg["models"]["primary_options"] = copy.deepcopy(DEFAULT_CURATED_MODELS["primary_options"])
             cfg["models"]["tier1_options"] = copy.deepcopy(DEFAULT_CURATED_MODELS["tier1_options"])
         cfg["models"]["tts_options"] = copy.deepcopy(DEFAULT_CURATED_MODELS["tts_options"])
         t2m_opts = cfg["models"].get("tier2_moderate_options") or []
-        if not any(str(o.get("id", "")).lower() == "gemini-4-hydrogen" for o in t2m_opts if isinstance(o, dict)):
+        if (
+            not any(str(o.get("id", "")).lower() == "gemini-helium" for o in t2m_opts if isinstance(o, dict))
+            or any(str(o.get("id", "")).lower() == "gemini-4-hydrogen" for o in t2m_opts if isinstance(o, dict))
+        ):
             cfg["models"]["tier2_moderate_options"] = copy.deepcopy(DEFAULT_CURATED_MODELS["tier2_moderate_options"])
         t2_opts = cfg["models"].get("tier2_options") or []
-        if not any(str(o.get("id", "")).lower() == "gemini-4-neon" for o in t2_opts if isinstance(o, dict)):
+        if (
+            not any(str(o.get("id", "")).lower() == "gemini-4-neon" for o in t2_opts if isinstance(o, dict))
+            or any(str(o.get("display_name", "")).strip() == "4.0 - Neon (Default)" for o in t2_opts if isinstance(o, dict))
+        ):
             cfg["models"]["tier2_options"] = copy.deepcopy(DEFAULT_CURATED_MODELS["tier2_options"])
             cfg["models"]["tier3_options"] = copy.deepcopy(DEFAULT_CURATED_MODELS["tier3_options"])
 
-    # Dynamic Model Discovery Endpoints (Tier 1 Primary 4.0 Live -> Tier 2 Moderate 4.0 Hydrogen -> Tier 3 Heavy 4.0 Neon)
+    # Dynamic Model Discovery Endpoints (Tier 1 Primary Live 1 -> Tier 2 Moderate Helium -> Tier 3 Heavy Neon)
     primary_model = (
         cfg.get("primary_model_endpoint")
         or cfg.get("tier1_fast_model")
         or api_cfg.get("model_id")
-        or "gemini-4-live"
+        or "gemini-live-1"
     )
     if primary_model in (
+        "gemini-4-live",
+        "models/gemini-4-live",
         "gemini-4-hydrogen",
         "gemini-4.0-hydrogen",
+        "gemini-4-hydrogen:instant",
         "gemini-3.8-live",
         "models/gemini-3.8-live",
         "gemini-3.1-flash-live-preview",
         "custom",
         "",
     ):
-        primary_model = (
-            "gemini-4-hydrogen:instant"
-            if primary_model in ("gemini-4-hydrogen", "gemini-4.0-hydrogen")
-            else "gemini-4-live"
-        )
+        primary_model = "gemini-live-1"
+    elif primary_model == "gemini-helium":
+        primary_model = "gemini-helium:instant"
     cfg["primary_model_endpoint"] = primary_model
     cfg["tier1_fast_model"] = primary_model
     api_cfg["model_id"] = primary_model
     if "live" in str(primary_model).lower():
         api_cfg["live_model_id"] = primary_model
+
+    def _migrate_helium_profile(raw_ep: Any, default_lvl: str) -> Tuple[str, str]:
+        ep = str(raw_ep or "").strip()
+        lvl = default_lvl
+        if not ep or ep.lower() == "custom":
+            return f"gemini-helium:{lvl}", lvl
+        base_part, lvl_part = (ep.split(":", 1) + [""])[:2] if ":" in ep else (ep, "")
+        base_low = base_part.strip().lower()
+        lvl_low = lvl_part.strip().lower()
+        if lvl_low == "extra":
+            lvl_low = "xhigh"
+        if base_low in ("gemini-4-hydrogen", "gemini-4.0-hydrogen", "models/gemini-4-hydrogen"):
+            eff_lvl = lvl_low if lvl_low in ("low", "medium", "high", "xhigh") else lvl
+            return f"gemini-helium:{eff_lvl}", eff_lvl
+        if base_low in ("gemini-helium", "models/gemini-helium"):
+            eff_lvl = lvl_low if lvl_low in ("low", "medium", "high", "xhigh") else lvl
+            return f"gemini-helium:{eff_lvl}", eff_lvl
+        return ep, (lvl_low if lvl_low in ("low", "medium", "high", "xhigh") else lvl)
 
     mod_lvl_raw = str(
         cfg.get("tier2_moderate_level")
@@ -625,10 +652,9 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     moderate_model = (
         cfg.get("tier2_moderate_model")
         or api_cfg.get("moderate_model_id")
-        or f"gemini-4-hydrogen:{mod_lvl_raw}"
+        or f"gemini-helium:{mod_lvl_raw}"
     )
-    if moderate_model in ("gemini-4-hydrogen", "gemini-4.0-hydrogen", "gemini-4-hydrogen:instant", "custom", ""):
-        moderate_model = f"gemini-4-hydrogen:{mod_lvl_raw}"
+    moderate_model, mod_lvl_raw = _migrate_helium_profile(moderate_model, mod_lvl_raw)
     if ":" in str(moderate_model):
         mod_lvl_part = str(moderate_model).split(":", 1)[1].strip().lower()
         if mod_lvl_part == "extra":
@@ -653,11 +679,10 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     ttrpg_model = (
         cfg.get("ttrpg_model_endpoint")
         or api_cfg.get("ttrpg_model_id")
-        or f"gemini-4-hydrogen:{ttrpg_lvl_raw}"
+        or f"gemini-helium:{ttrpg_lvl_raw}"
     )
-    if ttrpg_model in ("gemini-4-hydrogen", "gemini-4.0-hydrogen", "gemini-4-hydrogen:instant", "custom", ""):
-        ttrpg_model = f"gemini-4-hydrogen:{ttrpg_lvl_raw}"
-    elif ttrpg_model in ("gemini-4-neon", "gemini-4.0-neon"):
+    ttrpg_model, ttrpg_lvl_raw = _migrate_helium_profile(ttrpg_model, ttrpg_lvl_raw)
+    if ttrpg_model in ("gemini-4-neon", "gemini-4.0-neon"):
         ttrpg_model = f"gemini-4-neon:{ttrpg_lvl_raw}"
     elif ttrpg_model in ("gemini-4-argon", "gemini-4-argon:low", "gemini-4-argon:medium", "gemini-4-argon:high"):
         ttrpg_model = f"gemini-4-neon:{ttrpg_lvl_raw}"

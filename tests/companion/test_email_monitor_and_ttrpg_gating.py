@@ -202,12 +202,11 @@ class TestLiveRotationSendLoopFencing(unittest.IsolatedAsyncioTestCase):
                 with patch.object(engine, "_build_system_instruction", return_value="Base"), \
                      patch.object(engine, "_build_live_config", return_value=MagicMock()), \
                      patch.object(engine, "_open_live_session_with_fallback", side_effect=_slow_open), \
-                     patch.object(engine, "_receive_loop", new=AsyncMock(return_value=None)), \
-                     patch.object(engine, "_rehydrate_session_context"):
+                     patch.object(engine, "_receive_loop", new=AsyncMock(return_value=None)):
                     rot_task = asyncio.create_task(
                         engine.rotate_live_session(
                             client=MagicMock(),
-                            model_id="gemini-4-live",
+                            model_id="gemini-live-1",
                             kill_phrase="Soleneth stop",
                             agent_name="Soleneth",
                             reason="TTRPG Mode Inactive",

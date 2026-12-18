@@ -58,7 +58,7 @@ class TestTTRPGVoiceRosterPhase1(unittest.TestCase):
         eng.active_workspace_type = "campaign"
         eng.active_workspace_context_id = "test_camp"
         eng.config_getter = lambda: {
-            "api": {"voice_name": "Sulafat", "voice_accent": "British", "live_model": "gemini-4-live"},
+            "api": {"voice_name": "Sulafat", "voice_accent": "British", "live_model": "gemini-live-1"},
             "voice_pace": "brisk",
         }
         eng.user_memory = None

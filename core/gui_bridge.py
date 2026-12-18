@@ -2196,7 +2196,7 @@ class GuiBridge:
 
 
     def get_available_voices(self, engine: str = "gemini_live", region: Optional[str] = None) -> list:
-        """Returns Gemini 4 Live voices (preserving compatibility with existing callers)."""
+        """Returns Gemini Live 1 voices (preserving compatibility with existing callers)."""
         try:
             res = self.get_voice_catalog(force_refresh=False)
             voices = res.get("voices") or []
@@ -2271,7 +2271,7 @@ class GuiBridge:
         sample_text: Optional[str] = None,
         voice_pace: Optional[str] = None,
     ) -> dict:
-        """Plays a cached or synthesized Gemini 4 Live audition clip, interrupting any prior preview."""
+        """Plays a cached or synthesized Gemini Live 1 audition clip, interrupting any prior preview."""
         return self.preview_tts_voice(
             voice_name=voice_id,
             accent=accent or "default",
@@ -5434,7 +5434,7 @@ class GuiBridge:
             eng = getattr(self, "engine", None) or getattr(self, "_engine", None)
             client = getattr(eng, "genai_client", None)
             cfg = getattr(self.config_mgr, "config", {}) if getattr(self, "config_mgr", None) else {}
-            model = cfg.get("tier2_moderate_model") or "gemini-4-hydrogen"
+            model = cfg.get("tier2_moderate_model") or "gemini-helium"
             return self.game_mgr.consolidate_game_memories(
                 game_id,
                 genai_client=client,
@@ -6348,7 +6348,7 @@ class GuiBridge:
         include_screenshot: bool = False,
     ) -> dict:
         """
-        Compiles a plain-English user request into a structured declarative macro JSON via Gemini Hydrogen.
+        Compiles a plain-English user request into a structured declarative macro JSON via Gemini Helium.
         When `include_screenshot=True` and the game is running, captures a live frame of the game monitor
         (briefly focusing the game window only if needed on a single-monitor setup, then restoring Soleneth)
         so Gemini can see exact visible UI labels, menus, and buttons.
@@ -11161,7 +11161,7 @@ class GuiBridge:
             ttrpg_ep = (
                 self._config.get("ttrpg_model_endpoint")
                 or self._config.get("api", {}).get("ttrpg_model_id")
-                or "gemini-4-hydrogen:medium"
+                or "gemini-helium:medium"
             )
 
         return {
@@ -11180,7 +11180,7 @@ class GuiBridge:
 
     def save_ttrpg_model_endpoint(self, model_endpoint: str) -> Dict[str, Any]:
         """Persists the user's preferred Cortex model/thinking level for TTRPG sessions."""
-        chosen = str(model_endpoint or "").strip() or "gemini-4-hydrogen:medium"
+        chosen = str(model_endpoint or "").strip() or "gemini-helium:medium"
         with self._config_lock:
             self._config["ttrpg_model_endpoint"] = chosen
             self._config.setdefault("api", {})["ttrpg_model_id"] = chosen

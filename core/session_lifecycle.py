@@ -20,9 +20,9 @@ from core.context_sanitizer import sanitize_turn_history
 
 logger = get_logger("SessionLifecycle")
 
-# Default rotation trigger thresholds (tuned to prevent uncached Live WebSocket context bloat)
-DEFAULT_MAX_TURNS = 16                 # Rotate after 16 turns so uncached Live context never balloons to 40k+ tokens
-DEFAULT_MAX_DURATION_SECONDS = 240.0   # 4 minutes (keeps rolling Live context lean & preempts GoAway cutoff)
+# Default rotation trigger thresholds (tuned for gemini-live-1 caching + ContextWindowCompressionConfig)
+DEFAULT_MAX_TURNS = 40                 # Rotate after 40 turns so warm cached Live context lasts across longer chats
+DEFAULT_MAX_DURATION_SECONDS = 450.0   # 7.5 minutes (preserves warm cache nearly 2x longer while preempting ~540s GoAway)
 DEFAULT_MAX_TOOL_CHARS = 18000         # 18k characters of tool stdout/tracebacks
 
 COMPACTOR_PROMPT = """Summarize the active desktop context and conversation state into exactly 4-6 concise bullet points:
@@ -407,7 +407,7 @@ class SessionLifecycleManager:
                 from core.model_discovery import build_thinking_config, resolve_model_profile
                 primary_base, _ = resolve_model_profile(model, default_model="gemini-3.8-flash")
                 fallback_candidates = [
-                    cand for cand in ("gemini-3.8-flash", "gemini-4-hydrogen")
+                    cand for cand in ("gemini-3.8-flash", "gemini-helium")
                     if cand != primary_base
                 ]
                 for fb_model in fallback_candidates:
@@ -509,6 +509,39 @@ class SessionLifecycleManager:
             )
 
         return base_instruction + compacted_block
+
+    def build_reconnect_continuity_instruction(
+        self,
+        base_instruction: str,
+        is_game_mode: bool = False,
+        is_ttrpg_mode: bool = False,
+        max_recent_turns: int = 6,
+    ) -> str:
+        """
+        Builds a continuity-preserving system_instruction for fresh Standby/fallback Live connects
+        by combining the latest compacted session summary (`last_summary`) with the last few
+        sanitized conversation turns (compatible with gemini-live-1 without send_client_content).
+        """
+        out = self.build_compacted_instruction(
+            base_instruction,
+            summary=self.last_summary,
+            is_game_mode=is_game_mode,
+            is_ttrpg_mode=is_ttrpg_mode,
+        )
+        recent = self.get_active_context_turns()[-max(0, int(max_recent_turns or 0)):] if max_recent_turns else []
+        if recent:
+            lines = []
+            for t in recent:
+                role_lbl = "Assistant" if str(t.get("role", "")).lower() in ("assistant", "model") else "User"
+                snippet = str(t.get("content", "") or "").replace("\n", " ").strip()[:300]
+                if snippet:
+                    lines.append(f"- {role_lbl}: {snippet}")
+            if lines:
+                out += (
+                    "\n\nRECENT CONVERSATION TURNS (CONTINUING ACTIVE SESSION — DO NOT RE-GREET OR FORGET PRIOR TOPIC):\n"
+                    + "\n".join(lines)
+                )
+        return out
 
     def flush_session_to_disk(self, rotate_file: bool = False) -> Optional[str]:
         """

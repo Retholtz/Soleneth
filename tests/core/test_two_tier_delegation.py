@@ -249,7 +249,7 @@ class TestReflexionArgonConfig(unittest.TestCase):
             "tier2_thinking_budget": 2048,
         }
         engine = ReflexionEngine(engine=mock_engine)
-        self.assertEqual(engine.heavy_model, "gemini-4-hydrogen")
+        self.assertEqual(engine.heavy_model, "gemini-helium")
         self.assertEqual(engine.thinking_level, "low")
 
         config = engine._build_generate_config(response_mime_type="application/json")
@@ -260,8 +260,8 @@ class TestReflexionArgonConfig(unittest.TestCase):
     def test_schema_sync_defaults_to_argon(self):
         """Verifies sync_config_schema defaults 3-tier endpoints cleanly to 4-live, Hydrogen Medium, and Neon High."""
         cfg = sync_config_schema({})
-        self.assertEqual(cfg["primary_model_endpoint"], "gemini-4-live")
-        self.assertEqual(cfg["tier2_moderate_model"], "gemini-4-hydrogen:medium")
+        self.assertEqual(cfg["primary_model_endpoint"], "gemini-live-1")
+        self.assertEqual(cfg["tier2_moderate_model"], "gemini-helium:medium")
         self.assertEqual(cfg["tier2_moderate_level"], "medium")
         self.assertEqual(cfg["tier3_heavy_model"], "gemini-4-neon:high")
         self.assertEqual(cfg["tier2_heavy_model"], "gemini-4-neon:high")

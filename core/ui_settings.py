@@ -7,7 +7,7 @@ import re
 from typing import List, Dict, Any, Optional
 
 ALLOWED_MODEL_REGEX = re.compile(
-    r"^(gemini-4-live|gemini-3\.8-(flash|live|live-extended-thinking)|gemini-3\.5-flash(-lite)?|gemini-3\.1-pro-preview)$"
+    r"^(gemini-live-1|gemini-helium|gemini-3\.8-(flash|live|live-extended-thinking)|gemini-3\.5-flash(-lite)?|gemini-3\.1-pro-preview)$"
 )
 
 
@@ -61,7 +61,7 @@ def refresh_soleneth_settings_ui(ui, config):
         populate_dropdown(
             ui.primary_model_combo, 
             models_cfg.get("tier1_options", []), 
-            default_id=config.get("primary_model_endpoint", "gemini-4-live")
+            default_id=config.get("primary_model_endpoint", "gemini-live-1")
         )
     
     # Tier 2/3 Heavy Model

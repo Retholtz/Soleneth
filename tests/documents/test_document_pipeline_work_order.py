@@ -401,7 +401,7 @@ class TestDocumentPipelineWorkOrder(unittest.IsolatedAsyncioTestCase):
 
         qa_res = run_bounded_visual_qa_with_repair(
             client=mock_client,
-            model="gemini-4-hydrogen",
+            model="gemini-helium",
             chart_pngs=[chart_png],
             repair_callback=_repair_cb,
             max_repair_cycles=2,
@@ -797,7 +797,7 @@ class TestDocumentPipelineWorkOrder(unittest.IsolatedAsyncioTestCase):
         )
         _finalize_and_log_call(
             ctx={"feature_tag": "document_builder", "sub_action": "visual_qa", "loop_step": 1, "turn_id": "q1"},
-            model_name="gemini-4-hydrogen",
+            model_name="gemini-helium",
             diag={"system_prompt_chars": 400, "tool_declarations_count": 0, "history_message_count": 1, "thinking_config": "", "media_resolution": "low"},
             imgs_kept=7,
             imgs_scrubbed=0,

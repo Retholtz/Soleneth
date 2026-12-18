@@ -1,8 +1,8 @@
 """
-App-Agnostic Task Orchestrator for Soleneth Tier 2 (Gemini 4.0 Hydrogen).
+App-Agnostic Task Orchestrator for Soleneth Tier 2 (Gemini Helium).
 
 Provides a closed-loop Plan -> Act -> Visually Verify execution engine that allows
-Hydrogen to plan dynamic step-by-step checklists for arbitrary desktop/browser tasks,
+Helium to plan dynamic step-by-step checklists for arbitrary desktop/browser tasks,
 drive OS/UI primitives across any app (Google Docs, Word, Notepad, Gmail, etc.),
 sub-contract deep writing or code generation to Tier 3 (Gemini 4.0 Argon), and
 verify on-screen state via multimodal screenshots before reporting completion.
@@ -240,7 +240,7 @@ def _prune_stale_screenshots(contents: List[Any]) -> None:
 
 class TaskOrchestrator:
     """
-    Runs a bounded multi-turn Plan -> Act -> Visually Verify loop on Gemini 4.0 Hydrogen.
+    Runs a bounded multi-turn Plan -> Act -> Visually Verify loop on Gemini Helium.
     """
 
     def __init__(
@@ -254,7 +254,7 @@ class TaskOrchestrator:
         self.tools_used: List[str] = []
 
     def _collect_tool_declarations(self) -> List[Dict[str, Any]]:
-        """Builds the app-agnostic tool declarations exposed to Hydrogen."""
+        """Builds the app-agnostic tool declarations exposed to Helium."""
         from tools.dispatcher import get_all_tool_declarations
 
         selected: List[Dict[str, Any]] = [
@@ -368,7 +368,7 @@ class TaskOrchestrator:
         context_data: str = "",
         use_google_search: bool = False,
     ) -> Dict[str, Any]:
-        """Executes an app-agnostic multi-step orchestration loop with Hydrogen."""
+        """Executes an app-agnostic multi-step orchestration loop with Helium."""
         from core.model_discovery import build_thinking_config
 
         loop = asyncio.get_running_loop()

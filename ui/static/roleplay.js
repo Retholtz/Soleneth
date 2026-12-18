@@ -447,15 +447,15 @@ function renderTtrpgModelSelector() {
     const options = Array.isArray(ttrpgData.ttrpg_model_options) && ttrpgData.ttrpg_model_options.length > 0
         ? ttrpgData.ttrpg_model_options
         : [
-            { id: "gemini-4-hydrogen:xhigh", display_name: "4.0 Hydrogen - Extra" },
-            { id: "gemini-4-hydrogen:high", display_name: "4.0 Hydrogen - High" },
-            { id: "gemini-4-hydrogen:medium", display_name: "4.0 Hydrogen - Medium (Default)" },
-            { id: "gemini-4-hydrogen:low", display_name: "4.0 Hydrogen - Low" },
+            { id: "gemini-helium:xhigh", display_name: "Gemini Helium - Extra" },
+            { id: "gemini-helium:high", display_name: "Gemini Helium - High" },
+            { id: "gemini-helium:medium", display_name: "Gemini Helium - Medium (Default)" },
+            { id: "gemini-helium:low", display_name: "Gemini Helium - Low" },
             { id: "gemini-3.8-flash", display_name: "Gemini 3.8 Flash - Live (High Speed)" }
         ];
-    let current = ttrpgData.ttrpg_model_endpoint || "gemini-4-hydrogen:medium";
+    let current = ttrpgData.ttrpg_model_endpoint || "gemini-helium:medium";
     if (!options.some(o => o.id === current)) {
-        current = "gemini-4-hydrogen:medium";
+        current = "gemini-helium:medium";
     }
     const signature = options.map(o => `${o.id}:${o.display_name}`).join("|");
     if (sel.dataset.renderedSignature !== signature) {
@@ -5169,9 +5169,9 @@ document.addEventListener("DOMContentLoaded", () => {
             else if (vObj.persona) parts.push(vObj.persona);
             if (vObj.pitch) parts.push(`${vObj.pitch} pitch`);
             if (vObj.language_code) parts.push(vObj.language_code);
-            return { name: vObj.display_name || vObj.id || chosen, sub: parts.join(" · ") || "Gemini 4 Live voice" };
+            return { name: vObj.display_name || vObj.id || chosen, sub: parts.join(" · ") || "Gemini Live 1 voice" };
         }
-        return { name: chosen, sub: "Gemini 4 Live voice" };
+        return { name: chosen, sub: "Gemini Live 1 voice" };
     }
 
     function setVoiceCardDisplay(hiddenInputId, nameElId, subElId, voiceId, fallbackSub) {

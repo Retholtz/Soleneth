@@ -112,7 +112,7 @@ class TestProjectsRefactor(unittest.IsolatedAsyncioTestCase):
             source_type="upload",
         )
         cfg = {
-            "tier2_moderate_model": "gemini-4-hydrogen:medium",
+            "tier2_moderate_model": "gemini-helium:medium",
             "tier3_heavy_model": "gemini-4-neon:high",
         }
         mock_client = MagicMock()
@@ -136,12 +136,12 @@ class TestProjectsRefactor(unittest.IsolatedAsyncioTestCase):
         # 1. Default query: Hydrogen Medium, Web Search OFF, docs attached
         res1 = await runner.run_turn(project_id="oppe_policy", user_text="Please review our uploaded policy.")
         self.assertEqual(res1["status"], "success")
-        self.assertEqual(res1["model"], "gemini-4-hydrogen")
+        self.assertEqual(res1["model"], "gemini-helium")
         self.assertEqual(res1["thinking_level"], "medium")
         self.assertFalse(res1["web_search"])
 
         call_kw1 = mock_client.models.generate_content.call_args[1]
-        self.assertEqual(call_kw1["model"], "gemini-4-hydrogen")
+        self.assertEqual(call_kw1["model"], "gemini-helium")
         cfg1 = call_kw1["config"]
         self.assertIn("medium", str(cfg1.thinking_config.thinking_level).lower())
         # GoogleSearch must NOT be in tools when web search is OFF
@@ -364,6 +364,12 @@ class TestProjectsRefactor(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(up_res["count"], 1)
         self.assertIn("Uploaded_Policy.txt", {f["filename"] for f in self.project_svc.list_files("oppe_policy")})
         bridge._on_engine_event.assert_called_with("project_update", {"project_id": "oppe_policy"})
+
+    def test_legacy_project_reasoning_modes_migrate_to_helium(self):
+        self.project_svc.data["projects"]["oppe_policy"]["reasoning_mode"] = "hydrogen_medium"
+        self.assertEqual(self.project_svc.get_reasoning_mode("oppe_policy"), "helium_medium")
+        self.project_svc.update_project("oppe_policy", reasoning_mode="hydrogen_high")
+        self.assertEqual(self.project_svc.get_reasoning_mode("oppe_policy"), "helium_high")
 
 
 if __name__ == "__main__":

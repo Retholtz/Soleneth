@@ -2977,8 +2977,8 @@ class GameManager:
                 from core.model_discovery import resolve_model_profile
 
                 resolved_model = resolve_model_profile(
-                    model_endpoint or "gemini-4-hydrogen",
-                    default_model="gemini-4-hydrogen",
+                    model_endpoint or "gemini-helium",
+                    default_model="gemini-helium",
                 )[0]
                 lines = []
                 for idx, m in enumerate(deduped):
@@ -5850,11 +5850,11 @@ class GameManager:
             f"- Never use more than one callsign in a single response, and NEVER use any title outside {formatted_list}."
         )
 
-    def fetch_web_default_keybinds(self, game_name: str, client, model_endpoint: str = "gemini-4-hydrogen:low") -> Dict[str, dict]:
+    def fetch_web_default_keybinds(self, game_name: str, client, model_endpoint: str = "gemini-helium:low") -> Dict[str, dict]:
         """
         Queries online reference knowledge to retrieve standard PC default
         keyboard and mouse bindings for titles without local XML/INI files.
-        Routes through Gemini 4 Hydrogen - Low by default.
+        Routes through Gemini Helium - Low by default.
         """
         if not client:
             return {}
@@ -5862,10 +5862,10 @@ class GameManager:
         from google.genai import types
         from core.model_discovery import resolve_model_profile, build_thinking_config
 
-        raw_ep = (model_endpoint or "gemini-4-hydrogen:low").strip()
+        raw_ep = (model_endpoint or "gemini-helium:low").strip()
         if "live" in raw_ep.lower():
-            raw_ep = "gemini-4-hydrogen:low"
-        base_model, level = resolve_model_profile(raw_ep, default_model="gemini-4-hydrogen", default_level="low")
+            raw_ep = "gemini-helium:low"
+        base_model, level = resolve_model_profile(raw_ep, default_model="gemini-helium", default_level="low")
         thinking_cfg = build_thinking_config(base_model, thinking_level=level or "low")
 
         prompt = f"""
@@ -5924,10 +5924,10 @@ Format strictly as valid JSON.
             print(f"[ERROR] [GAME_MGR] Web keybind ingestion failed ({base_model}): {e}")
         return {}
 
-    def sync_game_binds_with_fallback(self, game_id: str, client=None, model_endpoint: str = "gemini-4-hydrogen:low") -> dict:
+    def sync_game_binds_with_fallback(self, game_id: str, client=None, model_endpoint: str = "gemini-helium:low") -> dict:
         """
         1. Tries local XML/INI directory scanning (or built-in profile presets).
-        2. If unavailable, fetches published PC defaults via Hydrogen - Low.
+        2. If unavailable, fetches published PC defaults via Helium - Low.
         3. Merges into profile and persists to data/games/<game_id>.json.
         """
         profile = self.get_profile(game_id)
@@ -5943,7 +5943,7 @@ Format strictly as valid JSON.
             self._save_profiles(self.data, target_game_id=game_id)
             return {"success": True, "count": len(detected), "source": "local_files", "keybinds": profile["keybinds"]}
 
-        # 2. Web Reference Fallback (Hydrogen - Low)
+        # 2. Web Reference Fallback (Helium - Low)
         if client:
             web_binds = self.fetch_web_default_keybinds(profile.get("display_name", game_id), client, model_endpoint)
             if web_binds:
@@ -5991,11 +5991,11 @@ Format strictly as valid JSON.
             }
         return {}
 
-    def sync_game_binds(self, game_id: str, client=None, model_endpoint: str = "gemini-4-hydrogen:low") -> dict:
+    def sync_game_binds(self, game_id: str, client=None, model_endpoint: str = "gemini-helium:low") -> dict:
         """Attempts local scan or web fallback keybind synchronization."""
         return self.sync_game_binds_with_fallback(game_id, client=client, model_endpoint=model_endpoint)
 
-    def trigger_action(self, phrase: str, vision_client: Any = None, model_endpoint: str = "gemini-4-hydrogen") -> dict:
+    def trigger_action(self, phrase: str, vision_client: Any = None, model_endpoint: str = "gemini-helium") -> dict:
         """
         Looks up spoken phrase in the active game profile and executes the action.
         Supports state-conditioned actions, composite visual/keystroke sequences, DirectInput combos,

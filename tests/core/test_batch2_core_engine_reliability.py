@@ -129,7 +129,7 @@ class TestOrchestratorReliabilityBatch2(unittest.IsolatedAsyncioTestCase):
         client.models.generate_content.return_value = turn_1
 
         orch = TaskOrchestrator(self.dispatcher, max_iterations=5)
-        res = await orch.run(client, "gemini-4-hydrogen", "medium", "Test", "Open secret and type")
+        res = await orch.run(client, "gemini-helium", "medium", "Test", "Open secret and type")
 
         self.assertEqual(res["status"], "blocked")
         self.assertEqual(called, ["launch_application"])
@@ -143,7 +143,7 @@ class TestOrchestratorReliabilityBatch2(unittest.IsolatedAsyncioTestCase):
 
         orch = TaskOrchestrator(self.dispatcher, max_iterations=3)
         with patch("core.orchestrator.asyncio.sleep", new=AsyncMock()):
-            res = await orch.run(client, "gemini-4-hydrogen", "medium", "Loop", "Keep waiting")
+            res = await orch.run(client, "gemini-helium", "medium", "Loop", "Keep waiting")
 
         self.assertEqual(res["status"], "error")
         self.assertIn("maximum orchestration steps", res["answer"].lower())
@@ -155,7 +155,7 @@ class TestOrchestratorReliabilityBatch2(unittest.IsolatedAsyncioTestCase):
         )
 
         orch = TaskOrchestrator(self.dispatcher, max_iterations=3)
-        res = await orch.run(client, "gemini-4-hydrogen", "medium", "Empty", "Do something")
+        res = await orch.run(client, "gemini-helium", "medium", "Empty", "Do something")
 
         self.assertEqual(res["status"], "error")
         self.assertNotEqual(res["answer"], "Workflow completed.")
@@ -264,7 +264,7 @@ class TestLifecycleAndGatewayBatch2(unittest.IsolatedAsyncioTestCase):
         client = MagicMock()
         client.aio.models.generate_content = AsyncMock(side_effect=fake_gen)
         summary = await mgr.generate_session_summary(client, model="gemini-3.8-flash")
-        self.assertEqual(called_models, ["gemini-3.8-flash", "gemini-4-hydrogen"])
+        self.assertEqual(called_models, ["gemini-3.8-flash", "gemini-helium"])
         self.assertIn("Chrome", summary)
 
     async def test_ws_gateway_broadcast_snapshots_connections_during_mutation(self):

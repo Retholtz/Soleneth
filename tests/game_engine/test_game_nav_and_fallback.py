@@ -708,7 +708,7 @@ class TestGameEngineCoreAndBridgeCRUD(unittest.TestCase):
 
         # 2. Game Mode disables thinking on routine turns & caps history at 16 entries
         engine = Engine(config_getter=lambda: {
-            "primary_model_endpoint": "gemini-4-hydrogen:high",
+            "primary_model_endpoint": "gemini-helium:high",
             "tier1_thinking_budget": 1024,
             "api": {"system_instruction": "Desktop prompt"},
         })

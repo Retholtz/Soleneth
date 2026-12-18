@@ -40,17 +40,17 @@ class _FakeConnectCtx:
 class TestLatencyAndTTRPGEngine(unittest.TestCase):
     def test_ttrpg_model_config_sync_and_options(self):
         cfg = sync_config_schema({})
-        self.assertEqual(cfg["primary_model_endpoint"], "gemini-4-live")
-        self.assertEqual(cfg["tier2_moderate_model"], "gemini-4-hydrogen:medium")
+        self.assertEqual(cfg["primary_model_endpoint"], "gemini-live-1")
+        self.assertEqual(cfg["tier2_moderate_model"], "gemini-helium:medium")
         self.assertEqual(cfg["tier2_moderate_level"], "medium")
         self.assertEqual(cfg["tier3_heavy_model"], "gemini-4-neon:high")
         self.assertEqual(cfg["tier2_heavy_model"], "gemini-4-neon:high")
         self.assertEqual(cfg["tier3_thinking_level"], "high")
-        self.assertEqual(cfg["ttrpg_model_endpoint"], "gemini-4-hydrogen:medium")
-        self.assertEqual(cfg["api"]["ttrpg_model_id"], "gemini-4-hydrogen:medium")
+        self.assertEqual(cfg["ttrpg_model_endpoint"], "gemini-helium:medium")
+        self.assertEqual(cfg["api"]["ttrpg_model_id"], "gemini-helium:medium")
 
         mod_ids = [o["id"] for o in cfg["models"]["tier2_moderate_options"]]
-        self.assertEqual(mod_ids, ["gemini-4-hydrogen", "custom"])
+        self.assertEqual(mod_ids, ["gemini-helium", "custom"])
         heavy_ids = [o["id"] for o in cfg["models"]["tier3_options"]]
         self.assertEqual(heavy_ids, ["gemini-4-neon", "gemini-4-carbon", "custom"])
 
@@ -60,22 +60,51 @@ class TestLatencyAndTTRPGEngine(unittest.TestCase):
             ids,
             [
                 "gemini-3.8-flash",
-                "gemini-4-hydrogen",
+                "gemini-helium",
                 "gemini-4-neon",
                 "custom",
             ],
         )
-        self.assertNotIn("gemini-4-hydrogen:instant", ids)
+        self.assertNotIn("gemini-helium:instant", ids)
         self.assertFalse(any("argon" in mid for mid in ids))
 
         from core.model_discovery import get_configured_tier2_model
-        t2_base, t2_lvl = get_configured_tier2_model({"tier2_moderate_model": "gemini-4-hydrogen:high"})
-        self.assertEqual(t2_base, "gemini-4-hydrogen")
+        t2_base, t2_lvl = get_configured_tier2_model({"tier2_moderate_model": "gemini-helium:high"})
+        self.assertEqual(t2_base, "gemini-helium")
         self.assertEqual(t2_lvl, "high")
 
-        # Verify Neon, Carbon, and Custom endpoints with Low/Medium/High/Extra levels
+        # Verify legacy Hydrogen and Gemini 4 Live auto-migration preserves reasoning levels
+        legacy = sync_config_schema({
+            "primary_model_endpoint": "gemini-4-live",
+            "tier2_moderate_model": "gemini-4-hydrogen:high",
+            "ttrpg_model_endpoint": "gemini-4-hydrogen:xhigh",
+            "api": {
+                "live_model_id": "gemini-4-live",
+                "moderate_model_id": "gemini-4-hydrogen:high",
+                "ttrpg_model_id": "gemini-4-hydrogen:xhigh",
+            },
+            "models": {
+                "primary_options": [{"id": "gemini-4-live", "display_name": "4.0 - Live (Default)"}, {"id": "custom", "display_name": "Custom"}],
+                "tier1_options": [{"id": "gemini-4-live", "display_name": "4.0 - Live (Default)"}, {"id": "custom", "display_name": "Custom"}],
+                "tier2_moderate_options": [{"id": "gemini-4-hydrogen", "display_name": "4.0 - Hydrogen (Default)"}, {"id": "custom", "display_name": "Custom"}],
+                "tier2_options": [{"id": "gemini-4-neon", "display_name": "4.0 - Neon (Default)"}, {"id": "custom", "display_name": "Custom"}],
+            },
+        })
+        self.assertEqual(legacy["primary_model_endpoint"], "gemini-live-1")
+        self.assertEqual(legacy["api"]["live_model_id"], "gemini-live-1")
+        self.assertEqual(legacy["tier2_moderate_model"], "gemini-helium:high")
+        self.assertEqual(legacy["ttrpg_model_endpoint"], "gemini-helium:xhigh")
+        self.assertEqual(legacy["models"]["primary_options"][0], {"id": "gemini-live-1", "display_name": "Gemini Live 1", "label": "Gemini Live 1"})
+        self.assertEqual(legacy["models"]["tier2_moderate_options"][0], {"id": "gemini-helium", "display_name": "Gemini Helium", "label": "Gemini Helium"})
+        self.assertEqual(legacy["models"]["tier2_options"][0], {"id": "gemini-4-neon", "display_name": "Gemini Neon (Default)", "label": "Gemini Neon (Default)"})
+
+        # Verify Helium, Neon, Carbon, and Custom endpoints with Low/Medium/High/Extra levels
         from core.model_discovery import resolve_model_profile, build_thinking_config
         for ep, exp_base, exp_lvl in (
+            ("gemini-helium:medium", "gemini-helium", "medium"),
+            ("gemini-helium:xhigh", "gemini-helium", "xhigh"),
+            ("gemini-helium:extra", "gemini-helium", "xhigh"),
+            ("gemini-4-hydrogen:low", "gemini-helium", "low"),
             ("gemini-4-neon:high", "gemini-4-neon", "high"),
             ("gemini-4-neon:extra", "gemini-4-neon", "xhigh"),
             ("gemini-4-carbon:xhigh", "gemini-4-carbon", "xhigh"),
@@ -92,16 +121,16 @@ class TestLatencyAndTTRPGEngine(unittest.TestCase):
         eng._ttrpg_session_active = False
         eng.active_workspace_type = "general"
         eng.config_getter = lambda: {
-            "primary_model_endpoint": "gemini-4-hydrogen:instant",
-            "ttrpg_model_endpoint": "gemini-4-hydrogen:high",
+            "primary_model_endpoint": "gemini-helium:instant",
+            "ttrpg_model_endpoint": "gemini-helium:high",
         }
 
-        self.assertEqual(eng._get_active_cortex_profile(), "gemini-4-hydrogen:instant")
+        self.assertEqual(eng._get_active_cortex_profile(), "gemini-helium:instant")
         eng._ttrpg_session_active = True
-        self.assertEqual(eng._get_active_cortex_profile(), "gemini-4-hydrogen:high")
+        self.assertEqual(eng._get_active_cortex_profile(), "gemini-helium:high")
         eng._ttrpg_session_active = False
         eng.active_workspace_type = "campaign"
-        self.assertEqual(eng._get_active_cortex_profile(), "gemini-4-hydrogen:instant")
+        self.assertEqual(eng._get_active_cortex_profile(), "gemini-helium:instant")
 
     def test_split_complete_sentences_preserves_abbreviations_and_streams_cleanly(self):
         sentences, rem = SolenethEngine._split_complete_sentences(
@@ -235,7 +264,7 @@ class TestLatencyAndTTRPGEngine(unittest.TestCase):
 
         disp = ToolDispatcher(
             config_getter=lambda: {
-                "tier2_moderate_model": "gemini-4-hydrogen:medium",
+                "tier2_moderate_model": "gemini-helium:medium",
                 "tier3_heavy_model": "gemini-4-argon:medium",
             }
         )
@@ -251,7 +280,7 @@ class TestLatencyAndTTRPGEngine(unittest.TestCase):
             )
         )
         self.assertEqual(res["status"], "success")
-        self.assertEqual(res["model"], "gemini-4-hydrogen")
+        self.assertEqual(res["model"], "gemini-helium")
         self.assertEqual(res["thinking_level"], "medium")
         self.assertIn("left rune", res["answer"])
         core_names = [d["name"] for d in disp.get_core_declarations()]

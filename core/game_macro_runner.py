@@ -690,7 +690,7 @@ class MacroRunner:
         profile: Dict[str, Any],
         telemetry_adapter: Optional[BaseTelemetryAdapter] = None,
         vision_client: Any = None,
-        model_endpoint: str = "gemini-4-hydrogen",
+        model_endpoint: str = "gemini-helium",
     ) -> Dict[str, Any]:
         """
         Executes a spoken macro or action phrase against profile keybinds/sequences.
@@ -887,7 +887,7 @@ class MacroRunner:
         step: Dict[str, Any],
         profile: Dict[str, Any],
         vision_client: Any = None,
-        model_endpoint: str = "gemini-4-hydrogen",
+        model_endpoint: str = "gemini-helium",
         telemetry_adapter: Any = None,
         seq_ctx: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
@@ -1129,7 +1129,7 @@ class MacroRunner:
         profile: Dict[str, Any],
         state_flags: Dict[str, Any],
         vision_client: Any = None,
-        model_endpoint: str = "gemini-4-hydrogen",
+        model_endpoint: str = "gemini-helium",
         telemetry_adapter: Any = None,
     ) -> Dict[str, Any]:
         """Runs a multi-step macro sequence with timing, vision verification, and abort safety."""

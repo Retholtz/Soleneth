@@ -17,7 +17,7 @@ VALID_HUD_COLORS = {"red", "green", "blue", "cyan", "yellow"}
 def calibrate_hud_bars_from_frame(
     img_bytes: bytes,
     genai_client: Any,
-    model_endpoint: str = "gemini-4-hydrogen",
+    model_endpoint: str = "gemini-helium",
     game_name: str = "",
 ) -> List[HudBarRegion]:
     """
@@ -30,7 +30,7 @@ def calibrate_hud_bars_from_frame(
 
     from core.model_discovery import resolve_model_profile
 
-    resolved_model = resolve_model_profile(model_endpoint, default_model="gemini-4-hydrogen")[0]
+    resolved_model = resolve_model_profile(model_endpoint, default_model="gemini-helium")[0]
     game_ctx = f' in the game "{game_name}"' if game_name else ""
     prompt = f"""
 Inspect this live gameplay screenshot{game_ctx}. Locate any visible HUD vital or resource bars
@@ -156,7 +156,7 @@ def focus_game_window_for_calibration(target_process: str = "", game_name: str =
 def calibrate_hud_bars_live(
     genai_client: Any,
     target_process: str = "",
-    model_endpoint: str = "gemini-4-hydrogen",
+    model_endpoint: str = "gemini-helium",
     game_name: str = "",
     focus_game: bool = False,
     countdown_sec: float = 0.0,
@@ -195,7 +195,7 @@ def calibrate_and_persist_game_hud(
     game_id: str,
     game_manager: Any,
     genai_client: Any,
-    model_endpoint: str = "gemini-4-hydrogen",
+    model_endpoint: str = "gemini-helium",
     telemetry_service: Any = None,
     focus_game: bool = False,
     countdown_sec: float = 0.0,

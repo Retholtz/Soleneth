@@ -111,11 +111,11 @@ class ReflexionEngine:
             self.config = {}
 
         from core.model_discovery import get_configured_tier2_model
-        # Background Reflexion strictly uses Settings Tier 2 Moderate (Hydrogen) with low thinking
+        # Background Reflexion strictly uses Settings Tier 2 Moderate (Helium) with low thinking
         # — never Tier 3 flagship/Neon — so idle maintenance cannot cause runaway API costs.
         base_t2, _ = get_configured_tier2_model(self.config if self.config else None)
         if "neon" in str(base_t2).lower():
-            base_t2 = "gemini-4-hydrogen"
+            base_t2 = "gemini-helium"
         self.heavy_model = base_t2
         self.thinking_level = "low"
         self.thinking_budget = min(int(self.config.get("tier2_thinking_budget", 1024) or 1024), 1024)
@@ -183,7 +183,7 @@ class ReflexionEngine:
             thinking_level=self.thinking_level,
             thinking_budget=self.thinking_budget,
         )
-        is_gemini4 = any(k in str(self.heavy_model).lower() for k in ("neon", "argon", "hydrogen", "carbon", "gemini-4"))
+        is_gemini4 = any(k in str(self.heavy_model).lower() for k in ("neon", "argon", "helium", "carbon", "gemini-4"))
 
         kwargs: Dict[str, Any] = {
             "safety_settings": get_permissive_safety_settings(),

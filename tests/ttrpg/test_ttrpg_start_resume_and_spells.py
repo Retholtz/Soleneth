@@ -95,7 +95,7 @@ class TestTtrpgStartResumeLifecycle(unittest.TestCase):
     def test_start_adventure_from_stopped_does_not_stop_and_binds_campaign_before_start(self):
         bridge, eng = self._make_bridge_with_stub_engine(initial_running=False, initial_mode=None)
         try:
-            res = bridge.start_or_resume_ttrpg_campaign("gemini-4-hydrogen:medium")
+            res = bridge.start_or_resume_ttrpg_campaign("gemini-helium:medium")
             self.assertTrue(res["success"])
             self.assertTrue(eng.is_ttrpg_session_active())
             self.assertEqual(eng.active_workspace_type, "campaign")
@@ -113,7 +113,7 @@ class TestTtrpgStartResumeLifecycle(unittest.TestCase):
     def test_start_adventure_switches_cleanly_from_running_live_mode(self):
         bridge, eng = self._make_bridge_with_stub_engine(initial_running=True, initial_mode="live")
         try:
-            res = bridge.start_or_resume_ttrpg_campaign("gemini-4-hydrogen:medium")
+            res = bridge.start_or_resume_ttrpg_campaign("gemini-helium:medium")
             self.assertTrue(res["success"])
             eng.stop.assert_called_once()
             bridge.start_assistant.assert_called_once()

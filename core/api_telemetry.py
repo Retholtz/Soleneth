@@ -39,6 +39,7 @@ VALID_FEATURE_TAGS = frozenset({
     "roleplay_session",
     "script_gen_optimizer",
     "elite_ambient_radio",
+    "tier2_reasoning",
     "unclassified",
 })
 
@@ -127,14 +128,14 @@ def get_model_pricing_per_million(
         return (0.25, 0.025, 1.50)
     if "gemini-3.5-flash-lite" in m:
         return (0.30, 0.03, 2.50)
-    if "gemini-4-live" in m:
+    if "gemini-live-1" in m or "gemini-4-live" in m:
         return (3.00, 0.30, 12.00)
     if "gemini-3.8-live" in m:
         if today >= datetime.date(2027, 1, 1):
             return (1.50, 0.15, 7.50)
         return (0.75, 0.075, 3.75)
-    if "gemini-4-hydrogen" in m:
-        return (1.25, 0.125, 5.00)
+    if "gemini-helium" in m:
+        return (1.50, 0.075, 7.50)
     if "gemini-4-neon" in m or "gemini-4-carbon" in m:
         return (2.50, 0.25, 15.00)
     if "transcribe" in m:
@@ -173,7 +174,7 @@ def calculate_api_cost_usd(
     uncached_input = max(0, prompt_toks - cached_toks) + tool_toks
     billable_output = cand_toks + thought_toks
 
-    if ("gemini-4-live" in m_low or "gemini-3.8-live" in m_low) and prompt_audio_tokens is not None:
+    if ("gemini-live-1" in m_low or "gemini-4-live" in m_low or "gemini-3.8-live" in m_low) and prompt_audio_tokens is not None:
         aud_in = max(0, min(uncached_input, int(prompt_audio_tokens or 0)))
         img_in = max(0, min(uncached_input - aud_in, int(prompt_image_tokens or 0)))
         txt_in = max(0, uncached_input - aud_in - img_in)
@@ -542,6 +543,8 @@ def _finalize_and_log_call(
     response: Any,
     latency_ms: float,
     db_path: Optional[str] = None,
+    prompt_audio_tokens_override: Optional[int] = None,
+    prompt_image_tokens_override: Optional[int] = None,
 ) -> Dict[str, Any]:
     feat = str((ctx or {}).get("feature_tag") or "unclassified")
     sub = str((ctx or {}).get("sub_action") or "generate_content")
@@ -552,6 +555,10 @@ def _finalize_and_log_call(
         logger.warning("[API_TELEMETRY] Unclassified Gemini API call to model='%s' (sub='%s') — add api_feature_context()!", model_name, sub)
 
     usage = _extract_usage_and_grounding(response)
+    if prompt_audio_tokens_override is not None:
+        usage["prompt_audio_tokens"] = max(0, int(prompt_audio_tokens_override))
+    if prompt_image_tokens_override is not None:
+        usage["prompt_image_tokens"] = max(0, int(prompt_image_tokens_override))
     cost = calculate_api_cost_usd(
         model_name=model_name,
         prompt_token_count=usage["prompt_token_count"],
@@ -816,15 +823,19 @@ def format_cost_report(
 def record_live_session_usage(
     response: Any,
     *,
-    model_name: str = "gemini-4-live",
+    model_name: str = "gemini-live-1",
     feature_tag: str = "casual_chat",
     sub_action: str = "live_websocket_turn",
     db_path: Optional[str] = None,
+    prev_prompt_audio_tokens: Optional[int] = None,
+    prev_prompt_image_tokens: Optional[int] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Meters token usage & USD cost emitted by Gemini Multimodal Live WebSocket frames
     (`response.usage_metadata`) into `api_usage_log` and `[API_COST]` logs so `--cost-report`
     has zero blind spots for Live voice/video/text sessions.
+    When `cached_content_token_count > 0` and prior cumulative counts are supplied, uses the
+    per-turn audio/image token delta instead of re-billing cumulative session totals.
     """
     um = getattr(response, "usage_metadata", None)
     if um is None:
@@ -832,6 +843,12 @@ def record_live_session_usage(
     usage = _extract_usage_and_grounding(response)
     if usage["prompt_token_count"] <= 0 and usage["candidates_token_count"] <= 0 and usage["total_token_count"] <= 0:
         return None
+    eff_audio: Optional[int] = None
+    eff_image: Optional[int] = None
+    if prev_prompt_audio_tokens is not None and prev_prompt_audio_tokens > 0 and usage["prompt_audio_tokens"] >= prev_prompt_audio_tokens:
+        eff_audio = max(0, usage["prompt_audio_tokens"] - prev_prompt_audio_tokens)
+    if prev_prompt_image_tokens is not None and prev_prompt_image_tokens > 0 and usage["prompt_image_tokens"] >= prev_prompt_image_tokens:
+        eff_image = max(0, usage["prompt_image_tokens"] - prev_prompt_image_tokens)
     tag = str(feature_tag or "casual_chat").strip().lower()
     if tag not in VALID_FEATURE_TAGS:
         tag = "casual_chat"
@@ -850,9 +867,11 @@ def record_live_session_usage(
             "thinking_config": "live",
             "media_resolution": "",
         },
-        imgs_kept=1 if usage["prompt_image_tokens"] > 0 else 0,
+        imgs_kept=1 if (eff_image if eff_image is not None else usage["prompt_image_tokens"]) > 0 else 0,
         imgs_scrubbed=0,
         response=response,
         latency_ms=0.0,
         db_path=db_path,
+        prompt_audio_tokens_override=eff_audio,
+        prompt_image_tokens_override=eff_image,
     )

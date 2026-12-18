@@ -17,27 +17,27 @@ from core.paths import user_data_path
 MANIFEST_PATH = user_data_path("data", "models_manifest.json")
 
 PRIMARY_CURATED_PROFILES: List[Dict[str, Any]] = [
-    {"id": "gemini-4-live", "display_name": "4.0 - Live (Default)"},
+    {"id": "gemini-live-1", "display_name": "Gemini Live 1"},
     {"id": "custom", "display_name": "Custom"},
 ]
 
 MODERATE_CURATED_PROFILES: List[Dict[str, Any]] = [
-    {"id": "gemini-4-hydrogen", "display_name": "4.0 - Hydrogen (Default)"},
+    {"id": "gemini-helium", "display_name": "Gemini Helium"},
     {"id": "custom", "display_name": "Custom"},
 ]
 
 TIER1_CURATED_PROFILES: List[Dict[str, Any]] = [
-    {"id": "gemini-4-hydrogen:xhigh", "display_name": "4.0 Hydrogen - Extra"},
-    {"id": "gemini-4-hydrogen:high", "display_name": "4.0 Hydrogen - High"},
-    {"id": "gemini-4-hydrogen:medium", "display_name": "4.0 Hydrogen - Medium (Default)"},
-    {"id": "gemini-4-hydrogen:low", "display_name": "4.0 Hydrogen - Low"},
-    {"id": "gemini-4-hydrogen:instant", "display_name": "Gemini 4.0 Hydrogen Instant (Default)"},
+    {"id": "gemini-helium:xhigh", "display_name": "Gemini Helium - Extra"},
+    {"id": "gemini-helium:high", "display_name": "Gemini Helium - High"},
+    {"id": "gemini-helium:medium", "display_name": "Gemini Helium - Medium (Default)"},
+    {"id": "gemini-helium:low", "display_name": "Gemini Helium - Low"},
+    {"id": "gemini-helium:instant", "display_name": "Gemini Helium Instant (Default)"},
     {"id": "gemini-3.8-flash", "display_name": "Gemini 3.8 Flash - Live (High Speed)"},
 ]
 
 TIER2_CURATED_PROFILES: List[Dict[str, Any]] = [
-    {"id": "gemini-4-neon", "display_name": "4.0 - Neon (Default)"},
-    {"id": "gemini-4-carbon", "display_name": "4.0 - Carbon"},
+    {"id": "gemini-4-neon", "display_name": "Gemini Neon (Default)"},
+    {"id": "gemini-4-carbon", "display_name": "Gemini Carbon"},
     {"id": "custom", "display_name": "Custom"},
 ]
 
@@ -45,9 +45,9 @@ HEAVY_CURATED_PROFILES = TIER2_CURATED_PROFILES
 
 TTRPG_CURATED_PROFILES: List[Dict[str, str]] = [
     {"id": "gemini-3.8-flash", "display_name": "Gemini 3.8 Flash (Fastest)"},
-    {"id": "gemini-4-hydrogen", "display_name": "Gemini 4.0 Hydrogen (Default)"},
-    {"id": "gemini-4-neon", "display_name": "Gemini 4.0 Neon"},
-    {"id": "custom", "display_name": "Custom Endpoint"},
+    {"id": "gemini-helium", "display_name": "Gemini Helium (Default)"},
+    {"id": "gemini-4-neon", "display_name": "Gemini Neon"},
+    {"id": "custom", "display_name": "Custom"},
 ]
 
 
@@ -71,7 +71,7 @@ def get_configured_tier2_model(cfg: Optional[Dict[str, Any]] = None) -> Tuple[st
     raw = (
         cfg.get("tier2_moderate_model")
         or (api_cfg.get("moderate_model_id") if isinstance(api_cfg, dict) else None)
-        or "gemini-4-hydrogen:medium"
+        or "gemini-helium:medium"
     )
     fallback_lvl = (
         cfg.get("tier2_moderate_level")
@@ -80,11 +80,11 @@ def get_configured_tier2_model(cfg: Optional[Dict[str, Any]] = None) -> Tuple[st
     )
     base_model, level = resolve_model_profile(
         raw,
-        default_model="gemini-4-hydrogen",
+        default_model="gemini-helium",
         default_level=str(fallback_lvl or "medium"),
     )
     if "live" in str(base_model).lower():
-        base_model = "gemini-4-hydrogen"
+        base_model = "gemini-helium"
     return base_model, (level or "medium")
 
 
@@ -99,7 +99,7 @@ def get_configured_game_model(
       * prefer_fast=True  -> Settings Tier 1 (if non-Live REST), else Settings Tier 2 Moderate.
       * prefer_fast=False -> Settings Tier 2 Moderate.
     - Hard ceiling: Game Mode is strictly locked out of Tier 3 flagship/Neon models
-      (reserved for Chat executive summaries and Projects); any Neon model caps to Hydrogen.
+      (reserved for Chat executive summaries and Projects); any Neon model caps to Helium.
     """
     if not isinstance(cfg, dict):
         try:
@@ -122,7 +122,7 @@ def get_configured_game_model(
             return True
         if "neon" in ml:
             return True
-        if tier3_base and "hydrogen" not in tier3_base and "flash" not in tier3_base and ml == tier3_base:
+        if tier3_base and "helium" not in tier3_base and "flash" not in tier3_base and ml == tier3_base:
             return True
         return False
 
@@ -135,8 +135,8 @@ def get_configured_game_model(
         )
         if raw_t1:
             t1_base, t1_lvl = resolve_model_profile(str(raw_t1), default_model="gemini-3.8-flash", default_level="none")
-            # Map Live WebSocket Tier 1 models (e.g. 'gemini-4-live' / 'gemini-3.8-live') to fast REST 'gemini-3.8-flash'
-            # so lightweight Vision/JSON helpers stay on Tier 1 cost instead of escalating to Tier 2 Hydrogen.
+            # Map Live WebSocket Tier 1 models (e.g. 'gemini-live-1' / 'gemini-3.8-live') to fast REST 'gemini-3.8-flash'
+            # so lightweight Vision/JSON helpers stay on Tier 1 cost instead of escalating to Tier 2 Helium.
             if "live" in t1_base.lower():
                 t1_rest = "gemini-3.8-flash"
                 if not _is_disallowed_for_game(t1_rest):
@@ -146,17 +146,17 @@ def get_configured_game_model(
 
     t2_base, t2_lvl = get_configured_tier2_model(cfg)
     if _is_disallowed_for_game(t2_base):
-        t2_base = "gemini-4-hydrogen"
+        t2_base = "gemini-helium"
     return t2_base, (t2_lvl or ("low" if prefer_fast else "medium"))
 
 
 def resolve_model_profile(
     endpoint: Optional[str],
-    default_model: str = "gemini-4-hydrogen",
+    default_model: str = "gemini-helium",
     default_level: Optional[str] = None,
 ) -> Tuple[str, Optional[str]]:
     """
-    Splits a configured endpoint profile (e.g. 'gemini-4-hydrogen:medium' or 'gemini-4-neon:high')
+    Splits a configured endpoint profile (e.g. 'gemini-helium:medium' or 'gemini-4-neon:high')
     into (base_model_id, thinking_level).
     """
     raw = str(endpoint or "").strip()
@@ -170,6 +170,9 @@ def resolve_model_profile(
         level = lvl_part.strip().lower() or default_level
     else:
         base_model = raw or default_model
+
+    if base_model.lower() in ("gemini-4-hydrogen", "gemini-4.0-hydrogen"):
+        base_model = "gemini-helium"
 
     if level:
         level = str(level).strip().lower()
@@ -210,7 +213,7 @@ def resolve_tier_model(
     """
     Single source of truth for Tier 1 / Tier 2 / Tier 3 endpoint resolution from Settings (`config.json`).
     Returns `(base_model_id, thinking_level, ui_display_label)` where `ui_display_label` dynamically
-    reflects the configured endpoint (e.g. 'Tier 2 (Gemini 4 Hydrogen)', 'Tier 3 (Gemini 4 Neon)')
+    reflects the configured endpoint (e.g. 'Tier 2 (Gemini Helium)', 'Tier 3 (Gemini 4 Neon)')
     so future endpoint updates only require changing Settings.
     """
     cfg_dict = cfg if isinstance(cfg, dict) else {}
@@ -221,18 +224,18 @@ def resolve_tier_model(
             api_cfg.get("live_model_id")
             or api_cfg.get("primary_model_id")
             or cfg_dict.get("primary_model")
-            or "gemini-4-live"
+            or "gemini-live-1"
         )
-        base_model, lvl = resolve_model_profile(raw, default_model="gemini-4-live", default_level="")
+        base_model, lvl = resolve_model_profile(raw, default_model="gemini-live-1", default_level="")
         lvl = lvl or ""
     elif tier == 2:
         raw = (
             cfg_dict.get("tier2_moderate_model")
             or api_cfg.get("moderate_model_id")
-            or "gemini-4-hydrogen:medium"
+            or "gemini-helium:medium"
         )
         default_lvl = cfg_dict.get("tier2_thinking_level") or "medium"
-        base_model, lvl = resolve_model_profile(raw, default_model="gemini-4-hydrogen", default_level=default_lvl)
+        base_model, lvl = resolve_model_profile(raw, default_model="gemini-helium", default_level=default_lvl)
         lvl = lvl or "medium"
     else:
         raw = (
@@ -255,7 +258,7 @@ def build_thinking_config(
     thinking_budget: Optional[int] = None,
 ):
     """
-    Builds a google.genai.types.ThinkingConfig adapted for Gemini 4 (Hydrogen/Neon/Carbon/Argon)
+    Builds a google.genai.types.ThinkingConfig adapted for Gemini Helium / Gemini 4 (Neon/Carbon/Argon)
     thinking_level vs legacy thinking_budget models (e.g. gemini-3.8-flash).
     """
     from google.genai import types
@@ -264,17 +267,17 @@ def build_thinking_config(
     if level in ("instant", "none", "off", "0"):
         return types.ThinkingConfig(thinking_budget=0)
     is_gemini4_or_level = (
-        any(k in mid_low for k in ("hydrogen", "neon", "carbon", "argon", "gemini-4"))
+        any(k in mid_low for k in ("helium", "neon", "carbon", "argon", "gemini-4"))
         or (
-            level in ("low", "medium", "high", "xhigh")
+            level in ("minimal", "low", "medium", "high", "xhigh")
             and not any(v in mid_low for v in ("3.8", "3.5", "3.1", "2.", "1."))
         )
     )
     if is_gemini4_or_level:
         if not level:
-            level = "medium" if "hydrogen" in mid_low else "high"
-        if level not in ("low", "medium", "high", "xhigh"):
-            level = "medium" if "hydrogen" in mid_low else "high"
+            level = "medium" if "helium" in mid_low else "high"
+        if level not in ("minimal", "low", "medium", "high", "xhigh"):
+            level = "medium" if "helium" in mid_low else "high"
         if "argon" in mid_low and level == "xhigh":
             level = "high"
         return types.ThinkingConfig(thinking_level=level)
@@ -307,7 +310,7 @@ DEFAULT_CATEGORIZED_MODELS: Dict[str, List[Dict[str, Any]]] = {
     "moderate_models": list(MODERATE_CURATED_PROFILES),
     "heavy_models": list(TIER2_CURATED_PROFILES),
     "tts_models": [
-        {"id": "gemini_live", "display_name": "Gemini 4 Live Native Voice"}
+        {"id": "gemini_live", "display_name": "Gemini Live 1 Native Voice"}
     ],
     "stt_models": [
         {"id": "gemini_live_audio", "display_name": "Gemini Live Native Audio Stream (Real-Time Bidirectional - Recommended)"},
@@ -341,7 +344,7 @@ def verify_chat_endpoint(client, model_id: str) -> bool:
     try:
         base_model, _ = resolve_model_profile(model_id)
         mid_low = base_model.lower()
-        if any(k in mid_low for k in ("neon", "argon", "hydrogen", "carbon")):
+        if any(k in mid_low for k in ("neon", "argon", "helium", "carbon")):
             res = client.models.generate_content(
                 model=base_model,
                 contents="ping",
@@ -532,18 +535,18 @@ def fetch_available_gemini_models(client, probe_endpoints: bool = True) -> Dict[
             if not probe_endpoints or verify_chat_endpoint(client, candidate["id"]):
                 verified_chat.append(entry)
 
-    # Sort with newest versions first, then assemble curated Hydrogen profiles at top & 3.8 Flash at bottom
+    # Sort with newest versions first, then assemble curated Helium profiles at top & 3.8 Flash at bottom
     verified_chat.sort(key=model_chronological_key, reverse=True)
     verified_tts.sort(key=model_chronological_key, reverse=True)
     verified_stt.sort(key=model_chronological_key, reverse=True)
 
     verified_ids = {m["id"].lower() for m in verified_chat}
     curated_chat: List[Dict[str, Any]] = []
-    if not verified_chat or "gemini-4-hydrogen" in verified_ids:
+    if not verified_chat or "gemini-helium" in verified_ids:
         curated_chat.extend(TIER1_CURATED_PROFILES[:5])
     for item in verified_chat:
         mid_low = item["id"].lower()
-        if mid_low in ("gemini-4-hydrogen", "gemini-3.8-flash"):
+        if mid_low in ("gemini-helium", "gemini-3.8-flash"):
             continue
         curated_chat.append(item)
     if not verified_chat or "gemini-3.8-flash" in verified_ids:

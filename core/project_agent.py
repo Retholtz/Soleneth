@@ -1,7 +1,7 @@
 """
 core/project_agent.py - Reasoning-First Project Workspace Agent
 
-Routes Projects tab conversations through Tier 2 (Hydrogen Medium/High) by default
+Routes Projects tab conversations through Tier 2 (Helium Medium/High) by default
 with seamless ramp-up to Tier 3 (Neon High), docs-first grounding, on-demand
 Google Search grounding, and dual-save / project-only deliverable placement.
 """
@@ -200,7 +200,7 @@ def _extract_grounding_links(response: Any) -> List[Tuple[str, str]]:
 class ProjectReasoningRunner:
     """
     Runs a dedicated multi-turn reasoning & tool-use loop for the Projects workspace
-    on Gemini 4 Hydrogen (Medium/High) or Gemini 4 Neon (High).
+    on Gemini Helium (Medium/High) or Gemini Neon (High).
     """
 
     def __init__(
@@ -241,9 +241,9 @@ class ProjectReasoningRunner:
             return base_model, eff_lvl, format_model_display_name(base_model)
 
         base_model, _, _ = resolve_tier_model(cfg, tier=2)
-        if mode == "hydrogen_high":
+        if mode == "helium_high":
             return base_model, "high", format_model_display_name(base_model)
-        # Default ("auto" or "hydrogen_medium"): Hydrogen Medium
+        # Default ("auto" or "helium_medium"): Helium Medium
         return base_model, "medium", format_model_display_name(base_model)
 
     def _collect_tool_declarations(self) -> List[Dict[str, Any]]:

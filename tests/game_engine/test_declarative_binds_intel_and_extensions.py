@@ -1153,26 +1153,26 @@ class TestTypedMacroSchemaAndAdHocSequenceTool(unittest.TestCase):
 
         # Verify Settings-driven Game Mode model resolver honors Tier 1/2 and locks out Neon/Tier 3
         from core.model_discovery import get_configured_game_model
-        fast_m, _ = get_configured_game_model({"tier1_fast_model": "gemini-3.8-flash", "tier2_moderate_model": "gemini-4-hydrogen:medium", "tier3_heavy_model": "gemini-4-neon:high"}, prefer_fast=True)
+        fast_m, _ = get_configured_game_model({"tier1_fast_model": "gemini-3.8-flash", "tier2_moderate_model": "gemini-helium:medium", "tier3_heavy_model": "gemini-4-neon:high"}, prefer_fast=True)
         self.assertEqual(fast_m, "gemini-3.8-flash")
-        auth_m, _ = get_configured_game_model({"tier1_fast_model": "gemini-3.8-live", "tier2_moderate_model": "gemini-4-hydrogen:medium", "tier3_heavy_model": "gemini-4-neon:high"}, prefer_fast=False)
-        self.assertEqual(auth_m, "gemini-4-hydrogen")
+        auth_m, _ = get_configured_game_model({"tier1_fast_model": "gemini-3.8-live", "tier2_moderate_model": "gemini-helium:medium", "tier3_heavy_model": "gemini-4-neon:high"}, prefer_fast=False)
+        self.assertEqual(auth_m, "gemini-helium")
         capped_m, _ = get_configured_game_model({"tier1_fast_model": "gemini-4-neon:high", "tier2_moderate_model": "gemini-4-neon:high", "tier3_heavy_model": "gemini-4-neon:high"}, prefer_fast=True)
-        self.assertEqual(capped_m, "gemini-4-hydrogen")
+        self.assertEqual(capped_m, "gemini-helium")
 
         # Verify Game Mode excludes delegate_heavy_task and ReflexionEngine uses Tier 2 (Hydrogen) & pauses in Game Mode
         from core.game_engine import GameEngine
         from core.optimizer import ReflexionEngine
         self.assertNotIn("delegate_heavy_task", GameEngine.CORE_GAME_TOOL_NAMES)
         fake_eng = MagicMock()
-        fake_eng.config = {"tier2_moderate_model": "gemini-4-hydrogen:medium", "tier3_heavy_model": "gemini-4-neon:high"}
+        fake_eng.config = {"tier2_moderate_model": "gemini-helium:medium", "tier3_heavy_model": "gemini-4-neon:high"}
         fake_eng.last_user_turn_timestamp = 0.0
         fake_eng.is_audio_streaming = False
         fake_eng.is_speaking = False
         fake_eng.is_tool_running = False
         fake_eng.game_engine.manager.is_game_mode_active.return_value = True
         rx = ReflexionEngine(engine=fake_eng)
-        self.assertEqual(rx.heavy_model, "gemini-4-hydrogen")
+        self.assertEqual(rx.heavy_model, "gemini-helium")
         self.assertEqual(rx.thinking_level, "low")
         self.assertFalse(rx._is_engine_idle())
         fake_eng.game_engine.manager.is_game_mode_active.return_value = False

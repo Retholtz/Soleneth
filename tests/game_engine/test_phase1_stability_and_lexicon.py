@@ -257,10 +257,10 @@ class TestPhase1VoiceHijackGuardrails(unittest.TestCase):
             eng = SolenethEngine(config_getter=lambda: {})
         eng.game_engine.is_game_mode_active.return_value = True
 
-        self.assertIsNone(eng.parse_tier_control_command("use hydrogen"))
+        self.assertIsNone(eng.parse_tier_control_command("use helium"))
         self.assertIsNone(eng.parse_tier_control_command("switch to neon"))
         self.assertIsNone(eng.parse_tier_control_command("use carbon for synthesis"))
-        self.assertIsNotNone(eng.parse_tier_control_command("switch model to hydrogen for this next task"))
+        self.assertIsNotNone(eng.parse_tier_control_command("switch model to helium for this next task"))
 
         # Outside Game Mode, normal tier switching works
         eng.game_engine.is_game_mode_active.return_value = False

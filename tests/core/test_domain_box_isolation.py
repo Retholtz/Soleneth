@@ -483,6 +483,42 @@ class TestDomainBoxIsolation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("item.workspace_type !== 'campaign'", roleplay_js)
         self.assertIn("ttrpgData.active_campaign", roleplay_js)
 
+    def test_general_desktop_chat_filters_domain_and_tier2_pipeline_tools(self):
+        eng = self._make_stub_engine()
+        eng.game_mgr.is_game_mode_active.return_value = False
+        eng.game_engine.is_game_mode_active.return_value = False
+        eng.set_active_workspace("general", "default", "Desktop Assistant")
+        decls = [
+            {"name": "navigate_browser"},
+            {"name": "search_emails"},
+            {"name": "delegate_moderate_task"},
+            {"name": "delegate_heavy_task"},
+            {"name": "export_research_dossier"},
+            {"name": "toggle_game_mode"},
+            # Should be stripped in General Desktop Chat:
+            {"name": "roll_dice"},
+            {"name": "manage_party_inventory"},
+            {"name": "grant_loot"},
+            {"name": "query_game_intel"},
+            {"name": "plot_cargo_vector"},
+            {"name": "save_game_trigger"},
+            {"name": "save_project_artifact"},
+            {"name": "compile_presentation_bundle"},
+            {"name": "upload_pptx_to_google_slides"},
+        ]
+        filtered_names = {d["name"] for d in eng._filter_tools_for_workspace(decls)}
+        self.assertEqual(
+            filtered_names,
+            {
+                "navigate_browser",
+                "search_emails",
+                "delegate_moderate_task",
+                "delegate_heavy_task",
+                "export_research_dossier",
+                "toggle_game_mode",
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

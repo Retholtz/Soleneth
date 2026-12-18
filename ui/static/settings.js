@@ -113,28 +113,28 @@ function sortModelsChronologically(models) {
   });
 }
 
-// Base default options for Primary (Tier 1), Tier 2 Moderate (Hydrogen), and Tier 3 Heavy (Neon / Carbon) models
+// Base default options for Primary (Tier 1), Tier 2 Moderate (Helium), and Tier 3 Heavy (Neon / Carbon) models
 const DEFAULT_CHAT_MODELS = [
-  { id: "gemini-4-live", display_name: "4.0 - Live (Default)" },
+  { id: "gemini-live-1", display_name: "Gemini Live 1" },
   { id: "custom", display_name: "Custom" }
 ];
 
 const DEFAULT_MODERATE_MODELS = [
-  { id: "gemini-4-hydrogen", display_name: "4.0 - Hydrogen (Default)" },
+  { id: "gemini-helium", display_name: "Gemini Helium" },
   { id: "custom", display_name: "Custom" }
 ];
 
 const DEFAULT_HEAVY_MODELS = [
-  { id: "gemini-4-neon", display_name: "4.0 - Neon (Default)" },
-  { id: "gemini-4-carbon", display_name: "4.0 - Carbon" },
+  { id: "gemini-4-neon", display_name: "Gemini Neon (Default)" },
+  { id: "gemini-4-carbon", display_name: "Gemini Carbon" },
   { id: "custom", display_name: "Custom" }
 ];
 
 const DEFAULT_TTRPG_MODELS = [
   { id: "gemini-3.8-flash", display_name: "Gemini 3.8 Flash (Fastest)" },
-  { id: "gemini-4-hydrogen", display_name: "Gemini 4.0 Hydrogen (Default)" },
-  { id: "gemini-4-neon", display_name: "Gemini 4.0 Neon" },
-  { id: "custom", display_name: "Custom Endpoint" }
+  { id: "gemini-helium", display_name: "Gemini Helium (Default)" },
+  { id: "gemini-4-neon", display_name: "Gemini Neon" },
+  { id: "custom", display_name: "Custom" }
 ];
 
 const REASONING_LEVEL_KEYS = ['low', 'medium', 'high', 'xhigh'];
@@ -271,7 +271,7 @@ function syncTierEndpointsToUI(currentConfig) {
   const primaryCustomGroup = document.getElementById('primary-custom-model-group');
   const primaryCustomInput = document.getElementById('input-primary-custom-model');
   const rawPrimary = String(
-    currentConfig.primary_model_endpoint || api.model_id || currentConfig.tier1_fast_model || 'gemini-4-live'
+    currentConfig.primary_model_endpoint || api.model_id || currentConfig.tier1_fast_model || 'gemini-live-1'
   ).trim();
   if (primaryEl) {
     const presetOpts = [...primaryEl.options].map(o => o.value).filter(v => v !== 'custom');
@@ -285,16 +285,16 @@ function syncTierEndpointsToUI(currentConfig) {
     }
   }
 
-  // Tier 2 Moderate (Hydrogen + Level Slider)
+  // Tier 2 Moderate (Helium + Level Slider)
   const moderateEl = document.getElementById('select-moderate-model') ||
                      document.querySelector('select[name="tier2_moderate_model"]');
   const moderateCustomGroup = document.getElementById('moderate-custom-model-group');
   const moderateCustomInput = document.getElementById('input-moderate-custom-model');
   const modSlider = document.getElementById('slider-moderate-level');
   const modValBadge = document.getElementById('val-moderate-level');
-  const rawModerate = currentConfig.tier2_moderate_model || api.moderate_model_id || 'gemini-4-hydrogen:medium';
+  const rawModerate = currentConfig.tier2_moderate_model || api.moderate_model_id || 'gemini-helium:medium';
   const fallbackModLevel = currentConfig.tier2_moderate_level || api.tier2_moderate_level || 'medium';
-  const parsedMod = splitEndpointProfile(rawModerate, 'gemini-4-hydrogen', fallbackModLevel);
+  const parsedMod = splitEndpointProfile(rawModerate, 'gemini-helium', fallbackModLevel);
   if (moderateEl) {
     const presetModOpts = [...moderateEl.options].map(o => o.value).filter(v => v !== 'custom');
     if (presetModOpts.includes(parsedMod.base)) {
@@ -337,7 +337,7 @@ function syncTierEndpointsToUI(currentConfig) {
   if (heavySlider) heavySlider.value = String(heavyIdx);
   if (heavyValBadge) heavyValBadge.textContent = indexToLevelLabel(heavyIdx, 'High');
 
-  // TTRPG Game Master Endpoint (Flash / Hydrogen / Neon / Custom + Conditional Level Slider)
+  // TTRPG Game Master Endpoint (Flash / Helium / Neon / Custom + Conditional Level Slider)
   const ttrpgEl = document.getElementById('select-ttrpg-model') ||
                   document.querySelector('select[name="ttrpg_model_endpoint"]');
   const ttrpgCustomGroup = document.getElementById('ttrpg-custom-model-group');
@@ -345,9 +345,9 @@ function syncTierEndpointsToUI(currentConfig) {
   const ttrpgSliderBox = document.getElementById('ttrpg-reasoning-slider-box');
   const ttrpgSlider = document.getElementById('slider-ttrpg-level');
   const ttrpgValBadge = document.getElementById('val-ttrpg-level');
-  const rawTtrpg = currentConfig.ttrpg_model_endpoint || api.ttrpg_model_id || 'gemini-4-hydrogen:medium';
+  const rawTtrpg = currentConfig.ttrpg_model_endpoint || api.ttrpg_model_id || 'gemini-helium:medium';
   const fallbackTtrpgLevel = currentConfig.ttrpg_thinking_level || api.ttrpg_thinking_level || 'medium';
-  const parsedTtrpg = splitEndpointProfile(rawTtrpg, 'gemini-4-hydrogen', fallbackTtrpgLevel);
+  const parsedTtrpg = splitEndpointProfile(rawTtrpg, 'gemini-helium', fallbackTtrpgLevel);
   if (ttrpgEl) {
     const presetTtrpgOpts = [...ttrpgEl.options].map(o => o.value).filter(v => v !== 'custom');
     if (presetTtrpgOpts.includes(parsedTtrpg.base)) {
@@ -380,7 +380,7 @@ function formatTierEndpoint(baseOrCustom, level, defaultBase, isCustom) {
       return raw;
     }
     const lower = raw.toLowerCase();
-    if (lower.startsWith('gemini-4-')) {
+    if (lower.startsWith('gemini-4-') || lower.includes('helium')) {
       return `${raw}:${level}`;
     }
     return raw;
@@ -401,11 +401,11 @@ function readTierEndpointsFromUI(fallbackConfig) {
                     document.getElementById('modelSelect') ||
                     document.querySelector('select[name="primary_model_endpoint"]');
   const primaryCustomInput = document.getElementById('input-primary-custom-model');
-  let primaryModelVal = fallbackConfig.primary_model_endpoint || api.model_id || 'gemini-4-live';
+  let primaryModelVal = fallbackConfig.primary_model_endpoint || api.model_id || 'gemini-live-1';
   if (primaryEl) {
     if (primaryEl.value === 'custom') {
       const typed = (primaryCustomInput ? primaryCustomInput.value : '').trim();
-      primaryModelVal = typed || 'gemini-4-live';
+      primaryModelVal = typed || 'gemini-live-1';
     } else if (primaryEl.value) {
       primaryModelVal = primaryEl.value;
     }
@@ -424,17 +424,17 @@ function readTierEndpointsFromUI(fallbackConfig) {
     if (moderateEl.value === 'custom') {
       const typedMod = (moderateCustomInput ? moderateCustomInput.value : '').trim();
       if (typedMod.includes(':')) {
-        modLevel = splitEndpointProfile(typedMod, 'gemini-4-hydrogen', modLevel).level;
+        modLevel = splitEndpointProfile(typedMod, 'gemini-helium', modLevel).level;
       }
-      moderateModelVal = formatTierEndpoint(typedMod, modLevel, 'gemini-4-hydrogen', true);
+      moderateModelVal = formatTierEndpoint(typedMod, modLevel, 'gemini-helium', true);
     } else {
-      moderateModelVal = formatTierEndpoint(moderateEl.value, modLevel, 'gemini-4-hydrogen', false);
+      moderateModelVal = formatTierEndpoint(moderateEl.value, modLevel, 'gemini-helium', false);
     }
   } else if (fallbackConfig.tier2_moderate_model) {
     const rawFallbackMod = String(fallbackConfig.tier2_moderate_model).trim();
-    moderateModelVal = formatTierEndpoint(rawFallbackMod, modLevel, 'gemini-4-hydrogen', true);
+    moderateModelVal = formatTierEndpoint(rawFallbackMod, modLevel, 'gemini-helium', true);
   } else {
-    moderateModelVal = `gemini-4-hydrogen:${modLevel}`;
+    moderateModelVal = `gemini-helium:${modLevel}`;
   }
 
   // Tier 3 Heavy
@@ -478,17 +478,17 @@ function readTierEndpointsFromUI(fallbackConfig) {
     if (ttrpgEl.value === 'custom') {
       const typedTtrpg = (ttrpgCustomInput ? ttrpgCustomInput.value : '').trim();
       if (typedTtrpg.includes(':')) {
-        ttrpgLevel = splitEndpointProfile(typedTtrpg, 'gemini-4-hydrogen', ttrpgLevel).level;
+        ttrpgLevel = splitEndpointProfile(typedTtrpg, 'gemini-helium', ttrpgLevel).level;
       }
-      ttrpgModelVal = formatTierEndpoint(typedTtrpg, ttrpgLevel, 'gemini-4-hydrogen', true);
+      ttrpgModelVal = formatTierEndpoint(typedTtrpg, ttrpgLevel, 'gemini-helium', true);
     } else {
-      ttrpgModelVal = formatTierEndpoint(ttrpgEl.value, ttrpgLevel, 'gemini-4-hydrogen', false);
+      ttrpgModelVal = formatTierEndpoint(ttrpgEl.value, ttrpgLevel, 'gemini-helium', false);
     }
   } else if (fallbackConfig.ttrpg_model_endpoint) {
     const rawFallbackTtrpg = String(fallbackConfig.ttrpg_model_endpoint).trim();
-    ttrpgModelVal = formatTierEndpoint(rawFallbackTtrpg, ttrpgLevel, 'gemini-4-hydrogen', true);
+    ttrpgModelVal = formatTierEndpoint(rawFallbackTtrpg, ttrpgLevel, 'gemini-helium', true);
   } else {
-    ttrpgModelVal = `gemini-4-hydrogen:${ttrpgLevel}`;
+    ttrpgModelVal = `gemini-helium:${ttrpgLevel}`;
   }
 
   return {
@@ -504,7 +504,7 @@ function readTierEndpointsFromUI(fallbackConfig) {
 
 // Gemini 4 Live is now the exclusive speech output engine
 const STATIC_TTS_ENGINES = [
-  { id: "gemini_live", display_name: "Gemini 4 Live Native Voice Stream" }
+  { id: "gemini_live", display_name: "Gemini Live 1 Native Voice Stream" }
 ];
 
 // Base fixed options for STT
@@ -592,7 +592,7 @@ function updateSettingsModelDropdowns(categorizedData, currentConfig) {
   currentConfig = currentConfig || {};
   categorizedData = categorizedData || {};
 
-  // 1. Primary Model (Tier 1), Tier 2 Moderate Model (Hydrogen), and Tier 3 Heavy Model (Neon / Carbon)
+  // 1. Primary Model (Tier 1), Tier 2 Moderate Model (Helium), and Tier 3 Heavy Model (Neon / Carbon)
   const primaryEl = document.getElementById('select-primary-model') || 
                     document.getElementById('modelSelect') || 
                     document.querySelector('select[name="primary_model_endpoint"]');
