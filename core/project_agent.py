@@ -34,6 +34,7 @@ PROJECT_AGENT_ALLOWED_TOOLS = {
     "compile_presentation_bundle",
     "extract_lecture_spec_from_dossier",
     "revise_lecture_spec",
+    "generate_explanatory_image",
     "execute_automation_script",
     "remember_user_fact",
     "query_user_memory",
@@ -254,10 +255,17 @@ class ProjectReasoningRunner:
             if hasattr(self.dispatcher, "get_all_tool_declarations")
             else get_all_tool_declarations()
         )
+        cfg = self._config_getter() if callable(self._config_getter) else {}
+        api_cfg = cfg.get("api", {}) if isinstance(cfg, dict) else {}
+        chat_images_enabled = bool(
+            cfg.get("chat_images_enabled", api_cfg.get("chat_images_enabled", False))
+        ) if isinstance(cfg, dict) else False
         selected: List[Dict[str, Any]] = []
         seen = set()
         for decl in all_decls:
             name = decl.get("name")
+            if name == "generate_explanatory_image" and not chat_images_enabled:
+                continue
             if name in PROJECT_AGENT_ALLOWED_TOOLS and name not in seen:
                 selected.append(decl)
                 seen.add(name)
@@ -304,6 +312,17 @@ class ProjectReasoningRunner:
                  "in the project documents and verified web results, then save the deliverable with `create_project_deliverable`."
         )
 
+        cfg = self._config_getter() if callable(self._config_getter) else {}
+        api_cfg = cfg.get("api", {}) if isinstance(cfg, dict) else {}
+        chat_images_enabled = bool(
+            cfg.get("chat_images_enabled", api_cfg.get("chat_images_enabled", False))
+        ) if isinstance(cfg, dict) else False
+        img_rule = (
+            "\n6. **INLINE EXPLANATORY IMAGES:** You have `generate_explanatory_image(prompt, caption, aspect_ratio)` enabled. "
+            "Use it when the user asks for a diagram/illustration or when a clean conceptual visual clarifies the explanation.\n"
+            if chat_images_enabled
+            else ""
+        )
         return (
             f"{ws_prompt}\n"
             f"### PROJECT WORKSPACE REASONING PROTOCOL:\n"
@@ -314,6 +333,7 @@ class ProjectReasoningRunner:
             f"4. **REASONING ESCALATION:**\n{ramp_rule}\n"
             f"5. **HONESTY & PRECISION:** Cite exact section names, thresholds, and committee roles from the uploaded document(s), "
             f"give concrete named programs/policies when web search is enabled, and tell the user the exact filename(s) and location(s) saved.\n"
+            f"{img_rule}"
         )
 
     def _build_conversation_contents(

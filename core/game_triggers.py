@@ -1728,21 +1728,39 @@ class CompanionChitChatManager:
         deck_name: str,
         items: List[str],
         avoid_blob: str = "",
+        deck_usage: Optional[Dict[str, Any]] = None,
     ) -> str:
-        """Draws a non-repeating topic from a shuffled per-game deck, preferring items not recently seen."""
+        """
+        Draws a non-repeating topic from a shuffled per-game deck, preferring unseen items
+        first and then oldest-used items based on persisted `chitchat_deck_usage` timestamps.
+        """
         clean_items = [str(x).strip() for x in (items or []) if str(x).strip()]
         if not clean_items:
             return ""
+        usage = deck_usage if isinstance(deck_usage, dict) else {}
         key = (str(game_id or "default"), deck_name)
         queue = self._deck_queues.get(key)
         if not queue:
-            queue = list(clean_items)
-            random.shuffle(queue)
-            if avoid_blob:
-                fresh = [it for it in queue if it[:24].lower() not in avoid_blob]
-                stale = [it for it in queue if it[:24].lower() in avoid_blob]
-                if fresh:
-                    queue = fresh + stale
+            unseen: List[str] = []
+            seen_entries: List[Tuple[float, float, str]] = []
+            for it in clean_items:
+                norm_k = it[:80].strip().lower()
+                rec = usage.get(norm_k)
+                used_ts = 0.0
+                in_usage = isinstance(rec, dict)
+                if in_usage:
+                    try:
+                        used_ts = float(rec.get("ts") or 0.0)
+                    except (TypeError, ValueError):
+                        used_ts = 0.0
+                in_blob = bool(avoid_blob and it[:24].lower() in avoid_blob)
+                if not in_usage and not in_blob:
+                    unseen.append(it)
+                else:
+                    seen_entries.append((used_ts, random.random(), it))
+            random.shuffle(unseen)
+            seen_entries.sort(key=lambda t: (t[0], t[1]))
+            queue = unseen + [t[2] for t in seen_entries]
         picked = queue.pop(0)
         self._deck_queues[key] = queue
         return picked
@@ -1752,15 +1770,18 @@ class CompanionChitChatManager:
         settings: Dict[str, Any],
         game_id: str = "",
         allow_scenic: bool = True,
+        context_mode: str = "",
     ) -> Tuple[str, str]:
         """
         Selects a balanced, non-repetitive banter angle across all enabled topic buckets
-        (Jokes / Facts & Lore / Relevant Info), ensuring equal rotation across enabled
-        checkboxes and drawing from module-curated lore, real-world trivia, and joke decks.
+        (Jokes / Facts & Lore / Relevant Info / Pop Culture), drawing from module-curated
+        lore, real-world trivia, pop culture, joke, and optional context-mode decks with
+        persistent cross-session cooldown rotation.
         """
         now = time.time()
         mod: Dict[str, Any] = {}
         prof: Dict[str, Any] = {}
+        all_deck_usage: Dict[str, Dict[str, Any]] = {}
         if game_id and self.game_manager:
             try:
                 from core.game_modules import get_module_for_game
@@ -1768,6 +1789,25 @@ class CompanionChitChatManager:
                 mod = get_module_for_game(game_id, profile=prof) or {}
             except Exception:
                 mod = {}
+            if hasattr(self.game_manager, "get_chitchat_deck_usage"):
+                try:
+                    all_deck_usage = self.game_manager.get_chitchat_deck_usage(game_id) or {}
+                except Exception:
+                    all_deck_usage = {}
+
+        ctx_mode_clean = str(context_mode or "").strip().lower()
+        ctx_decks = mod.get("chitchat_context_decks") if isinstance(mod.get("chitchat_context_decks"), dict) else {}
+        active_ctx_deck = ctx_decks.get(ctx_mode_clean) if ctx_mode_clean else None
+        ctx_jokes: List[str] = []
+        ctx_banter: List[str] = []
+        if isinstance(active_ctx_deck, list):
+            ctx_jokes = [str(x).strip() for x in active_ctx_deck if str(x).strip()]
+            ctx_banter = list(ctx_jokes)
+        elif isinstance(active_ctx_deck, dict):
+            if isinstance(active_ctx_deck.get("jokes"), list):
+                ctx_jokes = [str(x).strip() for x in active_ctx_deck["jokes"] if str(x).strip()]
+            if isinstance(active_ctx_deck.get("banter"), list):
+                ctx_banter = [str(x).strip() for x in active_ctx_deck["banter"] if str(x).strip()]
 
         buckets: List[str] = []
         if settings.get("topic_jokes", False):
@@ -1789,6 +1829,8 @@ class CompanionChitChatManager:
             rel_pool.append("scenic_observation")
 
         hist_blob = " ".join(str(x).lower() for x in (prof.get("chitchat_history") or [])[-80:])
+        used_deck_name = ""
+        used_deck_topic = ""
 
         with self._lock:
             avoid_blob = (hist_blob + " " + " ".join(self._recent_spoken_lines[-40:]).lower()).strip()
@@ -1822,12 +1864,47 @@ class CompanionChitChatManager:
 
             theme_seed = ""
             if angle == "joke":
-                joke_deck = mod.get("chitchat_joke_topics") if isinstance(mod.get("chitchat_joke_topics"), list) else []
-                if joke_deck:
-                    theme_seed = self._draw_from_deck_locked(game_id, "joke", joke_deck, avoid_blob=avoid_blob)
+                if ctx_jokes:
+                    dk = f"ctx_{ctx_mode_clean}_joke"
+                    picked_j = self._draw_from_deck_locked(
+                        game_id, dk, ctx_jokes, avoid_blob=avoid_blob, deck_usage=all_deck_usage.get(dk)
+                    )
+                    if picked_j:
+                        theme_seed = picked_j
+                        used_deck_name = dk
+                        used_deck_topic = picked_j
+                if not theme_seed:
+                    joke_deck = mod.get("chitchat_joke_topics") if isinstance(mod.get("chitchat_joke_topics"), list) else []
+                    if joke_deck:
+                        picked_j = self._draw_from_deck_locked(
+                            game_id, "joke", joke_deck, avoid_blob=avoid_blob, deck_usage=all_deck_usage.get("joke")
+                        )
+                        if picked_j:
+                            theme_seed = picked_j
+                            used_deck_name = "joke"
+                            used_deck_topic = picked_j
                 if not theme_seed:
                     theme_seed = self._JOKE_THEMES[self._joke_theme_idx % len(self._JOKE_THEMES)]
                     self._joke_theme_idx += 1
+            elif angle == "pop_culture":
+                pop_deck = mod.get("chitchat_pop_culture_topics") if isinstance(mod.get("chitchat_pop_culture_topics"), list) else []
+                if pop_deck:
+                    picked_p = self._draw_from_deck_locked(
+                        game_id, "pop_culture", pop_deck, avoid_blob=avoid_blob, deck_usage=all_deck_usage.get("pop_culture")
+                    )
+                    if picked_p:
+                        theme_seed = picked_p
+                        used_deck_name = "pop_culture"
+                        used_deck_topic = picked_p
+            elif angle in ("goal_checkin", "recent_discovery_callback", "scenic_observation") and ctx_banter:
+                dk = f"ctx_{ctx_mode_clean}_banter"
+                picked_b = self._draw_from_deck_locked(
+                    game_id, dk, ctx_banter, avoid_blob=avoid_blob, deck_usage=all_deck_usage.get(dk)
+                )
+                if picked_b:
+                    theme_seed = picked_b
+                    used_deck_name = dk
+                    used_deck_topic = picked_b
             elif angle == "fact":
                 lore_deck = mod.get("chitchat_lore_topics") if isinstance(mod.get("chitchat_lore_topics"), list) else []
                 rw_deck = (
@@ -1839,20 +1916,46 @@ class CompanionChitChatManager:
                     use_rw = (self._fact_kind_idx % 3) == 2
                     self._fact_kind_idx += 1
                     if use_rw:
-                        picked_rw = self._draw_from_deck_locked(game_id, "realworld", rw_deck, avoid_blob=avoid_blob)
-                        theme_seed = f"[REAL-WORLD SPACE/SCIENCE] {picked_rw}" if picked_rw else ""
+                        picked_rw = self._draw_from_deck_locked(
+                            game_id, "realworld", rw_deck, avoid_blob=avoid_blob, deck_usage=all_deck_usage.get("realworld")
+                        )
+                        if picked_rw:
+                            theme_seed = f"[REAL-WORLD SPACE/SCIENCE] {picked_rw}"
+                            used_deck_name = "realworld"
+                            used_deck_topic = picked_rw
                     else:
-                        picked_lore = self._draw_from_deck_locked(game_id, "lore", lore_deck, avoid_blob=avoid_blob)
-                        theme_seed = f"[LORE] {picked_lore}" if picked_lore else ""
+                        picked_lore = self._draw_from_deck_locked(
+                            game_id, "lore", lore_deck, avoid_blob=avoid_blob, deck_usage=all_deck_usage.get("lore")
+                        )
+                        if picked_lore:
+                            theme_seed = f"[LORE] {picked_lore}"
+                            used_deck_name = "lore"
+                            used_deck_topic = picked_lore
                 elif lore_deck:
-                    picked_lore = self._draw_from_deck_locked(game_id, "lore", lore_deck, avoid_blob=avoid_blob)
-                    theme_seed = f"[LORE] {picked_lore}" if picked_lore else ""
+                    picked_lore = self._draw_from_deck_locked(
+                        game_id, "lore", lore_deck, avoid_blob=avoid_blob, deck_usage=all_deck_usage.get("lore")
+                    )
+                    if picked_lore:
+                        theme_seed = f"[LORE] {picked_lore}"
+                        used_deck_name = "lore"
+                        used_deck_topic = picked_lore
                 elif rw_deck:
-                    picked_rw = self._draw_from_deck_locked(game_id, "realworld", rw_deck, avoid_blob=avoid_blob)
-                    theme_seed = f"[REAL-WORLD SPACE/SCIENCE] {picked_rw}" if picked_rw else ""
+                    picked_rw = self._draw_from_deck_locked(
+                        game_id, "realworld", rw_deck, avoid_blob=avoid_blob, deck_usage=all_deck_usage.get("realworld")
+                    )
+                    if picked_rw:
+                        theme_seed = f"[REAL-WORLD SPACE/SCIENCE] {picked_rw}"
+                        used_deck_name = "realworld"
+                        used_deck_topic = picked_rw
                 if not theme_seed:
                     theme_seed = self._FACT_THEMES[self._fact_theme_idx % len(self._FACT_THEMES)]
                     self._fact_theme_idx += 1
+
+        if used_deck_name and used_deck_topic and game_id and hasattr(self.game_manager, "record_chitchat_deck_usage"):
+            try:
+                self.game_manager.record_chitchat_deck_usage(game_id, used_deck_name, used_deck_topic)
+            except Exception:
+                pass
         return angle, theme_seed
 
     @staticmethod
@@ -2205,6 +2308,7 @@ class CompanionChitChatManager:
         state_snapshot: Optional[Dict[str, Any]] = None,
         peek_mood: str = "calm",
         news_item: Optional[Dict[str, str]] = None,
+        ext_ctx: Optional[Dict[str, Any]] = None,
     ) -> str:
         callsign = self.game_manager.get_callsign(game_id) if hasattr(self.game_manager, "get_callsign") else ""
         allow_swear_now = self._should_allow_profanity_now(
@@ -2220,18 +2324,56 @@ class CompanionChitChatManager:
             else " Keep language clean (no profanity on this line)."
         )
         prof = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else {}
-        hist_entries = [str(x) for x in ((prof or {}).get("chitchat_history") or [])[-60:] if str(x).strip()]
+        hist_entries = [str(x) for x in ((prof or {}).get("chitchat_history") or [])[-35:] if str(x).strip()]
         with self._lock:
-            session_spoken = list(self._recent_spoken_lines[-30:])
-            session_recent = list(self._recent_topics[-12:])
+            session_spoken = list(self._recent_spoken_lines[-20:])
+            session_recent = list(self._recent_topics[-10:])
         avoid_bits = list(dict.fromkeys(session_spoken + hist_entries + session_recent))
         recent_avoid = (
             f" STRICT ANTI-REPETITION (OUTDATED past remarks — NOT current ship state, cargo, or location; "
-            f"NEVER pull facts, cargo items, or callbacks from this list; do NOT repeat, paraphrase, or recycle ANY of these last {min(len(avoid_bits), 45)} remarks): "
-            f"{'; '.join(avoid_bits[-45:])}."
+            f"NEVER pull facts, cargo items, or callbacks from this list; do NOT repeat, paraphrase, or recycle ANY of these last {min(len(avoid_bits), 30)} remarks): "
+            f"{'; '.join(avoid_bits[-30:])}."
             if avoid_bits
             else ""
         )
+        # Compact cross-session theme banlist from persisted deck usage (low token cost vs raw transcripts)
+        recent_themes_avoid = ""
+        try:
+            deck_usage_map = (
+                self.game_manager.get_chitchat_deck_usage(game_id)
+                if hasattr(self.game_manager, "get_chitchat_deck_usage")
+                else ((prof or {}).get("chitchat_deck_usage") if isinstance((prof or {}).get("chitchat_deck_usage"), dict) else {})
+            )
+            if isinstance(deck_usage_map, dict) and deck_usage_map:
+                clean_seed_cmp = re.sub(r"^\[[^\]]+\]\s*", "", str(theme_seed or "").strip())[:80].lower()
+                theme_rows: List[Tuple[float, str]] = []
+                for dv in deck_usage_map.values():
+                    if not isinstance(dv, dict):
+                        continue
+                    for tk, tv in dv.items():
+                        if not isinstance(tv, dict):
+                            continue
+                        lbl = str(tv.get("label") or tk).strip()[:55]
+                        if not lbl:
+                            continue
+                        if clean_seed_cmp and (str(tk).strip().lower() == clean_seed_cmp or lbl.lower() == clean_seed_cmp[:55]):
+                            continue
+                        try:
+                            t_ts = float(tv.get("ts") or 0.0)
+                        except (TypeError, ValueError):
+                            t_ts = 0.0
+                        theme_rows.append((t_ts, lbl))
+                if theme_rows:
+                    theme_rows.sort(key=lambda r: r[0], reverse=True)
+                    dedup_labels = list(dict.fromkeys(r[1] for r in theme_rows[:35]))
+                    if dedup_labels:
+                        recent_themes_avoid = (
+                            " RECENTLY COVERED THEMES/FRANCHISES (DO NOT recycle or reuse any of these): "
+                            + "; ".join(dedup_labels)
+                            + "."
+                        )
+        except Exception:
+            recent_themes_avoid = ""
         screen_part = f" Live visual sight: {screen_note}." if screen_note else ""
         emotive_part = (
             self._resolve_emotive_cue(event_type=event_type, state_snapshot=state_snapshot, peek_mood=peek_mood, urgent=urgent)
@@ -2271,25 +2413,56 @@ class CompanionChitChatManager:
         universe_name = str((prof or {}).get("universe_name") or (prof or {}).get("world_name") or "").strip()
         game_scope_lbl = f"{game_title} ({universe_name})" if universe_name else game_title
 
-        angle_hints = {
-            "scenic_observation": " Focus on a fresh atmospheric detail of our immediate surroundings or flight vector (NEVER open with 'Quiet stretches...' or generic 'corona/furnace' clichés).",
-            "goal_checkin": " Riff specifically on the player's live cargo (only if non-empty), plotted route, current system politics/Powerplay, or active goal (NEVER open with 'Quiet stretches...' or talk about stars/coronas).",
-            "recent_discovery_callback": " Call back specifically to a recent port, ship loadout quirk, trade profit, or session milestone from the context (NEVER open with 'Quiet stretches...' or talk about stars/coronas).",
-            "game_news": news_hint or " Share a casual in-universe rumor or current-events remark.",
-            "joke": (
-                f" Tell ONE unmistakable, punchy in-universe JOKE with a clear setup and punchline fitting this game's setting "
-                f"(premise: {theme_seed or 'co-pilot humor'}). If 2+ crew members speak, Speaker 1 delivers the joke and Speaker 2 laughs, groans, or tops the punchline! "
-                "Keep it crisp (1-2 sentences), and NEVER open with 'Quiet stretches...' or talk about stars/coronas."
-            ),
-            "fact": fact_hint,
-            "pop_culture": (
+        st_chk = dict(state_snapshot or {})
+        if not st_chk and self.game_manager and getattr(self.game_manager, "active_telemetry_adapter", None):
+            try:
+                st_chk = self.game_manager.active_telemetry_adapter.get_state() or {}
+            except Exception:
+                st_chk = {}
+        active_ext_ctx = ext_ctx if isinstance(ext_ctx, dict) else self._get_extension_chitchat_context(game_id, st_chk, event_type=event_type)
+        suppress_cargo = bool(active_ext_ctx and active_ext_ctx.get("suppress_cargo_grounding"))
+        suppress_route = bool(active_ext_ctx and active_ext_ctx.get("suppress_route_grounding"))
+
+        clean_angle_seed = str(theme_seed or "").strip()
+        if clean_angle_seed and banter_angle in ("scenic_observation", "goal_checkin", "recent_discovery_callback"):
+            situational_hint = (
+                f" Situational banter angle: {clean_angle_seed}. "
+                "Weave it naturally into 1-2 conversational sentences fitting the moment (NEVER open with 'Quiet stretches...')."
+            )
+        else:
+            situational_hint = ""
+
+        pop_culture_hint = (
+            f" Drop ONE clever, playful POP CULTURE reference, wink, or iconic nod specifically tied to: {clean_angle_seed}. "
+            f"Connect it naturally to what is happening right now in {game_scope_lbl} in 1-2 crisp in-character sentences "
+            "(do NOT drift back to unrelated franchises or repeat clichés)."
+            if clean_angle_seed
+            else (
                 f" Drop ONE clever, playful POP CULTURE reference, wink, or iconic character/quote nod that strictly matches "
                 f"the genre and tone of {game_scope_lbl} (e.g., sci-fi/space-opera films, TV, and books for space games; "
                 f"fantasy/medieval epics for fantasy games — NEVER cross genres like referencing Spock in a medieval fantasy game). "
                 f"You have full creative freedom to pick any fitting franchise or iconic character tied naturally to what is happening right now; "
                 f"rotate franchises and avoid overused clichés like repeating the same Kessel Run or 'bad feeling' line. "
                 f"Keep it crisp (1-2 sentences) and in-character."
+            )
+        )
+
+        angle_hints = {
+            "scenic_observation": situational_hint or " Focus on a fresh atmospheric detail of our immediate surroundings (NEVER open with 'Quiet stretches...' or generic 'corona/furnace' clichés).",
+            "goal_checkin": situational_hint or (
+                " Riff naturally on the current situation, local setting, or active goal (NEVER open with 'Quiet stretches...')."
+                if suppress_cargo
+                else " Riff specifically on the player's live cargo (only if non-empty), plotted route, current system politics/Powerplay, or active goal (NEVER open with 'Quiet stretches...' or talk about stars/coronas)."
             ),
+            "recent_discovery_callback": situational_hint or " Call back specifically to a recent location, discovery, or session milestone from the context (NEVER open with 'Quiet stretches...' or talk about stars/coronas).",
+            "game_news": news_hint or " Share a casual in-universe rumor or current-events remark.",
+            "joke": (
+                f" Tell ONE unmistakable, punchy in-universe JOKE with a clear setup and punchline fitting this game's setting "
+                f"(premise: {clean_angle_seed or 'co-pilot humor'}). If 2+ crew members speak, Speaker 1 delivers the joke and Speaker 2 laughs, groans, or tops the punchline! "
+                "Keep it crisp (1-2 sentences), and NEVER open with 'Quiet stretches...' or talk about stars/coronas."
+            ),
+            "fact": fact_hint,
+            "pop_culture": pop_culture_hint,
         }
         angle_part = angle_hints.get(banter_angle, "")
         anti_cliche_rule = " NEVER open with cliché filler like 'Quiet stretches like this...', 'Nice and quiet out here...', or unprompted Generation Ship riffs."
@@ -2333,15 +2506,10 @@ class CompanionChitChatManager:
                         )
         except Exception:
             pass
-        st_chk = dict(state_snapshot or {})
-        if not st_chk and self.game_manager and getattr(self.game_manager, "active_telemetry_adapter", None):
-            try:
-                st_chk = self.game_manager.active_telemetry_adapter.get_state() or {}
-            except Exception:
-                st_chk = {}
-        route_grounding = self._format_live_route_grounding(st_chk)
-        cargo_grounding = self._format_live_cargo_grounding(game_id, st_chk)
+        route_grounding = "" if suppress_route else self._format_live_route_grounding(st_chk)
+        cargo_grounding = "" if suppress_cargo else self._format_live_cargo_grounding(game_id, st_chk)
         ext_grounding = self._get_extension_chitchat_grounding(game_id, st_chk, event_type=event_type)
+        ctx_grounding = f" {str(active_ext_ctx.get('grounding') or '').strip()}" if (active_ext_ctx and active_ext_ctx.get("grounding")) else ""
         loading_guard = (
             " GAME IS CURRENTLY LOADING / AT MAIN MENU: Keep banter fun and general, "
             "and DO NOT comment on ship status, shields, hull, fuel, or cockpit systems until the player is loaded in-game."
@@ -2352,7 +2520,7 @@ class CompanionChitChatManager:
             f"[COMPANION CHIT-CHAT] Game: {game_scope_lbl} (stay strictly in-universe). "
             f"Make a spontaneous, natural 1-2 sentence in-character co-pilot remark{addr} "
             f"fitting the moment. Context: {context_note}.{screen_part}{emotive_part}{angle_part}{anti_cliche_rule}"
-            f"{profanity_rule}{recent_avoid}{route_grounding}{cargo_grounding}{ext_grounding}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant. "
+            f"{profanity_rule}{recent_avoid}{recent_themes_avoid}{route_grounding}{cargo_grounding}{ext_grounding}{ctx_grounding}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant. "
             f"NEVER refer to pilots, pirates, traders, authorities, enemies, or crew as 'NPC' or 'NPCs' — always use in-universe roles (e.g. 'a pirate', 'traders', 'local pilots', 'security').{roster_banter_part}"
         )
 
@@ -2377,6 +2545,38 @@ class CompanionChitChatManager:
             "ship scan",
         )
         return any(p in msg_low for p in scan_phrases)
+
+    def _get_extension_chitchat_context(
+        self,
+        game_id: str,
+        state_snapshot: Dict[str, Any],
+        event_type: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Queries the matching active GameExtension for optional chatter context overrides (game-agnostic)."""
+        prof = None
+        if self.game_manager and hasattr(self.game_manager, "get_profile"):
+            try:
+                prof = self.game_manager.get_profile(game_id)
+            except Exception:
+                prof = None
+        ext_maps = []
+        gm_exts = getattr(self.game_manager, "active_extensions", None) if self.game_manager else None
+        if isinstance(gm_exts, dict):
+            ext_maps.append(gm_exts)
+        ge = getattr(self.engine, "game_engine", None) if self.engine else None
+        ge_exts = getattr(ge, "active_extensions", None) if ge else None
+        if isinstance(ge_exts, dict) and ge_exts is not gm_exts:
+            ext_maps.append(ge_exts)
+        for emap in ext_maps:
+            for ext in emap.values():
+                try:
+                    if hasattr(ext, "matches_game") and ext.matches_game(game_id, prof) and hasattr(ext, "describe_chitchat_context"):
+                        res = ext.describe_chitchat_context(state_snapshot, event_type=event_type, profile=prof)
+                        if isinstance(res, dict):
+                            return res
+                except Exception:
+                    continue
+        return None
 
     def _get_extension_chitchat_grounding(
         self,
@@ -3144,12 +3344,13 @@ class CompanionChitChatManager:
             "marketsell", "missioncompleted", "codexentry", "fssallbodiesfound", "saascancomplete", "scanorganic",
         )
         # On direct outcome events (combat, emergencies, trade sales, major scans), keep banter directly about the event.
-        # On routine travel events (e.g. FSDJump, SupercruiseExit, Undocked, Docked), rotate cleanly
-        # across Jokes, Facts/Lore, and Relevant Info.
+        # On routine travel events, rotate cleanly across Jokes, Facts/Lore, and Relevant Info.
+        ext_ctx = self._get_extension_chitchat_context(game_id, state_snapshot or {}, event_type=event_type)
+        ctx_mode = str((ext_ctx or {}).get("context_mode") or "").strip()
         angle, theme_seed = (
             ("banter" if not is_combat_or_urgent_ev else "scenic_observation", "")
             if is_direct_event_callout
-            else self._pick_idle_banter_angle(settings, game_id=game_id, allow_scenic=True)
+            else self._pick_idle_banter_angle(settings, game_id=game_id, allow_scenic=True, context_mode=ctx_mode)
         )
 
         with self._lock:
@@ -3194,6 +3395,7 @@ class CompanionChitChatManager:
                 state_snapshot=state_snapshot,
                 peek_mood=peek.get("mood", "calm"),
                 news_item=news_item,
+                ext_ctx=ext_ctx,
             )
             if is_priority_slf_event:
                 self._dispatch_or_defer_chat_prompt(game_id, prompt, ttl_sec=15.0)
@@ -3283,7 +3485,17 @@ class CompanionChitChatManager:
             if last_spoken > 0 and (now_ts - last_spoken) < 30.0:
                 continue
 
-            angle, theme_seed = self._pick_idle_banter_angle(settings, game_id=active_id, allow_scenic=True)
+            prof = self.game_manager.get_profile(active_id) or {}
+            st = adapter.get_state() if (adapter and hasattr(adapter, "get_state")) else {}
+            ext_ctx = self._get_extension_chitchat_context(active_id, st)
+            ctx_mode = str((ext_ctx or {}).get("context_mode") or "").strip()
+
+            angle, theme_seed = self._pick_idle_banter_angle(
+                settings,
+                game_id=active_id,
+                allow_scenic=True,
+                context_mode=ctx_mode,
+            )
             news_item = None
             if angle == "game_news":
                 news_item = self._fetch_game_news_item(active_id)
@@ -3298,12 +3510,12 @@ class CompanionChitChatManager:
                 self._roll_timers_locked(settings["frequency"])
                 self._pending_history_tag = (active_id, angle, now_fire)
 
-            prof = self.game_manager.get_profile(active_id) or {}
-            st = adapter.get_state() if (adapter and hasattr(adapter, "get_state")) else {}
             loc = st.get("star_system") or st.get("zone") or st.get("region") or prof.get("display_name") or "current area"
             stn = str(st.get("station") or "").strip()
             body = str(st.get("body") or "").strip()
-            if st.get("docked") and stn:
+            if ext_ctx and ext_ctx.get("phase_override"):
+                phase_ctx = str(ext_ctx["phase_override"]).strip()
+            elif st.get("docked") and stn:
                 phase_ctx = f"Docked at {stn} in {loc}"
             elif st.get("landed") and body:
                 phase_ctx = f"Landed on {body} in {loc}"
@@ -3314,34 +3526,36 @@ class CompanionChitChatManager:
             else:
                 phase_ctx = f"Operating in {loc}"
 
+            suppress_ship_ctx = bool(ext_ctx and ext_ctx.get("suppress_ship_status_context"))
             ctx_parts = [phase_ctx]
             if settings.get("topic_relevant", True):
                 goals = str(prof.get("scratchpad_raw") or "").strip()[:160]
                 recent_log = self._consume_fresh_copilot_discovery(prof)
                 active_ev_summary = str(st.get("active_events_summary") or "").strip()
-                cargo_items = [
-                    f"{it.get('name')} x{it.get('count')}"
-                    for it in (st.get("cargo_items") or [])[:5]
-                    if isinstance(it, dict) and it.get("name") and int(it.get("count") or 0) > 0
-                ]
-                if cargo_items:
-                    ctx_parts.append(f"Cargo hold: {', '.join(cargo_items)}")
-                elif st.get("cargo_count") is not None and int(st.get("cargo_count") or 0) == 0:
-                    c_cap = st.get("cargo_capacity")
-                    cap_str = ""
-                    if c_cap is not None and not isinstance(c_cap, bool):
-                        try:
-                            if int(c_cap) > 0:
-                                cap_str = f" / {int(c_cap)}t"
-                        except (TypeError, ValueError):
-                            pass
-                    ctx_parts.append(f"Cargo hold: Empty (0{cap_str or 't'})")
+                if not suppress_ship_ctx:
+                    cargo_items = [
+                        f"{it.get('name')} x{it.get('count')}"
+                        for it in (st.get("cargo_items") or [])[:5]
+                        if isinstance(it, dict) and it.get("name") and int(it.get("count") or 0) > 0
+                    ]
+                    if cargo_items:
+                        ctx_parts.append(f"Cargo hold: {', '.join(cargo_items)}")
+                    elif st.get("cargo_count") is not None and int(st.get("cargo_count") or 0) == 0:
+                        c_cap = st.get("cargo_capacity")
+                        cap_str = ""
+                        if c_cap is not None and not isinstance(c_cap, bool):
+                            try:
+                                if int(c_cap) > 0:
+                                    cap_str = f" / {int(c_cap)}t"
+                            except (TypeError, ValueError):
+                                pass
+                        ctx_parts.append(f"Cargo hold: Empty (0{cap_str or 't'})")
                 ctrl_pow = str(st.get("controlling_power") or "").strip()
                 pp_state = str(st.get("powerplay_state") or "").strip()
-                if ctrl_pow:
+                if ctrl_pow and not suppress_ship_ctx:
                     ctx_parts.append(f"System power: {ctrl_pow}" + (f" ({pp_state})" if pp_state else ""))
                 ledger_getter = getattr(self.game_manager, "get_trade_ledger", None)
-                if callable(ledger_getter):
+                if callable(ledger_getter) and not suppress_ship_ctx:
                     try:
                         tsum = ledger_getter(active_id).get_summary(session_only=True, recent_limit=1)
                         if tsum.get("sell_count", 0) > 0:
@@ -3354,7 +3568,11 @@ class CompanionChitChatManager:
                     ctx_parts.append(f"Active event progress: {active_ev_summary}")
                 if recent_log:
                     ctx_parts.append(f"Recent discovery: {recent_log}")
-            want_peek = bool(settings["screen_peek"]) and angle == "scenic_observation"
+            prefer_peek = bool(ext_ctx and ext_ctx.get("prefer_screen_peek"))
+            want_peek = bool(settings["screen_peek"]) and (
+                angle == "scenic_observation"
+                or (prefer_peek and angle in ("goal_checkin", "recent_discovery_callback"))
+            )
             peek = self._describe_screen_peek(active_id) if want_peek else {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
             prompt = self._build_chitchat_prompt(
                 active_id,
@@ -3367,13 +3585,8 @@ class CompanionChitChatManager:
                 state_snapshot=st,
                 peek_mood=peek.get("mood", "calm"),
                 news_item=news_item,
+                ext_ctx=ext_ctx,
             )
             if angle == "game_news" and news_item and hasattr(self.game_manager, "record_chitchat_history"):
                 self.game_manager.record_chitchat_history(active_id, f"game_news: {news_item['title'][:120]}")
-            elif angle in ("joke", "fact") and theme_seed and hasattr(self.game_manager, "record_chitchat_history"):
-                clean_seed_rec = re.sub(r"^\[[^\]]+\]\s*", "", theme_seed)
-                self.game_manager.record_chitchat_history(
-                    active_id,
-                    f"{angle}: {clean_seed_rec[:100]} ({loc})",
-                )
             _dispatch_engine_proactive_prompt(self.engine, prompt)

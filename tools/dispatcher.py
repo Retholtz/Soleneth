@@ -1036,6 +1036,35 @@ DELEGATE_HEAVY_TASK_DECLARATION = {
     }
 }
 
+GENERATE_EXPLANATORY_IMAGE_DECLARATION = {
+    "name": "generate_explanatory_image",
+    "description": (
+        "Generates an explanatory AI diagram, schematic, conceptual illustration, or visual aid and displays it "
+        "inline in the active Chat or Project conversation. Use this when the user asks you to draw, diagram, "
+        "illustrate, or visualize a concept, or when a clean conceptual visual significantly clarifies an explanation. "
+        "Write clear, detailed prompts describing layout, style, and legible labels."
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "prompt": {
+                "type": "STRING",
+                "description": "Detailed visual prompt describing the diagram, illustration, layout, style, colors, and legible labels."
+            },
+            "caption": {
+                "type": "STRING",
+                "description": "Short descriptive caption displayed under the image in chat."
+            },
+            "aspect_ratio": {
+                "type": "STRING",
+                "enum": ["16:9", "4:3", "1:1", "3:4", "9:16", "3:2", "2:3", "21:9"],
+                "description": "Aspect ratio of the generated image (default '16:9')."
+            },
+        },
+        "required": ["prompt"]
+    }
+}
+
 DELEGATE_MODERATE_TASK_DECLARATION = {
     "name": "delegate_moderate_task",
     "description": (
@@ -1395,7 +1424,8 @@ try:
         dossier_path: str = "",
         create_new_copy: bool = False,
     ) -> Dict[str, Any]:
-        """Deterministically compiles `lecture_spec.json` into 300-DPI charts, .pptx slides, and .docx handout under outputs/<job_id>/ (updating in place by default unless create_new_copy=True) and runs full validation."""
+        """Deterministically compiles `lecture_spec.json` into 300-DPI charts, optional AI visuals, .pptx slides, and .docx handout under outputs/<job_id>/ (updating in place by default unless create_new_copy=True) and runs full validation."""
+        from core.config_manager import load_config as _load_cfg
         return _compile_bundle_fn(
             lecture_spec_path=lecture_spec_path,
             job_id=job_id,
@@ -1404,6 +1434,7 @@ try:
             mirror_to_data_dirs=True,
             dossier_path=dossier_path or None,
             create_new_copy=bool(create_new_copy),
+            config=_load_cfg() or {},
         )
 
     def validate_document_artifacts(
@@ -1463,6 +1494,15 @@ try:
         os.makedirs(job_dir, exist_ok=True)
         spec_out_path = os.path.join(job_dir, "lecture_spec.json")
 
+        from core.image_gen import get_image_gen_settings as _get_img_settings
+        _img_cfg = _get_img_settings(cfg)
+        _img_slide_hint = (
+            f"- **POPULATE `image_spec` FOR CONCEPTUAL / HERO SLIDES (MAX {_img_cfg['max_pptx_images']} SLIDES):** "
+            f"For up to {_img_cfg['max_pptx_images']} key conceptual slides (e.g., title hero, mechanism, architecture, workflow diagram — NEVER on slides that already have `chart_spec`), "
+            f"populate `slide['image_spec']` with `{{'prompt': 'detailed publication-grade visual prompt with clear labels', 'caption': 'concise figure caption', 'aspect_ratio': '16:9'}}`.\n"
+            if _img_cfg["doc_images_enabled"]
+            else ""
+        )
         slide_hint = f"\nTarget total_slides: {int(target_slides)}\n" if int(target_slides or 0) > 0 else ""
         extract_prompt = (
             "You are Soleneth's Tier 2 Deterministic Document Extractor.\n"
@@ -1473,6 +1513,7 @@ try:
             "- Keep `bullets[]` concise (MAX 5 bullets per slide, <= 22 words each, complete sentences/phrases, NO raw Markdown/backticks, explicit leading zeros like `0.1 U/kg`). Put attending pearls/scripts into `speaker_notes`.\n"
             "- Keep `canonical_facts` values concise (exact threshold strings like `'>= 200 mg/dL'`, `'< 3.5 mEq/L'`).\n"
             "- **POPULATE `chart_spec` FOR QUANTITATIVE SLIDES:** Whenever the dossier includes a data comparison, trial outcome comparison (e.g. NICE-SUGAR, RABBIT-2), pharmacokinetic curve (e.g. insulin onset/peak/duration), or visual chart blueprint, populate `slide['chart_spec']` with `chart_type` (`'line'`, `'bar'`, or `'grouped_bar'`), `x_label`, `y_label`, `series: [{'name': ..., 'x': [...], 'y': [...]}]`, and `smooth_continuous: true` for PK/time curves (using smooth continuous numeric `y` arrays with no abrupt jumps) so 300-DPI matplotlib charts render automatically!\n"
+            f"{_img_slide_hint}"
             f"{slide_hint}\n"
             f"{format_lecture_spec_schema_prompt()}\n\n"
             f"=== AUTHORITATIVE SOURCE DOSSIER ({os.path.basename(resolved_dossier)}) ===\n"
@@ -1962,6 +2003,7 @@ def get_all_tool_declarations() -> List[dict]:
         SEND_DESKTOP_NOTIFICATION_DECLARATION,
         ADJUST_VR_HUD_DECLARATION,
         EXPORT_DOSSIER_DECLARATION,
+        GENERATE_EXPLANATORY_IMAGE_DECLARATION,
         DELEGATE_MODERATE_TASK_DECLARATION,
         DELEGATE_HEAVY_TASK_DECLARATION,
         PASTE_TO_DOCUMENT_DECLARATION,
@@ -2204,6 +2246,7 @@ class ToolDispatcher:
             SEND_DESKTOP_NOTIFICATION_DECLARATION,
             ADJUST_VR_HUD_DECLARATION,
             EXPORT_DOSSIER_DECLARATION,
+            GENERATE_EXPLANATORY_IMAGE_DECLARATION,
             DELEGATE_MODERATE_TASK_DECLARATION,
             DELEGATE_HEAVY_TASK_DECLARATION,
             REMEMBER_USER_FACT_DECLARATION,
@@ -3362,6 +3405,17 @@ class ToolDispatcher:
                     })
                 return result
 
+            elif fn_name == "generate_explanatory_image":
+                prompt = str(args.get("prompt", "") or "").strip()
+                caption = str(args.get("caption", "") or "").strip()
+                aspect_ratio = str(args.get("aspect_ratio", "16:9") or "16:9").strip()
+                result = await self.execute_generate_explanatory_image(
+                    prompt=prompt,
+                    caption=caption,
+                    aspect_ratio=aspect_ratio,
+                )
+                return result
+
             elif fn_name == "delegate_moderate_task":
                 task_type = str(args.get("task_type", "analysis")).lower()
                 title = str(args.get("title", "Moderate_Task")).strip() or "Moderate_Task"
@@ -3631,6 +3685,100 @@ class ToolDispatcher:
                 logger.warning(f"[DISPATCHER] Failed initializing GenAI client: {ce}")
         return client
 
+    async def execute_generate_explanatory_image(
+        self,
+        prompt: str,
+        caption: str = "",
+        aspect_ratio: str = "16:9",
+    ) -> Dict[str, Any]:
+        """Generates an inline explanatory visual and emits a chat_event with data URL."""
+        from core.image_gen import generate_image_file, get_image_gen_settings
+        from core.manifest_indexer import resolve_gemini_client
+
+        cfg = self.config_getter() if callable(self.config_getter) else {}
+        settings = get_image_gen_settings(cfg)
+        if not settings["chat_images_enabled"]:
+            return {
+                "status": "disabled",
+                "message": (
+                    "Chat image generation is currently turned off. "
+                    "Enable 'Chat Images' in the Chat bar, Projects bar, or Settings to generate visuals."
+                ),
+            }
+
+        clean_prompt = str(prompt or "").strip()
+        if not clean_prompt:
+            return {"status": "error", "message": "Image prompt cannot be empty."}
+
+        eng = getattr(self, "engine", None)
+        ws_type = str(getattr(eng, "active_workspace_type", "general") or "general").lower()
+        ws_id = str(getattr(eng, "active_workspace_context_id", "") or "").strip()
+        proj_svc = getattr(self, "project_service", None) or getattr(eng, "project_service", None)
+
+        if ws_type == "project" and ws_id and proj_svc and hasattr(proj_svc, "get_project_dir"):
+            output_dir = os.path.join(proj_svc.get_project_dir(ws_id), "generated_images")
+        else:
+            output_dir = user_data_path("generated_images")
+
+        client = resolve_gemini_client()
+        if client is None:
+            return {"status": "error", "message": "GenAI client is unavailable for image generation."}
+
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(
+            None,
+            lambda: generate_image_file(
+                client,
+                clean_prompt,
+                output_dir,
+                model_id=settings["model_id"],
+                aspect_ratio=aspect_ratio,
+                image_size=settings["resolution"],
+                filename_prefix="chat_visual",
+                sub_action="chat_image",
+                cfg=cfg,
+            ),
+        )
+        if res.get("status") != "success":
+            return res
+
+        display_caption = caption or (clean_prompt[:120] + ("…" if len(clean_prompt) > 120 else ""))
+        agent_name = (
+            (cfg.get("agent_name") if isinstance(cfg, dict) else None)
+            or (cfg.get("api", {}).get("agent_name") if isinstance(cfg, dict) and isinstance(cfg.get("api"), dict) else None)
+            or "Soleneth"
+        )
+        evt_payload: Dict[str, Any] = {
+            "type": "assistant",
+            "agent_name": agent_name,
+            "content": display_caption,
+            "image_data_url": res["data_url"],
+            "image_path": res["file_path"],
+            "image_caption": display_caption,
+            "image_model": res["model"],
+            "image_size": res["image_size"],
+            "image_aspect_ratio": res["aspect_ratio"],
+            "source": "image_gen",
+        }
+        if ws_type == "project" and ws_id:
+            evt_payload["workspace_type"] = "project"
+            evt_payload["workspace_id"] = ws_id
+
+        self.notify("chat_event", evt_payload)
+        return {
+            "status": "success",
+            "file_path": res["file_path"],
+            "filename": res["filename"],
+            "caption": display_caption,
+            "model": res["model"],
+            "image_size": res["image_size"],
+            "aspect_ratio": res["aspect_ratio"],
+            "message": (
+                f"Generated and displayed the explanatory image inline in chat ('{display_caption}'). "
+                "Briefly walk the user through what the visual illustrates."
+            ),
+        }
+
     async def execute_moderate_task(
         self,
         task_type: str,
@@ -3754,6 +3902,7 @@ class ToolDispatcher:
         project_id: Optional[str] = None,
         output_format: str = "dossier",
         save_to_documents_hub: Optional[bool] = None,
+        images_base_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Exports heavy-model markdown to disk (Documents Hub and/or active Project) and optionally pastes externally."""
         active_pid = str(project_id or "").strip() or None
@@ -3777,6 +3926,7 @@ class ToolDispatcher:
                         markdown_content=markdown_content,
                         output_dir=p_dir,
                         filename=f"{safe_stem}.docx",
+                        base_dir=images_base_dir or p_dir,
                     )
                     if comp.get("status") != "success":
                         return comp
@@ -3824,7 +3974,11 @@ class ToolDispatcher:
             # Dual-save: save into Documents Hub (data/docx or data/dossiers) AND mirror into project files
             if eff_format == "docx":
                 from core.document_compiler import compile_markdown_to_docx
-                comp = compile_markdown_to_docx(title=title, markdown_content=markdown_content)
+                comp = compile_markdown_to_docx(
+                    title=title,
+                    markdown_content=markdown_content,
+                    base_dir=images_base_dir or user_data_path("data", "dossiers"),
+                )
                 if comp.get("status") != "success":
                     return comp
                 hub_fp = comp["file_path"]
@@ -3906,7 +4060,11 @@ class ToolDispatcher:
         # Standard non-project document finalization
         if eff_format == "docx" and not target_dossier_path:
             from core.document_compiler import compile_markdown_to_docx
-            comp = compile_markdown_to_docx(title=title, markdown_content=markdown_content)
+            comp = compile_markdown_to_docx(
+                title=title,
+                markdown_content=markdown_content,
+                base_dir=images_base_dir or user_data_path("data", "dossiers"),
+            )
             if comp.get("status") != "success":
                 return comp
             self.notify("documents_updated", {"category": "docx", "filename": comp["filename"]})
@@ -4048,6 +4206,7 @@ class ToolDispatcher:
         project_id: Optional[str] = None,
         output_format: str = "dossier",
         save_to_documents_hub: Optional[bool] = None,
+        images_base_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Executes a complex task on demand using the Tier 3 Heavy Reasoning Model (Gemini 4 Argon).
@@ -4493,6 +4652,16 @@ class ToolDispatcher:
                 )
                 if effective_context:
                     prompt += f"Context & Background Data:\n{effective_context}\n\n"
+                from core.image_gen import get_image_gen_settings as _get_doc_img_cfg
+                _doc_img_cfg = _get_doc_img_cfg(self.config_getter() if callable(self.config_getter) else {})
+                _visuals_rule = (
+                    f"- Workflows & Visuals: Word processors do not render raw Mermaid blocks. Present step-by-step workflows cleanly in Markdown. "
+                    f"For up to {_doc_img_cfg['max_doc_images']} key conceptual diagrams, mechanisms, architectures, or visual explanations, emit a standalone marker on its own line in this EXACT format:\n"
+                    f"  `<!-- IMAGE: detailed publication-grade visual prompt with clear labels | concise figure caption -->`\n"
+                    f"  Do NOT exceed {_doc_img_cfg['max_doc_images']} markers, and keep quantitative data tables as Markdown tables (not generated images).\n"
+                    if _doc_img_cfg["doc_images_enabled"]
+                    else "- Workflows & Visuals: Word processors like Google Docs do not render raw Mermaid blocks. Present workflows and sequences as clearly structured numbered phase breakdowns, step-by-step pipeline cards, or clean ASCII flow diagrams.\n"
+                )
                 prompt += (
                     "Formatting & Typography Requirements (Optimized for Google Docs, Word & Web):\n"
                     "- Write comprehensive, deeply structured publication-grade Markdown.\n"
@@ -4500,7 +4669,7 @@ class ToolDispatcher:
                     "- Clean Typography & Units: Do NOT use raw LaTeX math delimiters ($...$, \\circ, \\text{}) for temperatures, ratios, chemical formulas, or units. Use clean native Unicode directly: e.g., '25°C', '77°F', '±0.5°C', '≤ 4°C', 'CO₂', 'H₂O', 'Ca²⁺'.\n"
                     "- Standard Portrait Page Table Layout: Keep tables between 3 to 5 columns maximum so table columns do not horizontally compress or wrap letters vertically on 8.5x11 portrait pages. Group related attributes if necessary.\n"
                     "- Multi-line Table Cells: Do NOT output raw '<br>' tags in table cells. Use clean concise prose or markdown list items.\n"
-                    "- Workflows & Visuals: Word processors like Google Docs do not render raw Mermaid blocks. Present workflows and sequences as clearly structured numbered phase breakdowns, step-by-step pipeline cards, or clean ASCII flow diagrams.\n"
+                    f"{_visuals_rule}"
                     "- Presentation / Teaching Dossier Separation: Whenever this dossier accompanies a slide deck, lecture, or teaching session, structure every slide section into TWO clearly labeled blocks so downstream slides and learner handouts never leak presenter cues:\n"
                     "  1. `**On-Slide Takeaways:**` — 3 to 5 crisp, complete, audience-facing bullets (~10–20 words each, bold lead-in phrase, zero ellipsis truncation) ready to place directly onto visible slides.\n"
                     "  2. `**Speaker Notes & Presenter Pearls:**` — deep clinical/domain rationale, Socratic discussion prompts (e.g., 'Ask residents...'), teaching pearls, and full trial/reference citations intended exclusively for the presenter's dossier and PowerPoint Speaker Notes.\n"
@@ -4582,6 +4751,35 @@ class ToolDispatcher:
                     elif parse_err:
                         logger.warning("[HEAVY_TASK] lecture_spec.json parse error: %s", parse_err)
 
+                # Resolve optional conceptual AI image placeholders (`<!-- IMAGE: prompt | caption -->`)
+                _resolved_images_base_dir: Optional[str] = None
+                try:
+                    from core.image_gen import IMAGE_PLACEHOLDER_RE, resolve_markdown_image_placeholders
+                    if IMAGE_PLACEHOLDER_RE.search(markdown_content):
+                        cfg_now = self.config_getter() if callable(self.config_getter) else {}
+                        proj_svc = getattr(self, "project_service", None) or getattr(getattr(self, "engine", None), "project_service", None)
+                        save_hub_eff = bool(effective_save_to_hub) if effective_save_to_hub is not None else (not bool(resolved_project_id))
+                        if resolved_project_id and proj_svc and not save_hub_eff:
+                            _resolved_images_base_dir = proj_svc.get_project_dir(resolved_project_id)
+                        else:
+                            _resolved_images_base_dir = user_data_path("data", "dossiers")
+                        _imgs_dir = os.path.join(_resolved_images_base_dir, "images")
+                        markdown_content, _gen_imgs = await loop.run_in_executor(
+                            None,
+                            lambda: resolve_markdown_image_placeholders(
+                                client,
+                                markdown_content,
+                                _imgs_dir,
+                                cfg=cfg_now,
+                                relative_prefix="images",
+                                sub_action="dossier_visual",
+                            ),
+                        )
+                        if _gen_imgs:
+                            logger.info("[HEAVY_TASK] Embedded %d conceptual AI visual(s) in '%s'.", len(_gen_imgs), title)
+                except Exception as img_err:
+                    logger.warning("[HEAVY_TASK] Conceptual image placeholder step skipped: %s", img_err)
+
                 final_res = await self._finalize_heavy_document_output(
                     task_type="research_dossier",
                     title=title,
@@ -4598,6 +4796,7 @@ class ToolDispatcher:
                     project_id=resolved_project_id,
                     output_format=effective_output_format,
                     save_to_documents_hub=effective_save_to_hub,
+                    images_base_dir=_resolved_images_base_dir,
                 )
                 if lecture_spec_path:
                     final_res["job_id"] = job_id

@@ -1074,13 +1074,24 @@ function renderProjectChatBubble(item) {
         ? formatAssistantMd(item.content)
         : escape(item.content);
 
+    const imgCardHtml = (typeof window.buildChatImageCardHtml === 'function')
+        ? window.buildChatImageCardHtml(item)
+        : '';
+    const textHtml = (imgCardHtml && item.image_caption && item.content === item.image_caption)
+        ? ''
+        : `<div class="bubble-body">${bodyHtml}</div>`;
+
     bubble.innerHTML = `
         <div class="bubble-meta">
             <span class="sender-tag ${safeType}">${escape(senderLabel)}</span>
             <span class="timestamp">${escape(timeStr)}</span>
         </div>
-        <div class="bubble-body">${bodyHtml}</div>
+        ${textHtml}
+        ${imgCardHtml}
     `;
+    if (imgCardHtml && typeof window.bindChatImageCardEvents === 'function') {
+        window.bindChatImageCardEvents(bubble, item);
+    }
 
     container.appendChild(bubble);
     container.scrollTop = container.scrollHeight;

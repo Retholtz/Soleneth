@@ -1240,6 +1240,12 @@ window.solenethUI = {
     wireModelSelectAutoSave("select-moderate-model", "input-moderate-custom-model", "Model settings saved");
     wireModelSelectAutoSave("select-heavy-model", "input-heavy-custom-model", "Model settings saved");
     wireModelSelectAutoSave("select-ttrpg-model", "input-ttrpg-custom-model", "Model settings saved");
+    wireModelSelectAutoSave("select-image-model", "input-image-custom-model", "Image settings saved");
+    wireAutoSaveChange("slider-image-resolution", "Image settings saved");
+    wireAutoSaveChange("toggle-settings-chat-images", "Image settings saved");
+    wireAutoSaveChange("toggle-settings-doc-images", "Image settings saved");
+    wireAutoSaveChange("input-max-doc-images", "Image settings saved");
+    wireAutoSaveChange("input-max-pptx-images", "Image settings saved");
 
     this.setupPreferencesHandlers();
     this.setupStoredChatsHandlers();
@@ -2723,6 +2729,12 @@ window.solenethUI = {
         tier2_heavy_model: heavyModelVal,
         tier3_thinking_level: tierEndpoints.heavyLevel,
         tier2_thinking_level: tierEndpoints.heavyLevel,
+        image_model_endpoint: tierEndpoints.imageModelVal || this.currentConfig?.image_model_endpoint || "gemini-nano-banana-3",
+        image_resolution: tierEndpoints.imageResolution || this.currentConfig?.image_resolution || "1K",
+        chat_images_enabled: tierEndpoints.chatImagesEnabled !== undefined ? Boolean(tierEndpoints.chatImagesEnabled) : Boolean(this.currentConfig?.chat_images_enabled ?? false),
+        doc_images_enabled: tierEndpoints.docImagesEnabled !== undefined ? Boolean(tierEndpoints.docImagesEnabled) : Boolean(this.currentConfig?.doc_images_enabled ?? true),
+        max_doc_images: tierEndpoints.maxDocImages ?? this.currentConfig?.max_doc_images ?? 3,
+        max_pptx_images: tierEndpoints.maxPptxImages ?? this.currentConfig?.max_pptx_images ?? 5,
         ttrpg_model_endpoint: ttrpgModelVal,
         ttrpg_thinking_level: tierEndpoints.ttrpgLevel || "medium",
         tts_voice: voiceName,
@@ -2754,6 +2766,12 @@ window.solenethUI = {
           tier2_moderate_level: tierEndpoints.modLevel,
           tier2_thinking_level: tierEndpoints.heavyLevel,
           tier3_thinking_level: tierEndpoints.heavyLevel,
+          image_model_id: tierEndpoints.imageModelVal || this.currentConfig?.api?.image_model_id || "gemini-nano-banana-3",
+          image_resolution: tierEndpoints.imageResolution || this.currentConfig?.api?.image_resolution || "1K",
+          chat_images_enabled: tierEndpoints.chatImagesEnabled !== undefined ? Boolean(tierEndpoints.chatImagesEnabled) : Boolean(this.currentConfig?.api?.chat_images_enabled ?? false),
+          doc_images_enabled: tierEndpoints.docImagesEnabled !== undefined ? Boolean(tierEndpoints.docImagesEnabled) : Boolean(this.currentConfig?.api?.doc_images_enabled ?? true),
+          max_doc_images: tierEndpoints.maxDocImages ?? this.currentConfig?.api?.max_doc_images ?? 3,
+          max_pptx_images: tierEndpoints.maxPptxImages ?? this.currentConfig?.api?.max_pptx_images ?? 5,
           ttrpg_model_id: ttrpgModelVal,
           ttrpg_thinking_level: tierEndpoints.ttrpgLevel || "medium",
           temperature: document.getElementById("temperatureSlider") ? parseFloat(document.getElementById("temperatureSlider").value) : (this.currentConfig?.api?.temperature ?? 0.7),
@@ -3147,6 +3165,19 @@ window.solenethUI = {
         rosBtn.textContent = match ? "⏹" : "▶";
       }
     } else if (type === "config_updated") {
+      if (data && typeof window.syncImageTogglePills === "function") {
+        const ci = data.chat_images_enabled !== undefined ? Boolean(data.chat_images_enabled) : (data.api?.chat_images_enabled !== undefined ? Boolean(data.api.chat_images_enabled) : undefined);
+        const di = data.doc_images_enabled !== undefined ? Boolean(data.doc_images_enabled) : (data.api?.doc_images_enabled !== undefined ? Boolean(data.api.doc_images_enabled) : undefined);
+        window.syncImageTogglePills(ci, di);
+        if (this.currentConfig) {
+          if (ci !== undefined) this.currentConfig.chat_images_enabled = ci;
+          if (di !== undefined) this.currentConfig.doc_images_enabled = di;
+          if (data.image_model_endpoint) this.currentConfig.image_model_endpoint = data.image_model_endpoint;
+          if (data.image_resolution) this.currentConfig.image_resolution = data.image_resolution;
+          if (data.max_doc_images !== undefined) this.currentConfig.max_doc_images = data.max_doc_images;
+          if (data.max_pptx_images !== undefined) this.currentConfig.max_pptx_images = data.max_pptx_images;
+        }
+      }
       if (data && data.security && Array.isArray(data.security.app_whitelist)) {
         const input = document.getElementById("whitelistInput");
         if (input) {
@@ -3635,6 +3666,15 @@ handleDesktopNotification: function(notif) {
       return;
     }
 
+    const itemType = String((item && item.type) || "").toLowerCase();
+    if (itemType !== "user" && itemType !== "assistant" && itemType !== "error") {
+      const tag = itemType === "tool" ? ((item && item.name) || "TOOL") : "SYSTEM";
+      if (item && item.content) {
+        this.log(`[${tag}] ${item.content}`);
+      }
+      return;
+    }
+
     // If an active live speech bubble exists, handle consolidation
     const liveBubble = document.getElementById("activeLiveUserBubble");
     if (item.type === "user" && item.source === "voice") {
@@ -3679,13 +3719,23 @@ handleDesktopNotification: function(notif) {
     }
 
     const safeType = String(item.type || "system").replace(/[^a-zA-Z0-9_-]/g, "");
+    const imgCardHtml = (typeof window.buildChatImageCardHtml === "function")
+      ? window.buildChatImageCardHtml(item)
+      : "";
+    const textBodyHtml = (imgCardHtml && item.image_caption && item.content === item.image_caption)
+      ? ""
+      : `<div class="bubble-body">${this.escapeHtml(item.content)}</div>`;
     bubble.innerHTML = `
       <div class="bubble-meta">
         <span class="sender-tag ${safeType}">${this.escapeHtml(senderLabel)}</span>
         <span class="timestamp">${this.escapeHtml(timeStr)}</span>
       </div>
-      <div class="bubble-body">${this.escapeHtml(item.content)}</div>
+      ${textBodyHtml}
+      ${imgCardHtml}
     `;
+    if (imgCardHtml && typeof window.bindChatImageCardEvents === "function") {
+      window.bindChatImageCardEvents(bubble, item);
+    }
 
     container.appendChild(bubble);
     container.scrollTop = container.scrollHeight;

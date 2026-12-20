@@ -64,6 +64,11 @@ DEFAULT_CURATED_MODELS: Dict[str, List[Dict[str, str]]] = {
         {"id": "gemini-4-carbon", "display_name": "Gemini Carbon", "label": "Gemini Carbon"},
         {"id": "custom", "display_name": "Custom", "label": "Custom"}
     ],
+    "image_options": [
+        {"id": "gemini-nano-banana-3", "display_name": "Gemini Nano Banana 3 (Default)", "label": "Gemini Nano Banana 3 (Default)"},
+        {"id": "gemini-3-pro-image", "display_name": "Gemini 3 Pro Image", "label": "Gemini 3 Pro Image"},
+        {"id": "custom", "display_name": "Custom", "label": "Custom"}
+    ],
     "stt_options": [
         {"id": "gemini_live_audio", "label": "Gemini Live Native Audio Stream (Real-Time Bidirectional - Recommended)"},
         {"id": "primary_flash_stt", "label": "Gemini Flash Multimodal Audio (REST One-Shot Fallback)"}
@@ -700,6 +705,63 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     api_cfg["ttrpg_model_id"] = ttrpg_model
     api_cfg["ttrpg_thinking_level"] = ttrpg_lvl_raw
 
+    # Image Generation Settings (Chat inline diagrams + Dossier/DOCX/PPTX conceptual visuals)
+    raw_img_model = (
+        cfg.get("image_model_endpoint")
+        or api_cfg.get("image_model_id")
+        or "gemini-nano-banana-3"
+    )
+    img_model = str(raw_img_model).strip()
+    if not img_model or img_model.lower() == "custom":
+        img_model = "gemini-nano-banana-3"
+    cfg["image_model_endpoint"] = img_model
+    api_cfg["image_model_id"] = img_model
+
+    raw_img_res = str(
+        cfg.get("image_resolution")
+        or api_cfg.get("image_resolution")
+        or "1K"
+    ).strip().upper()
+    if raw_img_res not in ("1K", "2K", "4K"):
+        raw_img_res = "1K"
+    cfg["image_resolution"] = raw_img_res
+    api_cfg["image_resolution"] = raw_img_res
+
+    if "chat_images_enabled" in cfg:
+        chat_imgs_en = bool(cfg.get("chat_images_enabled"))
+    elif "chat_images_enabled" in api_cfg:
+        chat_imgs_en = bool(api_cfg.get("chat_images_enabled"))
+    else:
+        chat_imgs_en = False
+    cfg["chat_images_enabled"] = chat_imgs_en
+    api_cfg["chat_images_enabled"] = chat_imgs_en
+
+    if "doc_images_enabled" in cfg:
+        doc_imgs_en = bool(cfg.get("doc_images_enabled"))
+    elif "doc_images_enabled" in api_cfg:
+        doc_imgs_en = bool(api_cfg.get("doc_images_enabled"))
+    else:
+        doc_imgs_en = True
+    cfg["doc_images_enabled"] = doc_imgs_en
+    api_cfg["doc_images_enabled"] = doc_imgs_en
+
+    def _clamp_int(val: Any, default_v: int, lo: int, hi: int) -> int:
+        try:
+            n = int(round(float(val)))
+        except (TypeError, ValueError):
+            n = default_v
+        return max(lo, min(hi, n))
+
+    raw_max_doc = cfg["max_doc_images"] if "max_doc_images" in cfg else api_cfg.get("max_doc_images", 3)
+    max_doc_imgs = _clamp_int(raw_max_doc, 3, 1, 8)
+    cfg["max_doc_images"] = max_doc_imgs
+    api_cfg["max_doc_images"] = max_doc_imgs
+
+    raw_max_pptx = cfg["max_pptx_images"] if "max_pptx_images" in cfg else api_cfg.get("max_pptx_images", 5)
+    max_pptx_imgs = _clamp_int(raw_max_pptx, 5, 1, 12)
+    cfg["max_pptx_images"] = max_pptx_imgs
+    api_cfg["max_pptx_images"] = max_pptx_imgs
+
     existing_heavy_lvl = str(
         cfg.get("tier3_thinking_level")
         or cfg.get("tier2_thinking_level")
@@ -922,6 +984,12 @@ class ConfigManager:
                 "primary_model_endpoint",
                 "ttrpg_model_endpoint",
                 "ttrpg_thinking_level",
+                "image_model_endpoint",
+                "image_resolution",
+                "chat_images_enabled",
+                "doc_images_enabled",
+                "max_doc_images",
+                "max_pptx_images",
                 "tier1_fast_model",
                 "tier2_moderate_model",
                 "tier2_moderate_level",
@@ -976,6 +1044,24 @@ class ConfigManager:
             if "ttrpg_model_endpoint" in updates:
                 self.config["ttrpg_model_endpoint"] = updates["ttrpg_model_endpoint"]
                 api_sec["ttrpg_model_id"] = updates["ttrpg_model_endpoint"]
+            if "image_model_endpoint" in updates:
+                self.config["image_model_endpoint"] = updates["image_model_endpoint"]
+                api_sec["image_model_id"] = updates["image_model_endpoint"]
+            if "image_resolution" in updates:
+                self.config["image_resolution"] = updates["image_resolution"]
+                api_sec["image_resolution"] = updates["image_resolution"]
+            if "chat_images_enabled" in updates:
+                self.config["chat_images_enabled"] = bool(updates["chat_images_enabled"])
+                api_sec["chat_images_enabled"] = bool(updates["chat_images_enabled"])
+            if "doc_images_enabled" in updates:
+                self.config["doc_images_enabled"] = bool(updates["doc_images_enabled"])
+                api_sec["doc_images_enabled"] = bool(updates["doc_images_enabled"])
+            if "max_doc_images" in updates:
+                self.config["max_doc_images"] = updates["max_doc_images"]
+                api_sec["max_doc_images"] = updates["max_doc_images"]
+            if "max_pptx_images" in updates:
+                self.config["max_pptx_images"] = updates["max_pptx_images"]
+                api_sec["max_pptx_images"] = updates["max_pptx_images"]
             if "ttrpg_thinking_level" in updates:
                 self.config["ttrpg_thinking_level"] = updates["ttrpg_thinking_level"]
                 api_sec["ttrpg_thinking_level"] = updates["ttrpg_thinking_level"]

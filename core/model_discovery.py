@@ -50,6 +50,17 @@ TTRPG_CURATED_PROFILES: List[Dict[str, str]] = [
     {"id": "custom", "display_name": "Custom"},
 ]
 
+IMAGE_CURATED_PROFILES: List[Dict[str, str]] = [
+    {"id": "gemini-nano-banana-3", "display_name": "Gemini Nano Banana 3 (Default)"},
+    {"id": "gemini-3-pro-image", "display_name": "Gemini 3 Pro Image"},
+    {"id": "custom", "display_name": "Custom"},
+]
+
+
+def get_image_model_options() -> List[Dict[str, str]]:
+    """Returns curated image generation model options available in Settings."""
+    return [dict(item) for item in IMAGE_CURATED_PROFILES]
+
 
 def get_ttrpg_model_options() -> List[Dict[str, str]]:
     """Returns curated model/thinking profiles available for the TTRPG Live Game Master."""

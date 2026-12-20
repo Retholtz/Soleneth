@@ -845,10 +845,11 @@ class GuiBridge:
                     "text": str(data.get("content") or data.get("text") or ""),
                     "timestamp": data.get("timestamp") or time.time(),
                 }
-                if hasattr(self, "_companion_recent_transcript"):
-                    self._companion_recent_transcript.append(entry)
-                if getattr(self, "_companion_server", None) is not None:
-                    self._companion_server.broadcast("chat_event", entry)
+                if entry["type"] in ("user", "assistant"):
+                    if hasattr(self, "_companion_recent_transcript"):
+                        self._companion_recent_transcript.append(entry)
+                    if getattr(self, "_companion_server", None) is not None:
+                        self._companion_server.broadcast("chat_event", entry)
                 hud_b = getattr(self, "_hud_bridge", None)
                 if hud_b is not None and hasattr(hud_b, "append_vr_caption") and entry["text"]:
                     try:
@@ -1120,6 +1121,10 @@ class GuiBridge:
 
             old_temp = self._config.get("api", {}).get("temperature")
 
+            old_chat_images_enabled = bool(
+                self._config.get("chat_images_enabled", self._config.get("api", {}).get("chat_images_enabled", False))
+            )
+
             old_preferred_language = (
                 (self._config.get("audio") or {}).get("preferred_language")
                 or self._config.get("preferred_language")
@@ -1176,11 +1181,35 @@ class GuiBridge:
 
             # Top-level wake_phrase / kill_phrase / agent_name / startup updates
 
-            for top_key in ("agent_name", "pipeline_mode", "wake_phrase", "kill_phrase", "tts_endpoint", "tts_voice", "voice_pace", "tts_speed", "voice_playback_speed", "voice_favorites", "voice_accent", "wake_word_enabled", "idle_timeout_seconds", "boot_on_startup", "start_minimized", "auto_check_updates", "skipped_update_version", "primary_model_endpoint", "ttrpg_model_endpoint", "ttrpg_thinking_level", "tier1_fast_model", "tier2_moderate_model", "tier2_moderate_level", "tier2_heavy_model", "tier3_heavy_model", "tier2_thinking_level", "tier3_thinking_level", "tier2_thinking_budget", "stt_model_endpoint", "tts_model_endpoint", "stt_endpoint", "always_on_mode", "mode", "ptt_type", "ptt_key", "ptt_key_display", "ptt_vk", "ptt_modifiers", "hud_mode"):
+            for top_key in ("agent_name", "pipeline_mode", "wake_phrase", "kill_phrase", "tts_endpoint", "tts_voice", "voice_pace", "tts_speed", "voice_playback_speed", "voice_favorites", "voice_accent", "wake_word_enabled", "idle_timeout_seconds", "boot_on_startup", "start_minimized", "auto_check_updates", "skipped_update_version", "primary_model_endpoint", "ttrpg_model_endpoint", "ttrpg_thinking_level", "image_model_endpoint", "image_resolution", "chat_images_enabled", "doc_images_enabled", "max_doc_images", "max_pptx_images", "tier1_fast_model", "tier2_moderate_model", "tier2_moderate_level", "tier2_heavy_model", "tier3_heavy_model", "tier2_thinking_level", "tier3_thinking_level", "tier2_thinking_budget", "stt_model_endpoint", "tts_model_endpoint", "stt_endpoint", "always_on_mode", "mode", "ptt_type", "ptt_key", "ptt_key_display", "ptt_vk", "ptt_modifiers", "hud_mode"):
 
                 if top_key in new_config:
 
                     self._config[top_key] = new_config[top_key]
+
+            if "image_model_endpoint" in new_config and new_config["image_model_endpoint"]:
+                img_m = str(new_config["image_model_endpoint"]).strip()
+                self._config["image_model_endpoint"] = img_m
+                self._config.setdefault("api", {})["image_model_id"] = img_m
+            if "image_resolution" in new_config and new_config["image_resolution"]:
+                img_r = str(new_config["image_resolution"]).strip().upper()
+                if img_r in ("1K", "2K", "4K"):
+                    self._config["image_resolution"] = img_r
+                    self._config.setdefault("api", {})["image_resolution"] = img_r
+            if "chat_images_enabled" in new_config:
+                ci_val = bool(new_config["chat_images_enabled"])
+                self._config["chat_images_enabled"] = ci_val
+                self._config.setdefault("api", {})["chat_images_enabled"] = ci_val
+            if "doc_images_enabled" in new_config:
+                di_val = bool(new_config["doc_images_enabled"])
+                self._config["doc_images_enabled"] = di_val
+                self._config.setdefault("api", {})["doc_images_enabled"] = di_val
+            if "max_doc_images" in new_config:
+                self._config["max_doc_images"] = new_config["max_doc_images"]
+                self._config.setdefault("api", {})["max_doc_images"] = new_config["max_doc_images"]
+            if "max_pptx_images" in new_config:
+                self._config["max_pptx_images"] = new_config["max_pptx_images"]
+                self._config.setdefault("api", {})["max_pptx_images"] = new_config["max_pptx_images"]
 
             if "tier2_moderate_model" in new_config and new_config["tier2_moderate_model"]:
                 mod_val = str(new_config["tier2_moderate_model"]).strip()
@@ -1451,6 +1480,18 @@ class GuiBridge:
                 self._config.setdefault("api", {})["moderate_model_id"] = api_cfg["moderate_model_id"]
 
                 self._config["tier2_moderate_model"] = api_cfg["moderate_model_id"]
+
+            for _api_img_k, _top_img_k in (
+                ("image_model_id", "image_model_endpoint"),
+                ("image_resolution", "image_resolution"),
+                ("chat_images_enabled", "chat_images_enabled"),
+                ("doc_images_enabled", "doc_images_enabled"),
+                ("max_doc_images", "max_doc_images"),
+                ("max_pptx_images", "max_pptx_images"),
+            ):
+                if _api_img_k in api_cfg:
+                    self._config.setdefault("api", {})[_api_img_k] = api_cfg[_api_img_k]
+                    self._config[_top_img_k] = api_cfg[_api_img_k]
 
             if "pipeline_mode" in api_cfg:
 
@@ -1956,9 +1997,14 @@ class GuiBridge:
 
             language_changed = (str(old_preferred_language).strip() != str(new_preferred_language).strip())
 
+            new_chat_images_enabled = bool(
+                self._config.get("chat_images_enabled", self._config.get("api", {}).get("chat_images_enabled", False))
+            )
+            chat_images_changed = (old_chat_images_enabled != new_chat_images_enabled)
 
 
-            live_config_changed = bool(accent_changed or voice_changed or model_changed or prompt_changed or temp_changed or language_changed)
+
+            live_config_changed = bool(accent_changed or voice_changed or model_changed or prompt_changed or temp_changed or language_changed or chat_images_changed)
 
 
 
@@ -2018,6 +2064,8 @@ class GuiBridge:
                     if temp_changed: changes.append("temp")
 
                     if language_changed: changes.append(f"language: {old_preferred_language} -> {new_preferred_language}")
+
+                    if chat_images_changed: changes.append(f"chat_images: {old_chat_images_enabled} -> {new_chat_images_enabled}")
 
                     reason_str = f"Settings: {', '.join(changes)}"
 
@@ -5020,7 +5068,13 @@ class GuiBridge:
     def set_game_profile_flag(self, game_id: str, flag_key: str, enabled: bool) -> dict:
         """Persists a declarative per-game boolean toggle on the game profile."""
         try:
-            return self.game_mgr.set_game_profile_flag(game_id, flag_key, bool(enabled))
+            res = self.game_mgr.set_game_profile_flag(game_id, flag_key, bool(enabled))
+            if isinstance(res, dict) and res.get("success"):
+                try:
+                    self._on_engine_event("chatter_settings_updated", {"game_id": game_id})
+                except Exception:
+                    pass
+            return res
         except Exception as e:
             return {"success": False, "error": str(e)}
 
@@ -5473,6 +5527,71 @@ class GuiBridge:
             return {"success": False, "error": res.get("message", "Could not rename document.")}
         except Exception as e:
             logger.error(f"[BRIDGE ERROR] rename_document({category}, {filename}): {e}")
+            return {"success": False, "error": str(e)}
+
+    def set_image_preferences(self, chat_images_enabled=None, doc_images_enabled=None) -> dict:
+        """Immediately persists quick toggle pills for Chat Images and Doc/Slide Visuals and syncs UI + Live tools."""
+        with self._config_lock:
+            try:
+                old_chat = bool(
+                    self._config.get("chat_images_enabled", self._config.get("api", {}).get("chat_images_enabled", False))
+                )
+                api_sec = self._config.setdefault("api", {})
+                if chat_images_enabled is not None:
+                    ci = bool(chat_images_enabled)
+                    self._config["chat_images_enabled"] = ci
+                    api_sec["chat_images_enabled"] = ci
+                if doc_images_enabled is not None:
+                    di = bool(doc_images_enabled)
+                    self._config["doc_images_enabled"] = di
+                    api_sec["doc_images_enabled"] = di
+
+                sync_config_schema(self._config)
+                save_config_atomic(self._config, self._config_path)
+
+                new_chat = bool(self._config.get("chat_images_enabled", False))
+                new_doc = bool(self._config.get("doc_images_enabled", True))
+                chat_changed = (old_chat != new_chat)
+
+                engine_ref = getattr(self, "_engine", None) or getattr(self, "engine", None)
+                if engine_ref and chat_changed:
+                    reason_str = f"chat_images toggled -> {new_chat}"
+                    if hasattr(engine_ref, "invalidate_live_session"):
+                        engine_ref.invalidate_live_session(reason=reason_str)
+                    elif getattr(engine_ref, "is_running", False) and hasattr(engine_ref, "request_live_session_rotation"):
+                        conn_mgr = getattr(engine_ref, "conn_mgr", None)
+                        if conn_mgr and str(getattr(getattr(conn_mgr, "state", None), "value", getattr(conn_mgr, "state", ""))).upper() == "CONNECTED":
+                            engine_ref.request_live_session_rotation(reason=reason_str)
+
+                self._on_engine_event("config_updated", self.get_config())
+                return {
+                    "success": True,
+                    "chat_images_enabled": new_chat,
+                    "doc_images_enabled": new_doc,
+                }
+            except Exception as e:
+                logger.error(f"[BRIDGE ERROR] set_image_preferences: {e}")
+                return {"success": False, "error": str(e)}
+
+    def open_generated_image(self, file_path: str) -> dict:
+        """Opens a generated image inside the user's data folder with the default Windows viewer."""
+        try:
+            raw_fp = str(file_path or "").strip()
+            if not raw_fp:
+                return {"success": False, "error": "No image path provided."}
+            abs_fp = os.path.abspath(raw_fp)
+            if not abs_fp.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+                return {"success": False, "error": "Unsupported file type."}
+            from core.paths import user_data_path
+            root_dir = os.path.abspath(user_data_path())
+            if os.path.commonpath([root_dir, abs_fp]) != root_dir:
+                return {"success": False, "error": "Image path is outside Soleneth data directory."}
+            if not os.path.isfile(abs_fp):
+                return {"success": False, "error": "Image file not found on disk."}
+            os.startfile(abs_fp)
+            return {"success": True, "file_path": abs_fp}
+        except Exception as e:
+            logger.error(f"[BRIDGE ERROR] open_generated_image({file_path}): {e}")
             return {"success": False, "error": str(e)}
 
     def open_document_file(self, category: str, filename: str) -> dict:
@@ -14809,6 +14928,15 @@ class GuiBridge:
             if hasattr(self.game_mgr, "get_module_callout_settings")
             else {}
         )
+        all_prof_toggles = (
+            self.game_mgr.get_module_profile_toggles(gid)
+            if hasattr(self.game_mgr, "get_module_profile_toggles")
+            else []
+        )
+        voice_toggles = [
+            t for t in (all_prof_toggles if isinstance(all_prof_toggles, list) else [])
+            if isinstance(t, dict) and str(t.get("section") or "").strip().lower() == "voice"
+        ]
         return {
             "ok": True,
             "game_id": gid,
@@ -14818,6 +14946,7 @@ class GuiBridge:
                 "toggles": toggles,
                 "settings": mc,
             },
+            "voice_toggles": voice_toggles,
         }
 
     def _broadcast_quick_controls_update(self, gid: str) -> None:
@@ -15495,6 +15624,11 @@ class GuiBridge:
             mc_patch = payload.get("module_callouts")
             if isinstance(mc_patch, dict):
                 self.set_game_callout_toggles(gid, settings=mc_patch)
+
+            pf_patch = payload.get("profile_flags")
+            if isinstance(pf_patch, dict) and hasattr(self.game_mgr, "set_game_profile_flag"):
+                for fk, fv in pf_patch.items():
+                    self.game_mgr.set_game_profile_flag(gid, str(fk), bool(fv))
 
             snap = self._collect_chatter_settings_snapshot(gid)
             srv = getattr(self, "_companion_server", None)

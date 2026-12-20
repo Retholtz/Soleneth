@@ -1621,7 +1621,12 @@ class TestRollingGalaxyPlotterAndCallouts(unittest.TestCase):
 
         # 3. End-to-end extension emission & GameTriggerEngine speak callout formatting
         ext = load_bundled_extension("elite_dangerous")
+        orig_gm = ext.game_manager
+        orig_plotter = ext.plotter
+        orig_ji = ext.journal_indexer
         emitted = []
+        ext.plotter = None
+        ext.journal_indexer = None
         ext.game_manager = type(
             "_DummyGM",
             (),
@@ -1630,128 +1635,132 @@ class TestRollingGalaxyPlotterAndCallouts(unittest.TestCase):
                 "on_telemetry_event": staticmethod(lambda gid, ev_name, raw_ev, st: emitted.append((gid, ev_name, raw_ev, st))),
             },
         )()
-
-        # Undiscovered primary star -> emits UndiscoveredSystemDetected once
-        ext.on_telemetry_event(
-            "elite_dangerous_64",
-            "FSDJump",
-            {
-                "event": "FSDJump",
-                "StarSystem": "Dryi Auscs AB-C d1-42",
-                "SystemAddress": 999888777,
-                "Body": "Dryi Auscs AB-C d1-42 A",
-                "BodyID": 1,
-                "BodyType": "Star",
-            },
-            {"star_system": "Dryi Auscs AB-C d1-42"},
-        )
-        ext.on_telemetry_event(
-            "elite_dangerous_64",
-            "Scan",
-            {
-                "event": "Scan",
-                "ScanType": "AutoScan",
-                "StarSystem": "Dryi Auscs AB-C d1-42",
-                "SystemAddress": 999888777,
-                "BodyName": "Dryi Auscs AB-C d1-42 A",
-                "BodyID": 1,
-                "StarType": "F",
-                "DistanceFromArrivalLS": 0.0,
-                "WasDiscovered": False,
-            },
-            {"star_system": "Dryi Auscs AB-C d1-42"},
-        )
-        # Repeat scan for same system does NOT double-emit
-        ext.on_telemetry_event(
-            "elite_dangerous_64",
-            "Scan",
-            {
-                "event": "Scan",
-                "ScanType": "Detailed",
-                "StarSystem": "Dryi Auscs AB-C d1-42",
-                "SystemAddress": 999888777,
-                "BodyName": "Dryi Auscs AB-C d1-42 A",
-                "BodyID": 1,
-                "StarType": "F",
-                "DistanceFromArrivalLS": 0.0,
-                "WasDiscovered": False,
-            },
-            {"star_system": "Dryi Auscs AB-C d1-42"},
-        )
-        # Discovered system star + undiscovered planet do NOT emit
-        ext.on_telemetry_event(
-            "elite_dangerous_64",
-            "FSDJump",
-            {
-                "event": "FSDJump",
-                "StarSystem": "Known Sys",
-                "SystemAddress": 111222333,
-                "Body": "Known Sys",
-                "BodyID": 0,
-                "BodyType": "Star",
-            },
-            {"star_system": "Known Sys"},
-        )
-        ext.on_telemetry_event(
-            "elite_dangerous_64",
-            "Scan",
-            {
-                "event": "Scan",
-                "ScanType": "AutoScan",
-                "StarSystem": "Known Sys",
-                "SystemAddress": 111222333,
-                "BodyName": "Known Sys",
-                "BodyID": 0,
-                "StarType": "K",
-                "DistanceFromArrivalLS": 0.0,
-                "WasDiscovered": True,
-            },
-            {"star_system": "Known Sys"},
-        )
-        ext.on_telemetry_event(
-            "elite_dangerous_64",
-            "Scan",
-            {
-                "event": "Scan",
-                "ScanType": "Detailed",
-                "StarSystem": "Known Sys",
-                "SystemAddress": 111222333,
-                "BodyName": "Known Sys 1",
-                "BodyID": 4,
-                "PlanetClass": "Icy body",
-                "DistanceFromArrivalLS": 900.0,
-                "WasDiscovered": False,
-            },
-            {"star_system": "Known Sys"},
-        )
-
-        self.assertEqual(len(emitted), 1)
-        _, ev_name, synth_ev, _ = emitted[0]
-        self.assertEqual(ev_name, "UndiscoveredSystemDetected")
-        self.assertEqual(synth_ev["star_system"], "Dryi Auscs AB-C d1-42")
-        self.assertIs(synth_ev["WasDiscovered"], False)
-
-        dispatched = []
-        mgr = gt_mod.GameTriggerEngine(game_manager=None, engine=None)
         try:
-            with patch.object(
-                gt_mod,
-                "_dispatch_engine_proactive_prompt",
-                side_effect=lambda eng, p, **kw: dispatched.append(p) or True,
-            ):
-                res = mgr.execute_trigger_rule(
-                    "elite_dangerous_64",
-                    tr_def,
-                    raw_event=synth_ev,
-                    state_snapshot={"star_system": "Dryi Auscs AB-C d1-42"},
-                    is_test=False,
-                )
-            self.assertEqual(res["status"], "executed")
-            self.assertEqual(len(dispatched), 1)
-            self.assertIn("Dryi Auscs AB-C d1-42", dispatched[0])
-            self.assertIn("First discovery!", dispatched[0])
+            # Undiscovered primary star -> emits UndiscoveredSystemDetected once
+            ext.on_telemetry_event(
+                "elite_dangerous_64",
+                "FSDJump",
+                {
+                    "event": "FSDJump",
+                    "StarSystem": "Dryi Auscs AB-C d1-42",
+                    "SystemAddress": 999888777,
+                    "Body": "Dryi Auscs AB-C d1-42 A",
+                    "BodyID": 1,
+                    "BodyType": "Star",
+                },
+                {"star_system": "Dryi Auscs AB-C d1-42"},
+            )
+            ext.on_telemetry_event(
+                "elite_dangerous_64",
+                "Scan",
+                {
+                    "event": "Scan",
+                    "ScanType": "AutoScan",
+                    "StarSystem": "Dryi Auscs AB-C d1-42",
+                    "SystemAddress": 999888777,
+                    "BodyName": "Dryi Auscs AB-C d1-42 A",
+                    "BodyID": 1,
+                    "StarType": "F",
+                    "DistanceFromArrivalLS": 0.0,
+                    "WasDiscovered": False,
+                },
+                {"star_system": "Dryi Auscs AB-C d1-42"},
+            )
+            # Repeat scan for same system does NOT double-emit
+            ext.on_telemetry_event(
+                "elite_dangerous_64",
+                "Scan",
+                {
+                    "event": "Scan",
+                    "ScanType": "Detailed",
+                    "StarSystem": "Dryi Auscs AB-C d1-42",
+                    "SystemAddress": 999888777,
+                    "BodyName": "Dryi Auscs AB-C d1-42 A",
+                    "BodyID": 1,
+                    "StarType": "F",
+                    "DistanceFromArrivalLS": 0.0,
+                    "WasDiscovered": False,
+                },
+                {"star_system": "Dryi Auscs AB-C d1-42"},
+            )
+            # Discovered system star + undiscovered planet do NOT emit
+            ext.on_telemetry_event(
+                "elite_dangerous_64",
+                "FSDJump",
+                {
+                    "event": "FSDJump",
+                    "StarSystem": "Known Sys",
+                    "SystemAddress": 111222333,
+                    "Body": "Known Sys",
+                    "BodyID": 0,
+                    "BodyType": "Star",
+                },
+                {"star_system": "Known Sys"},
+            )
+            ext.on_telemetry_event(
+                "elite_dangerous_64",
+                "Scan",
+                {
+                    "event": "Scan",
+                    "ScanType": "AutoScan",
+                    "StarSystem": "Known Sys",
+                    "SystemAddress": 111222333,
+                    "BodyName": "Known Sys",
+                    "BodyID": 0,
+                    "StarType": "K",
+                    "DistanceFromArrivalLS": 0.0,
+                    "WasDiscovered": True,
+                },
+                {"star_system": "Known Sys"},
+            )
+            ext.on_telemetry_event(
+                "elite_dangerous_64",
+                "Scan",
+                {
+                    "event": "Scan",
+                    "ScanType": "Detailed",
+                    "StarSystem": "Known Sys",
+                    "SystemAddress": 111222333,
+                    "BodyName": "Known Sys 1",
+                    "BodyID": 4,
+                    "PlanetClass": "Icy body",
+                    "DistanceFromArrivalLS": 900.0,
+                    "WasDiscovered": False,
+                },
+                {"star_system": "Known Sys"},
+            )
+
+            self.assertEqual(len(emitted), 1)
+            _, ev_name, synth_ev, _ = emitted[0]
+            self.assertEqual(ev_name, "UndiscoveredSystemDetected")
+            self.assertEqual(synth_ev["star_system"], "Dryi Auscs AB-C d1-42")
+            self.assertIs(synth_ev["WasDiscovered"], False)
+
+            dispatched = []
+            mgr = gt_mod.GameTriggerEngine(game_manager=None, engine=None)
+            try:
+                with patch.object(
+                    gt_mod,
+                    "_dispatch_engine_proactive_prompt",
+                    side_effect=lambda eng, p, **kw: dispatched.append(p) or True,
+                ):
+                    res = mgr.execute_trigger_rule(
+                        "elite_dangerous_64",
+                        tr_def,
+                        raw_event=synth_ev,
+                        state_snapshot={"star_system": "Dryi Auscs AB-C d1-42"},
+                        is_test=False,
+                    )
+                self.assertEqual(res["status"], "executed")
+                self.assertEqual(len(dispatched), 1)
+                self.assertIn("Dryi Auscs AB-C d1-42", dispatched[0])
+                self.assertIn("First discovery!", dispatched[0])
+            finally:
+                mgr.stop()
         finally:
-            mgr.stop()
+            ext.game_manager = orig_gm
+            ext.plotter = orig_plotter
+            ext.journal_indexer = orig_ji
 
     def test_copilot_prompt_enforces_neutron_highway_over_20k_ly(self):
         from core.game_extensions import load_bundled_extension

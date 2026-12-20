@@ -181,13 +181,60 @@ def clean_markdown_typography(text: str) -> str:
     return s
 
 
-def markdown_to_html_for_clipboard(md_text: str) -> str:
+def markdown_to_html_for_clipboard(md_text: str, base_dir: str = None) -> str:
     """
-    Converts Markdown content (headers, tables, bold, lists) into clean,
+    Converts Markdown content (headers, tables, bold, lists, local images) into clean,
     styled HTML designed for direct paste into Google Docs, Microsoft Word, or web editors.
     """
+    import base64
     import html
     import re
+
+    _img_ext_mime = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+    }
+
+    def _resolve_md_image_data_url(raw_ref: str):
+        ref = str(raw_ref or "").strip().strip("\"'")
+        if not ref:
+            return None
+        if ref.lower().startswith("data:image/"):
+            return ref if ";base64," in ref.lower() else None
+        if ref.lower().startswith(("http://", "https://", "javascript:", "file:")):
+            return None
+        ext = os.path.splitext(ref)[1].lower()
+        mime = _img_ext_mime.get(ext)
+        if not mime:
+            return None
+
+        cands = []
+        if os.path.isabs(ref):
+            cands.append(ref)
+        else:
+            rel_parts = [p for p in re.split(r"[\\/]+", ref) if p and p != "."]
+            if base_dir:
+                cands.append(os.path.join(base_dir, *rel_parts))
+            try:
+                from core.paths import user_data_path
+                cands.append(user_data_path("data", "dossiers", *rel_parts))
+                cands.append(user_data_path(*rel_parts))
+            except Exception:
+                pass
+            cands.append(os.path.abspath(ref))
+
+        for cand in cands:
+            if cand and os.path.isfile(cand):
+                try:
+                    with open(cand, "rb") as img_f:
+                        b64 = base64.b64encode(img_f.read()).decode("ascii")
+                    return f"data:{mime};base64,{b64}"
+                except Exception:
+                    return None
+        return None
 
     lines = md_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     html_parts = []
@@ -318,6 +365,32 @@ def markdown_to_html_for_clipboard(md_text: str) -> str:
             if in_ol:
                 html_parts.append("</ol>")
                 in_ol = False
+            i += 1
+            continue
+
+        # Standalone Markdown image ![Caption](path)
+        im_match = re.match(r'^!\[([^\]]*)\]\(([^)]+)\)\s*$', stripped)
+        if im_match:
+            if in_ul:
+                html_parts.append("</ul>")
+                in_ul = False
+            if in_ol:
+                html_parts.append("</ol>")
+                in_ol = False
+            alt_raw = im_match.group(1).strip()
+            src_ref = im_match.group(2).strip()
+            data_url = _resolve_md_image_data_url(src_ref)
+            if data_url:
+                esc_alt = html.escape(alt_raw)
+                cap_html = (
+                    f'<figcaption style="font-family: Arial, sans-serif; font-size: 9.5pt; color: #4b5563; font-style: italic; margin-top: 6px;">{esc_alt}</figcaption>'
+                    if esc_alt else ""
+                )
+                html_parts.append(
+                    f'<figure style="margin: 14px auto; text-align: center;">'
+                    f'<img src="{data_url}" alt="{esc_alt}" style="max-width: 100%; max-height: 460px; border-radius: 8px; border: 1px solid #d1d5db; box-shadow: 0 2px 8px rgba(0,0,0,0.08);" />'
+                    f'{cap_html}</figure>'
+                )
             i += 1
             continue
 

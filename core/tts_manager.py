@@ -126,6 +126,199 @@ def apply_radio_bandpass_filter(
     return out_int16.tobytes()
 
 
+def _make_tone_chirp(
+    sample_rate: int,
+    length: int,
+    f_start: float,
+    f_end: float,
+    amplitude: float,
+) -> np.ndarray:
+    """Synthesizes a soft Hann-windowed sine sweep micro-chirp for secure comms key-up/down."""
+    t = np.linspace(0.0, length / float(sample_rate), length, endpoint=False, dtype=np.float32)
+    freqs = np.linspace(float(f_start), float(f_end), length, dtype=np.float32)
+    phase = 2.0 * np.pi * np.cumsum(freqs) / float(sample_rate)
+    window = np.hanning(length).astype(np.float32)
+    return (np.sin(phase) * window * float(amplitude)).astype(np.float32)
+
+
+def apply_secure_comms_filter(
+    pcm_bytes: bytes,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+    low_hz: float = 220.0,
+    high_hz: float = 4200.0,
+    drive: float = 1.18,
+    include_start_chirp: bool = True,
+    include_end_chirp: bool = True,
+) -> bytes:
+    """
+    Applies a clean, encrypted helmet/remote-comms bandpass filter (~220 Hz - 4,200 Hz)
+    with gentle soft-clipping compression and optional subtle dual-tone key-up/key-down
+    micro-chirps (no static hiss) to 16-bit mono signed PCM audio.
+
+    Safe on empty, odd-length, or very short buffers.
+    """
+    if not pcm_bytes or len(pcm_bytes) < 2:
+        return b""
+
+    sr = max(4000, int(sample_rate or DEFAULT_SAMPLE_RATE))
+    even_len = len(pcm_bytes) - (len(pcm_bytes) % 2)
+    if even_len < 2:
+        return b""
+
+    raw_samples = np.frombuffer(pcm_bytes[:even_len], dtype=np.int16)
+    n = int(raw_samples.shape[0])
+    if n == 0:
+        return b""
+
+    x = raw_samples.astype(np.float32) / 32768.0
+
+    nyq = sr * 0.5
+    lo = max(20.0, min(float(low_hz), nyq * 0.85))
+    hi = max(lo + 50.0, min(float(high_hz), nyq * 0.95))
+
+    if n >= 8:
+        freqs = np.fft.rfftfreq(n, d=1.0 / sr)
+        mask = np.ones_like(freqs, dtype=np.float32)
+
+        low_skirt = max(40.0, lo * 0.25)
+        low_start = max(0.0, lo - low_skirt)
+        low_mask = (freqs >= low_start) & (freqs < lo)
+        mask[freqs < low_start] = 0.0
+        if np.any(low_mask):
+            phase = (freqs[low_mask] - low_start) / max(1e-6, lo - low_start)
+            mask[low_mask] = 0.5 * (1.0 - np.cos(np.pi * phase))
+
+        high_skirt = max(160.0, (hi - lo) * 0.14)
+        high_end = min(nyq, hi + high_skirt)
+        high_mask = (freqs > hi) & (freqs <= high_end)
+        mask[freqs > high_end] = 0.0
+        if np.any(high_mask):
+            phase = (freqs[high_mask] - hi) / max(1e-6, high_end - hi)
+            mask[high_mask] = 0.5 * (1.0 + np.cos(np.pi * phase))
+
+        spectrum = np.fft.rfft(x)
+        y = np.fft.irfft(spectrum * mask, n=n).astype(np.float32)
+    else:
+        y = (x - np.mean(x)).astype(np.float32) * 0.90
+
+    drv = max(0.5, float(drive))
+    norm_tanh = float(np.tanh(drv))
+    y = (np.tanh(y * drv) / norm_tanh) * 0.94
+
+    if (include_start_chirp or include_end_chirp) and n >= int(sr * 0.06):
+        chirp_len = max(16, min(int(sr * 0.016), n // 8))
+        if include_start_chirp:
+            c_in = _make_tone_chirp(sr, chirp_len, 1320.0, 1760.0, 0.032)
+            y[:chirp_len] = np.clip(y[:chirp_len] + c_in, -0.98, 0.98)
+        if include_end_chirp:
+            c_out = _make_tone_chirp(sr, chirp_len, 1540.0, 1100.0, 0.028)
+            y[-chirp_len:] = np.clip(y[-chirp_len:] + c_out, -0.98, 0.98)
+
+    y = np.clip(y, -0.98, 0.98)
+    out_int16 = np.round(y * 32767.0).astype(np.int16)
+    return out_int16.tobytes()
+
+
+class StreamingSecureCommsFilter:
+    """
+    Stateful streaming 2nd-order RBJ biquad bandpass (HPF + LPF) + gentle tanh compression
+    for live chunk-by-chunk 16-bit mono PCM audio with zero chunk-boundary clicks.
+    """
+
+    def __init__(
+        self,
+        sample_rate: int = DEFAULT_SAMPLE_RATE,
+        low_hz: float = 220.0,
+        high_hz: float = 4200.0,
+        drive: float = 1.18,
+        include_start_chirp: bool = True,
+    ):
+        sr = max(4000, int(sample_rate or DEFAULT_SAMPLE_RATE))
+        nyq = sr * 0.5
+        lo = max(20.0, min(float(low_hz), nyq * 0.85))
+        hi = max(lo + 50.0, min(float(high_hz), nyq * 0.95))
+
+        self.sample_rate = sr
+        self.drive = max(0.5, float(drive))
+        self._norm_tanh = float(np.tanh(self.drive))
+        self._chirp_pending = bool(include_start_chirp)
+
+        q = 0.70710678  # Butterworth
+        self._hpf_coeffs = self._rbj_hpf(sr, lo, q)
+        self._lpf_coeffs = self._rbj_lpf(sr, hi, q)
+        self._hpf_z1 = 0.0
+        self._hpf_z2 = 0.0
+        self._lpf_z1 = 0.0
+        self._lpf_z2 = 0.0
+
+    @staticmethod
+    def _rbj_hpf(sr: int, fc: float, q: float) -> Tuple[float, float, float, float, float]:
+        w0 = 2.0 * np.pi * fc / float(sr)
+        cos_w0 = float(np.cos(w0))
+        alpha = float(np.sin(w0)) / (2.0 * q)
+        a0 = 1.0 + alpha
+        b0 = ((1.0 + cos_w0) * 0.5) / a0
+        b1 = (-(1.0 + cos_w0)) / a0
+        b2 = b0
+        a1 = (-2.0 * cos_w0) / a0
+        a2 = (1.0 - alpha) / a0
+        return (b0, b1, b2, a1, a2)
+
+    @staticmethod
+    def _rbj_lpf(sr: int, fc: float, q: float) -> Tuple[float, float, float, float, float]:
+        w0 = 2.0 * np.pi * fc / float(sr)
+        cos_w0 = float(np.cos(w0))
+        alpha = float(np.sin(w0)) / (2.0 * q)
+        a0 = 1.0 + alpha
+        b0 = ((1.0 - cos_w0) * 0.5) / a0
+        b1 = (1.0 - cos_w0) / a0
+        b2 = b0
+        a1 = (-2.0 * cos_w0) / a0
+        a2 = (1.0 - alpha) / a0
+        return (b0, b1, b2, a1, a2)
+
+    @staticmethod
+    def _apply_biquad(
+        x: np.ndarray,
+        coeffs: Tuple[float, float, float, float, float],
+        z1: float,
+        z2: float,
+    ) -> Tuple[np.ndarray, float, float]:
+        b0, b1, b2, a1, a2 = coeffs
+        y = np.empty_like(x, dtype=np.float32)
+        for i in range(x.shape[0]):
+            xi = float(x[i])
+            yi = b0 * xi + z1
+            z1 = b1 * xi - a1 * yi + z2
+            z2 = b2 * xi - a2 * yi
+            y[i] = yi
+        return y, z1, z2
+
+    def process_chunk(self, pcm_bytes: bytes) -> bytes:
+        if not pcm_bytes or len(pcm_bytes) < 2:
+            return b""
+        even_len = len(pcm_bytes) - (len(pcm_bytes) % 2)
+        if even_len < 2:
+            return b""
+        raw = np.frombuffer(pcm_bytes[:even_len], dtype=np.int16)
+        n = int(raw.shape[0])
+        if n == 0:
+            return b""
+        x = raw.astype(np.float32) / 32768.0
+        y, self._hpf_z1, self._hpf_z2 = self._apply_biquad(x, self._hpf_coeffs, self._hpf_z1, self._hpf_z2)
+        y, self._lpf_z1, self._lpf_z2 = self._apply_biquad(y, self._lpf_coeffs, self._lpf_z1, self._lpf_z2)
+        y = (np.tanh(y * self.drive) / self._norm_tanh) * 0.94
+
+        if self._chirp_pending and n >= 16:
+            chirp_len = max(16, min(int(self.sample_rate * 0.016), n))
+            c_in = _make_tone_chirp(self.sample_rate, chirp_len, 1320.0, 1760.0, 0.032)
+            y[:chirp_len] = np.clip(y[:chirp_len] + c_in, -0.98, 0.98)
+            self._chirp_pending = False
+
+        y = np.clip(y, -0.98, 0.98)
+        return np.round(y * 32767.0).astype(np.int16).tobytes()
+
+
 class AllegianceVoiceSelector:
     """
     Selects TTS voices & accents tailored to Elite Dangerous faction allegiance

@@ -4120,6 +4120,58 @@ class SolenethEngine:
         raw_pace = primary.get("voice_pace")
         return normalize_voice_pace(raw_pace, default="natural") if raw_pace else "natural"
 
+    def _resolve_active_crew_voice_filter(self) -> Optional[Dict[str, Any]]:
+        """
+        Queries the matching active GameExtension for an optional crew voice DSP filter profile
+        (e.g. encrypted remote comms when the player is away from the crew/bridge).
+        Returns None for non-game sessions, inactive telemetry, or clean studio audio.
+        """
+        gid = self._get_active_roster_game_id()
+        if not gid:
+            return None
+        gm = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
+        if not gm:
+            return None
+        adapter = getattr(gm, "active_telemetry_adapter", None)
+        if adapter is None:
+            return None
+        if hasattr(adapter, "is_active") and not adapter.is_active():
+            return None
+        try:
+            st = adapter.get_state() if hasattr(adapter, "get_state") else {}
+            if not isinstance(st, dict):
+                st = {}
+        except Exception:
+            return None
+        profile = None
+        if hasattr(gm, "get_profile"):
+            try:
+                profile = gm.get_profile(gid)
+            except Exception:
+                profile = None
+        ext_maps = []
+        gm_exts = getattr(gm, "active_extensions", None)
+        if isinstance(gm_exts, dict):
+            ext_maps.append(gm_exts)
+        ge_ref = getattr(self, "game_engine", None)
+        ge_exts = getattr(ge_ref, "active_extensions", None) if ge_ref else None
+        if isinstance(ge_exts, dict) and ge_exts is not gm_exts:
+            ext_maps.append(ge_exts)
+        for emap in ext_maps:
+            for ext in emap.values():
+                try:
+                    if (
+                        hasattr(ext, "matches_game")
+                        and ext.matches_game(gid, profile)
+                        and hasattr(ext, "get_crew_voice_filter_profile")
+                    ):
+                        res = ext.get_crew_voice_filter_profile(state_snapshot=st, profile=profile)
+                        if isinstance(res, dict):
+                            return res
+                except Exception:
+                    continue
+        return None
+
     @staticmethod
     def _is_urgent_tactical_alert(prompt: str) -> bool:
         """Returns True for time-critical combat/safety alerts that must never be suppressed by ambient chatter."""
@@ -8325,9 +8377,38 @@ class SolenethEngine:
                 except Exception:
                     pass
 
+                # Push real-time latency telemetry to the UI dashboard
+                self.notify("telemetry_update", {
+                    "stt_ms": round(stt_ms),
+                    "llm_ms": round(llm_ms),
+                    "tools_ms": round(tools_ms),
+                    "tts_ms": round(tts_ms),
+                    "total_ms": round(total_turn_ms)
+                })
+                self.notify("agent_turn_complete", {
+                    "content": hud_display_text,
+                    "has_speaker_segments": bool(combined_display_parts),
+                })
+
+                if self.audio:
+                    if self._kill_playback_flag or not self._get_tts_playback_lock().locked():
+                        self.audio.clear_output_buffer()
+                    if hasattr(self.audio, "wake_detector") and self.audio.wake_detector:
+                        self.audio.wake_detector.record_active_turn()
+                    if not getattr(self.audio, "_is_in_speech", False):
+                        self.audio.reset_vad()
+                if self.is_running:
+                    self.last_user_turn_time = time.perf_counter()
+                    if not (self.audio and getattr(self.audio, "_is_in_speech", False)):
+                        if self.audio and getattr(self.audio, "wake_detector", None) and self.audio.wake_word_enabled and self.audio.wake_detector.state == AudioGateState.IDLE_LISTENING:
+                            self.notify("status", {"state": "standby", "message": self._format_standby_status_message(agent_name)})
+                        else:
+                            self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
+
                 # Layer B: Check if modular session needs context compaction
                 # In Economy / Modular mode, Google's 90% prefix cache stays warm across turns,
                 # so use a 15-minute / 24-turn window instead of the 4-minute Live WebSocket window.
+                # Runs silently after turn completion & audio ducking restore to prevent audio glitches.
                 if self.session_lifecycle.needs_rotation(duration_override=900.0, turns_override=24):
                     logger.info("[LIFECYCLE] Modular rotation threshold reached. Compacting context via background compactor...")
                     self.session_lifecycle.flush_session_to_disk()
@@ -8371,37 +8452,7 @@ class SolenethEngine:
                         main.update_session_state(turns=0, start_time=time.time())
                     except Exception:
                         pass
-                    self.notify("chat_event", {
-                        "type": "system",
-                        "content": "🔄 Context compacted into 4-6 operational state bullets."
-                    })
-
-                # Push real-time latency telemetry to the UI dashboard
-                self.notify("telemetry_update", {
-                    "stt_ms": round(stt_ms),
-                    "llm_ms": round(llm_ms),
-                    "tools_ms": round(tools_ms),
-                    "tts_ms": round(tts_ms),
-                    "total_ms": round(total_turn_ms)
-                })
-                self.notify("agent_turn_complete", {
-                    "content": hud_display_text,
-                    "has_speaker_segments": bool(combined_display_parts),
-                })
-
-                if self.audio:
-                    self.audio.clear_output_buffer()
-                    if hasattr(self.audio, "wake_detector") and self.audio.wake_detector:
-                        self.audio.wake_detector.record_active_turn()
-                    if not getattr(self.audio, "_is_in_speech", False):
-                        self.audio.reset_vad()
-                if self.is_running:
-                    self.last_user_turn_time = time.perf_counter()
-                    if not (self.audio and getattr(self.audio, "_is_in_speech", False)):
-                        if self.audio and getattr(self.audio, "wake_detector", None) and self.audio.wake_word_enabled and self.audio.wake_detector.state == AudioGateState.IDLE_LISTENING:
-                            self.notify("status", {"state": "standby", "message": self._format_standby_status_message(agent_name)})
-                        else:
-                            self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
+                    logger.info("[LIFECYCLE] Context compacted silently into operational state bullets.")
 
             except asyncio.CancelledError:
                 break
@@ -8772,6 +8823,18 @@ class SolenethEngine:
 
         cfg = self.config_getter() if self.config_getter else {}
         api_cfg = cfg.get("api", {}) if isinstance(cfg, dict) else {}
+        chat_images_enabled = bool(
+            cfg.get("chat_images_enabled", api_cfg.get("chat_images_enabled", False))
+        ) if isinstance(cfg, dict) else False
+        if chat_images_enabled and not self.is_ttrpg_session_active() and not self.is_effective_game_mode_active():
+            img_directive = (
+                "INLINE EXPLANATORY IMAGES: You have the `generate_explanatory_image(prompt, caption, aspect_ratio)` tool enabled. "
+                "Use it when the user asks you to draw, diagram, illustrate, or visualize a concept, or when a clear conceptual "
+                "diagram significantly improves an explanation. Write detailed, clean prompts with legible labels."
+            )
+            if "generate_explanatory_image" not in base_inst:
+                base_inst = base_inst.rstrip() + "\n\n" + img_directive + "\n"
+
         accent = api_cfg.get("voice_accent") or cfg.get("voice_accent") or "default"
         _, roster_primary_accent = self._resolve_active_game_primary_voice()
         if roster_primary_accent:
@@ -8838,6 +8901,11 @@ class SolenethEngine:
             return [d for d in declarations if d.get("name") in GameEngine.CORE_GAME_TOOL_NAMES]
 
         ws_type = getattr(self, "active_workspace_type", "general")
+        cfg_now = self.config_getter() if callable(getattr(self, "config_getter", None)) else {}
+        api_now = cfg_now.get("api", {}) if isinstance(cfg_now, dict) else {}
+        chat_images_enabled = bool(
+            cfg_now.get("chat_images_enabled", api_now.get("chat_images_enabled", False))
+        ) if isinstance(cfg_now, dict) else False
         if ws_type == "project":
             project_allowed = {
                 "query_project_knowledge_base",
@@ -8857,6 +8925,8 @@ class SolenethEngine:
                 "get_user_profile",
                 "search_past_sessions",
             }
+            if chat_images_enabled:
+                project_allowed.add("generate_explanatory_image")
             return [d for d in declarations if d.get("name") in project_allowed]
 
         # General Desktop Chat: strip TTRPG-only, Game/Elite-only, Project-only, and Tier-2-only pipeline tools
@@ -8991,6 +9061,8 @@ class SolenethEngine:
             "validate_document_artifacts",
         }
         general_excluded = ttrpg_only_tools | game_only_tools | project_only_tools | tier2_pipeline_only_tools
+        if not chat_images_enabled:
+            general_excluded.add("generate_explanatory_image")
         general_excluded.discard("toggle_game_mode")
         return [d for d in declarations if d.get("name") not in general_excluded]
 
@@ -9803,6 +9875,7 @@ class SolenethEngine:
         voice_pace: Optional[str] = None,
         voice_style: str = "",
         feature_tag: Optional[str] = None,
+        apply_crew_comms_filter: bool = True,
     ):
         """
         Streams synthesized speech directly to the audio playback buffer in real time.
@@ -9823,6 +9896,7 @@ class SolenethEngine:
                 voice_pace=voice_pace,
                 voice_style=voice_style,
                 feature_tag=feature_tag,
+                apply_crew_comms_filter=apply_crew_comms_filter,
             )
 
     @staticmethod
@@ -9877,6 +9951,7 @@ class SolenethEngine:
         voice_pace: Optional[str] = None,
         voice_style: str = "",
         feature_tag: Optional[str] = None,
+        apply_crew_comms_filter: bool = True,
     ):
         """
         Inner implementation of `_stream_synthesize_speech` (caller holds `_tts_playback_lock`).
@@ -9922,6 +9997,16 @@ class SolenethEngine:
 
         tts_chunks = _split_tts_chunks(text, max_chars=750)
         clean_style = str(voice_style or "").strip()
+        crew_filter_cfg: Optional[Dict[str, Any]] = None
+        if (
+            apply_crew_comms_filter
+            and not allow_when_stopped
+            and "ambient_radio" not in str(feature_tag or "").lower()
+        ):
+            try:
+                crew_filter_cfg = self._resolve_active_crew_voice_filter()
+            except Exception:
+                crew_filter_cfg = None
         tts_eng_low = str(tts_engine or "").strip().lower()
         use_economy_rest_tts = (
             "flash-lite-tts" in tts_eng_low
@@ -10040,6 +10125,21 @@ class SolenethEngine:
                             next_task = asyncio.create_task(_fetch_rest_tts_pcm(rest_chunks[idx + 1]))
                             await asyncio.sleep(0)
                         if pcm_bytes:
+                            if crew_filter_cfg:
+                                try:
+                                    from core.tts_manager import apply_secure_comms_filter
+                                    include_chirps = bool(crew_filter_cfg.get("include_chirps", True))
+                                    pcm_bytes = apply_secure_comms_filter(
+                                        pcm_bytes,
+                                        sample_rate=24000,
+                                        low_hz=float(crew_filter_cfg.get("low_hz", 220.0)),
+                                        high_hz=float(crew_filter_cfg.get("high_hz", 4200.0)),
+                                        drive=float(crew_filter_cfg.get("drive", 1.18)),
+                                        include_start_chirp=include_chirps and (idx == 0),
+                                        include_end_chirp=include_chirps and (idx == len(rest_chunks) - 1),
+                                    )
+                                except Exception as fx_err:
+                                    logger.debug(f"[CREW_COMMS_FX] Filter skipped: {fx_err}")
                             got_audio = True
                             slice_size = 4800  # ~100ms at 24kHz 16-bit mono
                             for off in range(0, len(pcm_bytes), slice_size):
@@ -10098,6 +10198,24 @@ class SolenethEngine:
                 return
 
         # Gemini Live 1 WebSocket Streaming (One-Shot Clean Pre-Warmed Socket per Turn -> Zero Accent Drift)
+        if crew_filter_cfg:
+            try:
+                from core.tts_manager import StreamingSecureCommsFilter
+                _live_stream_fx = StreamingSecureCommsFilter(
+                    sample_rate=24000,
+                    low_hz=float(crew_filter_cfg.get("low_hz", 220.0)),
+                    high_hz=float(crew_filter_cfg.get("high_hz", 4200.0)),
+                    drive=float(crew_filter_cfg.get("drive", 1.18)),
+                    include_start_chirp=bool(crew_filter_cfg.get("include_chirps", True)),
+                )
+                _orig_on_pcm_chunk = on_pcm_chunk
+
+                def _filtered_on_pcm_chunk(chunk_b: bytes) -> None:
+                    _orig_on_pcm_chunk(_live_stream_fx.process_chunk(chunk_b))
+
+                on_pcm_chunk = _filtered_on_pcm_chunk
+            except Exception as fx_err:
+                logger.debug(f"[CREW_COMMS_FX] Live stream filter skipped: {fx_err}")
         try:
             tts_key, live_model, config = self._build_gemini_live_tts_config(
                 voice_name=voice_name,
@@ -10323,6 +10441,7 @@ class SolenethEngine:
         voice_speed: Optional[float] = None,
         voice_pace: Optional[str] = None,
         feature_tag: Optional[str] = None,
+        apply_crew_comms_filter: bool = False,
     ) -> Optional[bytes]:
         """Convenience helper collecting all chunks into a single byte buffer."""
         chunks = []
@@ -10336,6 +10455,7 @@ class SolenethEngine:
             voice_speed=voice_speed,
             voice_pace=voice_pace,
             feature_tag=feature_tag,
+            apply_crew_comms_filter=apply_crew_comms_filter,
         )
         return b"".join(chunks) if chunks else None
 
@@ -11118,10 +11238,6 @@ class SolenethEngine:
             self._kill_playback_flag = False
             self._rotation_swapping_session = False
 
-            self.notify("chat_event", {
-                "type": "system",
-                "content": "🔄 Context compacted seamlessly. Active session re-anchored with zero audio disruption."
-            })
             self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
             logger.info(f"[ROTATION] Silent live session rotation completed successfully ({reason})!")
             return True

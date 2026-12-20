@@ -64,6 +64,22 @@ ROUTE_LABELS = {
 _ELITE_GAME_IDS = {"elite_dangerous", "elite_dangerous_64"}
 _ELITE_EXECUTABLES = {"elitedangerous64.exe"}
 _TRADE_CARRIER_CALLSIGN_RE = re.compile(r"\b[A-Z0-9]{3}-[A-Z0-9]{3}\b")
+_SPANSH_ORBITAL_PORT_TYPES = [
+    "Coriolis Starport",
+    "Orbis Starport",
+    "Ocellus Starport",
+    "Dodec Starport",
+    "Outpost",
+    "Asteroid base",
+]
+_SPANSH_SURFACE_TRADE_TYPES = [
+    "Settlement",
+    "Surface Settlement",
+    "Planetary Outpost",
+    "Planetary Port",
+    "Dockable Planet Station",
+]
+_SPANSH_ALL_TRADE_TYPES = _SPANSH_ORBITAL_PORT_TYPES + _SPANSH_SURFACE_TRADE_TYPES
 _ILLEGAL_TRADE_KEYS = frozenset({
     "slaves",
     "imperial slaves",
@@ -1964,15 +1980,25 @@ class ElitePlotterManager:
         ship_pad: str,
         facility_filter: str,
         pages: int = 1,
+        allow_nearest_fallback: bool = True,
     ) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         seen_keys = set()
         req_pad = _normalize_pad_size(ship_pad or "M")
+        active_ref = reference_system
+        used_nearest_fallback = False
         for page_idx in range(max(1, int(pages))):
+            if facility_filter == "ports_only":
+                allowed_types = _SPANSH_ORBITAL_PORT_TYPES
+            elif facility_filter == "settlements_only":
+                allowed_types = _SPANSH_SURFACE_TRADE_TYPES
+            else:
+                allowed_types = _SPANSH_ALL_TRADE_TYPES
             filters: Dict[str, Any] = {
                 "distance": {"min": 0, "max": round(float(max_distance_ly), 2)},
                 "distance_to_arrival": {"min": 0, "max": max(100, int(max_ls or 5000))},
                 "has_market": {"value": True},
+                "type": {"value": list(allowed_types)},
             }
             if req_pad == "L":
                 filters["has_large_pad"] = {"value": True}
@@ -1981,13 +2007,37 @@ class ElitePlotterManager:
                 "sort": [{"distance": {"direction": "asc"}}],
                 "size": 80,
                 "page": page_idx,
-                "reference_system": reference_system,
+                "reference_system": active_ref,
             }
             try:
                 code, body = self._http_fn("POST", f"{SPANSH_BASE_URL}/stations/search", payload, 15.0)
             except Exception as exc:
-                logger.warning("Spansh /stations/search trade fetch failed for '%s': %s", reference_system, exc)
+                logger.warning("Spansh /stations/search trade fetch failed for '%s': %s", active_ref, exc)
                 break
+            if (
+                page_idx == 0
+                and allow_nearest_fallback
+                and not used_nearest_fallback
+                and (code == 400 or (code >= 400 and isinstance(body, dict) and body.get("error")))
+            ):
+                star_pos = self.telemetry.get("star_pos")
+                if isinstance(star_pos, list) and len(star_pos) == 3:
+                    nearest = self.resolve_nearest_system(star_pos)
+                    if nearest and nearest.lower() != active_ref.lower():
+                        logger.info(
+                            "Spansh /stations/search fallback: '%s' -> nearest mapped system '%s' (HTTP %s)",
+                            active_ref,
+                            nearest,
+                            code,
+                        )
+                        active_ref = nearest
+                        used_nearest_fallback = True
+                        payload["reference_system"] = active_ref
+                        try:
+                            code, body = self._http_fn("POST", f"{SPANSH_BASE_URL}/stations/search", payload, 15.0)
+                        except Exception as exc:
+                            logger.warning("Spansh /stations/search trade fetch failed for '%s': %s", active_ref, exc)
+                            break
             if code >= 400 or not isinstance(body, dict):
                 break
             results = body.get("results") or []
@@ -2139,38 +2189,65 @@ class ElitePlotterManager:
         max_ls: int,
         params: Dict[str, Any],
         set_active: bool = True,
+        allow_nearest_fallback: bool = True,
     ) -> Optional[Dict[str, Any]]:
-        search_rad = max(25.0, min(75.0, float(rng) * 1.4))
-        pool = self._fetch_trade_market_stations(src_sys, search_rad, max_ls, ship_pad, chosen_filter, pages=1)
+        search_rad = max(35.0, min(85.0, float(rng) * 1.8))
+        pool = self._fetch_trade_market_stations(
+            src_sys,
+            search_rad,
+            max_ls,
+            ship_pad,
+            chosen_filter,
+            pages=1,
+            allow_nearest_fallback=allow_nearest_fallback,
+        )
+        if len(pool) < 6:
+            wider_rad = max(65.0, min(120.0, float(rng) * 2.5))
+            extra = self._fetch_trade_market_stations(
+                src_sys,
+                wider_rad,
+                max_ls,
+                ship_pad,
+                chosen_filter,
+                pages=2,
+                allow_nearest_fallback=allow_nearest_fallback,
+            )
+            seen = {s["key"] for s in pool}
+            for ex in extra:
+                if ex["key"] not in seen:
+                    seen.add(ex["key"])
+                    pool.append(ex)
         if len(pool) < 2:
             return None
-        pool = pool[:45]
+        pool = pool[:50]
 
         best_pair: Optional[Tuple[float, Dict[str, Any], Dict[str, Any], Dict[str, Any], Dict[str, Any], float]] = None
         src_stn_low = str(src_stn or "").strip().lower()
-        for max_pair_dist in (float(rng), float(rng) * 1.75):
-            for i in range(len(pool)):
-                a = pool[i]
-                for j in range(i + 1, len(pool)):
-                    b = pool[j]
-                    if a["key"] == b["key"]:
-                        continue
-                    d_ab = self._station_distance_ly(a, b)
-                    if d_ab > max_pair_dist:
-                        continue
-                    leg1 = self._best_trade_leg(a, b, cap, capital, allow_zero_demand_fallback=False)
-                    if not leg1:
-                        continue
-                    leg2 = self._best_trade_leg(b, a, cap, capital + leg1["profit"], allow_zero_demand_fallback=True)
-                    if not leg2:
-                        continue
-                    # Also check reverse direction B->A first in case starting at B yields better round trip
-                    rt_profit = int(leg1["profit"]) + int(leg2["profit"])
-                    avg_ref = (float(a["distance_ref"]) + float(b["distance_ref"])) / 2.0
-                    docked_bonus = 1.08 if (src_stn_low and (a["station"].lower() == src_stn_low or b["station"].lower() == src_stn_low)) else 1.0
-                    score = (rt_profit * docked_bonus) / (1.0 + avg_ref * 0.015)
-                    if best_pair is None or score > best_pair[0]:
-                        best_pair = (score, a, b, leg1, leg2, d_ab)
+        for allow_zd_leg1 in (False, True):
+            for max_pair_dist in (float(rng), float(rng) * 1.8, float(rng) * 2.5):
+                for i in range(len(pool)):
+                    a = pool[i]
+                    for j in range(i + 1, len(pool)):
+                        b = pool[j]
+                        if a["key"] == b["key"]:
+                            continue
+                        d_ab = self._station_distance_ly(a, b)
+                        if d_ab > max_pair_dist:
+                            continue
+                        leg1 = self._best_trade_leg(a, b, cap, capital, allow_zero_demand_fallback=allow_zd_leg1)
+                        if not leg1:
+                            continue
+                        leg2 = self._best_trade_leg(b, a, cap, capital + leg1["profit"], allow_zero_demand_fallback=True)
+                        if not leg2:
+                            continue
+                        rt_profit = int(leg1["profit"]) + int(leg2["profit"])
+                        avg_ref = (float(a["distance_ref"]) + float(b["distance_ref"])) / 2.0
+                        docked_bonus = 1.08 if (src_stn_low and (a["station"].lower() == src_stn_low or b["station"].lower() == src_stn_low)) else 1.0
+                        score = (rt_profit * docked_bonus) / (1.0 + avg_ref * 0.015)
+                        if best_pair is None or score > best_pair[0]:
+                            best_pair = (score, a, b, leg1, leg2, d_ab)
+                if best_pair is not None:
+                    break
             if best_pair is not None:
                 break
 
@@ -2206,7 +2283,7 @@ class ElitePlotterManager:
                 "distance_ly": leg_ly,
                 "remaining_ly": 0.0,
                 "buy_manifest": [leg1],
-                "buy_manifest_text": f"Buy {leg1['amount']}t {leg1['commodity']} → {stn_b['station']}",
+                "buy_manifest_text": f"Buy {leg1['amount']}t {leg1['commodity']}",
                 "is_final_destination": False,
                 "est_profit": int(leg1["profit"]),
                 "status": "pending",
@@ -2222,7 +2299,7 @@ class ElitePlotterManager:
                 "distance_ly": leg_ly,
                 "remaining_ly": 0.0,
                 "buy_manifest": [leg2],
-                "buy_manifest_text": f"Sell {leg1['commodity']} · Buy {leg2['amount']}t {leg2['commodity']} → {stn_a['station']}",
+                "buy_manifest_text": f"Sell {leg1['commodity']} · Buy {leg2['amount']}t {leg2['commodity']}",
                 "is_final_destination": False,
                 "est_profit": int(leg2["profit"]),
                 "status": "pending",
@@ -2237,9 +2314,10 @@ class ElitePlotterManager:
                 "distance_ls": stn_a["distance_ls"],
                 "distance_ly": 0.0,
                 "remaining_ly": 0.0,
-                "buy_manifest": [],
-                "buy_manifest_text": f"SELL {leg2['commodity']} & Repeat Loop (A ↔ B)",
-                "is_final_destination": True,
+                "buy_manifest": [leg1],
+                "buy_manifest_text": f"Sell {leg2['commodity']} · Buy {leg1['amount']}t {leg1['commodity']} (Repeat A ↔ B)",
+                "is_final_destination": False,
+                "is_loop_repeat": True,
                 "est_profit": 0,
                 "status": "pending",
             },
@@ -2272,22 +2350,65 @@ class ElitePlotterManager:
         max_ls: int,
         params: Dict[str, Any],
         set_active: bool = True,
+        allow_nearest_fallback: bool = True,
     ) -> Optional[Dict[str, Any]]:
-        search_rad = max(30.0, min(80.0, float(rng) * 1.5))
-        pages = 2 if max_hops >= 8 else 1
-        pool = self._fetch_trade_market_stations(src_sys, search_rad, max_ls, ship_pad, chosen_filter, pages=pages)
+        search_rad = max(40.0, min(90.0, float(rng) * 1.8))
+        pages = 2 if max_hops >= 6 else 1
+        pool = self._fetch_trade_market_stations(
+            src_sys,
+            search_rad,
+            max_ls,
+            ship_pad,
+            chosen_filter,
+            pages=pages,
+            allow_nearest_fallback=allow_nearest_fallback,
+        )
+        if len(pool) < 4:
+            wider_rad = max(65.0, min(120.0, float(rng) * 2.5))
+            extra = self._fetch_trade_market_stations(
+                src_sys,
+                wider_rad,
+                max_ls,
+                ship_pad,
+                chosen_filter,
+                pages=2,
+                allow_nearest_fallback=allow_nearest_fallback,
+            )
+            seen = {s["key"] for s in pool}
+            for ex in extra:
+                if ex["key"] not in seen:
+                    seen.add(ex["key"])
+                    pool.append(ex)
         if len(pool) < 2:
             return None
 
         src_sys_low = src_sys.strip().lower()
         src_stn_low = str(src_stn or "").strip().lower()
         pool_map: Dict[Tuple[str, str], Dict[str, Any]] = {s["key"]: s for s in pool}
+        target_legs = max(1, int(max_hops))
+
+        def _best_continuation_profit(
+            node: Dict[str, Any],
+            blocked_keys: set,
+            max_d: float,
+            run_cap: int,
+        ) -> int:
+            best_p = 0
+            for nxt in pool:
+                if nxt["key"] in blocked_keys:
+                    continue
+                if self._station_distance_ly(node, nxt) > max_d:
+                    continue
+                leg = self._best_trade_leg(node, nxt, cap, run_cap, allow_zero_demand_fallback=True)
+                if leg and int(leg["profit"]) > best_p:
+                    best_p = int(leg["profit"])
+            return best_p
 
         start_node: Optional[Dict[str, Any]] = None
         if src_stn_low and (src_sys_low, src_stn_low) in pool_map:
             cand = pool_map[(src_sys_low, src_stn_low)]
             if any(
-                self._station_distance_ly(cand, other) <= rng * 1.5
+                self._station_distance_ly(cand, other) <= rng * 1.65
                 and self._best_trade_leg(cand, other, cap, capital, allow_zero_demand_fallback=False) is not None
                 for other in pool
                 if other["key"] != cand["key"]
@@ -2296,16 +2417,24 @@ class ElitePlotterManager:
 
         if start_node is None:
             best_start_score = -1.0
-            for cand in pool[:25]:
-                for other in pool[:40]:
+            for cand in pool[:30]:
+                for other in pool[:50]:
                     if other["key"] == cand["key"]:
                         continue
-                    if self._station_distance_ly(cand, other) > rng * 1.5:
+                    if self._station_distance_ly(cand, other) > rng * 1.65:
                         continue
                     leg = self._best_trade_leg(cand, other, cap, capital, allow_zero_demand_fallback=False)
                     if not leg:
                         continue
-                    score = float(leg["profit"]) / (1.0 + float(cand["distance_ref"]) * 0.05)
+                    cont = (
+                        _best_continuation_profit(other, {cand["key"], other["key"]}, rng * 1.65, capital + int(leg["profit"]))
+                        if target_legs >= 2
+                        else 0
+                    )
+                    base_val = float(leg["profit"]) + 0.35 * float(cont)
+                    if target_legs >= 2 and cont <= 0:
+                        base_val *= 0.05
+                    score = base_val / (1.0 + float(cand["distance_ref"]) * 0.04)
                     if score > best_start_score:
                         best_start_score = score
                         start_node = cand
@@ -2314,48 +2443,116 @@ class ElitePlotterManager:
             return None
 
         visited_keys = {start_node["key"]}
+        last_visit_step: Dict[Tuple[str, str], int] = {start_node["key"]: 0}
         cur = start_node
+        prev_key: Optional[Tuple[str, str]] = None
         running_capital = int(capital)
         legs_out: List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any], float]] = []
         expanded_systems = {src_sys_low}
 
-        for _ in range(max(1, int(max_hops))):
-            def _find_next_from(node: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], Dict[str, Any], float]]:
-                best_choice: Optional[Tuple[float, Dict[str, Any], Dict[str, Any], float]] = None
-                for max_d in (float(rng), float(rng) * 1.65):
+        for step_idx in range(target_legs):
+            need_more_legs = (step_idx < target_legs - 1)
+
+            def _find_next_from(
+                node: Dict[str, Any],
+                allow_revisit: bool = False,
+            ) -> Optional[Tuple[Dict[str, Any], Dict[str, Any], float]]:
+                for max_d in (float(rng), float(rng) * 1.65, float(rng) * 2.5):
                     for allow_zd in (False, True):
+                        cands: List[Tuple[float, Dict[str, Any], Dict[str, Any], float]] = []
                         for cand in pool:
-                            if cand["key"] in visited_keys:
+                            ck = cand["key"]
+                            if ck == node["key"]:
                                 continue
+                            if not allow_revisit:
+                                if ck in visited_keys:
+                                    continue
+                            else:
+                                if prev_key is not None and ck == prev_key and len(pool) >= 3:
+                                    continue
                             d = self._station_distance_ly(node, cand)
                             if d > max_d:
                                 continue
                             leg = self._best_trade_leg(node, cand, cap, running_capital, allow_zero_demand_fallback=allow_zd)
                             if not leg:
                                 continue
-                            score = float(leg["profit"]) / (1.0 + d * 0.02)
-                            if best_choice is None or score > best_choice[0]:
-                                best_choice = (score, cand, leg, d)
-                        if best_choice is not None:
-                            return best_choice[1], best_choice[2], best_choice[3]
+                            base_profit = float(leg["profit"])
+                            if allow_revisit:
+                                # Strongly favor least-recently-visited stations when wrapping in a small cluster
+                                age = max(1, step_idx + 1 - int(last_visit_step.get(ck, -10)))
+                                score = (base_profit * (0.5 + 0.15 * min(age, 10))) / (1.0 + d * 0.02)
+                            else:
+                                score = base_profit / (1.0 + d * 0.02)
+                            cands.append((score, cand, leg, d))
+                        if not cands:
+                            continue
+                        cands.sort(key=lambda t: t[0], reverse=True)
+                        if need_more_legs:
+                            # 1-step lookahead across top candidates to avoid dead-end sink stations
+                            best_la: Optional[Tuple[float, Dict[str, Any], Dict[str, Any], float]] = None
+                            for raw_sc, cand, leg, d in cands[:12]:
+                                blocked = ({cand["key"]} if allow_revisit else (visited_keys | {cand["key"]}))
+                                cont = _best_continuation_profit(
+                                    cand,
+                                    blocked,
+                                    max(float(rng) * 1.65, max_d),
+                                    running_capital + int(leg["profit"]),
+                                )
+                                la_profit = float(leg["profit"]) + 0.35 * float(cont)
+                                if cont <= 0:
+                                    la_profit *= 0.05
+                                if allow_revisit:
+                                    age = max(1, step_idx + 1 - int(last_visit_step.get(cand["key"], -10)))
+                                    la_profit *= (0.5 + 0.15 * min(age, 10))
+                                la_sc = la_profit / (1.0 + d * 0.02)
+                                if best_la is None or la_sc > best_la[0]:
+                                    best_la = (la_sc, cand, leg, d)
+                            if best_la is not None:
+                                if not allow_revisit and best_la[0] > 0:
+                                    # Check if chosen candidate is a dead-end when more legs are still needed
+                                    la_blocked = visited_keys | {best_la[1]["key"]}
+                                    if _best_continuation_profit(
+                                        best_la[1],
+                                        la_blocked,
+                                        max(float(rng) * 1.65, max_d),
+                                        running_capital + int(best_la[2]["profit"]),
+                                    ) <= 0:
+                                        continue
+                                return best_la[1], best_la[2], best_la[3]
+                        return cands[0][1], cands[0][2], cands[0][3]
                 return None
 
-            picked = _find_next_from(cur)
+            picked = _find_next_from(cur, allow_revisit=False)
             if picked is None and cur["system"].lower() not in expanded_systems:
                 expanded_systems.add(cur["system"].lower())
-                extra = self._fetch_trade_market_stations(cur["system"], search_rad, max_ls, ship_pad, chosen_filter, pages=1)
+                extra = self._fetch_trade_market_stations(cur["system"], search_rad, max_ls, ship_pad, chosen_filter, pages=1, allow_nearest_fallback=False)
+                added = 0
                 for ex in extra:
                     if ex["key"] not in pool_map:
                         pool_map[ex["key"]] = ex
                         pool.append(ex)
-                picked = _find_next_from(cur)
+                        added += 1
+                if added == 0:
+                    wider = max(65.0, min(120.0, float(rng) * 2.4))
+                    extra_w = self._fetch_trade_market_stations(cur["system"], wider, max_ls, ship_pad, chosen_filter, pages=1, allow_nearest_fallback=False)
+                    for ex in extra_w:
+                        if ex["key"] not in pool_map:
+                            pool_map[ex["key"]] = ex
+                            pool.append(ex)
+                picked = _find_next_from(cur, allow_revisit=False)
+
+            if picked is None:
+                # Region exhausted of unvisited profitable stops (e.g. Colonia 10-20 hops); allow clean revisits
+                picked = _find_next_from(cur, allow_revisit=True)
 
             if picked is None:
                 break
 
             nxt, leg, d_ly = picked
             legs_out.append((cur, nxt, leg, d_ly))
+            prev_key = cur["key"]
             visited_keys.add(nxt["key"])
+            last_visit_step[nxt["key"]] = step_idx + 1
             running_capital += int(leg["profit"])
             cur = nxt
 
@@ -2369,6 +2566,11 @@ class ElitePlotterManager:
             leg_ly = round(d_ly, 2)
             total_profit += int(leg["profit"])
             total_distance += d_ly
+            if idx == 0:
+                manifest_txt = f"Buy {leg['amount']}t {leg['commodity']}"
+            else:
+                prev_comm = legs_out[idx - 1][2]["commodity"]
+                manifest_txt = f"Sell {prev_comm} · Buy {leg['amount']}t {leg['commodity']}"
             raw_hops.append({
                 "index": len(raw_hops) + 1,
                 "system": s_node["system"],
@@ -2380,7 +2582,7 @@ class ElitePlotterManager:
                 "distance_ly": leg_ly,
                 "remaining_ly": 0.0,
                 "buy_manifest": [leg],
-                "buy_manifest_text": f"Buy {leg['amount']}t {leg['commodity']}",
+                "buy_manifest_text": manifest_txt,
                 "is_final_destination": False,
                 "est_profit": int(leg["profit"]),
                 "status": "pending",
@@ -2397,7 +2599,7 @@ class ElitePlotterManager:
                     "distance_ly": 0.0,
                     "remaining_ly": 0.0,
                     "buy_manifest": [],
-                    "buy_manifest_text": "SELL ALL (Final Destination)",
+                    "buy_manifest_text": f"SELL ALL ({leg['commodity']} — Final Destination)",
                     "is_final_destination": True,
                     "est_profit": 0,
                     "status": "pending",
@@ -2441,11 +2643,13 @@ class ElitePlotterManager:
         )
 
         chosen_filter = facility_filter if facility_filter in VALID_CARGO_FILTERS else pref_filter
+        explicit_src = str(source_system or "").strip()
         src_sys = str(source_system or tel.get("star_system") or "").strip()
         if not src_sys and isinstance(tel.get("star_pos"), list) and len(tel["star_pos"]) == 3:
             src_sys = self.resolve_nearest_system(tel["star_pos"]) or ""
         if not src_sys:
             return {"success": False, "error": "Current star system is unknown; please provide a source system."}
+        use_nearest_fb = (not explicit_src) or (src_sys.lower() == str(tel.get("star_system") or "").strip().lower())
 
         src_stn = str(source_station or tel.get("station") or "").strip()
         rng = float(jump_range or tel.get("laden_jump_range") or tel.get("current_jump_range") or tel.get("max_jump_range") or 30.0)
@@ -2488,9 +2692,15 @@ class ElitePlotterManager:
                 max_ls=max_ls,
                 params=params,
                 set_active=set_active,
+                allow_nearest_fallback=use_nearest_fb,
             )
             if isinstance(loop_res, dict) and loop_res.get("success"):
                 return loop_res
+            if not src_stn:
+                return {
+                    "success": False,
+                    "error": f"No profitable A ↔ B trade loop found near '{src_sys}' with the selected filters.",
+                }
         elif self._http_fn is _default_spansh_http and resolved_max_hops >= 4:
             fast_res = self._plot_cargo_multihop_via_stations(
                 src_sys=src_sys,
@@ -2504,6 +2714,7 @@ class ElitePlotterManager:
                 max_ls=max_ls,
                 params=params,
                 set_active=set_active,
+                allow_nearest_fallback=use_nearest_fb,
             )
             if isinstance(fast_res, dict) and fast_res.get("success"):
                 return fast_res
@@ -2529,6 +2740,7 @@ class ElitePlotterManager:
                     max_ls=max_ls,
                     params=params,
                     set_active=set_active,
+                    allow_nearest_fallback=use_nearest_fb,
                 )
                 if isinstance(loop_fb, dict) and loop_fb.get("success"):
                     return loop_fb
@@ -2545,6 +2757,7 @@ class ElitePlotterManager:
                     max_ls=max_ls,
                     params=params,
                     set_active=set_active,
+                    allow_nearest_fallback=use_nearest_fb,
                 )
                 if isinstance(multi_fb, dict) and multi_fb.get("success"):
                     return multi_fb
@@ -2565,6 +2778,7 @@ class ElitePlotterManager:
                     max_ls=max_ls,
                     params=params,
                     set_active=set_active,
+                    allow_nearest_fallback=use_nearest_fb,
                 )
                 if isinstance(multi_fb, dict) and multi_fb.get("success"):
                     return multi_fb
@@ -3362,8 +3576,19 @@ class ElitePlotterManager:
                             matched_idx = idx
                             break
                     if matched_idx is not None:
-                        for i in range(matched_idx + 1):
-                            c_route["hops"][i]["status"] = "completed"
+                        if (
+                            c_route.get("cargo_route_mode") == "loop"
+                            and matched_idx == len(c_route["hops"]) - 1
+                            and len(c_route["hops"]) >= 3
+                        ):
+                            # Endless A <-> B loop repeat: keep A (hop #1) completed, cycle to B (hop #2)
+                            c_route["hops"][0]["status"] = "completed"
+                            for i in range(1, len(c_route["hops"])):
+                                c_route["hops"][i]["status"] = "pending"
+                            c_route["loop_cycles_completed"] = int(c_route.get("loop_cycles_completed") or 0) + 1
+                        else:
+                            for i in range(matched_idx + 1):
+                                c_route["hops"][i]["status"] = "completed"
                         self._recompute_route_progress(c_route)
                         changed = True
                         advanced_types.append("cargo")

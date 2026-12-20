@@ -921,11 +921,38 @@ def validate_game_module(raw_data: Any) -> Tuple[bool, Optional[Dict[str, Any]],
             sanitized["default_pois"] = clean_pois
     if isinstance(raw_data.get("chitchat_events"), list):
         sanitized["chitchat_events"] = [str(e).strip() for e in raw_data["chitchat_events"] if str(e).strip()]
-    for topic_key in ("chitchat_lore_topics", "chitchat_realworld_trivia_topics", "chitchat_joke_topics"):
+    for topic_key in (
+        "chitchat_lore_topics",
+        "chitchat_realworld_trivia_topics",
+        "chitchat_joke_topics",
+        "chitchat_pop_culture_topics",
+    ):
         if isinstance(raw_data.get(topic_key), list):
             cleaned_topics = [str(t).strip() for t in raw_data[topic_key] if str(t).strip()]
             if cleaned_topics:
                 sanitized[topic_key] = cleaned_topics
+    if isinstance(raw_data.get("chitchat_context_decks"), dict):
+        clean_ctx_decks: Dict[str, Any] = {}
+        for ctx_key, ctx_val in raw_data["chitchat_context_decks"].items():
+            ck = str(ctx_key or "").strip().lower()
+            if not ck:
+                continue
+            if isinstance(ctx_val, list):
+                cleaned_list = [str(t).strip() for t in ctx_val if str(t).strip()]
+                if cleaned_list:
+                    clean_ctx_decks[ck] = cleaned_list
+            elif isinstance(ctx_val, dict):
+                sub_clean: Dict[str, List[str]] = {}
+                for sub_k, sub_v in ctx_val.items():
+                    sk = str(sub_k or "").strip().lower()
+                    if sk and isinstance(sub_v, list):
+                        sl = [str(t).strip() for t in sub_v if str(t).strip()]
+                        if sl:
+                            sub_clean[sk] = sl
+                if sub_clean:
+                    clean_ctx_decks[ck] = sub_clean
+        if clean_ctx_decks:
+            sanitized["chitchat_context_decks"] = clean_ctx_decks
     if isinstance(raw_data.get("trigger_events"), list):
         clean_tevs = []
         for tev in raw_data["trigger_events"]:

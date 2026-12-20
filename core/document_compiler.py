@@ -233,10 +233,60 @@ def render_chart_from_spec(
     return out_png_path, issues
 
 
+def _fit_picture_box(image_path: str, box_left: float, box_top: float, box_w: float, box_h: float) -> Tuple[float, float, float, float]:
+    """Computes centered (left, top, width, height) in inches preserving image aspect ratio."""
+    try:
+        from PIL import Image
+        with Image.open(image_path) as im:
+            iw, ih = im.size
+        if iw > 0 and ih > 0:
+            img_ratio = iw / float(ih)
+            box_ratio = box_w / float(box_h)
+            if img_ratio >= box_ratio:
+                draw_w = box_w
+                draw_h = box_w / img_ratio
+            else:
+                draw_h = box_h
+                draw_w = box_h * img_ratio
+            left = box_left + (box_w - draw_w) / 2.0
+            top = box_top + (box_h - draw_h) / 2.0
+            return left, top, draw_w, draw_h
+    except Exception:
+        pass
+    return box_left, box_top, box_w, box_h
+
+
+def _resolve_local_image_path(raw_path: str, base_dir: Optional[str] = None) -> Optional[str]:
+    """Resolves a relative or absolute local image path safely against known roots."""
+    cleaned = str(raw_path or "").strip().strip("\"'")
+    if not cleaned or cleaned.lower().startswith(("http://", "https://", "data:", "javascript:")):
+        return None
+    allowed_exts = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+    if not cleaned.lower().endswith(allowed_exts):
+        return None
+
+    candidates: List[str] = []
+    if os.path.isabs(cleaned):
+        candidates.append(cleaned)
+    else:
+        rel_parts = [p for p in re.split(r"[\\/]+", cleaned) if p and p != "."]
+        if base_dir:
+            candidates.append(os.path.join(base_dir, *rel_parts))
+        candidates.append(user_data_path("data", "dossiers", *rel_parts))
+        candidates.append(user_data_path(*rel_parts))
+        candidates.append(os.path.abspath(cleaned))
+
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return os.path.abspath(cand)
+    return None
+
+
 def compile_pptx_from_spec(
     spec: Dict[str, Any],
     out_pptx_path: str,
     charts_dir: str,
+    slide_images_map: Optional[Dict[int, str]] = None,
 ) -> Tuple[str, List[str], List[Dict[str, Any]]]:
     """
     Deterministically compiles `lecture_spec` into a 16:9 widescreen `.pptx` presentation.
@@ -498,6 +548,15 @@ def compile_pptx_from_spec(
         bullets = [str(b).strip() for b in (sl.get("bullets") or []) if str(b).strip()]
         table_spec = sl.get("table")
         chart_png = slide_charts.get(sn)
+        raw_img_path = (slide_images_map or {}).get(sn) if isinstance(slide_images_map, dict) else None
+        if not raw_img_path:
+            raw_img_path = sl.get("image_path")
+        slide_image_path = str(raw_img_path).strip() if (raw_img_path and os.path.isfile(str(raw_img_path))) else ""
+        slide_image_caption = str(
+            sl.get("image_caption")
+            or (sl.get("image_spec", {}).get("caption") if isinstance(sl.get("image_spec"), dict) else "")
+            or ""
+        ).strip()
         cards = sl.get("cards") or []
         notes = str(sl.get("speaker_notes") or "").strip()
 
@@ -543,6 +602,21 @@ def compile_pptx_from_spec(
                 _add_bullet_card(slide, 0.6, 4.6, 6.2, 2.35, roadmap_lines or ["Curriculum Overview"], card_title="Curriculum Roadmap")
                 _add_rect(slide, 7.05, 2.1, 5.68, 4.85, WHITE, BORDER, 1.0)
                 slide.shapes.add_picture(chart_png, Inches(7.15), Inches(2.4), width=Inches(5.48))
+            elif slide_image_path:
+                _add_bullet_card(slide, 0.6, 2.1, 6.2, 2.35, bullets or [deck_subtitle or title_txt], card_title="Key Overview")
+                _add_bullet_card(slide, 0.6, 4.6, 6.2, 2.35, roadmap_lines or ["Curriculum Overview"], card_title="Curriculum Roadmap")
+                _add_rect(slide, 7.05, 2.1, 5.68, 4.85, WHITE, BORDER, 1.0)
+                ix, iy, iw, ih = _fit_picture_box(slide_image_path, 7.18, 2.22, 5.42, 4.35)
+                slide.shapes.add_picture(slide_image_path, Inches(ix), Inches(iy), width=Inches(iw), height=Inches(ih))
+                if slide_image_caption:
+                    cap_tb = slide.shapes.add_textbox(Inches(7.18), Inches(6.62), Inches(5.42), Inches(0.28))
+                    cp = cap_tb.text_frame.paragraphs[0]
+                    cp.alignment = PP_ALIGN.CENTER
+                    cp.text = slide_image_caption[:90]
+                    cp.font.name = "Calibri"
+                    cp.font.size = Pt(9.5)
+                    cp.font.italic = True
+                    cp.font.color.rgb = SLATE_MUTED
             elif bullets and roadmap_lines:
                 _add_bullet_card(slide, 0.6, 2.15, 6.0, 4.75, bullets, card_title="Session Objectives")
                 _add_bullet_card(slide, 6.85, 2.15, 5.88, 4.75, roadmap_lines, card_title="Curriculum Roadmap")
@@ -589,6 +663,38 @@ def compile_pptx_from_spec(
             _add_bullet_card(slide, 0.5, 1.4, 6.35, 5.5, bullets, card_title="Key Takeaways")
             _add_rect(slide, 7.05, 1.4, 5.78, 5.5, WHITE, BORDER, 1.0)
             slide.shapes.add_picture(chart_png, Inches(7.15), Inches(1.9), width=Inches(5.58))
+
+        elif slide_image_path:
+            _add_header_footer(slide, sn, mod_label, title_txt)
+            if bullets:
+                _add_bullet_card(slide, 0.5, 1.4, 5.95, 5.5, bullets, card_title="Key Takeaways")
+                _add_rect(slide, 6.65, 1.4, 6.18, 5.5, WHITE, BORDER, 1.0)
+                cap_reserve = 0.34 if slide_image_caption else 0.0
+                ix, iy, iw, ih = _fit_picture_box(slide_image_path, 6.78, 1.54, 5.92, 5.22 - cap_reserve)
+                slide.shapes.add_picture(slide_image_path, Inches(ix), Inches(iy), width=Inches(iw), height=Inches(ih))
+                if slide_image_caption:
+                    cap_tb = slide.shapes.add_textbox(Inches(6.78), Inches(6.50), Inches(5.92), Inches(0.32))
+                    cp = cap_tb.text_frame.paragraphs[0]
+                    cp.alignment = PP_ALIGN.CENTER
+                    cp.text = slide_image_caption[:110]
+                    cp.font.name = "Calibri"
+                    cp.font.size = Pt(10)
+                    cp.font.italic = True
+                    cp.font.color.rgb = SLATE_MUTED
+            else:
+                _add_rect(slide, 0.6, 1.4, 12.13, 5.5, WHITE, BORDER, 1.0)
+                cap_reserve = 0.36 if slide_image_caption else 0.0
+                ix, iy, iw, ih = _fit_picture_box(slide_image_path, 0.78, 1.54, 11.77, 5.22 - cap_reserve)
+                slide.shapes.add_picture(slide_image_path, Inches(ix), Inches(iy), width=Inches(iw), height=Inches(ih))
+                if slide_image_caption:
+                    cap_tb = slide.shapes.add_textbox(Inches(0.78), Inches(6.50), Inches(11.77), Inches(0.32))
+                    cp = cap_tb.text_frame.paragraphs[0]
+                    cp.alignment = PP_ALIGN.CENTER
+                    cp.text = slide_image_caption[:140]
+                    cp.font.name = "Calibri"
+                    cp.font.size = Pt(10.5)
+                    cp.font.italic = True
+                    cp.font.color.rgb = SLATE_MUTED
 
         elif table_spec:
             _add_header_footer(slide, sn, mod_label, title_txt)
@@ -751,6 +857,57 @@ def compile_docx_handout_from_spec(
             [[k.replace("_", " ").title(), str(v)] for k, v in canonical_facts.items()],
         )
 
+    # Embed conceptual AI visuals generated for the deck (respecting max_doc_images cap)
+    slide_visuals = [
+        (
+            int(sl.get("slide_number") or idx),
+            str(sl.get("image_path") or "").strip(),
+            str(
+                sl.get("image_caption")
+                or (sl.get("image_spec", {}).get("caption") if isinstance(sl.get("image_spec"), dict) else "")
+                or sl.get("title")
+                or ""
+            ).strip(),
+        )
+        for idx, sl in enumerate(spec.get("slides") or [], start=1)
+        if isinstance(sl, dict) and sl.get("image_path") and os.path.isfile(str(sl.get("image_path")))
+    ]
+    if slide_visuals:
+        from docx.enum.text import WD_ALIGN_PARAGRAPH as _WDA
+        p_vis = doc.add_paragraph()
+        p_vis.paragraph_format.space_before = Pt(8)
+        p_vis.paragraph_format.space_after = Pt(4)
+        rv = p_vis.add_run("Visual Reference Diagrams")
+        rv.bold = True
+        rv.font.size = Pt(11.5)
+        rv.font.color.rgb = RGBColor(19, 64, 116)
+        for sn_v, img_fp_v, cap_v in slide_visuals[:6]:
+            try:
+                p_img = doc.add_paragraph()
+                p_img.alignment = _WDA.CENTER
+                p_img.paragraph_format.space_before = Pt(4)
+                p_img.paragraph_format.space_after = Pt(2)
+                w_in = 5.6
+                try:
+                    from PIL import Image
+                    with Image.open(img_fp_v) as im:
+                        iw, ih = im.size
+                    if iw > 0 and ih > 0 and (5.6 * ih / iw) > 3.6:
+                        w_in = 3.6 * iw / ih
+                except Exception:
+                    pass
+                p_img.add_run().add_picture(img_fp_v, width=Inches(max(1.5, min(5.8, w_in))))
+                if cap_v:
+                    pc = doc.add_paragraph()
+                    pc.alignment = _WDA.CENTER
+                    pc.paragraph_format.space_after = Pt(6)
+                    rc = pc.add_run(f"Figure (Slide {sn_v}): {cap_v}")
+                    rc.italic = True
+                    rc.font.size = Pt(8.8)
+                    rc.font.color.rgb = RGBColor(71, 85, 105)
+            except Exception:
+                pass
+
     os.makedirs(os.path.dirname(os.path.abspath(out_docx_path)), exist_ok=True)
     doc.save(out_docx_path)
     return out_docx_path
@@ -765,6 +922,8 @@ def compile_presentation_bundle(
     mirror_to_data_dirs: bool = True,
     dossier_path: Optional[str] = None,
     create_new_copy: bool = False,
+    genai_client: Any = None,
+    config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     End-to-end deterministic compilation + zero-token validation from `lecture_spec.json`.
@@ -814,7 +973,36 @@ def compile_presentation_bundle(
     pptx_path = None
     docx_path = None
     chart_pngs: List[str] = []
+    generated_images: List[Dict[str, Any]] = []
     compile_issues: List[Dict[str, Any]] = []
+
+    # Generate optional conceptual AI visuals for slides carrying `image_spec` (and no `chart_spec`)
+    try:
+        from core.image_gen import generate_slide_visuals_for_spec, get_image_gen_settings
+        img_cfg = get_image_gen_settings(config)
+        has_image_specs = any(
+            isinstance(sl, dict)
+            and isinstance(sl.get("image_spec"), dict)
+            and str(sl["image_spec"].get("prompt") or "").strip()
+            and not (isinstance(sl.get("chart_spec"), dict) and sl["chart_spec"].get("series"))
+            and not (sl.get("image_path") and os.path.isfile(str(sl.get("image_path"))))
+            for sl in (spec.get("slides") or [])
+        )
+        if img_cfg["doc_images_enabled"] and has_image_specs:
+            eff_client = genai_client
+            if eff_client is None:
+                from core.manifest_indexer import resolve_gemini_client
+                eff_client = resolve_gemini_client()
+            if eff_client is not None:
+                images_dir = os.path.join(job_dir, "images")
+                generated_images = generate_slide_visuals_for_spec(
+                    eff_client,
+                    spec,
+                    images_dir,
+                    cfg=config,
+                )
+    except Exception as img_exc:
+        logger.warning("[DOC_COMPILER] Optional AI slide visual step skipped: %s", img_exc)
 
     if build_pptx:
         if create_new_copy:
@@ -877,6 +1065,7 @@ def compile_presentation_bundle(
         "docx_path": mirrored_docx or docx_path,
         "output_docx_path": docx_path,
         "chart_pngs": chart_pngs,
+        "generated_images": generated_images,
         "validation": post_val,
     }
 
@@ -886,6 +1075,7 @@ def compile_markdown_to_docx(
     markdown_content: str,
     output_dir: Optional[str] = None,
     filename: Optional[str] = None,
+    base_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Compiles general-purpose structured Markdown (policy proposals, research reports, briefs)
@@ -1209,6 +1399,43 @@ def compile_markdown_to_docx(
             idx += 1
             continue
 
+        # Standalone Markdown image ![Caption](path)
+        im_m = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)\s*$", stripped)
+        if im_m:
+            alt_text = im_m.group(1).strip()
+            raw_img_ref = im_m.group(2).strip()
+            resolved_img = _resolve_local_image_path(raw_img_ref, base_dir=base_dir or target_dir)
+            if resolved_img:
+                try:
+                    w_in = 5.8
+                    try:
+                        from PIL import Image
+                        with Image.open(resolved_img) as pil_im:
+                            iw, ih = pil_im.size
+                        if iw > 0 and ih > 0 and (5.8 * ih / iw) > 4.2:
+                            w_in = 4.2 * iw / ih
+                    except Exception:
+                        pass
+                    img_p = doc.add_paragraph()
+                    img_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    img_p.paragraph_format.space_before = Pt(8)
+                    img_p.paragraph_format.space_after = Pt(3)
+                    img_p.add_run().add_picture(resolved_img, width=Inches(max(1.5, min(6.0, w_in))))
+                    if alt_text:
+                        cap_p = doc.add_paragraph()
+                        cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                        cap_p.paragraph_format.space_before = Pt(0)
+                        cap_p.paragraph_format.space_after = Pt(8)
+                        cap_r = cap_p.add_run(alt_text)
+                        cap_r.italic = True
+                        cap_r.font.name = "Calibri"
+                        cap_r.font.size = Pt(9.2)
+                        cap_r.font.color.rgb = MUTED
+                except Exception as pic_err:
+                    logger.warning("[DOC_COMPILER] Failed embedding image '%s': %s", resolved_img, pic_err)
+            idx += 1
+            continue
+
         # Pipe table block
         if "|" in stripped and idx + 1 < n_lines and "|" in lines[idx + 1]:
             tbl_lines: List[str] = []
@@ -1278,6 +1505,7 @@ def compile_markdown_to_docx(
                 or re.match(r"^(?:-{3,}|\*{3,}|_{3,})$", nxt_s)
                 or re.match(r"^\s*[-*+]\s+", nxt)
                 or re.match(r"^\s*\d+[.)]\s+", nxt)
+                or re.match(r"^!\[([^\]]*)\]\(([^)]+)\)\s*$", nxt_s)
                 or ("|" in nxt_s and idx + 1 < n_lines and "|" in lines[idx + 1])
             ):
                 break

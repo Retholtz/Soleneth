@@ -88,7 +88,15 @@
               <span class="thread-title">CONVERSATION STREAM</span>
               <span class="thread-status" id="threadVoiceLabel">VOICE: Aoede</span>
             </div>
-            <div style="display: flex; gap: 8px; align-items: center;">
+            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+              <label class="chat-img-toggle-pill" title="Allow Soleneth to generate inline explanatory diagrams & images in Chat (off = zero extra tokens)">
+                <input type="checkbox" id="chat-images-toggle">
+                <span>🖼️ Chat Images</span>
+              </label>
+              <label class="chat-img-toggle-pill" title="Generate conceptual AI visuals alongside 300-DPI matplotlib charts in Dossiers, Word Docs & PowerPoint slides">
+                <input type="checkbox" id="chat-doc-visuals-toggle" checked>
+                <span>📊 Doc/Slide Visuals</span>
+              </label>
               <button class="hud-btn-secondary sm" id="refreshConnectionBtn" title="Restart Soleneth connection and clear hung audio/session buffers">↻ REFRESH CONNECTION</button>
               <button class="hud-btn-secondary sm" id="newSessionBtn" title="Reset AI memory and start fresh task">✨ NEW TASK</button>
               <button class="hud-btn-ghost sm" id="clearChatBtn" title="Clear chat thread">CLEAR LOG</button>
@@ -518,6 +526,12 @@
                       <span class="game-setting-label" style="min-width: auto;" title="Module-specific crew-routed callout engines for the active game.">Module Callouts:</span>
                       <div id="game-module-callouts-toggles" style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px;"></div>
                       <span id="module-callouts-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
+                    </div>
+                    <!-- Declarative Module Voice Options Row (populated dynamically from module profile_toggles with section="voice") -->
+                    <div id="game-module-voice-toggles-row" class="hidden" style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 6px; padding-top: 8px; border-top: 1px dashed rgba(148, 163, 184, 0.14); width: 100%;">
+                      <span class="game-setting-label" style="min-width: auto;" title="Module-specific voice and audio options for the active game.">Module Voice:</span>
+                      <div id="game-module-voice-toggles" style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px;"></div>
+                      <span id="module-voice-toggles-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
                     </div>
                   </div>
 
@@ -1876,6 +1890,14 @@
                       <input type="checkbox" id="project-web-search-toggle">
                       <span>🌐 Web Search</span>
                     </label>
+                    <label class="chat-img-toggle-pill" title="Allow Soleneth to generate inline explanatory diagrams & images in this Project (off = zero extra tokens)">
+                      <input type="checkbox" id="project-chat-images-toggle">
+                      <span>🖼️ Chat Images</span>
+                    </label>
+                    <label class="chat-img-toggle-pill" title="Generate conceptual AI visuals alongside 300-DPI matplotlib charts in Dossiers, Word Docs & PowerPoint slides">
+                      <input type="checkbox" id="project-doc-visuals-toggle" checked>
+                      <span>📊 Doc/Slide Visuals</span>
+                    </label>
                   </div>
 
                   <!-- Quick Chips -->
@@ -2703,6 +2725,52 @@
                     </div>
                   </div>
                   <span class="field-hint input-hint" style="margin-top: 6px;">Used for exhaustive research dossiers, deep system audits, and complex automation.</span>
+                </div>
+
+                <!-- Image Generation Model Endpoint, Resolution Slider, Toggles & Caps -->
+                <div class="form-group full" style="margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border-subtle);">
+                  <label for="select-image-model">Image Generation Model Endpoint</label>
+                  <select id="select-image-model" name="image_model_endpoint" class="form-control hud-select">
+                    <option value="gemini-nano-banana-3" selected>Gemini Nano Banana 3 (Default)</option>
+                    <option value="gemini-3-pro-image">Gemini 3 Pro Image</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                  <div id="image-custom-model-group" class="custom-endpoint-group" style="display: none; margin-top: 8px;">
+                    <input type="text" id="input-image-custom-model" class="form-control hud-input" placeholder="Enter custom image model endpoint (e.g. gemini-nano-banana-3)" autocomplete="off" />
+                  </div>
+                  <div class="tier-reasoning-slider-box" style="margin-top: 10px;">
+                    <div class="slider-header">
+                      <label for="slider-image-resolution">Image Resolution</label>
+                      <span class="slider-val" id="val-image-resolution">1K (~3.4¢/img)</span>
+                    </div>
+                    <input type="range" id="slider-image-resolution" min="0" max="2" step="1" value="0" class="hud-slider" style="width: 100%; margin: 6px 0 4px 0;" />
+                    <div class="slider-ticks">
+                      <span>1K (Fast)</span>
+                      <span>2K (HD)</span>
+                      <span>4K (Ultra)</span>
+                    </div>
+                  </div>
+                  <div class="image-settings-toggles-row">
+                    <label class="image-settings-toggle-item">
+                      <input type="checkbox" id="toggle-settings-chat-images">
+                      <span>Enable Inline Explanatory Images in Chat</span>
+                    </label>
+                    <label class="image-settings-toggle-item">
+                      <input type="checkbox" id="toggle-settings-doc-images" checked>
+                      <span>Generate Conceptual Visuals in Dossiers, Docs &amp; Slides</span>
+                    </label>
+                  </div>
+                  <div class="image-settings-caps-row">
+                    <label class="image-settings-cap-item" for="input-max-doc-images">
+                      <span>Max Images per Dossier / Doc</span>
+                      <input type="number" id="input-max-doc-images" class="form-control hud-input sm" min="1" max="8" step="1" value="3" />
+                    </label>
+                    <label class="image-settings-cap-item" for="input-max-pptx-images">
+                      <span>Max Visuals per PPTX Deck</span>
+                      <input type="number" id="input-max-pptx-images" class="form-control hud-input sm" min="1" max="12" step="1" value="5" />
+                    </label>
+                  </div>
+                  <span class="field-hint input-hint" style="margin-top: 6px;">Powers inline diagrams in Chat/Projects and conceptual visuals in Dossiers, Word Docs &amp; Slides (quantitative charts stay 300-DPI matplotlib). Chat toggle is off by default so unused tool schemas add zero tokens.</span>
                 </div>
 
                 <!-- TTRPG Game Master Model Dropdown + Conditional Reasoning Slider -->
@@ -4944,6 +5012,22 @@
         <span class="fab-text" id="fabButtonText">START ASSISTANT</span>
       </button>
     </footer>
+  </div>
+
+  <!-- Modal: Inline Chat Image Lightbox -->
+  <div id="modal-image-lightbox" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="imageLightboxCaption" style="z-index: 100090;">
+    <div class="image-lightbox-card">
+      <div class="image-lightbox-header">
+        <span id="imageLightboxCaption" class="image-lightbox-caption">Generated Visual</span>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <button type="button" id="btnImageLightboxOpenFile" class="hud-btn-secondary sm" title="Open original image file in default viewer">Open File</button>
+          <button type="button" class="modal-close-btn" id="btnCloseImageLightbox" title="Close preview">✕</button>
+        </div>
+      </div>
+      <div class="image-lightbox-body">
+        <img id="imageLightboxImg" src="" alt="Generated visual preview" />
+      </div>
+    </div>
   </div>
 
   <!-- Modal: Cross-Device Google Drive Sync Conflict -->

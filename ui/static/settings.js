@@ -137,6 +137,128 @@ const DEFAULT_TTRPG_MODELS = [
   { id: "custom", display_name: "Custom" }
 ];
 
+const DEFAULT_IMAGE_MODELS = [
+  { id: "gemini-nano-banana-3", display_name: "Gemini Nano Banana 3 (Default)" },
+  { id: "gemini-3-pro-image", display_name: "Gemini 3 Pro Image" },
+  { id: "custom", display_name: "Custom" }
+];
+
+const IMAGE_RESOLUTION_KEYS = ['1K', '2K', '4K'];
+
+function formatImageResolutionBadge(resKey, modelId) {
+  const res = String(resKey || '1K').toUpperCase();
+  const isPro = String(modelId || '').toLowerCase().includes('pro-image');
+  const priceMap = isPro
+    ? { '1K': '~$0.134/img', '2K': '~$0.134/img', '4K': '~$0.240/img' }
+    : { '1K': '~3.4¢/img', '2K': '~5.0¢/img', '4K': '~11.3¢/img' };
+  const label = priceMap[res] || priceMap['1K'];
+  return `${res} (${label})`;
+}
+
+window.syncImageTogglePills = function(chatEnabled, docEnabled) {
+  if (typeof chatEnabled === 'boolean') {
+    ['chat-images-toggle', 'project-chat-images-toggle', 'toggle-settings-chat-images'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el && el.checked !== chatEnabled) el.checked = chatEnabled;
+    });
+  }
+  if (typeof docEnabled === 'boolean') {
+    ['chat-doc-visuals-toggle', 'project-doc-visuals-toggle', 'toggle-settings-doc-images'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el && el.checked !== docEnabled) el.checked = docEnabled;
+    });
+  }
+};
+
+function syncImageSettingsToUI(currentConfig) {
+  currentConfig = currentConfig || {};
+  const api = currentConfig.api || {};
+  const imgEl = document.getElementById('select-image-model');
+  const imgCustomGroup = document.getElementById('image-custom-model-group');
+  const imgCustomInput = document.getElementById('input-image-custom-model');
+  const imgSlider = document.getElementById('slider-image-resolution');
+  const imgValBadge = document.getElementById('val-image-resolution');
+  const maxDocEl = document.getElementById('input-max-doc-images');
+  const maxPptxEl = document.getElementById('input-max-pptx-images');
+
+  const rawModel = String(currentConfig.image_model_endpoint || api.image_model_id || 'gemini-nano-banana-3').trim();
+  if (imgEl) {
+    const presetOpts = [...imgEl.options].map(o => o.value).filter(v => v !== 'custom');
+    if (presetOpts.includes(rawModel)) {
+      imgEl.value = rawModel;
+      if (imgCustomGroup) imgCustomGroup.style.display = 'none';
+    } else {
+      imgEl.value = 'custom';
+      if (imgCustomGroup) imgCustomGroup.style.display = 'block';
+      if (imgCustomInput) imgCustomInput.value = rawModel !== 'custom' ? rawModel : '';
+    }
+  }
+
+  const rawRes = String(currentConfig.image_resolution || api.image_resolution || '1K').trim().toUpperCase();
+  const resIdx = Math.max(0, IMAGE_RESOLUTION_KEYS.indexOf(rawRes));
+  if (imgSlider) imgSlider.value = String(resIdx);
+  if (imgValBadge) imgValBadge.textContent = formatImageResolutionBadge(IMAGE_RESOLUTION_KEYS[resIdx], rawModel);
+
+  const chatEn = currentConfig.chat_images_enabled !== undefined
+    ? Boolean(currentConfig.chat_images_enabled)
+    : Boolean(api.chat_images_enabled ?? false);
+  const docEn = currentConfig.doc_images_enabled !== undefined
+    ? Boolean(currentConfig.doc_images_enabled)
+    : Boolean(api.doc_images_enabled ?? true);
+  window.syncImageTogglePills(chatEn, docEn);
+
+  const maxDoc = Math.max(1, Math.min(8, parseInt(currentConfig.max_doc_images ?? api.max_doc_images ?? 3, 10) || 3));
+  const maxPptx = Math.max(1, Math.min(12, parseInt(currentConfig.max_pptx_images ?? api.max_pptx_images ?? 5, 10) || 5));
+  if (maxDocEl) maxDocEl.value = String(maxDoc);
+  if (maxPptxEl) maxPptxEl.value = String(maxPptx);
+}
+
+function readImageSettingsFromUI(fallbackConfig) {
+  fallbackConfig = fallbackConfig || {};
+  const api = fallbackConfig.api || {};
+  const imgEl = document.getElementById('select-image-model');
+  const imgCustomInput = document.getElementById('input-image-custom-model');
+  const imgSlider = document.getElementById('slider-image-resolution');
+  const settingsChatEl = document.getElementById('toggle-settings-chat-images');
+  const settingsDocEl = document.getElementById('toggle-settings-doc-images');
+  const maxDocEl = document.getElementById('input-max-doc-images');
+  const maxPptxEl = document.getElementById('input-max-pptx-images');
+
+  let imageModelVal = fallbackConfig.image_model_endpoint || api.image_model_id || 'gemini-nano-banana-3';
+  if (imgEl) {
+    if (imgEl.value === 'custom') {
+      const typed = (imgCustomInput ? imgCustomInput.value : '').trim();
+      imageModelVal = typed || 'gemini-nano-banana-3';
+    } else if (imgEl.value) {
+      imageModelVal = imgEl.value;
+    }
+  }
+  const imageResolution = imgSlider
+    ? (IMAGE_RESOLUTION_KEYS[parseInt(imgSlider.value, 10)] || '1K')
+    : (fallbackConfig.image_resolution || api.image_resolution || '1K');
+  const chatImagesEnabled = settingsChatEl
+    ? Boolean(settingsChatEl.checked)
+    : Boolean(fallbackConfig.chat_images_enabled ?? api.chat_images_enabled ?? false);
+  const docImagesEnabled = settingsDocEl
+    ? Boolean(settingsDocEl.checked)
+    : Boolean(fallbackConfig.doc_images_enabled ?? api.doc_images_enabled ?? true);
+  const maxDocImages = maxDocEl
+    ? Math.max(1, Math.min(8, parseInt(maxDocEl.value, 10) || 3))
+    : Math.max(1, Math.min(8, parseInt(fallbackConfig.max_doc_images ?? api.max_doc_images ?? 3, 10) || 3));
+  const maxPptxImages = maxPptxEl
+    ? Math.max(1, Math.min(12, parseInt(maxPptxEl.value, 10) || 5))
+    : Math.max(1, Math.min(12, parseInt(fallbackConfig.max_pptx_images ?? api.max_pptx_images ?? 5, 10) || 5));
+
+  return {
+    imageModelVal,
+    imageResolution,
+    chatImagesEnabled,
+    docImagesEnabled,
+    maxDocImages,
+    maxPptxImages
+  };
+}
+
 const REASONING_LEVEL_KEYS = ['low', 'medium', 'high', 'xhigh'];
 const REASONING_LEVEL_LABELS = ['Low', 'Medium', 'High', 'Extra'];
 
@@ -257,6 +379,47 @@ function wireTierEndpointControls() {
     ttrpgSlider.addEventListener('input', syncTtrpgLabel);
     ttrpgSlider.addEventListener('change', syncTtrpgLabel);
   }
+
+  // Image Generation Endpoint, Resolution Slider, Toggles & Caps
+  const imgEl = document.getElementById('select-image-model');
+  const imgCustomGroup = document.getElementById('image-custom-model-group');
+  const imgCustomInput = document.getElementById('input-image-custom-model');
+  const imgSlider = document.getElementById('slider-image-resolution');
+  const imgValBadge = document.getElementById('val-image-resolution');
+  const syncImgBadge = () => {
+    if (!imgValBadge) return;
+    const resKey = IMAGE_RESOLUTION_KEYS[parseInt(imgSlider ? imgSlider.value : '0', 10)] || '1K';
+    const curModel = imgEl ? (imgEl.value === 'custom' ? (imgCustomInput?.value || '') : imgEl.value) : 'gemini-nano-banana-3';
+    imgValBadge.textContent = formatImageResolutionBadge(resKey, curModel);
+  };
+  if (imgEl && !imgEl.dataset.wiredCustomToggle) {
+    imgEl.dataset.wiredCustomToggle = 'true';
+    imgEl.addEventListener('change', () => {
+      const isCustom = imgEl.value === 'custom';
+      if (imgCustomGroup) imgCustomGroup.style.display = isCustom ? 'block' : 'none';
+      if (isCustom && imgCustomInput) imgCustomInput.focus();
+      syncImgBadge();
+    });
+  }
+  if (imgSlider && !imgSlider.dataset.wiredResSlider) {
+    imgSlider.dataset.wiredResSlider = 'true';
+    imgSlider.addEventListener('input', syncImgBadge);
+    imgSlider.addEventListener('change', syncImgBadge);
+  }
+  const sChatEl = document.getElementById('toggle-settings-chat-images');
+  if (sChatEl && !sChatEl.dataset.wiredImgSync) {
+    sChatEl.dataset.wiredImgSync = 'true';
+    sChatEl.addEventListener('change', () => {
+      window.syncImageTogglePills(Boolean(sChatEl.checked), undefined);
+    });
+  }
+  const sDocEl = document.getElementById('toggle-settings-doc-images');
+  if (sDocEl && !sDocEl.dataset.wiredImgSync) {
+    sDocEl.dataset.wiredImgSync = 'true';
+    sDocEl.addEventListener('change', () => {
+      window.syncImageTogglePills(undefined, Boolean(sDocEl.checked));
+    });
+  }
 }
 
 function syncTierEndpointsToUI(currentConfig) {
@@ -365,6 +528,8 @@ function syncTierEndpointsToUI(currentConfig) {
   const ttrpgIdx = levelKeyToIndex(parsedTtrpg.level, 1);
   if (ttrpgSlider) ttrpgSlider.value = String(ttrpgIdx);
   if (ttrpgValBadge) ttrpgValBadge.textContent = indexToLevelLabel(ttrpgIdx, 'Medium');
+
+  syncImageSettingsToUI(currentConfig);
 }
 
 function formatTierEndpoint(baseOrCustom, level, defaultBase, isCustom) {
@@ -491,6 +656,8 @@ function readTierEndpointsFromUI(fallbackConfig) {
     ttrpgModelVal = `gemini-helium:${ttrpgLevel}`;
   }
 
+  const imgSettings = readImageSettingsFromUI(fallbackConfig);
+
   return {
     primaryModelVal,
     moderateModelVal,
@@ -498,7 +665,8 @@ function readTierEndpointsFromUI(fallbackConfig) {
     heavyModelVal,
     heavyLevel,
     ttrpgModelVal,
-    ttrpgLevel
+    ttrpgLevel,
+    ...imgSettings
   };
 }
 
@@ -3275,6 +3443,150 @@ function wireSettingsAccordions() {
       });
       _writeSettingsAccordionState(st);
     });
+  }
+}
+
+// =========================================================================
+// Inline Explanatory Image Cards, Lightbox & Quick Toggle Pills
+// =========================================================================
+let _activeLightboxImagePath = '';
+
+window.buildChatImageCardHtml = function(item) {
+  if (!item || !item.image_data_url) return '';
+  const dataUrl = String(item.image_data_url).trim();
+  if (!/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(dataUrl)) {
+    return '';
+  }
+  const caption = escapeSettingsHtml(item.image_caption || item.content || 'Generated visual');
+  const sizeBadge = escapeSettingsHtml(item.image_size || '1K');
+  const openBtn = item.image_path
+    ? `<button type="button" class="hud-btn-ghost sm btn-chat-img-open" title="Open original image file">Open</button>`
+    : '';
+  return `
+    <div class="chat-image-card">
+      <img class="chat-image-thumb" src="${dataUrl}" alt="${caption}" title="Click to enlarge" />
+      <div class="chat-image-footer">
+        <span class="chat-image-caption">${caption}</span>
+        <div class="chat-image-meta">
+          <span class="chat-image-badge">${sizeBadge}</span>
+          ${openBtn}
+        </div>
+      </div>
+    </div>
+  `;
+};
+
+window.openChatImageLightbox = function(dataUrl, caption, filePath) {
+  const modal = document.getElementById('modal-image-lightbox');
+  const img = document.getElementById('imageLightboxImg');
+  const capEl = document.getElementById('imageLightboxCaption');
+  const openBtn = document.getElementById('btnImageLightboxOpenFile');
+  if (!modal || !img) return;
+  if (!/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(String(dataUrl || ''))) return;
+  img.src = dataUrl;
+  img.alt = caption || 'Generated visual';
+  if (capEl) capEl.textContent = caption || 'Generated Visual';
+  _activeLightboxImagePath = String(filePath || '');
+  if (openBtn) openBtn.style.display = _activeLightboxImagePath ? 'inline-flex' : 'none';
+  modal.classList.remove('hidden');
+};
+
+window.bindChatImageCardEvents = function(bubbleEl, item) {
+  if (!bubbleEl || !item) return;
+  const thumb = bubbleEl.querySelector('.chat-image-thumb');
+  if (thumb) {
+    thumb.addEventListener('click', () => {
+      window.openChatImageLightbox(item.image_data_url, item.image_caption || item.content || '', item.image_path || '');
+    });
+  }
+  const openBtn = bubbleEl.querySelector('.btn-chat-img-open');
+  if (openBtn && item.image_path) {
+    openBtn.addEventListener('click', async () => {
+      try {
+        if (window.pywebview?.api?.open_generated_image) {
+          await window.pywebview.api.open_generated_image(item.image_path);
+        }
+      } catch (err) {
+        console.warn('Failed opening generated image:', err);
+      }
+    });
+  }
+};
+
+function initImagePreferencesAndLightbox() {
+  const closeModal = () => {
+    const modal = document.getElementById('modal-image-lightbox');
+    if (modal) modal.classList.add('hidden');
+  };
+  const modal = document.getElementById('modal-image-lightbox');
+  const closeBtn = document.getElementById('btnCloseImageLightbox');
+  const openFileBtn = document.getElementById('btnImageLightboxOpenFile');
+  if (closeBtn && !closeBtn.dataset.wiredImgLb) {
+    closeBtn.dataset.wiredImgLb = '1';
+    closeBtn.addEventListener('click', closeModal);
+  }
+  if (modal && !modal.dataset.wiredImgLb) {
+    modal.dataset.wiredImgLb = '1';
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !modal.classList.contains('hidden')) closeModal();
+    });
+  }
+  if (openFileBtn && !openFileBtn.dataset.wiredImgLb) {
+    openFileBtn.dataset.wiredImgLb = '1';
+    openFileBtn.addEventListener('click', async () => {
+      if (_activeLightboxImagePath && window.pywebview?.api?.open_generated_image) {
+        try {
+          await window.pywebview.api.open_generated_image(_activeLightboxImagePath);
+        } catch (err) {
+          console.warn('Failed opening image from lightbox:', err);
+        }
+      }
+    });
+  }
+
+  const persistToggle = async (chatVal, docVal) => {
+    window.syncImageTogglePills(chatVal, docVal);
+    if (window.SolenethApp && window.SolenethApp.currentConfig) {
+      if (typeof chatVal === 'boolean') window.SolenethApp.currentConfig.chat_images_enabled = chatVal;
+      if (typeof docVal === 'boolean') window.SolenethApp.currentConfig.doc_images_enabled = docVal;
+    }
+    try {
+      if (window.pywebview?.api?.set_image_preferences) {
+        await window.pywebview.api.set_image_preferences(
+          typeof chatVal === 'boolean' ? chatVal : null,
+          typeof docVal === 'boolean' ? docVal : null
+        );
+      }
+    } catch (err) {
+      console.warn('Failed persisting image toggle preference:', err);
+    }
+  };
+
+  ['chat-images-toggle', 'project-chat-images-toggle'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && !el.dataset.wiredQuickImg) {
+      el.dataset.wiredQuickImg = '1';
+      el.addEventListener('change', () => persistToggle(Boolean(el.checked), undefined));
+    }
+  });
+
+  ['chat-doc-visuals-toggle', 'project-doc-visuals-toggle'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && !el.dataset.wiredQuickImg) {
+      el.dataset.wiredQuickImg = '1';
+      el.addEventListener('change', () => persistToggle(undefined, Boolean(el.checked)));
+    }
+  });
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initImagePreferencesAndLightbox);
+  } else {
+    initImagePreferencesAndLightbox();
   }
 }
 

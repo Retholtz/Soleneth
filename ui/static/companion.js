@@ -874,7 +874,10 @@
     const liveEl = document.getElementById('liveSpeechText');
     const badgeEl = document.getElementById('liveSpeakerBadge');
     const listEl = document.getElementById('transcriptList');
-    if (!Array.isArray(items) || items.length === 0) {
+    const convItems = Array.isArray(items)
+      ? items.filter((x) => x && (x.type === 'user' || x.type === 'assistant'))
+      : [];
+    if (convItems.length === 0) {
       if (liveEl) {
         liveEl.textContent = 'Waiting for Soleneth…';
         liveEl.classList.add('muted');
@@ -884,7 +887,7 @@
       return;
     }
 
-    const latestSpoken = [...items].reverse().find((x) => x.type === 'assistant' && (x.text || x.content)) || items[items.length - 1];
+    const latestSpoken = [...convItems].reverse().find((x) => x.type === 'assistant' && (x.text || x.content)) || convItems[convItems.length - 1];
     if (latestSpoken && liveEl) {
       liveEl.textContent = formatTranscriptBody(latestSpoken);
       liveEl.classList.remove('muted');
@@ -895,7 +898,7 @@
     }
 
     if (listEl) {
-      const ordered = [...items].reverse();
+      const ordered = [...convItems].reverse();
       listEl.innerHTML = ordered
         .map((it) => {
           const kind = it.type === 'user' ? 'user' : 'assistant';
@@ -2423,6 +2426,7 @@
       updateStopButtonUi();
       renderStatus(data);
     } else if (type === 'chat_event') {
+      if (!data || (data.type !== 'user' && data.type !== 'assistant')) return;
       if (!state.snapshot) state.snapshot = {};
       const list = Array.isArray(state.snapshot.recent_transcript) ? state.snapshot.recent_transcript : [];
       list.push(data);

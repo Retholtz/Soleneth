@@ -1144,11 +1144,11 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
                     ("open my stats panel", "career"),
                     ("show ranks panel", "career"),
                     ("switch to codex screen", "career"),
-                    ("massacre tab", "career"),
+                    ("massacre tab", "missions"),
                     ("commander screen", "career"),
                     ("cmdr tab", "career"),
                     ("history panel", "career"),
-                    ("missions screen", "career"),
+                    ("missions screen", "missions"),
                     ("reputation tab", "career"),
                 )
                 for phrase, expected_tab in cases:
@@ -1177,8 +1177,10 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
         from tests._helpers import REPO_ROOT as repo_root
         mod = json.loads((repo_root / "assets/game_modules/elite_dangerous/module.json").read_text(encoding="utf-8"))
         aliases = mod.get("panel_tab_aliases", {})
-        for al in ("career", "commander", "cmdr", "history", "stats", "missions", "massacre", "reputation", "ranks", "codex"):
+        for al in ("career", "commander", "cmdr", "history", "stats", "reputation", "ranks", "codex"):
             self.assertEqual(aliases.get(al), ["career", "Career"])
+        for al in ("missions", "mission", "contracts", "massacre", "community goal", "community goals", "cg", "cgs"):
+            self.assertEqual(aliases.get(al), ["missions", "Missions"])
         self.assertEqual([t["id"] for t in mod.get("companion_tabs", [])], ["controls", "inventory", "plotter", "projects", "piracy", "career"])
 
         panel_html = (repo_root / "assets/game_modules/elite_dangerous/panel.html").read_text(encoding="utf-8")
@@ -1186,10 +1188,10 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
 
         p_tabs = re.findall(r'class="icarus-tab-btn[^"]*"\s+data-tab="([^"]+)"', panel_html)
         c_tabs = re.findall(r'class="subtab-btn[^"]*"\s+data-subtab="([^"]+)"', companion_html)
-        self.assertEqual(len(p_tabs), 10)
-        self.assertEqual(len(c_tabs), 11)
-        self.assertEqual(p_tabs[-3:], ["bgs_pp", "piracy", "career"])
-        self.assertEqual(c_tabs[-4:], ["bgs_pp", "piracy", "career", "chatter"])
+        self.assertEqual(len(p_tabs), 11)
+        self.assertEqual(len(c_tabs), 12)
+        self.assertEqual(p_tabs[-4:], ["bgs_pp", "missions", "piracy", "career"])
+        self.assertEqual(c_tabs[-5:], ["bgs_pp", "missions", "piracy", "career", "chatter"])
 
         self.assertIn("String(h.star_class || '')", panel_html)
         self.assertNotIn("['K', 'G', 'B', 'F', 'O', 'A', 'M'].some((c) => star.toUpperCase()", panel_html)
@@ -1200,23 +1202,33 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
             self.assertIn(tok, companion_html)
 
         p_ship = panel_html.split('id="pane-ship"', 1)[1].split('id="pane-system"', 1)[0]
-        p_bgs = panel_html.split('id="pane-bgs_pp"', 1)[1].split('id="pane-career"', 1)[0]
+        p_bgs = panel_html.split('id="pane-bgs_pp"', 1)[1].split('id="pane-missions"', 1)[0]
+        p_missions = panel_html.split('id="pane-missions"', 1)[1].split('<!-- === END MISSIONS TAB === -->', 1)[0]
         p_career = panel_html.split('id="pane-career"', 1)[1].split('<!-- === END CAREER TAB === -->', 1)[0]
         self.assertNotIn("Commander Career History", p_ship)
         self.assertNotIn("massacreStackDetails", p_bgs)
-        self.assertIn("massacreStackDetails", p_career)
+        self.assertNotIn("bgsCommunityGoalsCard", p_bgs)
+        self.assertNotIn("massacreStackDetails", p_career)
+        self.assertIn("missionsActiveCard", p_missions)
+        self.assertIn("massacreStackDetails", p_missions)
+        self.assertIn("bgsCommunityGoalsCard", p_missions)
         self.assertIn("careerStatsCard", p_career)
         self.assertIn("careerRanksCard", p_career)
-        self.assertIn("switchPanelTab('career'", panel_html)
+        self.assertIn("switchPanelTab('missions'", panel_html)
 
         c_ship = companion_html.split('id="pane-ship"', 1)[1].split('id="pane-cargo"', 1)[0]
-        c_bgs = companion_html.split('id="pane-bgs_pp"', 1)[1].split('id="pane-career"', 1)[0]
+        c_bgs = companion_html.split('id="pane-bgs_pp"', 1)[1].split('id="pane-missions"', 1)[0]
+        c_missions = companion_html.split('id="pane-missions"', 1)[1].split('<!-- === END MISSIONS TAB === -->', 1)[0]
         c_career = companion_html.split('id="pane-career"', 1)[1].split('<!-- === END CAREER TAB === -->', 1)[0]
         self.assertNotIn("Commander Career History", c_ship)
         self.assertNotIn("phoneMassacreStackDetails", c_bgs)
-        self.assertIn("phoneMassacreStackDetails", c_career)
+        self.assertNotIn("phoneCgCard", c_bgs)
+        self.assertNotIn("phoneMassacreStackDetails", c_career)
+        self.assertIn("phoneMissionsCard", c_missions)
+        self.assertIn("phoneMassacreStackDetails", c_missions)
+        self.assertIn("phoneCgCard", c_missions)
         self.assertIn("phoneCareerStatsCard", c_career)
-        self.assertIn("switchSubTab('career'", companion_html)
+        self.assertIn("switchSubTab('missions'", companion_html)
 
         forbidden = [
             re.compile(r"(?i)\b(?:src|href|action)\s*=\s*[\"']\s*https?://"),

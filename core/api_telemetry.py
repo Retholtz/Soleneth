@@ -40,6 +40,7 @@ VALID_FEATURE_TAGS = frozenset({
     "script_gen_optimizer",
     "elite_ambient_radio",
     "tier2_reasoning",
+    "image_generation",
     "unclassified",
 })
 
@@ -136,6 +137,10 @@ def get_model_pricing_per_million(
         return (0.75, 0.075, 3.75)
     if "gemini-helium" in m:
         return (1.50, 0.075, 7.50)
+    if "gemini-3-pro-image" in m or "gemini-3.1-pro-image" in m:
+        return (2.00, 0.20, 120.00)
+    if "gemini-nano-banana-3" in m or "gemini-nano-banana-2.1" in m or "nano-banana" in m:
+        return (1.50, 0.15, 30.00)
     if "gemini-4-neon" in m or "gemini-4-carbon" in m:
         return (2.50, 0.25, 15.00)
     if "transcribe" in m:

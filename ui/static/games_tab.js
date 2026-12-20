@@ -179,22 +179,27 @@ let _gameMemoryControlsWired = false;
 async function refreshModuleProfileToggles(gameId) {
     const card = document.getElementById('card-game-module-toggles');
     const container = document.getElementById('game-module-profile-toggles');
-    if (!container) return;
+    const voiceRow = document.getElementById('game-module-voice-toggles-row');
+    const voiceContainer = document.getElementById('game-module-voice-toggles');
+    const voiceStatusEl = document.getElementById('module-voice-toggles-save-status');
+    if (!container && !voiceContainer) return;
     if (!gameId || !window.pywebview?.api?.get_game_profile_toggles) {
         if (card) card.classList.add('hidden');
-        container.innerHTML = '';
+        if (container) container.innerHTML = '';
+        if (voiceRow) voiceRow.classList.add('hidden');
+        if (voiceContainer) voiceContainer.innerHTML = '';
+        if (voiceStatusEl) voiceStatusEl.textContent = '';
         return;
     }
     try {
         const res = await window.pywebview.api.get_game_profile_toggles(gameId);
         const toggles = (res && res.success && Array.isArray(res.toggles)) ? res.toggles : [];
-        if (!toggles.length || activeGameId !== gameId) {
-            if (card) card.classList.add('hidden');
-            container.innerHTML = '';
-            return;
-        }
-        container.innerHTML = '';
-        toggles.forEach(t => {
+        if (activeGameId !== gameId) return;
+
+        const voiceToggles = toggles.filter(t => String(t?.section || 'controls').toLowerCase() === 'voice');
+        const controlToggles = toggles.filter(t => String(t?.section || 'controls').toLowerCase() !== 'voice');
+
+        const buildToggleLabel = (t, statusEl) => {
             const lbl = document.createElement('label');
             lbl.className = 'game-multi-char-label';
             lbl.title = t.tooltip || '';
@@ -204,17 +209,35 @@ async function refreshModuleProfileToggles(gameId) {
             chk.addEventListener('change', async () => {
                 if (!window.pywebview?.api?.set_game_profile_flag) return;
                 const r = await window.pywebview.api.set_game_profile_flag(gameId, t.key, Boolean(chk.checked));
-                if (r && r.success && currentGamesData?.profiles?.[gameId]) {
-                    currentGamesData.profiles[gameId][t.key] = Boolean(chk.checked);
+                if (r && r.success) {
+                    if (currentGamesData?.profiles?.[gameId]) {
+                        currentGamesData.profiles[gameId][t.key] = Boolean(chk.checked);
+                    }
+                    if (statusEl) {
+                        statusEl.textContent = 'Saved';
+                        setTimeout(() => { if (statusEl && statusEl.textContent === 'Saved') statusEl.textContent = ''; }, 1800);
+                    }
                 }
             });
             const span = document.createElement('span');
-            span.textContent = t.label || t.key;
+            span.textContent = t.icon ? `${t.icon} ${t.label || t.key}` : (t.label || t.key);
             lbl.appendChild(chk);
             lbl.appendChild(span);
-            container.appendChild(lbl);
-        });
-        if (card) card.classList.remove('hidden');
+            return lbl;
+        };
+
+        if (voiceContainer) {
+            voiceContainer.innerHTML = '';
+            if (voiceStatusEl) voiceStatusEl.textContent = '';
+            voiceToggles.forEach(t => voiceContainer.appendChild(buildToggleLabel(t, voiceStatusEl)));
+        }
+        if (voiceRow) voiceRow.classList.toggle('hidden', voiceToggles.length === 0);
+
+        if (container) {
+            container.innerHTML = '';
+            controlToggles.forEach(t => container.appendChild(buildToggleLabel(t, null)));
+        }
+        if (card) card.classList.toggle('hidden', controlToggles.length === 0);
     } catch (e) {
         console.error('Failed loading module profile toggles:', e);
     }

@@ -383,6 +383,73 @@ class TestSpeakerLabels(unittest.TestCase):
 
         self.assertIn("item.speaker_label", app_src)
 
+    def test_non_conversation_events_filtered_and_compaction_silent(self):
+        from tests._helpers import REPO_ROOT
+
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge._is_shutting_down = False
+        bridge._js_lock = threading.RLock()
+        bridge._js_dispatcher_thread = None
+        bridge._js_event_queue = queue.Queue()
+        bridge._companion_recent_transcript = collections.deque(maxlen=20)
+        broadcasts = []
+        bridge._companion_server = SimpleNamespace(
+            broadcast=lambda ev, data: broadcasts.append((ev, data))
+        )
+        vr_hud = HUDBridge.__new__(HUDBridge)
+        vr_hud._vr_hud_captions = []
+        bridge._hud_bridge = vr_hud
+        bridge._window = None
+        bridge._overlay_window = None
+
+        bridge._on_engine_event(
+            "chat_event",
+            {"type": "system", "content": "Context compacted silently."},
+        )
+        bridge._on_engine_event(
+            "chat_event",
+            {"type": "tool", "name": "Game Macro", "content": "Executed macro."},
+        )
+        bridge._on_engine_event(
+            "chat_event",
+            {"type": "error", "content": "Diagnostic error"},
+        )
+        bridge._is_shutting_down = True
+        bridge._js_event_queue.put(None)
+
+        self.assertEqual(len(bridge._companion_recent_transcript), 0)
+        self.assertEqual(broadcasts, [])
+        self.assertEqual(vr_hud._vr_hud_captions, [])
+
+        repo_root = str(REPO_ROOT)
+        with open(os.path.join(repo_root, "core", "engine.py"), "r", encoding="utf-8") as fh:
+            engine_src = fh.read()
+        self.assertNotIn("Context compacted into 4-6 operational state bullets.", engine_src)
+        self.assertNotIn("Context compacted seamlessly. Active session re-anchored", engine_src)
+
+        turn_complete_idx = engine_src.find('self.notify("agent_turn_complete"')
+        clear_buf_guard_idx = engine_src.find(
+            "if self._kill_playback_flag or not self._get_tts_playback_lock().locked():"
+        )
+        needs_rot_idx = engine_src.find(
+            "if self.session_lifecycle.needs_rotation(duration_override=900.0, turns_override=24):"
+        )
+        self.assertGreater(turn_complete_idx, 0)
+        self.assertGreater(clear_buf_guard_idx, turn_complete_idx)
+        self.assertGreater(needs_rot_idx, clear_buf_guard_idx)
+
+        with open(os.path.join(repo_root, "ui", "static", "app.js"), "r", encoding="utf-8") as fh:
+            app_src = fh.read()
+        with open(os.path.join(repo_root, "ui", "static", "companion.js"), "r", encoding="utf-8") as fh:
+            companion_src = fh.read()
+
+        self.assertIn(
+            'if (itemType !== "user" && itemType !== "assistant" && itemType !== "error")',
+            app_src,
+        )
+        self.assertIn("items.filter((x) => x && (x.type === 'user' || x.type === 'assistant'))", companion_src)
+        self.assertIn("if (!data || (data.type !== 'user' && data.type !== 'assistant')) return;", companion_src)
+
 
 if __name__ == "__main__":
     unittest.main()

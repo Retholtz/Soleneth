@@ -31,6 +31,7 @@ from .eddn_sync import EddnUploaderWorker
 from .engineering_shopping import EngineeringShoppingManager, normalize_shopping_item_input
 from .journal_indexer import JournalIndexer
 from .massacre_tracker import MassacreStackTracker, coerce_valid_db_path
+from .mission_tracker import MissionTracker
 from .material_optimizer import (
     optimize_material_trades,
     parse_ship_build_json,
@@ -351,6 +352,7 @@ class EliteDangerousExtension(GameExtension):
         self.bgs_powerplay: BgsPowerplayTracker = BgsPowerplayTracker()
         self.surface_nav: SurfaceNavManager = SurfaceNavManager()
         self.massacre_tracker: Optional[MassacreStackTracker] = None
+        self.mission_tracker: Optional[MissionTracker] = None
         self.underworld: Optional[UnderworldManager] = None
         self._profile_extras_cache: Dict[str, Any] = {}
         self._live_carrier_stats: Optional[Dict[str, Any]] = None
@@ -510,35 +512,156 @@ class EliteDangerousExtension(GameExtension):
                 pass
         return st_name, st_type
 
+    def get_crew_voice_filter_profile(
+        self,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        profile: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Applies an encrypted ship-to-suit/SRV comms filter to crew voices whenever
+        the Commander is on foot or driving the single-seat SRV, unless disabled
+        via the `secure_comms_remote_filter` profile toggle.
+        """
+        st = state_snapshot if isinstance(state_snapshot, dict) else {}
+        prof = profile if isinstance(profile, dict) else {}
+        if not bool(prof.get("secure_comms_remote_filter", True)):
+            return None
+        if bool(st.get("on_foot")) or bool(st.get("in_srv")):
+            return {
+                "preset": "secure_comms",
+                "low_hz": 220.0,
+                "high_hz": 4200.0,
+                "drive": 1.18,
+                "include_chirps": True,
+            }
+        return None
+
+    def describe_chitchat_context(
+        self,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        event_type: str = "",
+        profile: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Shifts crew chatter perspective when the Commander is away from the ship
+        (on foot or in the single-seat SRV) so the crew speaks over encrypted remote
+        comms instead of talking about docking clamps or empty cargo holds.
+        """
+        st = state_snapshot if isinstance(state_snapshot, dict) else {}
+        star_sys = str(st.get("star_system") or "").strip()
+        stn_name, _ = self._resolve_live_station_context(st)
+        body = str(st.get("body") or "").strip()
+        ship_name = str(
+            st.get("ship_display_name") or st.get("ship_name") or st.get("ship") or "the ship"
+        ).strip()
+
+        if bool(st.get("on_foot")):
+            if bool(st.get("on_foot_social_space")):
+                sub_loc = f"inside the station concourse / social space at {stn_name or star_sys or 'the port'}"
+            elif bool(st.get("on_foot_in_hangar")):
+                sub_loc = f"in the docking hangar at {stn_name or star_sys or 'the port'}"
+            elif bool(st.get("on_foot_exterior")) or bool(st.get("on_foot_on_planet")):
+                sub_loc = f"out on foot at {stn_name or body or star_sys or 'the planetary surface'}"
+            elif bool(st.get("on_foot_in_station")):
+                sub_loc = f"on foot inside {stn_name or star_sys or 'the station'}"
+            else:
+                sub_loc = f"on foot near {stn_name or body or star_sys or 'the landing site'}"
+
+            env_cues: List[str] = []
+            if bool(st.get("low_oxygen")):
+                env_cues.append("low suit oxygen")
+            if bool(st.get("low_health")):
+                env_cues.append("low suit health")
+            if bool(st.get("is_in_danger")) or bool(st.get("in_combat")):
+                env_cues.append("active threat nearby")
+            if bool(st.get("very_cold")):
+                env_cues.append("extreme cold")
+            elif bool(st.get("cold")):
+                env_cues.append("cold environment")
+            if bool(st.get("very_hot")):
+                env_cues.append("extreme heat")
+            elif bool(st.get("hot")):
+                env_cues.append("hot environment")
+            if bool(st.get("breathable_atmosphere")):
+                env_cues.append("breathable atmosphere")
+            env_part = f" ({', '.join(env_cues)})" if env_cues else ""
+
+            return {
+                "context_mode": "on_foot",
+                "phase_override": (
+                    f"Commander is ON FOOT {sub_loc}{env_part}; "
+                    f"the crew is back aboard {ship_name} talking over encrypted suit comms"
+                ),
+                "grounding": (
+                    "ON-FOOT ENCRYPTED SUIT COMMS RULE: The Commander is currently ON FOOT away from the ship, "
+                    "while you and the crew remain aboard the parked ship speaking over a secure ship-to-suit radio link. "
+                    "DO NOT talk about ship docking clamps, landing pads, empty cargo holds, cargo racks, ship thrusters, "
+                    "or flying the ship. Focus instead on suit/ground overwatch, settlement/concourse/exobiology vibes, "
+                    "or playful ship-side check-ins (e.g., coffee getting cold on the bridge, keeping the engines warm, "
+                    "holding the ramp ready for a fast dust-off)."
+                ),
+                "suppress_cargo_grounding": True,
+                "suppress_route_grounding": True,
+                "suppress_ship_status_context": True,
+                "prefer_screen_peek": True,
+            }
+
+        if bool(st.get("in_srv")):
+            surf_loc = body or stn_name or star_sys or "the planetary surface"
+            return {
+                "context_mode": "srv",
+                "phase_override": (
+                    f"Commander is driving the single-seat SRV across {surf_loc}; "
+                    f"the crew is back aboard {ship_name} monitoring over encrypted comms"
+                ),
+                "grounding": (
+                    "SINGLE-SEAT SRV ENCRYPTED COMMS RULE: The Commander is driving solo in the single-seat SRV "
+                    "on the planetary surface while you and the crew remain aboard the ship speaking over a secure comms link. "
+                    "DO NOT talk about ship docking clamps, ship cargo holds, mail slots, or flying the main ship. "
+                    "Focus on SRV driving, low-G terrain jumps, turret/wave-scanner prospecting, rough landings, "
+                    "surface geology/exobiology, or ship-side overwatch/recall banter."
+                ),
+                "suppress_cargo_grounding": True,
+                "suppress_route_grounding": True,
+                "suppress_ship_status_context": True,
+                "prefer_screen_peek": False,
+            }
+
+        return None
+
     def describe_chitchat_grounding(
         self,
         state_snapshot: Optional[Dict[str, Any]] = None,
         event_type: str = "",
     ) -> str:
-        st_name, st_type = self._resolve_live_station_context(state_snapshot)
-        if str(event_type or "").strip().lower() == "approachsettlement" and not st_type:
-            st_type = "OnFootSettlement"
-        if station_has_mail_slot(st_type, st_name):
-            dock_rule = (
-                f" DOCKING FACILITY: {st_name or 'Station'} ({st_type}) is an enclosed starport/asteroid base "
-                "(mail slot present)."
-            )
-        elif st_name or st_type:
-            dock_rule = (
-                f" DOCKING FACILITY RULE: Current/approached facility '{st_name or 'landing site'}' "
-                f"({st_type or 'open-pad facility'}) has EXPOSED OPEN EXTERIOR LANDING PADS — it has "
-                "NO mail slot, NO orbital slot, and NO enclosed access corridor. NEVER mention a mail slot, "
-                "mailslot, orbital slot, toast rack, or docking corridor here."
-            )
-        else:
-            dock_rule = (
-                " DOCKING TERMINOLOGY RULE: NEVER mention a mail slot, mailslot, orbital slot, or toast rack "
-                "unless actively at a Large Starport (Coriolis/Orbis/Ocellus) or Asteroid Base. "
-                "Settlements, Planetary Ports, Outposts, Fleet Carriers, Squadron Carriers, and Megaships have "
-                "open exterior pads with NO mail slot."
-            )
+        st_chk = state_snapshot if isinstance(state_snapshot, dict) else {}
+        remote_mode = bool(st_chk.get("on_foot")) or bool(st_chk.get("in_srv"))
+        dock_rule = ""
+        if not remote_mode:
+            st_name, st_type = self._resolve_live_station_context(st_chk)
+            if str(event_type or "").strip().lower() == "approachsettlement" and not st_type:
+                st_type = "OnFootSettlement"
+            if station_has_mail_slot(st_type, st_name):
+                dock_rule = (
+                    f" DOCKING FACILITY: {st_name or 'Station'} ({st_type}) is an enclosed starport/asteroid base "
+                    "(mail slot present)."
+                )
+            elif st_name or st_type:
+                dock_rule = (
+                    f" DOCKING FACILITY RULE: Current/approached facility '{st_name or 'landing site'}' "
+                    f"({st_type or 'open-pad facility'}) has EXPOSED OPEN EXTERIOR LANDING PADS — it has "
+                    "NO mail slot, NO orbital slot, and NO enclosed access corridor. NEVER mention a mail slot, "
+                    "mailslot, orbital slot, toast rack, or docking corridor here."
+                )
+            else:
+                dock_rule = (
+                    " DOCKING TERMINOLOGY RULE: NEVER mention a mail slot, mailslot, orbital slot, or toast rack "
+                    "unless actively at a Large Starport (Coriolis/Orbis/Ocellus) or Asteroid Base. "
+                    "Settlements, Planetary Ports, Outposts, Fleet Carriers, Squadron Carriers, and Megaships have "
+                    "open exterior pads with NO mail slot."
+                )
 
-        star_sys = str((state_snapshot or {}).get("star_system") or "").strip()
+        star_sys = str(st_chk.get("star_system") or "").strip()
         if star_sys and star_sys.lower() not in ("unknown", "—", "none"):
             body_grounding = ""
             radio = getattr(self, "ambient_radio", None)
@@ -565,7 +688,7 @@ class EliteDangerousExtension(GameExtension):
                 except Exception:
                     body_grounding = ""
             if body_grounding:
-                return f"{dock_rule} {body_grounding}"
+                return f"{dock_rule} {body_grounding}".strip()
 
         return dock_rule
 
@@ -663,6 +786,13 @@ class EliteDangerousExtension(GameExtension):
                 logger.debug("[ED_EXT] Error starting journal_indexer: %s", e)
 
         self._ensure_massacre_tracker(game_manager)
+        try:
+            m_tracker = self._ensure_mission_tracker(game_manager)
+            jdir_m = self._resolve_journal_dir(game_manager)
+            if jdir_m:
+                m_tracker.rehydrate_from_journals(jdir_m)
+        except Exception as e:
+            logger.debug("[ED_EXT] Error rehydrating mission_tracker: %s", e)
 
         try:
             jdir = self._resolve_journal_dir(game_manager)
@@ -718,6 +848,11 @@ class EliteDangerousExtension(GameExtension):
                 self.massacre_tracker.close()
             except Exception as e:
                 logger.debug("[ED_EXT] Error closing massacre_tracker: %s", e)
+        if self.mission_tracker is not None:
+            try:
+                self.mission_tracker.close()
+            except Exception as e:
+                logger.debug("[ED_EXT] Error closing mission_tracker: %s", e)
 
     def _read_modules_info_capabilities(
         self,
@@ -787,6 +922,17 @@ class EliteDangerousExtension(GameExtension):
         elif target_db and os.path.abspath(target_db) != os.path.abspath(self.massacre_tracker.db_path):
             self.massacre_tracker.rebind_db(target_db)
         return self.massacre_tracker
+
+    def _ensure_mission_tracker(self, game_manager: Any = None) -> MissionTracker:
+        gm = game_manager or self.game_manager
+        indexer = self.journal_indexer or (getattr(gm, "ed_journal_indexer", None) if gm is not None else None)
+        raw_db = getattr(indexer, "db_path", None) if indexer is not None else None
+        target_db = coerce_valid_db_path(raw_db)
+        if self.mission_tracker is None:
+            self.mission_tracker = MissionTracker(db_path=target_db)
+        elif target_db and os.path.abspath(target_db) != os.path.abspath(self.mission_tracker.db_path):
+            self.mission_tracker.rebind_db(target_db)
+        return self.mission_tracker
 
     def _ensure_underworld(self, game_manager: Any = None) -> UnderworldManager:
         gm = game_manager or self.game_manager
@@ -894,6 +1040,10 @@ class EliteDangerousExtension(GameExtension):
                     self.callouts.emit_massacre_stack_ready(game_id, ready_stack)
         except Exception as e:
             logger.debug("[ED_EXT] massacre_tracker.handle_journal_event error: %s", e)
+        try:
+            self._ensure_mission_tracker(self.game_manager).handle_journal_event(event_type, raw_event)
+        except Exception as e:
+            logger.debug("[ED_EXT] mission_tracker.handle_journal_event error: %s", e)
 
         ev_name = str(event_type or (raw_event.get("event") if isinstance(raw_event, dict) else "") or "").strip()
         if isinstance(raw_event, dict):
@@ -1640,6 +1790,7 @@ class EliteDangerousExtension(GameExtension):
         shopping_payload = self._build_shopping_list_payload(gm)
         ed_material_trades = self._compute_material_trades_payload(shopping_payload)
         ed_massacre_stacks = self._ensure_massacre_tracker(gm).build_snapshot()
+        ed_active_missions = self._ensure_mission_tracker(gm).build_snapshot()
         cur_sys = str(telemetry.get("star_system") or "").strip() if isinstance(telemetry, dict) else ""
         user_nav_route = self._read_user_nav_route(current_system=cur_sys)
         has_carrier_poi = self._has_carrier_poi_or_config(prof, extras, plotter=self.plotter)
@@ -1673,6 +1824,7 @@ class EliteDangerousExtension(GameExtension):
             "shopping_list": shopping_payload,
             "ed_material_trades": ed_material_trades,
             "ed_massacre_stacks": ed_massacre_stacks,
+            "ed_active_missions": ed_active_missions,
             "unsold_data": unsold_data,
             "ed_surface_nav": ed_surface_nav,
             "user_nav_route": user_nav_route,
@@ -2209,6 +2361,21 @@ class EliteDangerousExtension(GameExtension):
         )
         def get_massacre_stack_status() -> Dict[str, Any]:
             snap = ext._ensure_massacre_tracker(game_manager).build_snapshot()
+            return {"success": True, **snap}
+
+        @dispatcher.register(
+            name="get_active_missions",
+            description=(
+                "Returns all currently active in-game missions (combat, haulage, courier, passenger, Odyssey on-foot, "
+                "mining, salvage, exploration) with destinations, rewards, deadlines, and progress."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {},
+            },
+        )
+        def get_active_missions() -> Dict[str, Any]:
+            snap = ext._ensure_mission_tracker(game_manager).build_snapshot()
             return {"success": True, **snap}
 
         @dispatcher.register(
@@ -4050,6 +4217,43 @@ class EliteDangerousExtension(GameExtension):
             }
 
         if action == "plot_cg_course":
+            sys_name = str(data.get("system") or data.get("system_name") or "").strip()
+            async_run = bool(data.get("async_run", True))
+            res = self._plot_system_in_galaxy_map(
+                sys_name,
+                game_manager=gm,
+                engine=engine,
+                async_run=async_run,
+            )
+            return {**res, "ext_action": action}
+
+        if action == "refresh_missions":
+            tracker = self._ensure_mission_tracker(gm)
+            jdir_m = self._resolve_journal_dir(gm)
+            replayed = tracker.rehydrate_from_journals(jdir_m) if jdir_m else 0
+            snap = tracker.build_snapshot()
+            return {
+                "success": True,
+                "ok": True,
+                "ext_action": action,
+                "replayed": replayed,
+                "ed_active_missions": snap,
+            }
+
+        if action == "clear_missions":
+            tracker = self._ensure_mission_tracker(gm)
+            expired_only = bool(data.get("expired_only", False))
+            removed = tracker.clear_missions(expired_only=expired_only)
+            snap = tracker.build_snapshot()
+            return {
+                "success": True,
+                "ok": True,
+                "ext_action": action,
+                "removed": removed,
+                "ed_active_missions": snap,
+            }
+
+        if action == "plot_mission_course":
             sys_name = str(data.get("system") or data.get("system_name") or "").strip()
             async_run = bool(data.get("async_run", True))
             res = self._plot_system_in_galaxy_map(

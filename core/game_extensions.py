@@ -149,6 +149,38 @@ class GameExtension:
         """
         return None
 
+    def get_crew_voice_filter_profile(
+        self,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        profile: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Optional hook returning a voice DSP filter spec (e.g. secure remote comms link)
+        for crew TTS when the player is away from the crew/bridge, or None for clean audio.
+        """
+        return None
+
+    def describe_chitchat_context(
+        self,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        event_type: str = "",
+        profile: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Optional hook returning a game-specific chatter context override dict:
+        {
+            "context_mode": str,                  # key into module chitchat_context_decks
+            "phase_override": str,                # replaces generic docked/cruising phase string
+            "grounding": str,                     # extra grounding rules appended to prompt
+            "suppress_cargo_grounding": bool,     # hides ship cargo hold grounding
+            "suppress_route_grounding": bool,     # hides ship route plotter grounding
+            "suppress_ship_status_context": bool, # omits empty-cargo summary in idle loop
+            "prefer_screen_peek": bool,           # allows screen peek on relevant idle turns
+        }
+        Return None for default behavior.
+        """
+        return None
+
     def enrich_panel_telemetry(
         self,
         game_id: str,

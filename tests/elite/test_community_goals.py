@@ -231,19 +231,23 @@ class TestCommunityGoalsEngineAndUi(unittest.TestCase):
         self.assertEqual(plot_res["system"], "Alioth")
         mock_plot.assert_called_once()
 
-    def test_cg_card_is_at_top_of_bgs_pp_tab_in_bridge_and_companion(self):
+    def test_cg_card_is_in_missions_tab_in_bridge_and_companion(self):
         panel_html = (ED_MODULE_DIR / "panel.html").read_text(encoding="utf-8")
-        p_tab = panel_html.index('<div id="pane-bgs_pp"')
+        p_tab = panel_html.index('<div id="pane-missions"')
+        p_active = panel_html.index('id="missionsActiveCard"', p_tab)
+        p_ms = panel_html.index('id="massacreStackDetails"', p_tab)
         p_cg = panel_html.index('id="bgsCommunityGoalsCard"', p_tab)
-        p_pp = panel_html.index('id="ppPledgeCard"', p_tab)
-        self.assertLess(p_cg, p_pp)
+        self.assertLess(p_active, p_ms)
+        self.assertLess(p_ms, p_cg)
         self.assertIn("data-cg-plot=", panel_html)
 
         comp_html = (ED_MODULE_DIR / "companion.html").read_text(encoding="utf-8")
-        c_tab = comp_html.index('<section id="pane-bgs_pp"')
+        c_tab = comp_html.index('<section id="pane-missions"')
+        c_active = comp_html.index('id="phoneMissionsCard"', c_tab)
+        c_ms = comp_html.index('id="phoneMassacreStackDetails"', c_tab)
         c_cg = comp_html.index('id="phoneCgCard"', c_tab)
-        c_pp = comp_html.index('id="phonePpPledgeBody"', c_tab)
-        self.assertLess(c_cg, c_pp)
+        self.assertLess(c_active, c_ms)
+        self.assertLess(c_ms, c_cg)
         self.assertIn("data-cg-plot=", comp_html)
 
 

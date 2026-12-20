@@ -2590,7 +2590,9 @@ class GameManager:
                             "key": k,
                             "label": str(item.get("label") or k),
                             "tooltip": str(item.get("tooltip") or ""),
-                            "enabled": bool(profile.get(k, False)),
+                            "icon": str(item.get("icon") or "").strip(),
+                            "section": str(item.get("section") or "controls").strip().lower(),
+                            "enabled": bool(profile.get(k, bool(item.get("default", False)))),
                         })
         except Exception:
             pass
@@ -5421,8 +5423,8 @@ class GameManager:
         res["previous_frequency"] = profile.get("chitchat_previous_frequency", "")
         return res
 
-    def record_chitchat_history(self, game_id: str, entry: str, max_entries: int = 250) -> None:
-        """Persists up to 250 recent Chit-Chat joke/fact/topic entries so Soleneth avoids repeating itself across sessions."""
+    def record_chitchat_history(self, game_id: str, entry: str, max_entries: int = 1000) -> None:
+        """Persists up to 1,000 recent Chit-Chat entries so Soleneth avoids repeating itself across sessions."""
         clean = str(entry or "").strip()[:180]
         if not game_id or not clean:
             return
@@ -5435,6 +5437,56 @@ class GameManager:
                 hist = []
             hist.append(clean)
             profile["chitchat_history"] = hist[-max(10, int(max_entries)):]
+            self._save_profiles(self.data, target_game_id=game_id)
+
+    def get_chitchat_deck_usage(self, game_id: str) -> Dict[str, Dict[str, Any]]:
+        """Returns persisted per-deck topic usage timestamps for cross-session cooldown rotation."""
+        with self._lock:
+            profile = self.get_profile(game_id) if game_id else None
+            raw = profile.get("chitchat_deck_usage") if isinstance(profile, dict) else None
+            if not isinstance(raw, dict):
+                return {}
+            return {
+                str(dk): {str(tk): dict(tv) for tk, tv in dv.items() if isinstance(tv, dict)}
+                for dk, dv in raw.items()
+                if isinstance(dv, dict)
+            }
+
+    def record_chitchat_deck_usage(
+        self,
+        game_id: str,
+        deck_name: str,
+        topic_text: str,
+        max_per_deck: int = 400,
+    ) -> None:
+        """Records when a curated deck topic was last used so it rotates persistently across restarts."""
+        dk = str(deck_name or "").strip().lower()
+        clean_topic = re.sub(r"^\[[^\]]+\]\s*", "", str(topic_text or "").strip())
+        if not game_id or not dk or not clean_topic:
+            return
+        topic_key = clean_topic[:80].strip().lower()
+        label = clean_topic[:100].strip()
+        cap = max(20, int(max_per_deck or 400))
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return
+            all_usage = profile.setdefault("chitchat_deck_usage", {})
+            if not isinstance(all_usage, dict):
+                all_usage = {}
+                profile["chitchat_deck_usage"] = all_usage
+            deck_map = all_usage.setdefault(dk, {})
+            if not isinstance(deck_map, dict):
+                deck_map = {}
+                all_usage[dk] = deck_map
+            deck_map[topic_key] = {"ts": time.time(), "label": label}
+            if len(deck_map) > cap:
+                ordered = sorted(
+                    deck_map.items(),
+                    key=lambda kv: float((kv[1] or {}).get("ts", 0.0) if isinstance(kv[1], dict) else 0.0),
+                    reverse=True,
+                )
+                all_usage[dk] = dict(ordered[:cap])
             self._save_profiles(self.data, target_game_id=game_id)
 
     # --- Ambient Radio Chatter Settings (Per-Game Profile Persistence) ---

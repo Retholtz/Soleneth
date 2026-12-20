@@ -205,7 +205,8 @@ class TestModuleImportExportAndAutoBuild(unittest.TestCase):
         self.assertIsInstance(vr_presets, dict)
         self.assertEqual(set(vr_presets.keys()), {"Combat", "Exploration", "Docked", "On Foot"})
         self.assertIsInstance(sanitized.get("profile_toggles"), list)
-        self.assertEqual(sanitized.get("profile_toggles"), [])
+        toggle_keys = [t.get("key") for t in sanitized["profile_toggles"] if isinstance(t, dict)]
+        self.assertIn("secure_comms_remote_filter", toggle_keys)
         self.assertIsInstance(sanitized.get("default_character_roster"), list)
         self.assertTrue(len(sanitized["default_character_roster"]) > 0)
         self.assertIsInstance(sanitized.get("local_profile"), dict)

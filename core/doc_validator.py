@@ -29,6 +29,7 @@ VALID_LAYOUT_TYPES = frozenset({
     "title_roadmap",
     "bullets",
     "bullets_plus_chart",
+    "bullets_plus_image",
     "table_slide",
     "case_cards",
     "summary_rules",
@@ -93,10 +94,11 @@ def format_lecture_spec_schema_prompt() -> str:
         '      "slide_number": 1,\n'
         '      "module_id": 1,\n'
         '      "title": "Plain text slide title (no Markdown)",\n'
-        '      "layout_type": "title_roadmap | bullets | bullets_plus_chart | table_slide | case_cards | summary_rules",\n'
+        '      "layout_type": "title_roadmap | bullets | bullets_plus_chart | bullets_plus_image | table_slide | case_cards | summary_rules",\n'
         '      "bullets": ["Concise, complete audience-facing phrase (MAX 5 bullets, <= 22 words each, ZERO Markdown/backticks, explicit leading zeros like 0.1 U/kg)"],\n'
         '      "table": {"title": "Optional table title", "headers": ["Col 1", "Col 2"], "rows": [["v1", "v2"]]},\n'
         '      "chart_spec": {"title": "Chart Title", "chart_type": "line | bar | grouped_bar", "x_label": "X", "y_label": "Y", "series": [{"name": "S1", "x": [0, 1], "y": [10, 20]}], "annotations": [], "smooth_continuous": true},\n'
+        '      "image_spec": {"prompt": "Optional conceptual diagram/illustration prompt (NO quantitative data charts — use chart_spec for data!)", "caption": "Short figure caption", "aspect_ratio": "16:9"},\n'
         '      "cards": [{"title": "Case 1 (PGY-1)", "items": ["Concise complete line 1", "Concise complete line 2"]}],\n'
         '      "speaker_notes": "Full attending script, Socratic questions, clinical pearls, and citations (NEVER put attending prompts in bullets[])"\n'
         "    }\n"
@@ -116,6 +118,7 @@ def format_lecture_spec_schema_prompt() -> str:
         "- Every bullet in `bullets[]` MUST be a complete, standalone audience-facing phrase (MAX 5 bullets/slide, <= 22 words each, NO backticks, NO `**`, NO `...` truncation, ALWAYS include leading zero on decimals like `0.1 U/kg`).\n"
         "- Multi-case slides (e.g. PGY-1/2/3 vignettes) MUST use `layout_type: 'case_cards'` with structured `cards[]` items so nothing overflows or drops.\n"
         "- Every `chart_spec` with `smooth_continuous: true` MUST have smooth numeric `y` arrays with no abrupt piecewise jumps.\n"
+        "- Use `chart_spec` for ALL quantitative data, graphs, curves, and numeric comparisons (rendered via 300-DPI matplotlib). Use optional `image_spec` ONLY for conceptual diagrams, mechanisms, architecture flows, or hero visuals (never set both `chart_spec` and `image_spec` on the same slide).\n"
         "- `canonical_facts` values MUST be concise, exact threshold/rule strings (e.g. `'>= 200 mg/dL'`, `'< 3.5 mEq/L'`, `'140–180 mg/dL'`) — NOT long multi-clause prose sentences.\n"
         "- `handout_sections[]` MUST use `rules` (list of strings) and `tables` (list of `{title, headers, rows}`), using the EXACT same thresholds/numbers as `canonical_facts` and `slides[]` (never outdated guidelines).\n"
     )

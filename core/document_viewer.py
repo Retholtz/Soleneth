@@ -1384,7 +1384,7 @@ def render_file_preview(filepath: str, filename: str = "") -> Dict[str, Any]:
             with open(abs_fp, "r", encoding="utf-8", errors="replace") as f:
                 plain_text = f.read()
             from tools.clipboard import markdown_to_html_for_clipboard
-            rendered_html = markdown_to_html_for_clipboard(plain_text)
+            rendered_html = markdown_to_html_for_clipboard(plain_text, base_dir=os.path.dirname(abs_fp))
             for line in plain_text.splitlines()[:10]:
                 s = line.strip()
                 if s.startswith("# "):

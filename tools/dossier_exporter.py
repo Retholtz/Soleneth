@@ -157,7 +157,7 @@ def get_dossier_details(filename: str) -> Dict[str, Any]:
             content = f.read()
         meta = _parse_dossier_summary(fpath, os.path.basename(fpath))
         from tools.clipboard import markdown_to_html_for_clipboard
-        rendered_html = markdown_to_html_for_clipboard(content)
+        rendered_html = markdown_to_html_for_clipboard(content, base_dir=os.path.dirname(fpath))
         return {
             "status": "success",
             "dossier": {
