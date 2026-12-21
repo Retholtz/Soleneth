@@ -181,6 +181,21 @@ class GameExtension:
         """
         return None
 
+    def resolve_event_chatter_routing(
+        self,
+        game_id: str,
+        event_type: str,
+        raw_event: Dict[str, Any],
+        state_snapshot: Dict[str, Any],
+    ) -> Optional[str]:
+        """
+        Optional hook allowing an extension that handles ambient/ATC callouts on telemetry
+        events to coordinate speaker ownership with CompanionChitChatManager.
+        Return "suppress" (extension handled or rolled quiet), "force_crew" (extension
+        rolled Ship Crew so ChitChat should bypass event_prob/cooldown gating), or None.
+        """
+        return None
+
     def enrich_panel_telemetry(
         self,
         game_id: str,
@@ -189,6 +204,15 @@ class GameExtension:
     ) -> Optional[Dict[str, Any]]:
         """Optional hook allowing an active extension to attach extra read-only telemetry blocks for the custom panel."""
         return None
+
+    def describe_live_telemetry_context(
+        self,
+        game_id: str,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        profile: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Optional concise live objectives/missions/context summary injected into PTT telemetry and contextual crew chatter."""
+        return ""
 
     def get_system_prompt_hint(
         self,

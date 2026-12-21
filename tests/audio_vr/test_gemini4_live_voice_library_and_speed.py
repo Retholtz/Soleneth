@@ -1205,6 +1205,321 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
         self.assertEqual(retry_pcm, [clean_bytes])
         eng_retry._handle_tts_failure.assert_not_called()
 
+    def test_proactive_economy_tts_chunk_consolidation_keeps_ptt_limit(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from core.engine import SolenethEngine
+
+        two_sent_callout = (
+            "Clamps are off and the pad is dropping away cleanly right now. "
+            "All perimeter sensors look quiet on the ridge, so we have a clear climb window with plenty of margin to reach high orbit before any patrol notices our departure."
+        )
+        # Length is ~245 chars: >180 (PTT single-chunk limit), <=500 (proactive single-chunk limit)
+        self.assertGreater(len(two_sent_callout), 180)
+        self.assertLessEqual(len(two_sent_callout), 500)
+
+        # Default (PTT) preserves tight 160-char first-chunk / 180-char single-chunk limit
+        ptt_chunks = SolenethEngine._split_economy_tts_chunks(two_sent_callout)
+        self.assertEqual(len(ptt_chunks), 2)
+        self.assertLessEqual(len(ptt_chunks[0]), 160)
+
+        def _make_eng():
+            eng = MagicMock(spec=SolenethEngine)
+            eng.is_running = True
+            eng._kill_playback_flag = False
+            eng._text_queue = asyncio.Queue()
+            eng.get_voice_pace = MagicMock(return_value="natural")
+            eng.is_game_economy_mode_active = MagicMock(return_value=True)
+            eng._resolve_active_feature_tag = MagicMock(return_value="game_ptt_copilot")
+            eng._extract_pcm_24k_from_audio_bytes = MagicMock(side_effect=lambda raw: raw)
+            eng._handle_tts_failure = MagicMock()
+            eng._split_economy_tts_chunks = SolenethEngine._split_economy_tts_chunks
+            eng._rest_tts_quota_cooldown_until = {}
+            return eng
+
+        # 1. consolidate_economy_chunks=False -> 2 REST calls (PTT path)
+        eng_ptt = _make_eng()
+        ptt_req_texts = []
+
+        async def _ptt_gen(model=None, contents=None, config=None):
+            ptt_req_texts.append(contents.parts[0].text)
+            return SimpleNamespace(
+                candidates=[SimpleNamespace(content=SimpleNamespace(parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"\x01\x02" * 50))]))]
+            )
+
+        cli_ptt = MagicMock()
+        cli_ptt.aio.models.generate_content = AsyncMock(side_effect=_ptt_gen)
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng_ptt,
+                text=two_sent_callout,
+                tts_engine="gemini-3.8-flash-tts",
+                voice_name="Sulafat",
+                client=cli_ptt,
+                on_pcm_chunk=lambda _c: None,
+                consolidate_economy_chunks=False,
+            )
+        )
+        self.assertEqual(len(ptt_req_texts), 2)
+
+        # 2. consolidate_economy_chunks=True -> 1 REST call (non-urgent proactive path)
+        eng_pro = _make_eng()
+        pro_req_texts = []
+
+        async def _pro_gen(model=None, contents=None, config=None):
+            pro_req_texts.append(contents.parts[0].text)
+            return SimpleNamespace(
+                candidates=[SimpleNamespace(content=SimpleNamespace(parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"\x03\x04" * 50))]))]
+            )
+
+        cli_pro = MagicMock()
+        cli_pro.aio.models.generate_content = AsyncMock(side_effect=_pro_gen)
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng_pro,
+                text=two_sent_callout,
+                tts_engine="gemini-3.8-flash-tts",
+                voice_name="Sulafat",
+                client=cli_pro,
+                on_pcm_chunk=lambda _c: None,
+                consolidate_economy_chunks=True,
+            )
+        )
+        self.assertEqual(len(pro_req_texts), 1)
+        self.assertEqual(pro_req_texts[0], two_sent_callout)
+
+    def test_detect_live_tts_clipped_tail_and_single_continuation(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from core.engine import SolenethEngine, _detect_live_tts_clipped_tail
+
+        # Real-world clipped tails from Seraphina & Worf
+        self.assertEqual(
+            _detect_live_tts_clipped_tail(
+                "Clamps are off and the pad is dropping away, Commander; pitch black down there without that power regulator humming in their grid.",
+                "Clamps are off and the pad is dropping away, Commander; pitch black down there without that power regulator",
+            ),
+            "humming in their grid.",
+        )
+        self.assertEqual(
+            _detect_live_tts_clipped_tail(
+                "Indeed, Seraphina—five hostile guards neutralized, the reactor stripped bare, and not a single patrol ship scrambled to contest our ascent.",
+                "Indeed, Seraphina—five hostile guards neutralized, the reactor stripped bare, and not a single patrol ship scrambled",
+            ),
+            "to contest our ascent.",
+        )
+        # Complete, minor ASR variation, missing/empty transcript, short phrase -> None
+        self.assertIsNone(
+            _detect_live_tts_clipped_tail(
+                "Indeed, Seraphina—five hostile guards neutralized, the reactor stripped bare, and not a single patrol ship scrambled to contest our ascent.",
+                "Indeed, Seraphina—five hostile guards neutralized, the reactor stripped bare, and not a single patrol ship scrambled to contest our ascend.",
+            )
+        )
+        self.assertIsNone(
+            _detect_live_tts_clipped_tail(
+                "Clamps are off and the pad is dropping away, Commander; pitch black down there without that power regulator humming in their grid.",
+                "",
+            )
+        )
+        self.assertIsNone(_detect_live_tts_clipped_tail("Copy that, Commander.", "Copy that"))
+
+        # Continuation wiring on gemini-live-1
+        def _make_live_eng():
+            eng = MagicMock(spec=SolenethEngine)
+            eng.is_running = True
+            eng._kill_playback_flag = False
+            eng._text_queue = asyncio.Queue()
+            eng.audio = MagicMock()
+            eng.user_memory = None
+            eng.config_getter = MagicMock(return_value={"api": {}})
+            eng.get_voice_pace = MagicMock(return_value="natural")
+            eng.is_game_economy_mode_active = MagicMock(return_value=False)
+            eng.is_ttrpg_session_active = MagicMock(return_value=False)
+            eng.game_engine = None
+            eng.game_mgr = None
+            eng.notify = MagicMock()
+            eng.kill_audio = MagicMock()
+            eng._handle_tts_failure = MagicMock()
+            eng._resolve_active_feature_tag = SolenethEngine._resolve_active_feature_tag.__get__(eng, SolenethEngine)
+            eng._resolve_live_model_id = MagicMock(return_value="gemini-live-1")
+            eng._build_live_thinking_config = SolenethEngine._build_live_thinking_config
+            eng._build_gemini_live_tts_config = SolenethEngine._build_gemini_live_tts_config.__get__(eng, SolenethEngine)
+            eng._prewarm_tts_live_session = AsyncMock()
+            return eng
+
+        # 1. Truncated Turn 1 -> logs warning & sends exactly ONE continuation on the SAME session
+        eng_clip = _make_live_eng()
+        full_line = "Clamps are off and the pad is dropping away, Commander; pitch black down there without that power regulator humming in their grid."
+        trunc_text = "Clamps are off and the pad is dropping away, Commander; pitch black down there without that power regulator"
+        pcm_turn1 = b"\x01\x02" * 400
+        pcm_turn2 = b"\x03\x04" * 200
+        sent_prompts = []
+        emitted_pcm = []
+        connect_calls = {"n": 0}
+
+        def _clip_connect(model=None, config=None):
+            connect_calls["n"] += 1
+
+            class _Ctx:
+                async def __aenter__(self_c):
+                    class _Sess:
+                        def __init__(self_s):
+                            self_s.call = 0
+
+                        async def send_client_content(self_s, turns=None, turn_complete=True):
+                            self_s.call += 1
+                            sent_prompts.append(turns.parts[0].text)
+
+                        def receive(self_s):
+                            turn_num = self_s.call
+
+                            async def _gen():
+                                if turn_num == 1:
+                                    yield SimpleNamespace(
+                                        server_content=SimpleNamespace(
+                                            output_transcription=SimpleNamespace(text=trunc_text),
+                                            model_turn=SimpleNamespace(
+                                                parts=[SimpleNamespace(inline_data=SimpleNamespace(data=pcm_turn1))]
+                                            ),
+                                            turn_complete=True,
+                                        ),
+                                        usage_metadata=None,
+                                    )
+                                else:
+                                    yield SimpleNamespace(
+                                        server_content=SimpleNamespace(
+                                            output_transcription=SimpleNamespace(text="humming in their grid."),
+                                            model_turn=SimpleNamespace(
+                                                parts=[SimpleNamespace(inline_data=SimpleNamespace(data=pcm_turn2))]
+                                            ),
+                                            turn_complete=True,
+                                        ),
+                                        usage_metadata=None,
+                                    )
+                            return _gen()
+                    return _Sess()
+
+                async def __aexit__(self_c, exc_type, exc, tb):
+                    return False
+            return _Ctx()
+
+        cli_clip = MagicMock()
+        cli_clip.aio.live.connect = MagicMock(side_effect=_clip_connect)
+        with self.assertLogs("Soleneth.Engine", level="WARNING") as cm:
+            asyncio.run(
+                SolenethEngine._stream_synthesize_speech_unlocked(
+                    eng_clip,
+                    text=full_line,
+                    tts_engine="gemini_live",
+                    voice_name="Sulafat",
+                    client=cli_clip,
+                    on_pcm_chunk=emitted_pcm.append,
+                )
+            )
+        self.assertEqual(connect_calls["n"], 1)
+        self.assertEqual(len(sent_prompts), 2)
+        self.assertIn("humming in their grid.", sent_prompts[1])
+        self.assertNotIn("Clamps are off", sent_prompts[1])
+        self.assertEqual(emitted_pcm, [pcm_turn1, pcm_turn2])
+        self.assertTrue(any("Truncated audio detected" in line for line in cm.output))
+
+        # 2. Complete or missing output_transcription -> NO continuation
+        for tr_obj in (SimpleNamespace(text=full_line), None):
+            eng_ok = _make_live_eng()
+            ok_prompts = []
+
+            def _ok_connect(model=None, config=None, _tr=tr_obj, _prompts=ok_prompts):
+                class _Ctx:
+                    async def __aenter__(self_c):
+                        class _Sess:
+                            async def send_client_content(self_s, turns=None, turn_complete=True):
+                                _prompts.append(turns.parts[0].text)
+
+                            def receive(self_s):
+                                async def _gen():
+                                    yield SimpleNamespace(
+                                        server_content=SimpleNamespace(
+                                            output_transcription=_tr,
+                                            model_turn=SimpleNamespace(
+                                                parts=[SimpleNamespace(inline_data=SimpleNamespace(data=pcm_turn1))]
+                                            ),
+                                            turn_complete=True,
+                                        ),
+                                        usage_metadata=None,
+                                    )
+                                return _gen()
+                        return _Sess()
+
+                    async def __aexit__(self_c, exc_type, exc, tb):
+                        return False
+                return _Ctx()
+
+            cli_ok = MagicMock()
+            cli_ok.aio.live.connect = MagicMock(side_effect=_ok_connect)
+            asyncio.run(
+                SolenethEngine._stream_synthesize_speech_unlocked(
+                    eng_ok,
+                    text=full_line,
+                    tts_engine="gemini_live",
+                    voice_name="Sulafat",
+                    client=cli_ok,
+                    on_pcm_chunk=lambda _c: None,
+                )
+            )
+            self.assertEqual(len(ok_prompts), 1)
+
+        # 3. Leak abort -> NO tail continuation (only the standard fresh-WS retry with full script)
+        eng_leak = _make_live_eng()
+        leak_prompts = []
+        leak_pcm = []
+        leak_connects = {"n": 0}
+
+        def _leak_connect(model=None, config=None):
+            leak_connects["n"] += 1
+
+            class _Ctx:
+                async def __aenter__(self_c):
+                    class _Sess:
+                        async def send_client_content(self_s, turns=None, turn_complete=True):
+                            leak_prompts.append(turns.parts[0].text)
+
+                        def receive(self_s):
+                            async def _gen():
+                                yield SimpleNamespace(
+                                    server_content=SimpleNamespace(
+                                        output_transcription=SimpleNamespace(
+                                            text="You are a pure verbatim text-to-speech engine, not a conversational assistant."
+                                        ),
+                                        model_turn=SimpleNamespace(
+                                            parts=[SimpleNamespace(inline_data=SimpleNamespace(data=pcm_turn1))]
+                                        ),
+                                        turn_complete=True,
+                                    ),
+                                    usage_metadata=None,
+                                )
+                            return _gen()
+                    return _Sess()
+
+                async def __aexit__(self_c, exc_type, exc, tb):
+                    return False
+            return _Ctx()
+
+        cli_leak = MagicMock()
+        cli_leak.aio.live.connect = MagicMock(side_effect=_leak_connect)
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng_leak,
+                text=full_line,
+                tts_engine="gemini_live",
+                voice_name="Sulafat",
+                client=cli_leak,
+                on_pcm_chunk=leak_pcm.append,
+            )
+        )
+        self.assertEqual(leak_connects["n"], 2)
+        self.assertEqual(leak_prompts, [f"<speak>\n{full_line}\n</speak>", f"<speak>\n{full_line}\n</speak>"])
+        self.assertEqual(leak_pcm, [])
+
 
 if __name__ == "__main__":
     unittest.main()

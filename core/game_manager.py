@@ -2167,6 +2167,9 @@ class GameManager:
             telemetry_ctx = self.active_telemetry_adapter.get_summary_prompt_context()
             if telemetry_ctx:
                 parts.append(telemetry_ctx)
+            ext_live_ctx = self.format_extension_live_telemetry_context(active_id)
+            if ext_live_ctx:
+                parts.append(ext_live_ctx)
 
         # 4. Co-Pilot Intel & Observed Landmarks / Clues (Past Events & Points of Interest)
         copilot_entries = profile.get("copilot_log", [])
@@ -4357,6 +4360,45 @@ class GameManager:
             items = list(getattr(self, "_session_locations", {}).values())
         items.sort(key=lambda x: float(x.get("updated_at") or 0.0), reverse=True)
         return items
+
+    def format_extension_live_telemetry_context(
+        self,
+        game_id: Optional[str] = None,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Queries matching active GameExtensions for concise dynamic objectives/missions context."""
+        gid = str(game_id or (self.data or {}).get("active_profile") or "").strip()
+        if not gid:
+            return ""
+        prof = self.get_profile(gid) if hasattr(self, "get_profile") else None
+        st = state_snapshot
+        if st is None:
+            adp = getattr(self, "active_telemetry_adapter", None)
+            if adp is not None and hasattr(adp, "get_state"):
+                try:
+                    raw_st = adp.get_state()
+                    st = raw_st if isinstance(raw_st, dict) else {}
+                except Exception:
+                    st = {}
+            else:
+                st = {}
+        ext_map = getattr(self, "active_extensions", None)
+        if not isinstance(ext_map, dict) or not ext_map:
+            return ""
+        blocks: List[str] = []
+        for ext in ext_map.values():
+            try:
+                if (
+                    hasattr(ext, "matches_game")
+                    and ext.matches_game(gid, prof)
+                    and hasattr(ext, "describe_live_telemetry_context")
+                ):
+                    out = str(ext.describe_live_telemetry_context(gid, state_snapshot=st, profile=prof) or "").strip()
+                    if out:
+                        blocks.append(out)
+            except Exception:
+                continue
+        return "\n".join(blocks)
 
     def format_session_locations_context(self, limit: int = 8) -> str:
         """Compact prompt block listing recent Port/Settlement -> Sector mappings for accurate routing."""

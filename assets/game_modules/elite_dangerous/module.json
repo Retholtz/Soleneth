@@ -623,6 +623,8 @@
     "Bounty",
     "HeatWarning",
     "JetConeBoost",
+    "MissionAccepted",
+    "MissionRedirected",
     "MissionCompleted",
     "ApproachBody",
     "Touchdown",
@@ -4100,6 +4102,13 @@
       "body": "Unknown",
       "station": null,
       "station_type": null,
+      "station_faction": null,
+      "station_allegiance": null,
+      "station_government": null,
+      "station_wanted": false,
+      "station_active_fine": false,
+      "commander_name": null,
+      "notoriety": 0,
       "docked": false,
       "supercruise": false,
       "ship_type": "Unknown",
@@ -4473,6 +4482,25 @@
       },
       {
         "events": [
+          "Commander"
+        ],
+        "set_state": {
+          "commander_name": "Name"
+        }
+      },
+      {
+        "events": [
+          "Statistics"
+        ],
+        "set_state": {
+          "notoriety": {
+            "path": "Crime.Notoriety",
+            "default": 0
+          }
+        }
+      },
+      {
+        "events": [
           "LoadGame"
         ],
         "set_state": {
@@ -4480,6 +4508,7 @@
           "gamebuild": "build",
           "odyssey": "Odyssey",
           "horizons": "Horizons",
+          "commander_name": "Commander",
           "credits": "Credits",
           "ship_type": "Ship",
           "ship_name": "ShipName"
@@ -4709,6 +4738,35 @@
             "default": null,
             "allow_none": true
           },
+          "station_faction": {
+            "path": [
+              "StationFaction.Name",
+              "StationFaction"
+            ],
+            "default": null,
+            "allow_none": true
+          },
+          "station_allegiance": {
+            "path": "StationAllegiance",
+            "default": null,
+            "allow_none": true
+          },
+          "station_government": {
+            "path": [
+              "StationGovernment_Localised",
+              "StationGovernment"
+            ],
+            "default": null,
+            "allow_none": true
+          },
+          "station_wanted": {
+            "path": "Wanted",
+            "default": false
+          },
+          "station_active_fine": {
+            "path": "ActiveFine",
+            "default": false
+          },
           "star_system": "StarSystem"
         }
       },
@@ -4717,11 +4775,16 @@
           "Undocked"
         ],
         "constants": {
-          "docked": false
+          "docked": false,
+          "station_wanted": false,
+          "station_active_fine": false
         },
         "clear_state": [
           "station",
-          "station_type"
+          "station_type",
+          "station_faction",
+          "station_allegiance",
+          "station_government"
         ]
       },
       {

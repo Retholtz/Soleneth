@@ -3855,6 +3855,11 @@ class GuiBridge:
             overlay_win.hide()
         except Exception:
             pass
+        try:
+            from ui.hud_window import hide_overlay_no_activate
+            hide_overlay_no_activate(overlay_win)
+        except Exception:
+            pass
 
     def show_overlay(self) -> dict:
 
@@ -3913,7 +3918,9 @@ class GuiBridge:
                         hud_b._suppress_move_save_until = time.monotonic() + 0.75
                     move_overlay_physical(overlay_win, cx, cy)
 
-                overlay_win.show()
+                from ui.hud_window import show_overlay_no_activate
+
+                show_overlay_no_activate(overlay_win, cur_mode)
 
                 self._overlay_visible = True
 
@@ -4181,7 +4188,9 @@ class GuiBridge:
                     except Exception:
                         pass
                 try:
-                    overlay_win.show()
+                    from ui.hud_window import show_overlay_no_activate
+
+                    show_overlay_no_activate(overlay_win, mode)
                 except Exception:
                     pass
 

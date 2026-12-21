@@ -1313,6 +1313,8 @@ class CompanionChitChatManager:
         self._session_scan_token: str = uuid.uuid4().hex[:12]
         self._slf_destroyed_map: Dict[str, bool] = {}
         self._last_slf_notice_ts: Dict[str, float] = {}
+        self._last_mission_accept_quip_ts: Dict[str, float] = {}
+        self._last_mission_redirect_quip_ts: Dict[str, float] = {}
         self._last_interdicted_ts: Dict[str, float] = {}
         self._last_hazard_ts: Dict[str, float] = {}
         self._last_chitchat_ts: float = 0.0
@@ -1605,7 +1607,7 @@ class CompanionChitChatManager:
             return " [VOCAL DELIVERY: Speak at a brisk, slightly frantic, adrenaline-charged combat pace — sharp and urgent.]"
         if mood == "awe" or ev in ("jetconeboost", "codexentry", "fssallbodiesfound", "saascancomplete", "scanorganic"):
             return " [VOCAL DELIVERY: Sound genuinely awestruck, warm, and slightly breathless at the sight/discovery.]"
-        if mood == "celebration" or ev in ("bounty", "missioncompleted", "escapeinterdiction", "marketsell"):
+        if mood == "celebration" or ev in ("bounty", "missioncompleted", "missionredirected", "escapeinterdiction", "marketsell"):
             return " [VOCAL DELIVERY: Upbeat, confident, and celebratory energy.]"
         return " [VOCAL DELIVERY: Relaxed, warm, conversational co-pilot pace.]"
 
@@ -2395,18 +2397,21 @@ class CompanionChitChatManager:
             clean_seed = theme_seed[len("[REAL-WORLD SPACE/SCIENCE] "):].strip()
             fact_hint = (
                 f" Share ONE fascinating real-world spaceflight, NASA, or science pioneer fact tied directly to: {clean_seed}. "
-                "Connect it briefly to what we're flying through right now in 1-2 conversational sentences (do NOT talk about stars/coronas or Generation Ships)."
+                "Connect it briefly to what we're flying through right now in 1-2 conversational sentences (do NOT talk about stars/coronas or Generation Ships). "
+                "Stay cohesively on this single topic — do NOT bolt on an unrelated comment about another mission or event."
             )
         elif theme_seed.startswith("[LORE] "):
             clean_seed = theme_seed[len("[LORE] "):].strip()
             fact_hint = (
                 f" Share ONE specific, immersive in-universe lore/history tidbit about: {clean_seed}. "
-                "Speak like a veteran pilot who knows the galaxy's history in 1-2 natural sentences (do NOT open with 'Quiet stretches...' and do NOT drift back to Generation Ships unless Generation Ships is the assigned topic above)."
+                "Speak like a veteran pilot who knows the galaxy's history in 1-2 natural sentences (do NOT open with 'Quiet stretches...' and do NOT drift back to Generation Ships unless Generation Ships is the assigned topic above). "
+                "Stay cohesively on this single topic — do NOT bolt on an unrelated comment about another mission or event."
             )
         else:
             fact_hint = (
                 f" Share ONE genuinely interesting, concise in-universe lore tidbit or setting fact "
-                f"(theme angle: {theme_seed or 'setting lore'}). Keep it conversational (1-2 sentences), stay strictly in-universe, and do NOT talk about stars/coronas."
+                f"(theme angle: {theme_seed or 'setting lore'}). Keep it conversational (1-2 sentences), stay strictly in-universe, and do NOT talk about stars/coronas. "
+                "Stay cohesively on this single topic — do NOT bolt on an unrelated comment about another mission or event."
             )
 
         game_title = str((prof or {}).get("display_name") or game_id or "this game").strip()
@@ -2435,7 +2440,8 @@ class CompanionChitChatManager:
         pop_culture_hint = (
             f" Drop ONE clever, playful POP CULTURE reference, wink, or iconic nod specifically tied to: {clean_angle_seed}. "
             f"Connect it naturally to what is happening right now in {game_scope_lbl} in 1-2 crisp in-character sentences "
-            "(do NOT drift back to unrelated franchises or repeat clichés)."
+            "(do NOT drift back to unrelated franchises or repeat clichés). "
+            "Stay cohesively on this single topic — do NOT bolt on an unrelated comment about another mission or event."
             if clean_angle_seed
             else (
                 f" Drop ONE clever, playful POP CULTURE reference, wink, or iconic character/quote nod that strictly matches "
@@ -2443,11 +2449,17 @@ class CompanionChitChatManager:
                 f"fantasy/medieval epics for fantasy games — NEVER cross genres like referencing Spock in a medieval fantasy game). "
                 f"You have full creative freedom to pick any fitting franchise or iconic character tied naturally to what is happening right now; "
                 f"rotate franchises and avoid overused clichés like repeating the same Kessel Run or 'bad feeling' line. "
-                f"Keep it crisp (1-2 sentences) and in-character."
+                f"Keep it crisp (1-2 sentences) and in-character. "
+                f"Stay cohesively on this single topic — do NOT bolt on an unrelated comment about another mission or event."
             )
         )
 
         angle_hints = {
+            "banter": (
+                " Stay strictly focused on the immediate event in Context above (1-2 cohesive, witty in-character sentences). "
+                "If 2+ crew members speak, Speaker 2 MUST react directly to Speaker 1's remark about this same event — "
+                "NEVER pivot mid-thought to unrelated history, lore, or trivia."
+            ),
             "scenic_observation": situational_hint or " Focus on a fresh atmospheric detail of our immediate surroundings (NEVER open with 'Quiet stretches...' or generic 'corona/furnace' clichés).",
             "goal_checkin": situational_hint or (
                 " Riff naturally on the current situation, local setting, or active goal (NEVER open with 'Quiet stretches...')."
@@ -2460,7 +2472,8 @@ class CompanionChitChatManager:
                 f" Tell ONE unmistakable, punchy in-universe JOKE with a clear setup and punchline fitting this game's setting "
                 f"(premise: {clean_angle_seed or 'co-pilot humor'}). If 2+ crew members speak, Speaker 1 delivers the joke and Speaker 2 laughs, groans, or tops the punchline! "
                 "Keep it crisp (1-2 sentences), and NEVER open with 'Quiet stretches...' or talk about stars/coronas. "
-                "Keep jokes strictly consistent with live telemetry — NEVER pretend to read fake telemetry or contradict the player's actual gear, consumables, or ship status for a punchline."
+                "Keep jokes strictly consistent with live telemetry — NEVER pretend to read fake telemetry or contradict the player's actual gear, consumables, or ship status for a punchline. "
+                "Stay cohesively on this single topic — do NOT bolt on an unrelated comment about another mission or event."
             ),
             "fact": fact_hint,
             "pop_culture": pop_culture_hint,
@@ -2510,6 +2523,11 @@ class CompanionChitChatManager:
         route_grounding = "" if suppress_route else self._format_live_route_grounding(st_chk)
         cargo_grounding = "" if suppress_cargo else self._format_live_cargo_grounding(game_id, st_chk)
         ext_grounding = self._get_extension_chitchat_grounding(game_id, st_chk, event_type=event_type)
+        mission_grounding = ""
+        if banter_angle not in ("fact", "joke", "pop_culture", "game_news"):
+            mission_ctx = self._get_extension_live_telemetry_context(game_id, st_chk)
+            if mission_ctx:
+                mission_grounding = f" {mission_ctx}"
         ctx_grounding = f" {str(active_ext_ctx.get('grounding') or '').strip()}" if (active_ext_ctx and active_ext_ctx.get("grounding")) else ""
         loading_guard = (
             " GAME IS CURRENTLY LOADING / AT MAIN MENU: Keep banter fun and general, "
@@ -2521,7 +2539,7 @@ class CompanionChitChatManager:
             f"[COMPANION CHIT-CHAT] Game: {game_scope_lbl} (stay strictly in-universe). "
             f"Make a spontaneous, natural 1-2 sentence in-character co-pilot remark{addr} "
             f"fitting the moment. Context: {context_note}.{screen_part}{emotive_part}{angle_part}{anti_cliche_rule}"
-            f"{profanity_rule}{recent_avoid}{recent_themes_avoid}{route_grounding}{cargo_grounding}{ext_grounding}{ctx_grounding}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant. "
+            f"{profanity_rule}{recent_avoid}{recent_themes_avoid}{route_grounding}{cargo_grounding}{ext_grounding}{mission_grounding}{ctx_grounding}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant. "
             f"NEVER refer to pilots, pirates, traders, authorities, enemies, or crew as 'NPC' or 'NPCs' — always use in-universe roles (e.g. 'a pirate', 'traders', 'local pilots', 'security').{roster_banter_part}"
         )
 
@@ -2610,6 +2628,76 @@ class CompanionChitChatManager:
                 except Exception:
                     continue
         return ""
+
+    def _get_extension_live_telemetry_context(
+        self,
+        game_id: str,
+        state_snapshot: Dict[str, Any],
+    ) -> str:
+        """Queries matching active GameExtensions for live objectives/missions context (game-agnostic)."""
+        prof = None
+        if self.game_manager and hasattr(self.game_manager, "get_profile"):
+            try:
+                prof = self.game_manager.get_profile(game_id)
+            except Exception:
+                prof = None
+        ext_maps = []
+        gm_exts = getattr(self.game_manager, "active_extensions", None) if self.game_manager else None
+        if isinstance(gm_exts, dict):
+            ext_maps.append(gm_exts)
+        ge = getattr(self.engine, "game_engine", None) if self.engine else None
+        ge_exts = getattr(ge, "active_extensions", None) if ge else None
+        if isinstance(ge_exts, dict) and ge_exts is not gm_exts:
+            ext_maps.append(ge_exts)
+        blocks: List[str] = []
+        for emap in ext_maps:
+            for ext in emap.values():
+                try:
+                    if (
+                        hasattr(ext, "matches_game")
+                        and ext.matches_game(game_id, prof)
+                        and hasattr(ext, "describe_live_telemetry_context")
+                    ):
+                        out = str(ext.describe_live_telemetry_context(game_id, state_snapshot=state_snapshot, profile=prof) or "").strip()
+                        if out and out not in blocks:
+                            blocks.append(out)
+                except Exception:
+                    continue
+        return " ".join(blocks)
+
+    def _resolve_extension_chatter_routing(
+        self,
+        game_id: str,
+        event_type: str,
+        raw_event: Dict[str, Any],
+        state_snapshot: Optional[Dict[str, Any]],
+    ) -> Optional[str]:
+        """Queries the matching active GameExtension for event chatter ownership routing (game-agnostic)."""
+        prof = None
+        if self.game_manager and hasattr(self.game_manager, "get_profile"):
+            try:
+                prof = self.game_manager.get_profile(game_id)
+            except Exception:
+                prof = None
+        ext_maps = []
+        gm_exts = getattr(self.game_manager, "active_extensions", None) if self.game_manager else None
+        if isinstance(gm_exts, dict):
+            ext_maps.append(gm_exts)
+        ge = getattr(self.engine, "game_engine", None) if self.engine else None
+        ge_exts = getattr(ge, "active_extensions", None) if ge else None
+        if isinstance(ge_exts, dict) and ge_exts is not gm_exts:
+            ext_maps.append(ge_exts)
+        st = state_snapshot if isinstance(state_snapshot, dict) else {}
+        for emap in ext_maps:
+            for ext in emap.values():
+                try:
+                    if hasattr(ext, "matches_game") and ext.matches_game(game_id, prof) and hasattr(ext, "resolve_event_chatter_routing"):
+                        res = ext.resolve_event_chatter_routing(game_id, event_type, raw_event, st)
+                        if res in ("suppress", "force_crew"):
+                            return res
+                except Exception:
+                    continue
+        return None
 
     def _resolve_cargo_context(self, game_id: str, state_snapshot: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Queries the matching active GameExtension for cargo/inventory value & risk guidance (100% game-agnostic)."""
@@ -2740,6 +2828,82 @@ class CompanionChitChatManager:
         bits = [f"Event={event_type}"]
         if loc:
             bits.append(f"Location={loc}")
+        ev_type_low = str(event_type or "").strip().lower()
+        if ev_type_low == "docked":
+            bits.append("Ship has already touched down and is secured on the landing pad (do NOT say proceed to pad or approach)")
+        elif ev_type_low == "undocked":
+            bits.append("Ship just released clamps and lifted off the pad for departure")
+        elif ev_type_low == "missioncompleted":
+            m_title = str(ev.get("LocalisedName") or ev.get("Name") or "").strip()
+            m_fac = str(ev.get("Faction") or "").strip()
+            m_reward = ev.get("Reward")
+            if m_title or m_fac or m_reward:
+                m_parts = [f"Completed mission '{m_title}'" if m_title else "Completed a mission"]
+                if m_fac:
+                    m_parts.append(f"for {m_fac}")
+                if m_reward is not None:
+                    try:
+                        r_val = int(m_reward)
+                        if r_val > 0:
+                            m_parts.append(f"payout {r_val:,} Cr")
+                    except (TypeError, ValueError):
+                        pass
+                bits.append(", ".join(m_parts))
+        elif ev_type_low == "missionaccepted":
+            m_title = str(ev.get("LocalisedName") or ev.get("Name") or "").strip()
+            m_fac = str(ev.get("Faction") or "").strip()
+            m_target = str(ev.get("Target_Localised") or ev.get("Target") or "").strip()
+            m_target_fac = str(ev.get("TargetFaction") or "").strip()
+            m_site = str(ev.get("DestinationSettlement") or ev.get("DestinationStation") or "").strip()
+            m_sys = str(ev.get("DestinationSystem") or "").strip()
+            m_comm = str(ev.get("Commodity_Localised") or ev.get("Commodity") or "").strip()
+            m_cnt = ev.get("Count")
+            m_reward = ev.get("Reward")
+            m_parts = [f"Accepted mission '{m_title}'" if m_title else "Accepted a new mission"]
+            if m_fac:
+                m_parts.append(f"for {m_fac}")
+            if m_target and m_target.lower() not in m_title.lower():
+                m_parts.append(f"target {m_target}")
+            elif m_target_fac:
+                m_parts.append(f"target faction {m_target_fac}")
+            if m_comm:
+                try:
+                    c_int = int(m_cnt or 0)
+                    m_parts.append(f"cargo {c_int}x {m_comm}" if c_int > 0 else f"cargo {m_comm}")
+                except (TypeError, ValueError):
+                    m_parts.append(f"cargo {m_comm}")
+            if m_site and m_sys:
+                m_parts.append(f"destination {m_site} ({m_sys})")
+            elif m_site:
+                m_parts.append(f"destination {m_site}")
+            elif m_sys:
+                m_parts.append(f"destination {m_sys}")
+            if m_reward is not None:
+                try:
+                    r_val = int(m_reward)
+                    if r_val > 0:
+                        m_parts.append(f"payout {r_val:,} Cr")
+                except (TypeError, ValueError):
+                    pass
+            bits.append(", ".join(m_parts))
+        elif ev_type_low == "missionredirected":
+            m_title = str(ev.get("LocalisedName") or ev.get("Name") or "").strip()
+            new_stn = str(ev.get("NewDestinationStation") or "").strip()
+            new_sys = str(ev.get("NewDestinationSystem") or "").strip()
+            old_stn = str(ev.get("OldDestinationStation") or "").strip()
+            old_sys = str(ev.get("OldDestinationSystem") or "").strip()
+            head = f"Mission objective updated / redirected for '{m_title}'" if m_title else "Mission objective updated / redirected"
+            if new_stn and new_sys:
+                head += f" — now report to {new_stn} ({new_sys})"
+            elif new_stn:
+                head += f" — now report to {new_stn}"
+            elif new_sys:
+                head += f" — now report to {new_sys}"
+            if old_stn:
+                head += f" (was {old_stn})"
+            elif old_sys and old_sys != new_sys:
+                head += f" (was {old_sys})"
+            bits.append(head)
         if stn:
             bits.append(f"Port/Site={stn}")
             with self._lock:
@@ -2749,8 +2913,8 @@ class CompanionChitChatManager:
                     if str(event_type).lower() in ("docked", "approachsettlement", "touchdown"):
                         bits.append(f"First time arriving at '{stn}' this session")
         sec = str(ev.get("SystemSecurity_Localised") or ev.get("SystemSecurity") or "").strip()
-        if sec and ("anarchy" in sec.lower() or "lawless" in sec.lower()):
-            bits.append("Dangerous Anarchy/Lawless territory")
+        if sec and any(tok in sec.lower() for tok in ("criminal", "anarchy", "lawless")):
+            bits.append("Dangerous Criminal Sector / unpoliced territory")
         if ev.get("TotalSale") is not None or isinstance(ev.get("_trade_summary"), dict):
             tsum = ev.get("_trade_summary") if isinstance(ev.get("_trade_summary"), dict) else None
             if tsum is not None:
@@ -3304,7 +3468,34 @@ class CompanionChitChatManager:
                         self._last_slf_notice_ts[f"{game_id}:redeploy"] = time.time()
                         is_priority_slf_event = True
 
-        if is_priority_slf_event:
+        ext_route = self._resolve_extension_chatter_routing(game_id, event_type, ev_dict, state_snapshot)
+        if ext_route == "suppress":
+            return False
+        is_force_crew = ext_route == "force_crew"
+
+        # Brief anti-spam Crew quip gating for MissionAccepted / MissionRedirected
+        is_priority_mission_event = False
+        is_mission_quip_ev = ev_low in ("missionaccepted", "missionredirected")
+        if is_mission_quip_ev:
+            if (state_snapshot or {}).get("in_menu_or_loading"):
+                return False
+            now_m = time.time()
+            with self._lock:
+                if ev_low == "missionaccepted":
+                    if (now_m - self._last_mission_accept_quip_ts.get(game_id, 0.0)) < 45.0:
+                        return False
+                    if (now_m - self._last_chitchat_ts) < 8.0:
+                        return False
+                else:
+                    if (now_m - self._last_mission_redirect_quip_ts.get(game_id, 0.0)) < 20.0:
+                        return False
+                    if (now_m - self._last_chitchat_ts) < 5.0:
+                        return False
+            is_priority_mission_event = True
+
+        is_priority_event = is_priority_slf_event or is_force_crew or is_priority_mission_event
+
+        if is_priority_event:
             if (
                 not self.engine
                 or not getattr(self.engine, "is_running", False)
@@ -3313,6 +3504,13 @@ class CompanionChitChatManager:
                 or self._is_suppressed_by_companion(game_id)
             ):
                 return False
+            if is_priority_mission_event:
+                now_m_ok = time.time()
+                with self._lock:
+                    if ev_low == "missionaccepted":
+                        self._last_mission_accept_quip_ts[game_id] = now_m_ok
+                    else:
+                        self._last_mission_redirect_quip_ts[game_id] = now_m_ok
         else:
             if not self._can_chitchat_now(game_id, settings):
                 return False
@@ -3326,11 +3524,11 @@ class CompanionChitChatManager:
                 allowed_events = {str(e).lower() for e in mod["chitchat_events"]}
         except Exception:
             pass
-        if not is_priority_slf_event and allowed_events is not None and str(event_type).lower() not in allowed_events:
+        if not is_priority_event and allowed_events is not None and str(event_type).lower() not in allowed_events:
             return False
 
         cfg = self.FREQUENCY_PROFILES[settings["frequency"]]
-        if not is_priority_slf_event and random.random() > cfg["event_prob"]:
+        if not is_priority_event and random.random() > cfg["event_prob"]:
             return False
 
         ev_low_banter = str(event_type or "").lower()
@@ -3344,8 +3542,9 @@ class CompanionChitChatManager:
             "underattack", "interdicted", "shieldstate", "hulldamage", "heatwarning", "heatdamage",
             "fighterdestroyed", "died", "escapeinterdiction", "bounty", "repairall",
         )
-        is_direct_event_callout = is_combat_or_urgent_ev or ev_low_banter in (
-            "marketsell", "missioncompleted", "codexentry", "fssallbodiesfound", "saascancomplete", "scanorganic",
+        is_direct_event_callout = is_combat_or_urgent_ev or is_force_crew or ev_low_banter in (
+            "marketsell", "missionaccepted", "missionredirected", "missioncompleted", "codexentry",
+            "fssallbodiesfound", "saascancomplete", "scanorganic", "docked", "undocked",
         )
         # On direct outcome events (combat, emergencies, trade sales, major scans), keep banter directly about the event.
         # On routine travel events, rotate cleanly across Jokes, Facts/Lore, and Relevant Info.
@@ -3401,7 +3600,7 @@ class CompanionChitChatManager:
                 news_item=news_item,
                 ext_ctx=ext_ctx,
             )
-            if is_priority_slf_event:
+            if is_priority_event:
                 self._dispatch_or_defer_chat_prompt(game_id, prompt, ttl_sec=15.0)
             else:
                 _dispatch_engine_proactive_prompt(self.engine, prompt)
@@ -3531,8 +3730,9 @@ class CompanionChitChatManager:
                 phase_ctx = f"Operating in {loc}"
 
             suppress_ship_ctx = bool(ext_ctx and ext_ctx.get("suppress_ship_status_context"))
+            is_standalone_topic = angle in ("fact", "joke", "pop_culture", "game_news")
             ctx_parts = [phase_ctx]
-            if settings.get("topic_relevant", True):
+            if settings.get("topic_relevant", True) and not is_standalone_topic:
                 goals = str(prof.get("scratchpad_raw") or "").strip()[:160]
                 recent_log = self._consume_fresh_copilot_discovery(prof)
                 active_ev_summary = str(st.get("active_events_summary") or "").strip()

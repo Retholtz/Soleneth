@@ -1633,12 +1633,13 @@ class TestAmbientRadio(unittest.TestCase):
             }
 
         # Settle into Stuemeae FG-Y d7561 docked state first (Allegiance/Economy/Security set)
-        radio.handle_telemetry_event(
-            "elite_dangerous_64",
-            "Docked",
-            {"event": "Docked", "StationName": "Explorer's Anchorage", "StationType": "Ocellus"},
-            state_snapshot={"star_system": "Stuemeae FG-Y d7561"},
-        )
+        with patch.object(_ambient_mod, "roll_dock_speaker", return_value="quiet"):
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "Docked",
+                {"event": "Docked", "StationName": "Explorer's Anchorage", "StationType": "Ocellus"},
+                state_snapshot={"star_system": "Stuemeae FG-Y d7561"},
+            )
         radio.handle_telemetry_event(
             "elite_dangerous_64",
             "Location",
@@ -1945,6 +1946,571 @@ class TestAmbientRadio(unittest.TestCase):
             self.assertEqual(events, [("status", "speaking"), ("status", "standby")])
         finally:
             tts_mgr.stop()
+
+    def test_station_standing_crime_ledger_and_journal_seeding(self):
+        bgs_mod = load_bundled_submodule("elite_dangerous", "bgs_powerplay")
+        bgs = bgs_mod.BgsPowerplayTracker()
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng)
+        radio = AmbientRadioEngine(
+            self.gm,
+            engine=fake_eng,
+            tts_manager=tts_mgr,
+            llm_generator=lambda p, m: "Copy, Commander Retholtz.",
+            tts_synthesizer=lambda t, v, a, p: _make_pcm_sine(900.0, 0.05),
+            start_loop=False,
+            bgs_tracker=bgs,
+        )
+        try:
+            with tempfile.TemporaryDirectory() as jdir:
+                jp = os.path.join(jdir, "Journal.2026-12-21T080000.01.log")
+                lines = [
+                    {"event": "Commander", "Name": "CMDR Retholtz"},
+                    {"event": "Statistics", "Crime": {"Notoriety": 3}},
+                    {"event": "CommitCrime", "CrimeType": "murder", "Faction": "Pirate Guild", "Bounty": 10000},
+                    {"event": "CommitCrime", "CrimeType": "assault", "Faction": "Sol United Federation", "Fine": 400},
+                    {"event": "Reputation", "Federation": 92.5, "Empire": -10.0},
+                    {
+                        "event": "Location",
+                        "StarSystem": "Sol",
+                        "SystemAllegiance": "Federation",
+                        "SystemGovernment_Localised": "Democracy",
+                        "SystemSecurity_Localised": "High Security",
+                        "SystemFaction": {"Name": "Sol United Federation"},
+                        "Factions": [
+                            {"Name": "Sol United Federation", "MyReputation": 95.0, "Allegiance": "Federation", "Government": "Democracy", "FactionState": "Boom"},
+                            {"Name": "Secondary Party", "MyReputation": -92.0, "Allegiance": "Independent", "Government": "Corporate", "FactionState": "Lockdown"},
+                        ],
+                    },
+                ]
+                with open(jp, "w", encoding="utf-8") as fh:
+                    for row in lines:
+                        fh.write(json.dumps(row) + "\n")
+                radio.seed_commander_and_crime_state("elite_dangerous_64", jdir)
+                bgs.handle_journal_event("Location", lines[-1])
+
+            # Non-controlling station faction uses its OWN reputation (-92 => Hostile), not Sol United Federation (+95)
+            st_hostile = radio.build_station_standing_context(
+                "elite_dangerous_64",
+                raw_event={"event": "Docked", "StationName": "Minor Dock", "StationType": "Outpost", "StationFaction": {"Name": "Secondary Party"}, "Wanted": False},
+            )
+            self.assertEqual(st_hostile["commander_name"], "Retholtz")
+            self.assertEqual(st_hostile["reputation_tier"], "Hostile")
+            self.assertTrue(st_hostile["local_hostile"])
+            self.assertFalse(st_hostile["local_wanted"])
+            self.assertEqual(st_hostile["notoriety"], 4)  # 3 from Statistics + 1 from murder
+            self.assertEqual(st_hostile["external_bounties_total"], 10000)
+            self.assertTrue(st_hostile["has_external_criminal_record"])
+            self.assertTrue(st_hostile["is_elevated_atc"])
+
+            # Allied main faction with active outside bounties + notoriety => Allied + external record + local fine
+            st_allied = radio.build_station_standing_context(
+                "elite_dangerous_64",
+                raw_event={"event": "Docked", "StationName": "Mars High", "StationType": "Orbis", "StationFaction": {"Name": "Sol United Federation"}, "Wanted": False},
+            )
+            self.assertEqual(st_allied["reputation_tier"], "Allied")
+            self.assertTrue(st_allied["local_active_fine"])
+            self.assertFalse(st_allied["local_wanted"])
+            self.assertTrue(st_allied["has_external_criminal_record"])
+            self.assertTrue(st_allied["is_elevated_atc"])
+
+            # PayBounties clears external faction bounty; PayFines clears local fine
+            radio.handle_telemetry_event("elite_dangerous_64", "PayBounties", {"event": "PayBounties", "Faction": "Pirate Guild"})
+            radio.handle_telemetry_event("elite_dangerous_64", "PayFines", {"event": "PayFines", "Faction": "Sol United Federation"})
+            st_after = radio.build_station_standing_context(
+                "elite_dangerous_64",
+                raw_event={"event": "Docked", "StationName": "Mars High", "StationType": "Orbis", "StationFaction": {"Name": "Sol United Federation"}},
+            )
+            self.assertEqual(st_after["external_bounties_total"], 0)
+            self.assertFalse(st_after["local_active_fine"])
+
+            # Died clears remaining bounties/fines
+            radio.handle_telemetry_event("elite_dangerous_64", "CommitCrime", {"event": "CommitCrime", "Faction": "Some Authority", "Bounty": 5000})
+            radio.handle_telemetry_event("elite_dangerous_64", "Died", {"event": "Died"})
+            st_dead = radio.build_station_standing_context(
+                "elite_dangerous_64",
+                raw_event={"event": "Docked", "StationName": "Mars High", "StationType": "Orbis", "StationFaction": {"Name": "Sol United Federation"}},
+            )
+            self.assertEqual(st_dead["external_bounties_total"], 0)
+        finally:
+            tts_mgr.stop()
+
+    def test_roll_dock_speaker_probabilities_and_boundaries(self):
+        roll = _ambient_mod.roll_dock_speaker
+        # Normal (both available): 45 / 45 / 10
+        self.assertEqual(roll(is_elevated=False, station_available=True, crew_available=True, rng=lambda: 0.00), "station")
+        self.assertEqual(roll(is_elevated=False, station_available=True, crew_available=True, rng=lambda: 0.449), "station")
+        self.assertEqual(roll(is_elevated=False, station_available=True, crew_available=True, rng=lambda: 0.45), "crew")
+        self.assertEqual(roll(is_elevated=False, station_available=True, crew_available=True, rng=lambda: 0.899), "crew")
+        self.assertEqual(roll(is_elevated=False, station_available=True, crew_available=True, rng=lambda: 0.90), "quiet")
+        # Elevated (both available): 75 / 20 / 5
+        self.assertEqual(roll(is_elevated=True, station_available=True, crew_available=True, rng=lambda: 0.749), "station")
+        self.assertEqual(roll(is_elevated=True, station_available=True, crew_available=True, rng=lambda: 0.75), "crew")
+        self.assertEqual(roll(is_elevated=True, station_available=True, crew_available=True, rng=lambda: 0.949), "crew")
+        self.assertEqual(roll(is_elevated=True, station_available=True, crew_available=True, rng=lambda: 0.95), "quiet")
+        # Station unavailable => default
+        self.assertEqual(roll(is_elevated=True, station_available=False, crew_available=True, rng=lambda: 0.1), "default")
+        # Station only
+        self.assertEqual(roll(is_elevated=False, station_available=True, crew_available=False, rng=lambda: 0.44), "station")
+        self.assertEqual(roll(is_elevated=False, station_available=True, crew_available=False, rng=lambda: 0.46), "quiet")
+        self.assertEqual(roll(is_elevated=True, station_available=True, crew_available=False, rng=lambda: 0.74), "station")
+        self.assertEqual(roll(is_elevated=True, station_available=True, crew_available=False, rng=lambda: 0.76), "quiet")
+
+        # Statistical sanity across 4000 trials
+        import random as _rnd
+        rng_obj = _rnd.Random(123)
+        norm_res = [roll(is_elevated=False, station_available=True, crew_available=True, rng=rng_obj.random) for _ in range(4000)]
+        self.assertTrue(0.41 <= norm_res.count("station") / 4000 <= 0.49)
+        self.assertTrue(0.41 <= norm_res.count("crew") / 4000 <= 0.49)
+        self.assertTrue(0.07 <= norm_res.count("quiet") / 4000 <= 0.13)
+
+        elev_res = [roll(is_elevated=True, station_available=True, crew_available=True, rng=rng_obj.random) for _ in range(4000)]
+        self.assertTrue(0.71 <= elev_res.count("station") / 4000 <= 0.79)
+        self.assertTrue(0.16 <= elev_res.count("crew") / 4000 <= 0.24)
+        self.assertTrue(0.03 <= elev_res.count("quiet") / 4000 <= 0.08)
+
+    def test_station_prompts_criminal_vs_lawful_and_docked_sanitizer(self):
+        build_prompt = AmbientRadioEngine.build_station_transition_prompt
+        sanitize = _ambient_mod.sanitize_docked_callout
+
+        # Sanitizer strips approach/pad/slot instructions after touchdown
+        raw = "Welcome Commander Retholtz, please proceed to pad 14. Cleared for landing, proceed through the mail slot."
+        cleaned = sanitize(raw)
+        self.assertNotIn("proceed to pad", cleaned.lower())
+        self.assertNotIn("cleared for landing", cleaned.lower())
+        self.assertNotIn("mail slot", cleaned.lower())
+        self.assertIn("Commander Retholtz", cleaned)
+        self.assertIn("secured on the pad", cleaned.lower())
+
+        # Lawful + Allied + Notorious => disdain mixed with good graces + no proceed to pad
+        p_lawful = build_prompt(
+            "docked",
+            {
+                "commander_name": "Retholtz",
+                "station_name": "Abraham Lincoln",
+                "station_type": "Orbis",
+                "facility_kind": "station",
+                "station_faction": "Sol United Federation",
+                "station_allegiance": "Federation",
+                "station_government": "Democracy",
+                "reputation_tier": "Allied",
+                "is_criminal": False,
+                "local_wanted": False,
+                "local_hostile": False,
+                "notoriety": 4,
+                "external_bounties_total": 25000,
+                "external_bounty_factions": ["Outlaw Syndicate"],
+                "has_external_criminal_record": True,
+            },
+        )
+        self.assertIn("Commander Retholtz", p_lawful)
+        self.assertIn("ALREADY TOUCHED DOWN", p_lawful)
+        self.assertIn("RESPECTFUL BUT WATCHFUL", p_lawful)
+        self.assertIn("good graces", p_lawful)
+        self.assertIn("NEVER insult or demean", p_lawful)
+
+        # Criminal/Anarchy + Notorious => amused & impressed roguish respect + open pad rule for settlement
+        p_crim = build_prompt(
+            "docked",
+            {
+                "commander_name": "Retholtz",
+                "station_name": "Tortuga Landing",
+                "station_type": "OnFootSettlement",
+                "facility_kind": "settlement",
+                "station_faction": "Kumo Crew",
+                "station_allegiance": "Independent",
+                "station_government": "Anarchy",
+                "reputation_tier": "Cordial",
+                "is_criminal": True,
+                "local_wanted": False,
+                "notoriety": 6,
+                "external_bounties_total": 100000,
+                "has_external_criminal_record": True,
+            },
+        )
+        self.assertIn("Commander Retholtz", p_crim)
+        self.assertIn("AMUSED & IMPRESSED", p_crim)
+        self.assertIn("NEVER mention a mail slot", p_crim)
+
+        # Visiting carrier uses open-pad rule and Commander name
+        p_vc = build_prompt(
+            "undocked",
+            {
+                "commander_name": "Retholtz",
+                "station_name": "Wanderer (K1L-99Z)",
+                "station_type": "FleetCarrier",
+                "facility_kind": "visiting_carrier",
+                "reputation_tier": "Neutral",
+                "is_criminal": False,
+            },
+        )
+        self.assertIn("Commander Retholtz", p_vc)
+        self.assertIn("LIFTED OFF THE PAD", p_vc)
+        self.assertIn("NEVER mention a mail slot", p_vc)
+
+    def test_owned_carrier_mixes_cmdr_and_callsign_and_handles_departure(self):
+        self.gm.set_ambient_radio_settings("elite_dangerous_64", frequency="moderate", station_enabled=True, carrier_enabled=True, bandpass_filter=False)
+        self.gm.set_callsign("elite_dangerous_64", "Boss;Ace")
+        self.gm.set_carrier_roster_settings("elite_dangerous_64", "fleet_carrier", enabled=True, random_voices=True, identifier="Nostromo (X9B-42K)")
+        pick_addr = _ambient_mod._pick_carrier_address
+        self.assertEqual(pick_addr("Retholtz", "Boss;Ace", rng=lambda: 0.1), "Commander Retholtz")
+        self.assertEqual(pick_addr("Retholtz", "Boss;Ace", rng=lambda: 0.6), "Ace")
+
+        captured = []
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng)
+        radio = AmbientRadioEngine(
+            self.gm,
+            engine=fake_eng,
+            tts_manager=tts_mgr,
+            llm_generator=lambda p, m: (captured.append(p) or "Clear of deck, Boss."),
+            tts_synthesizer=lambda t, v, a, p: _make_pcm_sine(950.0, 0.05),
+            start_loop=False,
+        )
+        try:
+            radio.handle_telemetry_event("elite_dangerous_64", "LoadGame", {"event": "LoadGame", "Commander": "Retholtz"})
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "Docked",
+                {"event": "Docked", "StationName": "X9B-42K", "StationType": "FleetCarrier", "StarSystem": "Sol"},
+                dispatch_async=False,
+            )
+            self.assertEqual(radio.consume_event_chatter_routing("elite_dangerous_64", "Docked"), "suppress")
+            from unittest.mock import patch as _patch
+            with _patch.object(_ambient_mod, "roll_dock_speaker", return_value="station"):
+                res_dep = radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "Undocked",
+                    {"event": "Undocked", "StationName": "X9B-42K", "StationType": "FleetCarrier"},
+                    dispatch_async=False,
+                )
+            self.assertEqual(res_dep["action"], "carrier_departure")
+            self.assertIn("departure clearance", captured[-1].lower())
+            self.assertEqual(radio.consume_event_chatter_routing("elite_dangerous_64", "Undocked"), "suppress")
+        finally:
+            tts_mgr.stop()
+
+    def test_undocked_preserves_station_context_and_trade_route_yields(self):
+        self.gm.set_ambient_radio_settings("elite_dangerous_64", frequency="moderate", station_enabled=True, bandpass_filter=False)
+        captured = []
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng)
+        radio = AmbientRadioEngine(
+            self.gm,
+            engine=fake_eng,
+            tts_manager=tts_mgr,
+            llm_generator=lambda p, m: (captured.append(p) or "Safe flight, Commander Retholtz. Proceed to pad 5."),
+            tts_synthesizer=lambda t, v, a, p: _make_pcm_sine(950.0, 0.05),
+            start_loop=False,
+        )
+        try:
+            radio.handle_telemetry_event("elite_dangerous_64", "Commander", {"event": "Commander", "Name": "Retholtz"})
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "Location",
+                {
+                    "event": "Location",
+                    "StarSystem": "Sol",
+                    "SystemAllegiance": "Federation",
+                    "SystemFaction": {"Name": "Mother Gaia"},
+                    "Factions": [{"Name": "Mother Gaia", "MyReputation": 96.0, "Allegiance": "Federation"}],
+                },
+            )
+            from unittest.mock import patch as _patch
+            with _patch.object(_ambient_mod, "roll_dock_speaker", return_value="station"):
+                res_dock = radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "Docked",
+                    {"event": "Docked", "StarSystem": "Sol", "StationName": "Mars High", "StationType": "Orbis", "StationFaction": {"Name": "Mother Gaia"}},
+                    dispatch_async=False,
+                )
+            self.assertEqual(res_dock["action"], "station_docked_callout")
+            # Sanitizer must have rewritten "Proceed to pad 5" on the Docked line
+            self.assertNotIn("proceed to pad", res_dock["line"].lower())
+            self.assertEqual(radio.consume_event_chatter_routing("elite_dangerous_64", "Docked"), "suppress")
+
+            # Undocked without StationFaction still knows Mars High & Mother Gaia (Allied)
+            with _patch.object(_ambient_mod, "roll_dock_speaker", return_value="station"):
+                res_undock = radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "Undocked",
+                    {"event": "Undocked", "StationName": "Mars High", "StationType": "Orbis"},
+                    dispatch_async=False,
+                )
+            self.assertEqual(res_undock["action"], "station_undocked_callout")
+            self.assertEqual(res_undock["standing"]["station_faction"], "Mother Gaia")
+            self.assertEqual(res_undock["standing"]["reputation_tier"], "Allied")
+            self.assertEqual(radio.consume_event_chatter_routing("elite_dangerous_64", "Undocked"), "suppress")
+
+            # Active Cargo Vector stop yields completely to Crew trade-stop callout
+            self.gm.ed_plotter = SimpleNamespace(
+                get_snapshot=lambda: {
+                    "active_route_type": "cargo",
+                    "routes": {"cargo": {"hops": [{"system": "Sol", "station": "Mars High", "status": "current"}]}},
+                }
+            )
+            res_yield = radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "Docked",
+                {"event": "Docked", "StarSystem": "Sol", "StationName": "Mars High", "StationType": "Orbis"},
+                dispatch_async=False,
+            )
+            self.assertTrue(res_yield.get("trade_route_yield"))
+            self.assertIsNone(radio.consume_event_chatter_routing("elite_dangerous_64", "Docked"))
+        finally:
+            tts_mgr.stop()
+
+    def test_ed45_unconfirmed_jurisdictions_and_cross_session_seeding_and_decay(self):
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng)
+        radio = AmbientRadioEngine(
+            self.gm,
+            engine=fake_eng,
+            tts_manager=tts_mgr,
+            llm_generator=lambda p, m: "Copy.",
+            tts_synthesizer=lambda t, v, a, p: _make_pcm_sine(900.0, 0.05),
+            start_loop=False,
+        )
+        try:
+            # 1. ED 4.5 Jurisdictions array with Confirmed=False adds ZERO bounties and ZERO notoriety
+            ctx = radio._get_ctx("elite_dangerous_64")
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "CommitCrime",
+                {
+                    "event": "CommitCrime",
+                    "CrimeType": "onFoot_murder",
+                    "Victim": "Emilio Mcclure",
+                    "Jurisdictions": [
+                        {"Type": "Faction", "Name": "Ukraine Colonist Alliance", "Bounty": 25000, "Confirmed": False, "Hostile": True}
+                    ],
+                },
+            )
+            self.assertEqual(ctx["notoriety"], 0)
+            self.assertEqual(ctx["active_bounties_by_faction"], {})
+
+            # 2. ED 4.5 Jurisdictions array with Confirmed=True records faction bounty and increments notoriety
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "CommitCrime",
+                {
+                    "event": "CommitCrime",
+                    "CrimeType": "onFoot_murder",
+                    "Jurisdictions": [
+                        {"Type": "Faction", "Name": "Colonia Security", "Bounty": 15000, "Confirmed": True}
+                    ],
+                },
+            )
+            self.assertEqual(ctx["notoriety"], 1)
+            self.assertEqual(ctx["active_bounties_by_faction"], {"Colonia Security": 15000})
+
+            # 3. Notoriety decays 1 point per 2 hours (7200s)
+            ctx["notoriety"] = 3
+            ctx["notoriety_updated_ts"] = 1_000_000.0
+            eff_fn = _ambient_mod._compute_effective_notoriety
+            self.assertEqual(eff_fn(ctx, now_ts=1_000_000.0 + 3600.0), 3)
+            self.assertEqual(eff_fn(ctx, now_ts=1_000_000.0 + 7200.0), 2)
+            self.assertEqual(eff_fn(ctx, now_ts=1_000_000.0 + 30000.0), 0)
+
+            # 4. Multi-journal seeding does NOT leak yesterday's confirmed murders into today's clean session
+            radio2 = AmbientRadioEngine(
+                self.gm,
+                engine=fake_eng,
+                tts_manager=tts_mgr,
+                start_loop=False,
+            )
+            with tempfile.TemporaryDirectory() as jdir:
+                old_jp = os.path.join(jdir, "Journal.2026-12-20T160232.01.log")
+                new_jp = os.path.join(jdir, "Journal.2026-12-21T115250.01.log")
+                with open(old_jp, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"event": "Commander", "Name": "Retholtz"}) + "\n")
+                    fh.write(json.dumps({
+                        "event": "CommitCrime",
+                        "CrimeType": "onFoot_murder",
+                        "Jurisdictions": [{"Type": "Faction", "Name": "Ukraine Colonist Alliance", "Bounty": 25000, "Confirmed": True}],
+                    }) + "\n")
+                with open(new_jp, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps({
+                        "event": "Location",
+                        "StarSystem": "Colonia",
+                        "SystemAllegiance": "Independent",
+                        "SystemSecurity_Localised": "Low Security",
+                        "Factions": [{"Name": "Colonia Council", "MyReputation": 100.0, "Allegiance": "Independent"}],
+                    }) + "\n")
+                radio2.seed_commander_and_crime_state("elite_dangerous_64", jdir)
+
+            standing = radio2.build_station_standing_context(
+                "elite_dangerous_64",
+                raw_event={"event": "Docked", "StationName": "Taylor Engineering Foundry", "StationType": "OnFootSettlement", "StationFaction": {"Name": "Colonia Council"}},
+            )
+            self.assertEqual(standing["commander_name"], "Retholtz")
+            self.assertEqual(standing["reputation_tier"], "Allied")
+            self.assertEqual(standing["notoriety"], 0)
+            self.assertEqual(standing["external_bounties_total"], 0)
+            self.assertFalse(standing["has_external_criminal_record"])
+        finally:
+            tts_mgr.stop()
+
+    def test_compromised_settlement_silences_atc_and_routes_raid_details_to_crew(self):
+        from unittest.mock import patch as _patch
+        self.gm.set_ambient_radio_settings("elite_dangerous_64", frequency="moderate", station_enabled=True, bandpass_filter=False)
+        self.gm.set_chitchat_settings("elite_dangerous_64", frequency="rare")
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng)
+        radio = AmbientRadioEngine(
+            self.gm,
+            engine=fake_eng,
+            tts_manager=tts_mgr,
+            llm_generator=lambda p, m: "Clear skies, Commander.",
+            tts_synthesizer=lambda t, v, a, p: _make_pcm_sine(950.0, 0.05),
+            start_loop=False,
+        )
+        try:
+            # 1. Dock at settlement, log unconfirmed on-foot murders + pull Power Regulator
+            with _patch.object(_ambient_mod, "roll_dock_speaker", return_value="quiet"):
+                radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "Docked",
+                    {"event": "Docked", "StarSystem": "Los", "StationName": "Lorenz's Installation", "StationType": "OnFootSettlement"},
+                    dispatch_async=False,
+                )
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "CommitCrime",
+                {
+                    "event": "CommitCrime",
+                    "CrimeType": "onFoot_murder",
+                    "Victim": "Heather Pruitt",
+                    "Jurisdictions": [{"Type": "Faction", "Name": "Local Co", "Bounty": 25000, "Confirmed": False}],
+                },
+                state_snapshot={"on_foot": True},
+            )
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "CommitCrime",
+                {
+                    "event": "CommitCrime",
+                    "CrimeType": "onFoot_murder",
+                    "Victim": "Nora Irwin",
+                    "Jurisdictions": [{"Type": "Faction", "Name": "Local Co", "Bounty": 25000, "Confirmed": False}],
+                },
+                state_snapshot={"on_foot": True},
+            )
+            reg_res = radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "BackpackChange",
+                {"event": "BackpackChange", "Added": [{"Name": "largecapacitypowerregulator", "Name_Localised": "Power Regulator", "Count": 1}]},
+                state_snapshot={"on_foot": True},
+            )
+            self.assertEqual(reg_res["action"], "settlement_raid_updated")
+            self.assertTrue(reg_res["power_regulator_pulled"])
+
+            # Ambient settlement chatter is suppressed while still at the dark/raided settlement
+            self.assertIsNone(radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False))
+
+            # Undocked NEVER emits Settlement ATC; routes to Ship Crew (75%) with exact kill + regulator grounding
+            with _patch.object(_ambient_mod.random, "random", return_value=0.10):
+                undock_res = radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "Undocked",
+                    {"event": "Undocked", "StationName": "Lorenz's Installation", "StationType": "OnFootSettlement"},
+                    dispatch_async=False,
+                )
+            self.assertEqual(undock_res["action"], "undock_raided_settlement_routed_to_crew")
+            self.assertEqual(radio.consume_event_chatter_routing("elite_dangerous_64", "Undocked"), "force_crew")
+            grounding = radio.get_departure_raid_grounding("elite_dangerous_64")
+            self.assertIn("Power Regulator was PULLED", grounding)
+            self.assertIn("2 on-foot kills", grounding)
+            self.assertIn("NEVER pretend ATC responded", grounding)
+
+            # 2. Anarchy settlement: Power Regulator pull alone (0 crimes) still silences ATC
+            with _patch.object(_ambient_mod, "roll_dock_speaker", return_value="quiet"):
+                radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "Docked",
+                    {"event": "Docked", "StarSystem": "Los", "StationName": "Anarchy Farm", "StationType": "OnFootSettlement"},
+                    dispatch_async=False,
+                )
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "CollectItems",
+                {"event": "CollectItems", "Name": "largecapacitypowerregulator", "Count": 1},
+                state_snapshot={"on_foot": True},
+            )
+            with _patch.object(_ambient_mod.random, "random", return_value=0.90):
+                undock_anarchy = radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "Undocked",
+                    {"event": "Undocked", "StationName": "Anarchy Farm", "StationType": "OnFootSettlement"},
+                    dispatch_async=False,
+                )
+            self.assertEqual(undock_anarchy["action"], "undock_raided_settlement_quiet")
+            self.assertEqual(radio.consume_event_chatter_routing("elite_dangerous_64", "Undocked"), "suppress")
+            g_reg_only = radio.get_departure_raid_grounding("elite_dangerous_64")
+            self.assertIn("SETTLEMENT POWER SHUTDOWN", g_reg_only)
+            self.assertIn("do NOT invent kill counts", g_reg_only)
+
+            # 3. SupercruiseEntry / new clean Docked resets raid state so next settlement ATC works normally
+            radio.handle_telemetry_event("elite_dangerous_64", "SupercruiseEntry", {"event": "SupercruiseEntry"})
+            with _patch.object(_ambient_mod, "roll_dock_speaker", return_value="quiet"):
+                radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "Docked",
+                    {"event": "Docked", "StarSystem": "Colonia", "StationName": "Clean Base", "StationType": "OnFootSettlement"},
+                    dispatch_async=False,
+                )
+            with _patch.object(_ambient_mod, "roll_dock_speaker", return_value="station"):
+                undock_clean = radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "Undocked",
+                    {"event": "Undocked", "StationName": "Clean Base", "StationType": "OnFootSettlement"},
+                    dispatch_async=False,
+                )
+            self.assertEqual(undock_clean["action"], "station_undocked_callout")
+        finally:
+            tts_mgr.stop()
+
+    def test_anarchy_terms_replaced_with_criminal_sector_in_prompts_and_sanitizers(self):
+        self.assertEqual(_ambient_mod.format_spoken_security("Anarchy"), "Criminal Sector")
+        self.assertEqual(_ambient_mod.format_spoken_security("Lawless"), "Criminal Sector")
+        self.assertEqual(_ambient_mod.format_spoken_security("High Criminal"), "High Criminal")
+        self.assertEqual(_ambient_mod.format_spoken_government("Anarchy"), "Criminal")
+
+        san = _ambient_mod.sanitize_anarchy_terms
+        self.assertEqual(san("Welcome to an anarchy system, Commander."), "Welcome to a Criminal Sector, Commander.")
+        self.assertEqual(san("Docking at an anarchy settlement in anarchy space."), "Docking at a Criminal settlement in Criminal Sector.")
+        self.assertNotIn("anarchy", san("Watch yourself in anarchy.").lower())
+
+        # Prompts still detect is_criminal=True for legacy Anarchy values but emit Criminal Sector phrasing
+        p_stn = AmbientRadioEngine.build_station_transition_prompt(
+            "docked",
+            {
+                "commander_name": "Retholtz",
+                "station_name": "Tortuga",
+                "station_type": "OnFootSettlement",
+                "facility_kind": "settlement",
+                "station_government": "Anarchy",
+                "is_criminal": True,
+                "notoriety": 3,
+                "has_external_criminal_record": True,
+            },
+        )
+        self.assertIn("CRIMINAL SECTOR PORT", p_stn)
+        self.assertIn("AMUSED & IMPRESSED", p_stn)
+        self.assertIn("NEVER use the word 'Anarchy'", p_stn)
+
+        p_npc = AmbientRadioEngine.build_npc_chatter_prompt(
+            {"pilot_name": "Raider 1", "ship_type": "Krait MkII"},
+            {"star_system": "Badland", "economy": "Extraction", "security": "Anarchy"},
+        )
+        self.assertIn("security: Criminal Sector", p_npc)
+        self.assertNotIn("security: Anarchy", p_npc)
+
+        ext = load_bundled_extension("elite_dangerous")
+        self.assertEqual(
+            ext.sanitize_proactive_callout("Entering an anarchy system now."),
+            "Entering a Criminal Sector now.",
+        )
 
 
 if __name__ == "__main__":

@@ -1561,6 +1561,465 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
         )
         self.assertNotIn("LIVE CARGO HOLD", p_loading)
 
+    def test_declarative_commander_notoriety_and_station_legal_fields(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tdir = Path(tmpdir)
+            cur_j = tdir / "Journal.2026-12-21T090000.01.log"
+            cur_j.write_text("", encoding="utf-8")
+            mod = get_module_for_game("elite_dangerous")
+            prof = {
+                "display_name": "Elite Dangerous",
+                "module_id": "elite_dangerous",
+                "telemetry": dict(mod["telemetry"], dir=str(tdir)),
+            }
+            adapter = DeclarativeFileTelemetryAdapter("elite_dangerous_64", profile=prof, journal_dir=str(tdir))
+            adapter._parse_event_line(json.dumps({"event": "LoadGame", "Commander": "Retholtz", "Ship": "krait_mkii"}))
+            adapter._parse_event_line(json.dumps({"event": "Statistics", "Crime": {"Notoriety": 4}}))
+            adapter._parse_event_line(json.dumps({
+                "event": "Docked",
+                "StarSystem": "Sol",
+                "StationName": "Mars High",
+                "StationType": "Orbis",
+                "StationFaction": {"Name": "Mother Gaia"},
+                "StationAllegiance": "Federation",
+                "StationGovernment_Localised": "Democracy",
+                "Wanted": True,
+                "ActiveFine": True,
+            }))
+            st = adapter.get_state()
+            self.assertEqual(st.get("commander_name"), "Retholtz")
+            self.assertEqual(st.get("notoriety"), 4)
+            self.assertEqual(st.get("station_faction"), "Mother Gaia")
+            self.assertEqual(st.get("station_allegiance"), "Federation")
+            self.assertEqual(st.get("station_government"), "Democracy")
+            self.assertTrue(st.get("station_wanted"))
+            self.assertTrue(st.get("station_active_fine"))
+
+            adapter._parse_event_line(json.dumps({"event": "Undocked", "StationName": "Mars High"}))
+            st2 = adapter.get_state()
+            self.assertIsNone(st2.get("station_faction"))
+            self.assertFalse(st2.get("station_wanted"))
+            self.assertFalse(st2.get("station_active_fine"))
+
+            adapter._parse_event_line(json.dumps({"event": "Commander", "Name": "Retholtz Jr"}))
+            self.assertEqual(adapter.get_state().get("commander_name"), "Retholtz Jr")
+
+    def test_chitchat_respects_extension_routing_suppress_and_force_crew(self):
+        gm = MagicMock()
+        gm.game_mode_enabled = True
+        gm.should_suppress_alerts.return_value = False
+        gm.get_callsign.return_value = "Boss"
+        gm.get_profile.return_value = {
+            "display_name": "Elite Dangerous",
+            "module_id": "elite_dangerous",
+            "chitchat_frequency": "rare",
+            "chitchat_history": [],
+        }
+        gm.is_character_roster_enabled.return_value = False
+        gm.get_chitchat_deck_usage.return_value = {}
+
+        ext = MagicMock()
+        ext.matches_game.return_value = True
+        ext.describe_chitchat_context.return_value = None
+        ext.describe_chitchat_grounding.return_value = ""
+        ext.describe_cargo_context.return_value = None
+        gm.active_extensions = {"elite_dangerous": ext}
+
+        eng = MagicMock()
+        eng.is_running = True
+        eng.is_speaking = False
+        eng._is_speaking = False
+        eng.is_user_speaking = False
+        eng._user_speaking = False
+        eng.is_tool_executing = False
+        eng.tts_manager = None
+        eng._get_tts_playback_lock.return_value = MagicMock(locked=lambda: False)
+
+        mgr = CompanionChitChatManager(gm, engine=eng)
+        mgr.stop()
+        # Simulate recent chatter cooldown + 0% event probability so normal path would skip
+        mgr._last_chitchat_ts = time.time()
+        mgr._next_cooldown_sec = 9999.0
+
+        with patch("core.game_triggers._is_game_process_actively_running", return_value=True), \
+             patch("core.game_triggers._dispatch_engine_proactive_prompt", return_value=True) as mock_disp, \
+             patch("core.game_triggers.random.random", return_value=0.99):
+            # 1. suppress => returns False and does not dispatch
+            ext.resolve_event_chatter_routing.return_value = "suppress"
+            res_sup = mgr.on_telemetry_event(
+                "elite_dangerous_64",
+                "Docked",
+                {"event": "Docked", "StationName": "Mars High", "StarSystem": "Sol"},
+                {"star_system": "Sol", "station": "Mars High", "docked": True},
+            )
+            self.assertFalse(res_sup)
+            mock_disp.assert_not_called()
+
+            # 2. force_crew => bypasses cooldown and event_prob, dispatches crew prompt with landed rule
+            ext.resolve_event_chatter_routing.return_value = "force_crew"
+            res_force = mgr.on_telemetry_event(
+                "elite_dangerous_64",
+                "Docked",
+                {"event": "Docked", "StationName": "Mars High", "StarSystem": "Sol"},
+                {"star_system": "Sol", "station": "Mars High", "docked": True},
+            )
+            self.assertTrue(res_force)
+            deadline = time.time() + 2.0
+            while not mock_disp.called and time.time() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(mock_disp.called)
+            prompt_sent = mock_disp.call_args[0][1]
+            self.assertIn("already touched down", prompt_sent.lower())
+
+    def test_extension_grounding_injects_departure_settlement_raid_details(self):
+        from core.game_extensions import load_bundled_extension
+        ext = load_bundled_extension("elite_dangerous")
+        fake_radio = MagicMock()
+        fake_radio.get_departure_raid_grounding.return_value = (
+            "SETTLEMENT RAID / DARK SITE (ground truth for departure from Lorenz's Installation): "
+            "Power Regulator was PULLED and 7 on-foot kills were logged."
+        )
+        ext.ambient_radio = fake_radio
+        g_undock = ext.describe_chitchat_grounding({"star_system": "Los"}, event_type="Undocked")
+        self.assertIn("Power Regulator was PULLED", g_undock)
+        self.assertIn("7 on-foot kills", g_undock)
+
+    def test_no_lore_mashup_on_direct_events_or_standalone_idle_topics(self):
+        gm = MagicMock()
+        gm.game_mode_enabled = True
+        gm.should_suppress_alerts.return_value = False
+        gm.get_callsign.return_value = "Boss"
+        gm.is_character_roster_enabled.return_value = False
+        gm.get_chitchat_deck_usage.return_value = {}
+        gm.active_extensions = {}
+        fresh_log = [{"id": "log_heist_1", "summary": "Completed heist at Lorenz's Installation", "timestamp": time.time()}]
+        gm.get_profile.return_value = {
+            "display_name": "Elite Dangerous",
+            "module_id": "elite_dangerous",
+            "chitchat_frequency": "chatty",
+            "chitchat_topic_facts": True,
+            "chitchat_topic_relevant": True,
+            "chitchat_history": [],
+            "copilot_log": fresh_log,
+            "scratchpad_raw": "Deliver heist loot",
+        }
+        eng = MagicMock()
+        eng.is_running = True
+        eng.is_speaking = False
+        eng._is_speaking = False
+        eng.is_user_speaking = False
+        eng._user_speaking = False
+        eng.is_tool_executing = False
+        eng.tts_manager = None
+        eng._get_tts_playback_lock.return_value = MagicMock(locked=lambda: False)
+
+        mgr = CompanionChitChatManager(gm, engine=eng)
+        mgr.stop()
+
+        # 1. MissionCompleted unpacks title, faction, and reward
+        ctx_mc = mgr._enrich_event_context(
+            "MissionCompleted",
+            {
+                "event": "MissionCompleted",
+                "LocalisedName": "Acquire a sample from Lorenz's Installation",
+                "Faction": "Colonia Council",
+                "Reward": 520000,
+            },
+            {"star_system": "Colonia", "station": "Barthwal Synthetics Plant"},
+        )
+        self.assertIn("Acquire a sample from Lorenz's Installation", ctx_mc)
+        self.assertIn("Colonia Council", ctx_mc)
+        self.assertIn("520,000 Cr", ctx_mc)
+
+        # 2. force_crew Undocked uses 'banter' angle and does NOT pull random lore theme
+        with patch("core.game_triggers._is_game_process_actively_running", return_value=True), \
+             patch("core.game_triggers._dispatch_engine_proactive_prompt", return_value=True) as mock_disp, \
+             patch.object(mgr, "_resolve_extension_chatter_routing", return_value="force_crew"), \
+             patch.object(mgr, "_pick_idle_banter_angle", side_effect=AssertionError("Must not roll idle lore on direct event!")):
+            ok = mgr.on_telemetry_event(
+                "elite_dangerous_64",
+                "Undocked",
+                {"event": "Undocked", "StationName": "Lorenz's Installation"},
+                {"star_system": "Los"},
+            )
+            self.assertTrue(ok)
+            deadline = time.time() + 2.0
+            while not mock_disp.called and time.time() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(mock_disp.called)
+            sent_p = mock_disp.call_args[0][1]
+            self.assertIn("Stay strictly focused on the immediate event", sent_p)
+            self.assertNotIn("Generation Ships", sent_p)
+
+        # 3. Standalone idle 'fact' turn must NOT consume copilot_log or staple Recent discovery onto lore
+        mgr._running = True
+        mgr._last_idle_topic_ts = 0.0
+        mgr._last_chitchat_ts = 0.0
+        mgr._next_idle_sec = 0.0
+        mgr._active_freq_rolled = "chatty"
+        captured_idle = []
+
+        def _capture_prompt(_eng, prompt):
+            captured_idle.append(prompt)
+            mgr._running = False
+            return True
+
+        with patch.object(mgr, "_can_chitchat_now", return_value=True), \
+             patch.object(mgr, "_pick_idle_banter_angle", return_value=("fact", "[LORE] Ancient sub-light Generation Ships")), \
+             patch("core.game_triggers._dispatch_engine_proactive_prompt", side_effect=_capture_prompt), \
+             patch("core.game_triggers.time.sleep", return_value=None):
+            mgr._idle_loop()
+
+        self.assertEqual(len(captured_idle), 1)
+        self.assertIn("Ancient sub-light Generation Ships", captured_idle[0])
+        self.assertNotIn("Recent discovery:", captured_idle[0])
+        self.assertNotIn("Lorenz's Installation", captured_idle[0])
+        # Milestone remains unconsumed for a future relevant-info turn
+        self.assertEqual(mgr._last_mentioned_copilot_log_id, "")
+
+    def test_active_mission_context_and_accept_redirect_crew_quips(self):
+        from assets.game_modules.elite_dangerous.extension import EliteDangerousExtension
+        from assets.game_modules.elite_dangerous.mission_tracker import MissionTracker
+        from core.game_manager import GameManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "history.db"
+            now_ts = 1_700_000_000.0
+            tracker = MissionTracker(db_path=str(db_path), clock=lambda: now_ts)
+
+            # Active on-foot assassination matching current settlement
+            tracker.handle_journal_event("MissionAccepted", {
+                "timestamp": "2023-11-14T22:10:00Z",
+                "MissionID": 101,
+                "Name": "Mission_OnFoot_AssassinationIllegal_MB",
+                "LocalisedName": "Eliminate Theodore Garza",
+                "Faction": "Ukraine Colonist Alliance",
+                "Target": "Theodore Garza",
+                "DestinationSystem": "Kojeara",
+                "DestinationSettlement": "Malyarenko's Mineralogical",
+                "Expiry": "2023-11-15T05:00:00Z",
+                "Reward": 173677,
+            })
+            # Redirected contract ready for turn-in in another system
+            tracker.handle_journal_event("MissionAccepted", {
+                "timestamp": "2023-11-14T22:00:00Z",
+                "MissionID": 102,
+                "Name": "Mission_OnFoot_ProductionHeist_MB",
+                "LocalisedName": "Acquire a sample from Lorenz's Installation",
+                "Faction": "Jaques",
+                "DestinationSystem": "Ratraii",
+                "DestinationSettlement": "Lorenz's Installation",
+                "Expiry": "2023-11-15T05:00:00Z",
+                "Reward": 195247,
+            })
+            tracker.handle_journal_event("MissionRedirected", {
+                "timestamp": "2023-11-14T22:12:00Z",
+                "MissionID": 102,
+                "NewDestinationStation": "Barthwal Synthetics Plant",
+                "NewDestinationSystem": "Colonia",
+            })
+            # Expired mission -> excluded
+            tracker.handle_journal_event("MissionAccepted", {
+                "timestamp": "2023-11-13T00:00:00Z",
+                "MissionID": 103,
+                "Name": "Mission_Courier",
+                "LocalisedName": "Old Expired Courier",
+                "DestinationSystem": "Sol",
+                "Expiry": "2023-11-13T05:00:00Z",
+                "Reward": 50000,
+            })
+
+            # 1. MissionTracker formatter prioritizes current site/system, marks redirected, excludes expired
+            summary = tracker.format_active_missions_for_prompt(
+                current_system="Kojeara",
+                current_station="Malyarenko's Mineralogical",
+                max_items=4,
+            )
+            self.assertIn("ACTIVE MISSIONS (2):", summary)
+            self.assertIn("Eliminate Theodore Garza [on-foot]", summary)
+            self.assertIn("Malyarenko's Mineralogical in Kojeara", summary)
+            self.assertIn("Ukraine Colonist Alliance", summary)
+            self.assertIn("173,677 Cr", summary)
+            self.assertIn("READY FOR TURN-IN at Barthwal Synthetics Plant (Colonia)", summary)
+            self.assertNotIn("Old Expired Courier", summary)
+            # Current settlement mission appears first
+            self.assertLess(summary.index("Eliminate Theodore Garza"), summary.index("Acquire a sample"))
+
+            # 2. Extension & GameManager live telemetry helper
+            ext = EliteDangerousExtension()
+            ext.mission_tracker = tracker
+            gm = MagicMock()
+            gm.data = {"active_profile": "elite_dangerous_64"}
+            gm.get_profile.return_value = {
+                "display_name": "Elite Dangerous",
+                "module_id": "elite_dangerous",
+                "chitchat_frequency": "chatty",
+                "chitchat_history": [],
+            }
+            gm.get_callsign.return_value = "Commander"
+            gm.is_character_roster_enabled.return_value = False
+            gm.is_crew_banter_enabled.return_value = False
+            gm.active_extensions = {"elite_dangerous": ext}
+            gm.active_telemetry_adapter = MagicMock()
+            gm.active_telemetry_adapter.get_state.return_value = {
+                "star_system": "Kojeara",
+                "station": "Malyarenko's Mineralogical",
+            }
+            gm.game_mode_enabled = True
+            gm.should_suppress_alerts.return_value = False
+            gm.get_chitchat_deck_usage.return_value = {}
+            ext.game_manager = gm
+
+            ext_ctx = ext.describe_live_telemetry_context(
+                "elite_dangerous_64",
+                state_snapshot={"star_system": "Kojeara", "station": "Malyarenko's Mineralogical"},
+            )
+            self.assertIn("Eliminate Theodore Garza", ext_ctx)
+
+            gm_ctx = GameManager.format_extension_live_telemetry_context(gm, "elite_dangerous_64")
+            self.assertIn("ACTIVE MISSIONS (2):", gm_ctx)
+            self.assertIn("Eliminate Theodore Garza", gm_ctx)
+
+            # 3. CompanionChitChatManager includes ACTIVE MISSIONS on contextual angles, omits on standalone idle topics
+            eng = MagicMock()
+            eng.is_running = True
+            eng.is_speaking = False
+            eng._is_speaking = False
+            eng.is_user_speaking = False
+            eng._user_speaking = False
+            eng.is_tool_executing = False
+            eng.tts_manager = None
+            eng._get_tts_playback_lock.return_value = MagicMock(locked=lambda: False)
+
+            mgr = CompanionChitChatManager(gm, engine=eng)
+            mgr.stop()
+            settings = {"frequency": "chatty", "allow_profanity": False, "emotive_voice": False, "topic_relevant": True}
+            st_snap = {"star_system": "Kojeara", "station": "Malyarenko's Mineralogical"}
+
+            for ctx_angle in ("banter", "goal_checkin", "scenic_observation"):
+                p = mgr._build_chitchat_prompt(
+                    "elite_dangerous_64",
+                    "Event=ApproachSettlement",
+                    settings,
+                    banter_angle=ctx_angle,
+                    state_snapshot=st_snap,
+                )
+                self.assertIn("ACTIVE MISSIONS (2):", p, f"Expected missions on angle {ctx_angle}")
+
+            for idle_angle in ("fact", "joke", "pop_culture", "game_news"):
+                p = mgr._build_chitchat_prompt(
+                    "elite_dangerous_64",
+                    "Event=FSDJump",
+                    settings,
+                    banter_angle=idle_angle,
+                    theme_seed="[LORE] Generation Ships" if idle_angle == "fact" else "space humor",
+                    state_snapshot=st_snap,
+                )
+                self.assertNotIn("ACTIVE MISSIONS", p, f"Must omit missions on standalone angle {idle_angle}")
+
+            # 4. _enrich_event_context unpacks MissionAccepted and MissionRedirected
+            ctx_acc = mgr._enrich_event_context(
+                "MissionAccepted",
+                {
+                    "event": "MissionAccepted",
+                    "LocalisedName": "Eliminate Theodore Garza",
+                    "Faction": "Ukraine Colonist Alliance",
+                    "Target": "Theodore Garza",
+                    "DestinationSettlement": "Malyarenko's Mineralogical",
+                    "DestinationSystem": "Kojeara",
+                    "Reward": 173677,
+                },
+                st_snap,
+            )
+            self.assertIn("Accepted mission 'Eliminate Theodore Garza'", ctx_acc)
+            self.assertIn("Ukraine Colonist Alliance", ctx_acc)
+            self.assertIn("Malyarenko's Mineralogical (Kojeara)", ctx_acc)
+            self.assertIn("173,677 Cr", ctx_acc)
+
+            ctx_red = mgr._enrich_event_context(
+                "MissionRedirected",
+                {
+                    "event": "MissionRedirected",
+                    "LocalisedName": "Eliminate Theodore Garza",
+                    "NewDestinationStation": "TolaGarf's Junkyard",
+                    "NewDestinationSystem": "Kojeara",
+                    "OldDestinationStation": "Malyarenko's Mineralogical",
+                },
+                st_snap,
+            )
+            self.assertIn("redirected", ctx_red.lower())
+            self.assertIn("TolaGarf's Junkyard (Kojeara)", ctx_red)
+            self.assertIn("was Malyarenko's Mineralogical", ctx_red)
+
+            # 5. on_telemetry_event fires Crew quips on MissionAccepted/MissionRedirected with anti-spam cooldowns
+            mgr._last_chitchat_ts = 0.0
+            with patch("core.game_triggers._is_game_process_actively_running", return_value=True), \
+                 patch("core.game_triggers._dispatch_engine_proactive_prompt", return_value=True) as mock_disp, \
+                 patch.object(mgr, "_resolve_extension_chatter_routing", return_value=None):
+                ok_sup = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "MissionAccepted",
+                    {"event": "MissionAccepted", "LocalisedName": "Eliminate Theodore Garza"},
+                    {"in_menu_or_loading": True},
+                )
+                self.assertFalse(ok_sup)
+                self.assertNotIn("elite_dangerous_64", mgr._last_mission_accept_quip_ts)
+
+                ok_acc1 = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "MissionAccepted",
+                    {"event": "MissionAccepted", "LocalisedName": "Eliminate Theodore Garza", "Faction": "Ukraine Colonist Alliance"},
+                    st_snap,
+                )
+                self.assertTrue(ok_acc1)
+                deadline = time.time() + 2.0
+                while not mock_disp.called and time.time() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(mock_disp.called)
+                self.assertIn("Accepted mission 'Eliminate Theodore Garza'", mock_disp.call_args[0][1])
+
+                # Rapid second MissionAccepted inside 45s cooldown is suppressed
+                mgr._last_chitchat_ts = 0.0
+                ok_acc2 = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "MissionAccepted",
+                    {"event": "MissionAccepted", "LocalisedName": "Second Contract"},
+                    st_snap,
+                )
+                self.assertFalse(ok_acc2)
+
+                # MissionRedirected fires cleanly (and rapid second within 20s is suppressed)
+                mock_disp.reset_mock()
+                mgr._last_chitchat_ts = 0.0
+                ok_red1 = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "MissionRedirected",
+                    {
+                        "event": "MissionRedirected",
+                        "LocalisedName": "Eliminate Theodore Garza",
+                        "NewDestinationStation": "TolaGarf's Junkyard",
+                        "NewDestinationSystem": "Kojeara",
+                    },
+                    st_snap,
+                )
+                self.assertTrue(ok_red1)
+                deadline = time.time() + 2.0
+                while not mock_disp.called and time.time() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(mock_disp.called)
+                self.assertIn("TolaGarf's Junkyard (Kojeara)", mock_disp.call_args[0][1])
+
+                mgr._last_chitchat_ts = 0.0
+                ok_red2 = mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "MissionRedirected",
+                    {"event": "MissionRedirected", "LocalisedName": "Second Redirect"},
+                    st_snap,
+                )
+                self.assertFalse(ok_red2)
+
+            tracker.close()
+
 
 if __name__ == "__main__":
     unittest.main()

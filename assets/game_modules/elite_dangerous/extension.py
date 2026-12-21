@@ -20,6 +20,7 @@ from core.logger import get_logger
 
 from .ambient_radio import (
     AmbientRadioEngine,
+    sanitize_anarchy_terms,
     sanitize_mail_slot_references,
     sanitize_npc_meta_terms,
     station_has_mail_slot,
@@ -698,6 +699,14 @@ class EliteDangerousExtension(GameExtension):
     ) -> str:
         st_chk = state_snapshot if isinstance(state_snapshot, dict) else {}
         remote_mode = bool(st_chk.get("on_foot")) or bool(st_chk.get("in_srv"))
+        raid_grounding = ""
+        if str(event_type or "").strip().lower() == "undocked":
+            radio_raid = getattr(self, "ambient_radio", None)
+            if radio_raid is not None and hasattr(radio_raid, "get_departure_raid_grounding"):
+                try:
+                    raid_grounding = str(radio_raid.get_departure_raid_grounding(state_snapshot=st_chk) or "").strip()
+                except Exception:
+                    raid_grounding = ""
         dock_rule = ""
         if not remote_mode:
             st_name, st_type = self._resolve_live_station_context(st_chk)
@@ -750,9 +759,37 @@ class EliteDangerousExtension(GameExtension):
                 except Exception:
                     body_grounding = ""
             if body_grounding:
-                return f"{dock_rule} {body_grounding}".strip()
+                return f"{dock_rule} {body_grounding} {raid_grounding}".strip()
 
-        return dock_rule
+        return f"{dock_rule} {raid_grounding}".strip()
+
+    def describe_live_telemetry_context(
+        self,
+        game_id: str,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        profile: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        if not self.matches_game(game_id, profile):
+            return ""
+        tracker = self.mission_tracker
+        if tracker is None and self.game_manager is not None:
+            try:
+                tracker = self._ensure_mission_tracker(self.game_manager)
+            except Exception:
+                tracker = None
+        if tracker is None or not hasattr(tracker, "format_active_missions_for_prompt"):
+            return ""
+        st = state_snapshot if isinstance(state_snapshot, dict) else {}
+        cur_sys = str(st.get("star_system") or "").strip()
+        cur_stn = str(st.get("station") or st.get("settlement") or "").strip()
+        try:
+            return str(tracker.format_active_missions_for_prompt(
+                current_system=cur_sys,
+                current_station=cur_stn,
+                max_items=4,
+            ) or "")
+        except Exception:
+            return ""
 
     def sanitize_proactive_callout(
         self,
@@ -761,7 +798,23 @@ class EliteDangerousExtension(GameExtension):
     ) -> str:
         st_name, st_type = self._resolve_live_station_context(state_snapshot)
         out = sanitize_mail_slot_references(text, station_type=st_type, station_name=st_name)
-        return sanitize_npc_meta_terms(out)
+        out = sanitize_npc_meta_terms(out)
+        return sanitize_anarchy_terms(out)
+
+    def resolve_event_chatter_routing(
+        self,
+        game_id: str,
+        event_type: str,
+        raw_event: Dict[str, Any],
+        state_snapshot: Dict[str, Any],
+    ) -> Optional[str]:
+        prof = self.game_manager.get_profile(game_id) if self.game_manager is not None else None
+        if not self.matches_game(game_id, prof):
+            return None
+        radio = getattr(self, "ambient_radio", None)
+        if radio is None or not hasattr(radio, "consume_event_chatter_routing"):
+            return None
+        return radio.consume_event_chatter_routing(game_id, event_type)
 
     def get_poi_extra_section(self, game_id: str) -> Optional[Dict[str, Any]]:
         prof = self.game_manager.get_profile(game_id) if self.game_manager is not None else None
@@ -856,6 +909,7 @@ class EliteDangerousExtension(GameExtension):
         except Exception as e:
             logger.debug("[ED_EXT] Error rehydrating mission_tracker: %s", e)
 
+        jdir: Optional[str] = None
         try:
             jdir = self._resolve_journal_dir(game_manager)
             if jdir:
@@ -870,10 +924,20 @@ class EliteDangerousExtension(GameExtension):
                 engine=engine,
                 tts_manager=tts_mgr,
                 journal_indexer=self.journal_indexer,
+                bgs_tracker=self.bgs_powerplay,
             )
             game_manager.ambient_radio = self.ambient_radio
-        elif self.ambient_radio is not None and getattr(self.ambient_radio, "journal_indexer", None) is None:
-            self.ambient_radio.journal_indexer = self.journal_indexer
+        elif self.ambient_radio is not None:
+            if getattr(self.ambient_radio, "journal_indexer", None) is None:
+                self.ambient_radio.journal_indexer = self.journal_indexer
+            if getattr(self.ambient_radio, "bgs_tracker", None) is None:
+                self.ambient_radio.bgs_tracker = self.bgs_powerplay
+        if self.ambient_radio is not None and jdir:
+            for _gid in ("elite_dangerous", "elite_dangerous_64"):
+                try:
+                    self.ambient_radio.seed_commander_and_crime_state(_gid, jdir)
+                except Exception as e:
+                    logger.debug("[ED_EXT] Error seeding ambient_radio state for %s: %s", _gid, e)
 
         if self.callouts is None:
             self.callouts = EliteCalloutsEngine(
@@ -1072,6 +1136,10 @@ class EliteDangerousExtension(GameExtension):
                 self.eddn_worker.handle_journal_event(game_id, event_type, raw_event, state_snapshot)
             except Exception as e:
                 logger.debug("[ED_EXT] eddn_worker.handle_journal_event error: %s", e)
+        try:
+            self.bgs_powerplay.handle_journal_event(event_type, raw_event)
+        except Exception as e:
+            logger.debug("[ED_EXT] bgs_powerplay.handle_journal_event error: %s", e)
         if self.ambient_radio is not None:
             try:
                 self.ambient_radio.handle_telemetry_event(game_id, event_type, raw_event, state_snapshot)
@@ -1081,10 +1149,6 @@ class EliteDangerousExtension(GameExtension):
             self.shopping_manager.update_from_journal_event(event_type, raw_event)
         except Exception as e:
             logger.debug("[ED_EXT] shopping_manager.update_from_journal_event error: %s", e)
-        try:
-            self.bgs_powerplay.handle_journal_event(event_type, raw_event)
-        except Exception as e:
-            logger.debug("[ED_EXT] bgs_powerplay.handle_journal_event error: %s", e)
         if self.callouts is not None:
             try:
                 self.callouts.handle_telemetry_event(game_id, event_type, raw_event, state_snapshot)

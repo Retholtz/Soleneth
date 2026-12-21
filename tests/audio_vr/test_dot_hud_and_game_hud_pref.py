@@ -243,6 +243,50 @@ class TestConfigAndGameHudPreference(unittest.TestCase):
         self.assertIn("preview_hud_settings", app_js)
         self.assertIn("set_game_hud_preference", games_js)
 
+    def test_no_activate_show_and_resize_prevent_focus_loss(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from ui.hud_window import HUDBridge, show_overlay_no_activate
+
+        fake_u32 = MagicMock()
+        fake_win = MagicMock()
+        fake_win.events = SimpleNamespace(shown=threading.Event(), loaded=threading.Event())
+        fake_win.events.shown.set()
+        fake_win.events.loaded.set()
+
+        # Case 1: Already visible HWND (e.g. Mini -> Normal -> Max) must NOT call window.show()
+        fake_u32.IsWindowVisible.return_value = True
+        with patch("ui.hud_window.sys.platform", "win32"), \
+             patch("ui.hud_window._get_overlay_hwnd", return_value=12345), \
+             patch("ui.hud_window._get_user32", return_value=fake_u32):
+            self.assertTrue(show_overlay_no_activate(fake_win, "normal"))
+            fake_win.show.assert_not_called()
+            self.assertTrue(fake_u32.SetWindowPos.called)
+
+        # Case 2: Previously shown then hidden HWND (e.g. Dot -> Mini/Normal) uses SW_SHOWNOACTIVATE
+        fake_u32.reset_mock()
+        fake_u32.IsWindowVisible.return_value = False
+        with patch("ui.hud_window.sys.platform", "win32"), \
+             patch("ui.hud_window._get_overlay_hwnd", return_value=12345), \
+             patch("ui.hud_window._get_user32", return_value=fake_u32):
+            self.assertTrue(show_overlay_no_activate(fake_win, "max"))
+            fake_win.show.assert_not_called()
+            fake_u32.ShowWindow.assert_called_once_with(12345, 4)  # SW_SHOWNOACTIVATE == 4
+
+        # Case 3: HUDBridge.set_mode('normal'/'max') uses atomic set_overlay_bounds_physical instead of window.resize()
+        bridge_mock = MagicMock()
+        bridge_mock.get_raw_config.return_value = {"ui": {}}
+        bridge_mock.get_overlay_position.return_value = (100, 100)
+        hud_b = HUDBridge(fake_win, bridge_mock)
+        with patch("ui.hud_window.sys.platform", "win32"), \
+             patch("ui.hud_window._get_overlay_hwnd", return_value=12345), \
+             patch("ui.hud_window.set_overlay_bounds_physical") as mock_bounds, \
+             patch("ui.hud_window.apply_hud_window_shape"):
+            hud_b.set_mode("normal")
+            hud_b.set_mode("max")
+            fake_win.resize.assert_not_called()
+            self.assertEqual(mock_bounds.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

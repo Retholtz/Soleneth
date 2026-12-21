@@ -702,3 +702,96 @@ class MissionTracker:
                 "by_category": by_category,
             },
         }
+
+    def format_active_missions_for_prompt(
+        self,
+        current_system: str = "",
+        current_station: str = "",
+        max_items: int = 4,
+    ) -> str:
+        """
+        Builds a compact single-line summary of active (non-failed, non-expired) missions
+        for PTT live telemetry and contextual crew chatter.
+        """
+        snap = self.build_snapshot()
+        active = [
+            m for m in (snap.get("missions") or [])
+            if not m.get("is_failed") and not m.get("is_expired")
+        ]
+        if not active:
+            return ""
+
+        cur_sys_low = str(current_system or "").strip().lower()
+        cur_stn_low = str(current_station or "").strip().lower()
+
+        def _prio_key(m: Dict[str, Any]) -> Tuple[int, int, int, float]:
+            d_sys = str(m.get("destination_system") or "").strip().lower()
+            d_stn = str(m.get("destination_station") or "").strip().lower()
+            d_set = str(m.get("destination_settlement") or "").strip().lower()
+            stn_match = bool(cur_stn_low and cur_stn_low in (d_stn, d_set))
+            sys_match = bool(cur_sys_low and d_sys == cur_sys_low)
+            return (
+                0 if stn_match else 1,
+                0 if sys_match else 1,
+                0 if m.get("ready") else 1,
+                -float(m.get("updated_ts") or 0.0),
+            )
+
+        active.sort(key=_prio_key)
+        limit = max(1, int(max_items or 4))
+        formatted: List[str] = []
+        for m in active[:limit]:
+            title = str(m.get("title") or "Mission").strip()
+            tags: List[str] = []
+            if m.get("category") == "on_foot":
+                tags.append("[on-foot]")
+            if m.get("is_wing"):
+                tags.append("[wing]")
+            head = f"{title} {' '.join(tags)}".strip() if tags else title
+
+            bits: List[str] = []
+            target_name = str(m.get("target_name") or "").strip()
+            target_fac = str(m.get("target_faction") or "").strip()
+            if target_name and target_name.lower() not in title.lower():
+                bits.append(f"target: {target_name}")
+            elif target_fac and m.get("category") == "combat":
+                bits.append(f"target faction: {target_fac}")
+
+            d_sys = str(m.get("destination_system") or "").strip()
+            d_stn = str(m.get("destination_station") or "").strip()
+            d_set = str(m.get("destination_settlement") or "").strip()
+            if m.get("ready"):
+                site = d_stn or d_set
+                if site and d_sys:
+                    bits.append(f"READY FOR TURN-IN at {site} ({d_sys})")
+                elif site:
+                    bits.append(f"READY FOR TURN-IN at {site}")
+                elif d_sys:
+                    bits.append(f"READY FOR TURN-IN ({d_sys})")
+                else:
+                    bits.append("READY FOR TURN-IN")
+            else:
+                site = d_set or d_stn
+                if site and d_sys:
+                    bits.append(f"site: {site} in {d_sys}")
+                elif d_sys:
+                    bits.append(f"system: {d_sys}")
+                elif site:
+                    bits.append(f"site: {site}")
+
+            issuing = str(m.get("issuing_faction") or "").strip()
+            if issuing:
+                bits.append(f"for {issuing}")
+
+            prog = str(m.get("progress_label") or "").strip()
+            if prog and prog != "Ready / Redirected":
+                bits.append(f"progress: {prog}")
+
+            reward_cr = int(m.get("reward_cr") or 0)
+            if reward_cr > 0:
+                bits.append(f"payout {reward_cr:,} Cr")
+
+            formatted.append(f"{head} ({', '.join(bits)})" if bits else head)
+
+        more = f" (+{len(active) - limit} more)" if len(active) > limit else ""
+        return f"ACTIVE MISSIONS ({len(active)}): " + "; ".join(formatted) + more

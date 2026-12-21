@@ -55,6 +55,8 @@ def _get_user32():
     u32.GetWindowRect.restype = wintypes.BOOL
     u32.IsWindow.argtypes = [wintypes.HWND]
     u32.IsWindow.restype = wintypes.BOOL
+    u32.IsWindowVisible.argtypes = [wintypes.HWND]
+    u32.IsWindowVisible.restype = wintypes.BOOL
     if hasattr(u32, "GetWindowLongPtrW"):
         u32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
         u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
@@ -245,10 +247,10 @@ def set_overlay_bounds_physical(
         hwnd = _get_overlay_hwnd(window)
         if hwnd:
             try:
-                import ctypes
+                u32 = _get_user32()
                 SWP_NOZORDER = 0x0004
                 SWP_NOACTIVATE = 0x0010
-                ctypes.windll.user32.SetWindowPos(
+                u32.SetWindowPos(
                     int(hwnd),
                     0,
                     int(phys_x),
@@ -261,6 +263,79 @@ def set_overlay_bounds_physical(
             except Exception:
                 pass
     return move_overlay_physical(window, phys_x, phys_y)
+
+
+def show_overlay_no_activate(window: Optional[webview.Window], mode: str = "normal") -> bool:
+    """
+    Reveals or keeps the HUD overlay topmost WITHOUT calling WinForms Form.Activate(),
+    preventing Ctrl+Space mode switches (especially Mini -> Normal -> Max) from stealing
+    focus from fullscreen/borderless games or popping the OS mouse cursor onto the screen.
+    Falls back to window.show() when no native HWND exists (non-Windows / unit test mocks).
+    """
+    if window is None:
+        return False
+    if sys.platform == "win32":
+        hwnd = _get_overlay_hwnd(window)
+        if hwnd:
+            try:
+                import win32con
+                u32 = _get_user32()
+                if u32.IsWindowVisible(int(hwnd)):
+                    u32.SetWindowPos(
+                        int(hwnd),
+                        win32con.HWND_TOPMOST,
+                        0, 0, 0, 0,
+                        win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
+                    )
+                    return True
+
+                events = getattr(window, "events", None)
+                shown_ev = getattr(events, "shown", None) if events is not None else None
+                shown_before = bool(shown_ev is not None and hasattr(shown_ev, "is_set") and shown_ev.is_set())
+                if shown_before:
+                    u32.ShowWindow(int(hwnd), win32con.SW_SHOWNOACTIVATE)
+                    u32.SetWindowPos(
+                        int(hwnd),
+                        win32con.HWND_TOPMOST,
+                        0, 0, 0, 0,
+                        win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE | win32con.SWP_SHOWWINDOW,
+                    )
+                    return True
+
+                # First-ever reveal of a hidden=True pywebview window so events.shown fires:
+                # temporarily add WS_EX_NOACTIVATE before window.show(), then restore mode shape.
+                ex_style = _get_win_exstyle(u32, hwnd, win32con.GWL_EXSTYLE)
+                _set_win_exstyle(u32, hwnd, win32con.GWL_EXSTYLE, ex_style | win32con.WS_EX_NOACTIVATE)
+                try:
+                    window.show()
+                finally:
+                    apply_hud_window_shape(window, mode)
+                return True
+            except Exception as err:
+                logger.warning("show_overlay_no_activate error: %s", err)
+    try:
+        window.show()
+        return True
+    except Exception:
+        return False
+
+
+def hide_overlay_no_activate(window: Optional[webview.Window]) -> bool:
+    """Hides the native overlay HWND directly (ensures SW_SHOWNOACTIVATE windows hide cleanly)."""
+    if window is None or sys.platform != "win32":
+        return False
+    hwnd = _get_overlay_hwnd(window)
+    if not hwnd:
+        return False
+    try:
+        import win32con
+        u32 = _get_user32()
+        if u32.IsWindowVisible(int(hwnd)):
+            u32.ShowWindow(int(hwnd), win32con.SW_HIDE)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def apply_hud_window_shape(window: Optional[webview.Window], mode: str):
@@ -1330,10 +1405,16 @@ class HUDBridge:
                     saved_x, saved_y = self._get_saved_mode_position(mode)
                     cx, cy = clamp_window_position(saved_x, saved_y, width=phys_w, height=phys_h)
 
-                    # Resize FIRST, then move to exact physical (cx, cy) so WinForms BrowserForm.resize()
-                    # cannot overwrite our target position with its stale Location.X/Y.
-                    self._window.resize(w, h)
-                    move_overlay_physical(self._window, cx, cy)
+                    # Use atomic SWP_NOACTIVATE SetWindowPos when a native Win32 HWND exists so
+                    # pywebview's winforms resize() (SetWindowPos flag 64 / SWP_SHOWWINDOW) cannot
+                    # steal foreground focus from games on Normal / Max mode switches.
+                    if sys.platform == "win32" and _get_overlay_hwnd(self._window):
+                        set_overlay_bounds_physical(self._window, cx, cy, phys_w, phys_h)
+                    else:
+                        # Resize FIRST, then move to exact physical (cx, cy) so WinForms BrowserForm.resize()
+                        # cannot overwrite our target position with its stale Location.X/Y.
+                        self._window.resize(w, h)
+                        move_overlay_physical(self._window, cx, cy)
                     self._suppress_move_save_until = time.monotonic() + 0.75
                     apply_hud_window_shape(self._window, mode)
                     self.apply_vr_hud_layout(mode=mode, show=True)
@@ -1377,9 +1458,19 @@ class HUDBridge:
                             height=int(round(h * scale)),
                         )
                         target_pos = (cx, cy)
-                    self._window.resize(w, h)
-                    if target_pos is not None:
-                        move_overlay_physical(self._window, target_pos[0], target_pos[1])
+                    if sys.platform == "win32" and _get_overlay_hwnd(self._window):
+                        phys_w = int(round(w * scale))
+                        phys_h = int(round(h * scale))
+                        if target_pos is not None:
+                            set_overlay_bounds_physical(self._window, target_pos[0], target_pos[1], phys_w, phys_h)
+                        elif rect:
+                            set_overlay_bounds_physical(self._window, rect[0], rect[1], phys_w, phys_h)
+                        else:
+                            self._window.resize(w, h)
+                    else:
+                        self._window.resize(w, h)
+                        if target_pos is not None:
+                            move_overlay_physical(self._window, target_pos[0], target_pos[1])
                     self._suppress_move_save_until = time.monotonic() + 0.75
         except Exception as e:
             return {"success": False, "error": str(e)}
@@ -1394,17 +1485,33 @@ class HUDBridge:
                 h = max(40, int(height))
                 scale = _get_dpi_scale_for_window(self._window)
                 cur_mode = getattr(self, "_last_applied_mode", None) or self.get_hud_mode().get("mode", "normal")
-                self._window.resize(w, h)
-                if x is not None and y is not None:
-                    phys_x = int(round(int(x) * scale))
-                    phys_y = int(round(int(y) * scale))
-                    cx, cy = clamp_window_position(
-                        phys_x, phys_y,
-                        width=int(round(w * scale)),
-                        height=int(round(h * scale)),
-                    )
-                    move_overlay_physical(self._window, cx, cy)
-                    self._save_bridge_overlay_pos(cx, cy, mode=cur_mode)
+                phys_w = int(round(w * scale))
+                phys_h = int(round(h * scale))
+                if sys.platform == "win32" and _get_overlay_hwnd(self._window):
+                    if x is not None and y is not None:
+                        phys_x = int(round(int(x) * scale))
+                        phys_y = int(round(int(y) * scale))
+                        cx, cy = clamp_window_position(phys_x, phys_y, width=phys_w, height=phys_h)
+                        set_overlay_bounds_physical(self._window, cx, cy, phys_w, phys_h)
+                        self._save_bridge_overlay_pos(cx, cy, mode=cur_mode)
+                    else:
+                        rect = _get_overlay_physical_rect(self._window)
+                        if rect:
+                            set_overlay_bounds_physical(self._window, rect[0], rect[1], phys_w, phys_h)
+                        else:
+                            self._window.resize(w, h)
+                else:
+                    self._window.resize(w, h)
+                    if x is not None and y is not None:
+                        phys_x = int(round(int(x) * scale))
+                        phys_y = int(round(int(y) * scale))
+                        cx, cy = clamp_window_position(
+                            phys_x, phys_y,
+                            width=phys_w,
+                            height=phys_h,
+                        )
+                        move_overlay_physical(self._window, cx, cy)
+                        self._save_bridge_overlay_pos(cx, cy, mode=cur_mode)
                 apply_hud_window_shape(self._window, cur_mode)
                 self._suppress_move_save_until = time.monotonic() + 0.75
                 return {"success": True, "width": w, "height": h}
