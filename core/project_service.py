@@ -18,7 +18,7 @@ import urllib.parse
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 import certifi
 import requests
 import aiohttp
@@ -389,7 +389,23 @@ class ProjectService:
 
             text = self.extract_file_text(fpath)
             if not text or not text.strip():
-                continue
+                ext_low = os.path.splitext(fname)[1].lower()
+                if ext_low == ".pdf":
+                    pmeta = self.inspect_pdf_metadata(fpath)
+                    pg_cnt = int(pmeta.get("page_count") or 0)
+                    pg_desc = f"{pg_cnt} page{'s' if pg_cnt != 1 else ''}" if pg_cnt > 0 else "unknown pages"
+                    kind_desc = "scanned/image PDF" if pmeta.get("is_scanned") else "PDF with no extracted text"
+                    text = (
+                        f"[{kind_desc}, {pg_desc} — inspect natively via attached PDF binary "
+                        f"or read_project_document('{fname}')]"
+                    )
+                elif ext_low in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                    text = (
+                        f"[image file — inspect natively via attached image binary "
+                        f"or read_project_document('{fname}')]"
+                    )
+                else:
+                    continue
 
             remaining = max_chars - used_chars
             if remaining <= 400:
@@ -416,6 +432,95 @@ class ProjectService:
             "truncated_files": truncated_files,
             "total_tokens": self.estimate_tokens(combined) if combined else 0,
         }
+
+    def collect_project_multimodal_files(
+        self,
+        project_id: str,
+        max_files: int = 4,
+        max_total_bytes: int = 18 * 1024 * 1024,
+        target_filenames: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Collects project PDFs and image files suitable for native multimodal Gemini attachment
+        (`application/pdf`, `image/*`). Prioritizes explicitly targeted files and user uploads.
+        """
+        clean_id = (project_id or "").strip()
+        if not clean_id or clean_id not in self.data.get("projects", {}):
+            return []
+
+        files = self.list_files(clean_id)
+        if not files:
+            return []
+
+        mime_map = {
+            ".pdf": "application/pdf",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+        }
+        single_file_cap = 15 * 1024 * 1024
+        priority_set = {os.path.basename(str(f)).lower() for f in (target_filenames or []) if f}
+
+        def _sort_key(meta: Dict[str, Any]):
+            fn = str(meta.get("filename") or "").lower()
+            is_pri = 0 if fn in priority_set else 1
+            src = str(meta.get("source_type") or "upload")
+            is_upload = 0 if src in ("upload", "google_drive") else 1
+            return (is_pri, is_upload, fn)
+
+        selected: List[Dict[str, Any]] = []
+        total_bytes = 0
+
+        for meta in sorted(files, key=_sort_key):
+            if len(selected) >= max(1, int(max_files)):
+                break
+            fname = meta.get("filename")
+            if not fname:
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            mime = mime_map.get(ext)
+            if not mime:
+                continue
+            try:
+                fpath = self.resolve_project_file_path(clean_id, fname)
+            except PermissionError:
+                continue
+            if not os.path.isfile(fpath):
+                continue
+            try:
+                size_bytes = os.path.getsize(fpath)
+            except OSError:
+                continue
+            if size_bytes <= 0 or size_bytes > single_file_cap:
+                continue
+            if total_bytes + size_bytes > max_total_bytes:
+                continue
+
+            page_count = 0
+            is_scanned = False
+            if ext == ".pdf":
+                pmeta = self.inspect_pdf_metadata(fpath)
+                page_count = int(pmeta.get("page_count") or 0)
+                is_scanned = bool(pmeta.get("is_scanned"))
+                # Skip huge non-scanned PDFs during auto-attachment; model can read specific pages via tool
+                if not is_scanned and page_count > 30:
+                    continue
+                if is_scanned and page_count > 30:
+                    continue
+
+            selected.append({
+                "filename": fname,
+                "file_path": fpath,
+                "mime_type": mime,
+                "size_bytes": size_bytes,
+                "page_count": page_count,
+                "is_scanned": is_scanned,
+            })
+            total_bytes += size_bytes
+
+        return selected
 
     def mirror_file_to_project(
         self,
@@ -682,6 +787,86 @@ class ProjectService:
         return fields
 
     @staticmethod
+    def inspect_pdf_metadata(file_path: str) -> Dict[str, Any]:
+        """Inspects page count, extracted text volume, embedded images, and scanned status for a PDF."""
+        size_bytes = 0
+        try:
+            if file_path and os.path.isfile(file_path):
+                size_bytes = os.path.getsize(file_path)
+        except OSError:
+            pass
+        result: Dict[str, Any] = {
+            "page_count": 0,
+            "text_chars": 0,
+            "image_count": 0,
+            "is_scanned": False,
+            "size_bytes": size_bytes,
+        }
+        if not file_path or not os.path.isfile(file_path):
+            return result
+        try:
+            import pypdf
+            reader = pypdf.PdfReader(file_path)
+            pages = reader.pages
+            page_count = len(pages)
+            text_chars = 0
+            image_count = 0
+            for page in pages:
+                try:
+                    text_chars += len((page.extract_text() or "").strip())
+                except Exception:
+                    pass
+                try:
+                    image_count += len(page.images)
+                except Exception:
+                    pass
+            is_scanned = page_count > 0 and (text_chars == 0 or (text_chars / page_count) < 80)
+            result.update({
+                "page_count": page_count,
+                "text_chars": text_chars,
+                "image_count": image_count,
+                "is_scanned": is_scanned,
+            })
+        except Exception as e:
+            logger.debug(f"[PROJECT] inspect_pdf_metadata fallback for '{file_path}': {e}")
+        return result
+
+    @staticmethod
+    def slice_pdf_pages_bytes(
+        file_path: str,
+        start_page: Optional[int] = None,
+        end_page: Optional[int] = None,
+    ) -> Tuple[bytes, int, int, int]:
+        """
+        Returns `(pdf_bytes, start_page_1idx, end_page_1idx, total_pages)`.
+        When both bounds are omitted, returns raw file bytes directly without rewriting.
+        """
+        if not file_path or not os.path.isfile(file_path):
+            raise FileNotFoundError(f"PDF file not found: {file_path}")
+        if start_page is None and end_page is None:
+            meta = ProjectService.inspect_pdf_metadata(file_path)
+            total_pages = int(meta.get("page_count") or 0)
+            with open(file_path, "rb") as fh:
+                return fh.read(), (1 if total_pages > 0 else 0), total_pages, total_pages
+
+        import io
+        import pypdf
+        reader = pypdf.PdfReader(file_path)
+        total_pages = len(reader.pages)
+        if total_pages <= 0:
+            with open(file_path, "rb") as fh:
+                return fh.read(), 0, 0, 0
+
+        sp = max(1, min(total_pages, int(start_page or 1)))
+        ep = max(sp, min(total_pages, int(end_page or total_pages)))
+        writer = pypdf.PdfWriter()
+        for idx in range(sp - 1, ep):
+            writer.add_page(reader.pages[idx])
+        buf = io.BytesIO()
+        writer.write(buf)
+        return buf.getvalue(), sp, ep, total_pages
+
+    @staticmethod
     def extract_file_text(file_path: str) -> str:
         """Extracts plain text from a file on disk (supports PDF, DOCX, DOC, XLSX, XLS, PPTX, RTF, and UTF-8 text files)."""
         if not os.path.exists(file_path):
@@ -700,18 +885,20 @@ class ProjectService:
             except Exception as e:
                 logger.debug(f"[PROJECT] pypdf extraction fallback for '{file_path}': {e}")
 
-            # 2. Fallback to PySide6.QtPdf if pypdf was unavailable or empty
+            # 2. Fallback to PySide6.QtPdf if available and pypdf was empty
             if not extracted_pages:
-                try:
-                    from PySide6.QtPdf import QPdfDocument
-                    doc = QPdfDocument(None)
-                    doc.load(file_path)
-                    for i in range(doc.pageCount()):
-                        page_txt = doc.getAllText(i).text()
-                        if page_txt:
-                            extracted_pages.append(page_txt)
-                except Exception as e:
-                    logger.debug(f"[PROJECT] QPdfDocument extraction fallback for '{file_path}': {e}")
+                import importlib.util
+                if importlib.util.find_spec("PySide6") is not None:
+                    try:
+                        from PySide6.QtPdf import QPdfDocument
+                        doc = QPdfDocument(None)
+                        doc.load(file_path)
+                        for i in range(doc.pageCount()):
+                            page_txt = doc.getAllText(i).text()
+                            if page_txt:
+                                extracted_pages.append(page_txt)
+                    except Exception as e:
+                        logger.debug(f"[PROJECT] QPdfDocument extraction fallback for '{file_path}': {e}")
 
             form_fields = ProjectService.extract_pdf_form_fields(file_path)
             ff_parts = []
@@ -944,10 +1131,15 @@ class ProjectService:
 
         # Estimate tokens
         est_tokens = len(content_bytes) // 4
+        ext_low = os.path.splitext(safe_filename)[1].lower()
         try:
             extracted_text = self.extract_file_text(target_path)
             if extracted_text:
                 est_tokens = self.estimate_tokens(extracted_text)
+            elif ext_low == ".pdf":
+                pmeta = self.inspect_pdf_metadata(target_path)
+                if int(pmeta.get("page_count") or 0) > 0:
+                    est_tokens = max(1, int(pmeta["page_count"])) * 1200
         except Exception:
             pass
 

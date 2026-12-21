@@ -357,6 +357,12 @@ async function refreshProjectFilesList() {
 function closeProjectDocViewerModal() {
     const modal = document.getElementById('modal-project-doc-viewer');
     if (modal) modal.classList.add('hidden');
+    const pageEl = document.getElementById('projectDocPaperPage');
+    if (pageEl) {
+        pageEl.innerHTML = '';
+        pageEl.classList.remove('is-pdf-mode');
+        if (pageEl.parentElement) pageEl.parentElement.classList.remove('is-pdf-mode');
+    }
     projDocViewerFilename = null;
     projDocViewerRawText = '';
 }
@@ -428,44 +434,61 @@ async function handleOpenProjectFile(filename) {
             const pageEl = document.getElementById('projectDocPaperPage');
             const copyRichBtn = document.getElementById('projDocCopyRichBtn');
             const copyRawBtn = document.getElementById('projDocCopyRawBtn');
+            const zoomGroup = modal ? modal.querySelector('.dossier-zoom-group') : null;
+            const themeBtn = document.getElementById('projDocThemeBtn');
+            const printBtn = document.getElementById('projDocPrintBtn');
+            const isPdf = (doc.preview_kind === 'pdf');
 
             if (titleEl) titleEl.textContent = doc.title || doc.filename;
             if (metaEl) metaEl.textContent = doc.meta_summary || doc.filename;
+            if (zoomGroup) zoomGroup.style.display = isPdf ? 'none' : '';
+            if (themeBtn) themeBtn.style.display = isPdf ? 'none' : '';
+            if (printBtn) printBtn.style.display = isPdf ? 'none' : '';
             if (copyRichBtn) {
                 copyRichBtn.textContent = doc.supports_rich_copy ? '📋 COPY FOR WORD/DOCS' : '📋 COPY TEXT';
+                copyRichBtn.style.display = (!isPdf || Boolean(doc.plain_text)) ? '' : 'none';
             }
             if (copyRawBtn) {
-                copyRawBtn.style.display = projDocViewerRawText ? '' : 'none';
+                copyRawBtn.style.display = (!isPdf && projDocViewerRawText) ? '' : 'none';
             }
 
             if (pageEl) {
                 pageEl.innerHTML = doc.rendered_html || '';
-                pageEl.querySelectorAll('table').forEach(tbl => {
-                    if (!tbl.parentElement || !tbl.parentElement.classList.contains('dossier-table-wrap')) {
-                        const wrap = document.createElement('div');
-                        wrap.className = 'dossier-table-wrap';
-                        tbl.parentNode.insertBefore(wrap, tbl);
-                        wrap.appendChild(tbl);
-                    }
-                });
-                pageEl.querySelectorAll('.doc-xlsx-tab-btn').forEach(tabBtn => {
-                    tabBtn.addEventListener('click', () => {
-                        const idx = tabBtn.dataset.xlsxSheet;
-                        pageEl.querySelectorAll('.doc-xlsx-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.xlsxSheet === idx));
-                        pageEl.querySelectorAll('.doc-xlsx-sheet').forEach(s => s.classList.toggle('active', s.dataset.sheetIdx === idx));
-                        syncProjDocPrintMount();
-                    });
-                });
-                const notesChk = pageEl.querySelector('#togglePptxNotesChk');
-                if (notesChk) {
-                    notesChk.addEventListener('change', () => {
-                        const hide = !notesChk.checked;
-                        pageEl.querySelectorAll('.doc-pptx-notes').forEach(n => n.classList.toggle('hidden-notes', hide));
-                        syncProjDocPrintMount();
-                    });
+                pageEl.classList.toggle('is-pdf-mode', isPdf);
+                if (pageEl.parentElement) {
+                    pageEl.parentElement.classList.toggle('is-pdf-mode', isPdf);
                 }
-                applyProjDocViewerTheme();
-                applyProjDocViewerZoom();
+                if (isPdf) {
+                    pageEl.classList.remove('fixed-page', 'dark-mode');
+                    pageEl.style.zoom = '1';
+                } else {
+                    pageEl.querySelectorAll('table').forEach(tbl => {
+                        if (!tbl.parentElement || !tbl.parentElement.classList.contains('dossier-table-wrap')) {
+                            const wrap = document.createElement('div');
+                            wrap.className = 'dossier-table-wrap';
+                            tbl.parentNode.insertBefore(wrap, tbl);
+                            wrap.appendChild(tbl);
+                        }
+                    });
+                    pageEl.querySelectorAll('.doc-xlsx-tab-btn').forEach(tabBtn => {
+                        tabBtn.addEventListener('click', () => {
+                            const idx = tabBtn.dataset.xlsxSheet;
+                            pageEl.querySelectorAll('.doc-xlsx-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.xlsxSheet === idx));
+                            pageEl.querySelectorAll('.doc-xlsx-sheet').forEach(s => s.classList.toggle('active', s.dataset.sheetIdx === idx));
+                            syncProjDocPrintMount();
+                        });
+                    });
+                    const notesChk = pageEl.querySelector('#togglePptxNotesChk');
+                    if (notesChk) {
+                        notesChk.addEventListener('change', () => {
+                            const hide = !notesChk.checked;
+                            pageEl.querySelectorAll('.doc-pptx-notes').forEach(n => n.classList.toggle('hidden-notes', hide));
+                            syncProjDocPrintMount();
+                        });
+                    }
+                    applyProjDocViewerTheme();
+                    applyProjDocViewerZoom();
+                }
                 syncProjDocPrintMount();
                 const canvas = pageEl.parentElement;
                 if (canvas) {

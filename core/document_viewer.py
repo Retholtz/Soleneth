@@ -22,7 +22,11 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
+import secrets
 
 from core.logger import get_logger
 from core.paths import user_data_path
@@ -32,6 +36,141 @@ logger = get_logger("DocumentViewer")
 # Process-wide state tracking whichever document is currently open in the Documents viewer panel
 _ACTIVE_VIEWER_DOC: Optional[Dict[str, str]] = None
 _DRIVE_SYNC_LEDGER_LOCK = threading.RLock()
+
+# Lazy loopback-only HTTP server for streaming local PDFs into Edge WebView2's native PDF viewer
+_PDF_SERVER_LOCK = threading.RLock()
+_PDF_SERVER: Optional[ThreadingHTTPServer] = None
+_PDF_SERVER_PORT: int = 0
+_PDF_TOKEN_MAP: "OrderedDict[str, str]" = OrderedDict()
+_PDF_PATH_TO_TOKEN: Dict[str, str] = {}
+_PDF_TOKEN_CACHE_LIMIT = 64
+
+
+class _LocalPdfRequestHandler(BaseHTTPRequestHandler):
+    """Serves token-authorized local PDF files strictly on 127.0.0.1 for in-app viewing."""
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+    def _resolve_authorized_path(self) -> Optional[str]:
+        parts = self.path.split("?", 1)[0].split("/")
+        # Expected: /pdf/<token> or /pdf/<token>/<filename>
+        if len(parts) < 3 or parts[1] != "pdf":
+            return None
+        token = parts[2].strip()
+        if not token:
+            return None
+        with _PDF_SERVER_LOCK:
+            fp = _PDF_TOKEN_MAP.get(token)
+        if not fp or not os.path.isfile(fp):
+            return None
+        return fp
+
+    def _send_pdf_headers(self, filepath: str, content_len: int) -> None:
+        base_name = os.path.basename(filepath)
+        ascii_name = re.sub(r'[^A-Za-z0-9._ -]+', '_', base_name).strip() or "document.pdf"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Disposition", f'inline; filename="{ascii_name}"')
+        self.send_header("Content-Length", str(content_len))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        fp = self._resolve_authorized_path()
+        if not fp:
+            self.send_response(404)
+            self.end_headers()
+            return
+        try:
+            self._send_pdf_headers(fp, os.path.getsize(fp))
+        except OSError:
+            self.send_response(404)
+            self.end_headers()
+
+    def do_GET(self) -> None:  # noqa: N802
+        fp = self._resolve_authorized_path()
+        if not fp:
+            self.send_response(404)
+            self.end_headers()
+            return
+        try:
+            with open(fp, "rb") as fh:
+                data = fh.read()
+            self._send_pdf_headers(fp, len(data))
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
+        except OSError:
+            try:
+                self.send_response(404)
+                self.end_headers()
+            except Exception:
+                pass
+
+
+def _ensure_local_pdf_server() -> int:
+    """Starts the ephemeral 127.0.0.1 PDF server lazily if not already running and returns its port."""
+    global _PDF_SERVER, _PDF_SERVER_PORT
+    with _PDF_SERVER_LOCK:
+        if _PDF_SERVER is not None and _PDF_SERVER_PORT:
+            return _PDF_SERVER_PORT
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _LocalPdfRequestHandler)
+        server.daemon_threads = True
+        port = int(server.server_address[1])
+        thread = threading.Thread(
+            target=server.serve_forever,
+            name="SolenethLocalPdfServer",
+            daemon=True,
+        )
+        thread.start()
+        _PDF_SERVER = server
+        _PDF_SERVER_PORT = port
+        logger.info("[DOC_VIEWER] Started loopback PDF viewer server on 127.0.0.1:%d", port)
+        return port
+
+
+def register_local_pdf_url(filepath: str) -> str:
+    """Registers a local PDF file path with an unguessable loopback token and returns its HTTP URL."""
+    abs_fp = os.path.abspath(filepath or "")
+    if not abs_fp or not os.path.isfile(abs_fp):
+        raise FileNotFoundError(f"PDF file not found: {filepath}")
+    port = _ensure_local_pdf_server()
+    norm_key = os.path.normcase(abs_fp)
+    with _PDF_SERVER_LOCK:
+        existing_token = _PDF_PATH_TO_TOKEN.get(norm_key)
+        if existing_token and existing_token in _PDF_TOKEN_MAP:
+            _PDF_TOKEN_MAP.move_to_end(existing_token)
+            token = existing_token
+        else:
+            token = secrets.token_urlsafe(24)
+            _PDF_TOKEN_MAP[token] = abs_fp
+            _PDF_PATH_TO_TOKEN[norm_key] = token
+            while len(_PDF_TOKEN_MAP) > _PDF_TOKEN_CACHE_LIMIT:
+                evicted_tok, evicted_fp = _PDF_TOKEN_MAP.popitem(last=False)
+                evicted_key = os.path.normcase(evicted_fp)
+                if _PDF_PATH_TO_TOKEN.get(evicted_key) == evicted_tok:
+                    _PDF_PATH_TO_TOKEN.pop(evicted_key, None)
+    return f"http://127.0.0.1:{port}/pdf/{token}/{quote(os.path.basename(abs_fp))}"
+
+
+def shutdown_local_pdf_server() -> None:
+    """Stops the loopback PDF viewer server and clears registered tokens."""
+    global _PDF_SERVER, _PDF_SERVER_PORT
+    with _PDF_SERVER_LOCK:
+        srv = _PDF_SERVER
+        _PDF_SERVER = None
+        _PDF_SERVER_PORT = 0
+        _PDF_TOKEN_MAP.clear()
+        _PDF_PATH_TO_TOKEN.clear()
+    if srv is not None:
+        try:
+            srv.shutdown()
+            srv.server_close()
+        except Exception:
+            pass
 
 
 def find_matching_lecture_spec(filename: str = "", category: str = "pptx") -> Optional[str]:
@@ -182,6 +321,13 @@ DOC_CATEGORIES: Dict[str, Dict[str, Any]] = {
         "singular": "Spreadsheet",
         "plural": "Spreadsheets",
     },
+    "pdf": {
+        "subdir": ("data", "pdf"),
+        "extensions": (".pdf",),
+        "label": "PDF",
+        "singular": "PDF",
+        "plural": "PDFs",
+    },
 }
 
 
@@ -193,6 +339,8 @@ def normalize_category(category: str) -> str:
         return "pptx"
     if cat in ("xls", "excel", "sheets", "spreadsheet", "spreadsheets", "csv"):
         return "xlsx"
+    if cat in ("pdf", "pdfs"):
+        return "pdf"
     if cat in DOC_CATEGORIES:
         return cat
     return "dossiers"
@@ -496,6 +644,34 @@ def _quick_office_summary(category: str, filepath: str) -> Tuple[str, str]:
             preview = f"Sheets: {', '.join(sheets[:4])}" + ("…" if len(sheets) > 4 else "")
             meta = f"{len(sheets)} sheet{'s' if len(sheets) != 1 else ''} · {size_str}"
             return preview or "Excel Workbook (.xlsx)", meta
+
+        if category == "pdf":
+            page_count = 0
+            is_scanned = False
+            first_line = ""
+            try:
+                from core.project_service import ProjectService
+                pmeta = ProjectService.inspect_pdf_metadata(filepath)
+                page_count = int(pmeta.get("page_count") or 0)
+                is_scanned = bool(pmeta.get("is_scanned"))
+                if not is_scanned:
+                    extracted = ProjectService.extract_file_text(filepath) or ""
+                    for ln in extracted.splitlines():
+                        s = ln.strip()
+                        if s:
+                            first_line = s[:120]
+                            break
+            except Exception:
+                import pypdf
+                reader = pypdf.PdfReader(filepath)
+                page_count = len(reader.pages)
+            if page_count > 0:
+                kind_lbl = "Scanned PDF" if is_scanned else "PDF"
+                meta = f"{page_count} page{'s' if page_count != 1 else ''} · {kind_lbl} · {size_str}"
+            else:
+                meta = f"PDF · {size_str}"
+            preview = first_line or ("Scanned PDF document" if is_scanned else "Portable Document Format (.pdf)")
+            return preview, meta
     except Exception as e:
         logger.debug(f"[DOC_VIEWER] Quick summary fallback for {filepath}: {e}")
     return f"{category.upper()} document", size_str
@@ -1144,6 +1320,33 @@ def _render_xlsx_to_html(filepath: str, max_rows: int = 500, max_cols: int = 40)
     return "\n".join(parts), "\n".join(plain_lines), meta
 
 
+def _render_pdf_to_html(filepath: str) -> Tuple[str, str, str, str, int, bool]:
+    """Renders a local PDF using Edge WebView2's native PDF viewer via a loopback-only URL."""
+    base_name = os.path.basename(filepath)
+    size_str = _format_size(os.path.getsize(filepath))
+    pdf_url = register_local_pdf_url(filepath)
+
+    from core.project_service import ProjectService
+    plain_text = ProjectService.extract_file_text(filepath) or ""
+    pmeta = ProjectService.inspect_pdf_metadata(filepath)
+    page_count = int(pmeta.get("page_count") or 0)
+    is_scanned = bool(pmeta.get("is_scanned"))
+
+    if page_count > 0:
+        kind_lbl = "Scanned PDF" if is_scanned else "PDF"
+        meta_info = f"{page_count} page{'s' if page_count != 1 else ''} · {kind_lbl} · {size_str}"
+    else:
+        meta_info = f"PDF · {size_str}"
+
+    rendered_html = (
+        '<div class="doc-pdf-viewer-shell">'
+        f'<iframe class="doc-pdf-iframe" src="{html.escape(pdf_url, quote=True)}" '
+        f'title="{html.escape(base_name, quote=True)}"></iframe>'
+        '</div>'
+    )
+    return rendered_html, plain_text, meta_info, pdf_url, page_count, is_scanned
+
+
 def get_document_details(category: str, filename: str) -> Dict[str, Any]:
     """Loads metadata, plain-text copy, and rich HTML preview for any supported document."""
     cat = normalize_category(category)
@@ -1175,6 +1378,7 @@ def get_document_details(category: str, filename: str) -> Dict[str, Any]:
     date_str, time_str, mtime = _extract_datetime_from_file(fpath, filename)
     size_bytes = os.path.getsize(fpath)
 
+    extra_fields: Dict[str, Any] = {}
     try:
         if cat == "docx":
             rendered_html, plain_text, meta_info = _render_docx_to_html(fpath)
@@ -1182,6 +1386,14 @@ def get_document_details(category: str, filename: str) -> Dict[str, Any]:
             rendered_html, plain_text, meta_info = _render_pptx_to_html(fpath)
         elif cat == "xlsx":
             rendered_html, plain_text, meta_info = _render_xlsx_to_html(fpath)
+        elif cat == "pdf":
+            rendered_html, plain_text, meta_info, pdf_url, page_count, is_scanned = _render_pdf_to_html(fpath)
+            extra_fields = {
+                "preview_kind": "pdf",
+                "pdf_url": pdf_url,
+                "page_count": page_count,
+                "is_scanned": is_scanned,
+            }
         else:
             return {"status": "error", "message": f"Unsupported document category: {cat}"}
     except Exception as e:
@@ -1204,6 +1416,7 @@ def get_document_details(category: str, filename: str) -> Dict[str, Any]:
             "rendered_html": rendered_html,
             "plain_text": plain_text,
             "content_markdown": plain_text,
+            **extra_fields,
             **compute_drive_sync_fields(cat, base_name, mtime, current_size=size_bytes),
         },
     }
@@ -1378,6 +1591,7 @@ def render_file_preview(filepath: str, filename: str = "") -> Dict[str, Any]:
     meta_info = size_str
     preview_kind = "text"
     supports_rich_copy = False
+    extra_fields: Dict[str, Any] = {}
 
     try:
         if ext in (".md", ".markdown"):
@@ -1408,26 +1622,13 @@ def render_file_preview(filepath: str, filename: str = "") -> Dict[str, Any]:
             preview_kind = "xlsx"
 
         elif ext == ".pdf":
-            from core.project_service import ProjectService
-            extracted = ProjectService.extract_file_text(abs_fp) or ""
-            plain_text = extracted
-            banner = (
-                '<div class="proj-preview-banner">'
-                '📄 Extracted PDF text preview. Use <strong>Open External App</strong> for full native PDF layout/annotations.'
-                '</div>'
-            )
-            if extracted.strip():
-                paras = [
-                    f"<p>{html.escape(block.strip()).replace(chr(10), '<br>')}</p>"
-                    for block in re.split(r"\n\s*\n", extracted.strip())
-                    if block.strip()
-                ]
-                rendered_html = f'<div class="doc-word-root">{banner}{"".join(paras)}</div>'
-                meta_info = f"{len(extracted.split())} words extracted · PDF · {size_str}"
-            else:
-                rendered_html = f'<div class="doc-word-root">{banner}<p><em>No selectable text could be extracted from this PDF (it may be scanned). Click Open External App to view it.</em></p></div>'
-                meta_info = f"PDF · {size_str}"
+            rendered_html, plain_text, meta_info, pdf_url, page_count, is_scanned = _render_pdf_to_html(abs_fp)
             preview_kind = "pdf"
+            extra_fields = {
+                "pdf_url": pdf_url,
+                "page_count": page_count,
+                "is_scanned": is_scanned,
+            }
 
         elif ext in (".txt", ".rtf", ".log", ".json", ".py", ".js", ".ts", ".html", ".css", ".xml", ".yaml", ".yml", ".ini", ".cfg", ".sql", ".sh", ".ps1"):
             if ext == ".rtf":
@@ -1478,5 +1679,6 @@ def render_file_preview(filepath: str, filename: str = "") -> Dict[str, Any]:
             "rendered_html": rendered_html,
             "plain_text": plain_text,
             "content_markdown": plain_text if ext in (".md", ".markdown") else plain_text,
+            **extra_fields,
         },
     }

@@ -428,6 +428,8 @@ class TaskOrchestrator:
         else:
             effective_max_iterations = self.max_iterations
 
+        last_empty_finish_reason = ""
+        recitation_retries = 0
         for iteration in range(1, effective_max_iterations + 1):
             def _run_orch_step(step_num: int = iteration):
                 with api_feature_context(orch_feature_tag, "orchestrator_step", loop_step=step_num):
@@ -440,14 +442,15 @@ class TaskOrchestrator:
             response = await loop.run_in_executor(None, _run_orch_step)
 
             candidates = getattr(response, "candidates", None) or []
+            appended_candidate = False
             if candidates and getattr(candidates[0], "content", None):
                 contents.append(candidates[0].content)
+                appended_candidate = True
 
             fn_calls = getattr(response, "function_calls", None) or []
             if not fn_calls:
                 final_answer = _extract_candidate_text(response)
                 if not final_answer:
-                    empty_model_response = True
                     finish_reason = (
                         str(getattr(candidates[0], "finish_reason", "") or "")
                         if candidates else "NO_CANDIDATES"
@@ -457,6 +460,33 @@ class TaskOrchestrator:
                         finish_reason,
                         iteration,
                     )
+                    if (
+                        "RECITATION" in finish_reason.upper()
+                        and recitation_retries < 1
+                        and iteration < effective_max_iterations
+                    ):
+                        if appended_candidate:
+                            contents.pop()
+                        contents.append(
+                            types.Content(
+                                role="user",
+                                parts=[
+                                    types.Part.from_text(
+                                        text=(
+                                            "[SYSTEM NOTICE: Your previous response was blocked by the model's "
+                                            "recitation/copyright filter (FinishReason.RECITATION). Do NOT copy "
+                                            "published prose verbatim. Paraphrase/rewrite instructions and prose "
+                                            "in clear, natural original wording while preserving exact quantities, "
+                                            "names, and user edits.]"
+                                        )
+                                    )
+                                ],
+                            )
+                        )
+                        recitation_retries += 1
+                        continue
+                    empty_model_response = True
+                    last_empty_finish_reason = finish_reason
                 break
 
             tool_parts: List[Any] = []
@@ -528,10 +558,18 @@ class TaskOrchestrator:
 
         if not final_answer:
             empty_model_response = True
-            final_answer = (
-                "Orchestrator received an empty or blocked model response before confirming completion. "
-                "Please check the screen state and retry."
-            )
+            if "RECITATION" in last_empty_finish_reason.upper():
+                final_answer = (
+                    "Orchestrator response was blocked by the model's recitation/copyright filter (FinishReason.RECITATION). "
+                    "Do not request verbatim transcription of published text; instead paraphrase or summarize prose in original "
+                    "wording while keeping exact measurements and user edits."
+                )
+            else:
+                reason_suffix = f" (finish_reason={last_empty_finish_reason})" if last_empty_finish_reason else ""
+                final_answer = (
+                    f"Orchestrator received an empty or blocked model response{reason_suffix} before confirming completion. "
+                    "Please check the screen state and retry."
+                )
 
         completed_steps = sum(1 for s in self.checklist if s.get("status") == "completed")
         has_blocked_step = any(s.get("status") == "blocked" for s in self.checklist)
@@ -559,6 +597,8 @@ class TaskOrchestrator:
             "steps_budget": effective_max_iterations,
             "tools_used": self.tools_used,
         }
+        if last_empty_finish_reason:
+            out_payload["finish_reason"] = last_empty_finish_reason
         if status != "success":
             out_payload["error"] = final_answer
             out_payload["message"] = final_answer

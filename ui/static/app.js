@@ -5074,7 +5074,7 @@ handleDesktopNotification: function(notif) {
   },
 
   switchDocumentCategory: function(category) {
-    const cleanCat = ["dossiers", "docx", "pptx", "xlsx"].includes(category) ? category : "dossiers";
+    const cleanCat = ["dossiers", "docx", "pptx", "xlsx", "pdf"].includes(category) ? category : "dossiers";
     this.activeDocCategory = cleanCat;
     document.querySelectorAll("#docCategoryTabs .doc-cat-tab").forEach((btn) => {
       const isAct = btn.dataset.docCat === cleanCat;
@@ -5222,10 +5222,19 @@ handleDesktopNotification: function(notif) {
       // Context-aware toolbar copy labels
       const copyRichBtn = document.getElementById("copyDossierRichBtn");
       const copyMdBtn = document.getElementById("copyDossierMdBtn");
+      const zoomGroup = view ? view.querySelector(".dossier-zoom-group") : null;
+      const themeBtn = document.getElementById("toggleDossierThemeBtn");
+      const printBtn = document.getElementById("printDossierBtn");
+      const isPdf = (cat === "pdf" || d.preview_kind === "pdf");
+
+      if (zoomGroup) zoomGroup.style.display = isPdf ? "none" : "";
+      if (themeBtn) themeBtn.style.display = isPdf ? "none" : "";
+      if (printBtn) printBtn.style.display = isPdf ? "none" : "";
       if (copyRichBtn) {
         if (cat === "dossiers") copyRichBtn.innerText = "📋 COPY FOR WORD/DOCS";
         else if (cat === "xlsx") copyRichBtn.innerText = "📋 COPY TABLE";
         else copyRichBtn.innerText = "📋 COPY TEXT";
+        copyRichBtn.style.display = (!isPdf || Boolean(d.plain_text)) ? "" : "none";
       }
       if (copyMdBtn) {
         copyMdBtn.style.display = cat === "dossiers" ? "" : "none";
@@ -5234,38 +5243,47 @@ handleDesktopNotification: function(notif) {
       const pageEl = document.getElementById("dossierPaperPage");
       if (pageEl) {
         pageEl.innerHTML = d.rendered_html || "";
-        // Wrap plain tables so wide multi-column tables scroll cleanly inside the page bounds
-        pageEl.querySelectorAll("table").forEach(tbl => {
-          if (!tbl.parentElement || !tbl.parentElement.classList.contains("dossier-table-wrap")) {
-            const wrap = document.createElement("div");
-            wrap.className = "dossier-table-wrap";
-            tbl.parentNode.insertBefore(wrap, tbl);
-            wrap.appendChild(tbl);
-          }
-        });
-
-        // Wire interactive XLSX sheet tabs if present
-        pageEl.querySelectorAll(".doc-xlsx-tab-btn").forEach((tabBtn) => {
-          tabBtn.addEventListener("click", () => {
-            const idx = tabBtn.dataset.xlsxSheet;
-            pageEl.querySelectorAll(".doc-xlsx-tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.xlsxSheet === idx));
-            pageEl.querySelectorAll(".doc-xlsx-sheet").forEach((s) => s.classList.toggle("active", s.dataset.sheetIdx === idx));
-            this.syncDossierPrintMount();
-          });
-        });
-
-        // Wire PPTX Speaker Notes show/hide toggle if present
-        const notesChk = pageEl.querySelector("#togglePptxNotesChk");
-        if (notesChk) {
-          notesChk.addEventListener("change", () => {
-            const hide = !notesChk.checked;
-            pageEl.querySelectorAll(".doc-pptx-notes").forEach((n) => n.classList.toggle("hidden-notes", hide));
-            this.syncDossierPrintMount();
-          });
+        pageEl.classList.toggle("is-pdf-mode", isPdf);
+        if (pageEl.parentElement) {
+          pageEl.parentElement.classList.toggle("is-pdf-mode", isPdf);
         }
+        if (isPdf) {
+          pageEl.classList.remove("fixed-page", "dark-mode");
+          pageEl.style.zoom = "1";
+        } else {
+          // Wrap plain tables so wide multi-column tables scroll cleanly inside the page bounds
+          pageEl.querySelectorAll("table").forEach(tbl => {
+            if (!tbl.parentElement || !tbl.parentElement.classList.contains("dossier-table-wrap")) {
+              const wrap = document.createElement("div");
+              wrap.className = "dossier-table-wrap";
+              tbl.parentNode.insertBefore(wrap, tbl);
+              wrap.appendChild(tbl);
+            }
+          });
 
-        pageEl.classList.toggle("dark-mode", Boolean(this.dossierDarkMode));
-        this.applyDossierZoom();
+          // Wire interactive XLSX sheet tabs if present
+          pageEl.querySelectorAll(".doc-xlsx-tab-btn").forEach((tabBtn) => {
+            tabBtn.addEventListener("click", () => {
+              const idx = tabBtn.dataset.xlsxSheet;
+              pageEl.querySelectorAll(".doc-xlsx-tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.xlsxSheet === idx));
+              pageEl.querySelectorAll(".doc-xlsx-sheet").forEach((s) => s.classList.toggle("active", s.dataset.sheetIdx === idx));
+              this.syncDossierPrintMount();
+            });
+          });
+
+          // Wire PPTX Speaker Notes show/hide toggle if present
+          const notesChk = pageEl.querySelector("#togglePptxNotesChk");
+          if (notesChk) {
+            notesChk.addEventListener("change", () => {
+              const hide = !notesChk.checked;
+              pageEl.querySelectorAll(".doc-pptx-notes").forEach((n) => n.classList.toggle("hidden-notes", hide));
+              this.syncDossierPrintMount();
+            });
+          }
+
+          pageEl.classList.toggle("dark-mode", Boolean(this.dossierDarkMode));
+          this.applyDossierZoom();
+        }
         this.syncDossierPrintMount();
         const canvas = pageEl.parentElement;
         if (canvas) {
@@ -5284,6 +5302,12 @@ handleDesktopNotification: function(notif) {
     this.selectedDocDriveUrl = "";
     const openDriveBtn = document.getElementById("openDocInDriveBtn");
     if (openDriveBtn) openDriveBtn.classList.add("hidden");
+    const pageEl = document.getElementById("dossierPaperPage");
+    if (pageEl) {
+      pageEl.innerHTML = "";
+      pageEl.classList.remove("is-pdf-mode");
+      if (pageEl.parentElement) pageEl.parentElement.classList.remove("is-pdf-mode");
+    }
     const placeholder = document.getElementById("dossierDetailPlaceholder");
     const view = document.getElementById("dossierDetailView");
     if (placeholder) placeholder.style.display = "flex";

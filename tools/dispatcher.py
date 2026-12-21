@@ -4283,6 +4283,32 @@ class ToolDispatcher:
                 logger.warning(f"[HEAVY_TASK] Project doc attachment failed: {p_err}")
                 return raw_context
 
+        def _build_heavy_contents(prompt_text: str) -> Any:
+            if not resolved_project_id or not proj_svc or not hasattr(proj_svc, "collect_project_multimodal_files"):
+                return prompt_text
+            try:
+                mm_files = proj_svc.collect_project_multimodal_files(resolved_project_id)
+                if not mm_files:
+                    return prompt_text
+                mm_parts: List[Any] = []
+                for mm in mm_files:
+                    fp = mm.get("file_path") or ""
+                    mime = mm.get("mime_type") or ""
+                    if not fp or not mime or not os.path.isfile(fp):
+                        continue
+                    try:
+                        with open(fp, "rb") as fh:
+                            raw_bytes = fh.read()
+                        if raw_bytes:
+                            mm_parts.append(types.Part.from_bytes(data=raw_bytes, mime_type=mime))
+                    except Exception as mm_read_err:
+                        logger.warning("[HEAVY_TASK] Could not read multimodal file '%s': %s", fp, mm_read_err)
+                if mm_parts:
+                    return [prompt_text, *mm_parts]
+            except Exception as mm_err:
+                logger.warning("[HEAVY_TASK] Multimodal collection failed: %s", mm_err)
+            return prompt_text
+
         def _extract_grounding_sources_markdown(resp: Any) -> str:
             try:
                 cands = getattr(resp, "candidates", None) or []
@@ -4564,11 +4590,12 @@ class ToolDispatcher:
                 hb_task = asyncio.create_task(_heavy_progress_heartbeat())
                 try:
                     from core.api_telemetry import api_feature_context
+                    corr_contents = _build_heavy_contents(prompt)
                     def _run_corr():
                         with api_feature_context("casual_chat", "heavy_correspondence"):
                             return client.models.generate_content(
                                 model=heavy_model,
-                                contents=prompt,
+                                contents=corr_contents,
                                 config=gen_config
                             )
                     response = await loop.run_in_executor(None, _run_corr)
@@ -4704,11 +4731,12 @@ class ToolDispatcher:
                 hb_task = asyncio.create_task(_heavy_progress_heartbeat())
                 try:
                     from core.api_telemetry import api_feature_context
+                    dossier_contents = _build_heavy_contents(prompt)
                     def _run_dossier():
                         with api_feature_context("dossier_creation", "heavy_research_dossier"):
                             return client.models.generate_content(
                                 model=heavy_model,
-                                contents=prompt,
+                                contents=dossier_contents,
                                 config=gen_config
                             )
                     response = await loop.run_in_executor(None, _run_dossier)

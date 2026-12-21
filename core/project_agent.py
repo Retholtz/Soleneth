@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -66,7 +67,8 @@ _EAGER_DOC_PATTERNS = re.compile(
     r"\b("
     r"review|analyze|analyse|summarize|summarise|synopsis|revise|revision|update|"
     r"compare|inspect|read|check|policy|uploaded|document|documents|file|files|"
-    r"attachment|pdf|docx|proposal|draft|report|policy\s+i\s+uploaded"
+    r"attachment|attach(?:ed)?|pdf|docx|proposal|draft|report|policy\s+i\s+uploaded|"
+    r"recipe|scan|scanned|handwrit\w*|reformat|remake|transcrib\w*|edits?|form|image|photo"
     r")\b",
     re.IGNORECASE,
 )
@@ -127,15 +129,13 @@ def detect_documents_hub_request(user_text: str) -> Tuple[bool, str]:
 
     explicit_hub = bool(re.search(
         r"("
-        r"documents?\s+section|"
-        r"documents?\s+tab|"
-        r"documents?\s+hub|"
-        r"documents?\s+directory|"
+        r"documents?\s+(?:section|tab|hub|directory)|"
         r"document\s+data\s+directory|"
-        r"[\\/]+documents?[\\/]+(?:docs|dossiers|pptx|xlsx)|"
-        r"\bin\s+(?:our\s+|the\s+)?docs\b|"
-        r"\binto\s+(?:our\s+|the\s+)?docs\b|"
-        r"\(docs\)"
+        r"doc(?:s|x)?\s+section\s+(?:of|in)\s+(?:our\s+|the\s+)?documents?|"
+        r"(?:put|save|place|export|add|remake|recreate|create)\b.{0,50}\b(?:in|into|to)\s+(?:our\s+|the\s+)?documents?\b|"
+        r"[\\/]+documents?[\\/]+(?:docs|dossiers|pptx|xlsx|pdf)|"
+        r"\b(?:in|into)\s+(?:our\s+|the\s+)?doc(?:s|x)?\b|"
+        r"\(docs?\)"
         r")",
         low,
     ))
@@ -152,8 +152,8 @@ def detect_documents_hub_request(user_text: str) -> Tuple[bool, str]:
         has_hub_intent = explicit_hub or bool(re.search(r"\b(create|build|generate|write|save|export|put)\b.*\bdossier\b", low))
         return has_hub_intent, "dossier"
 
-    if explicit_hub or re.search(r"\b(docx|word\s+doc(?:ument)?)\b", low):
-        has_hub_intent = explicit_hub or bool(re.search(r"\b(create|build|generate|write|save|put)\b.*\b(docx|word\s+doc(?:ument)?)\b", low))
+    if explicit_hub or re.search(r"\b(docx|word\s+doc(?:ument)?|doc\s+file)\b", low):
+        has_hub_intent = explicit_hub or bool(re.search(r"\b(create|build|generate|write|save|put)\b.*\b(docx|word\s+doc(?:ument)?|doc\s+file)\b", low))
         return has_hub_intent, "docx"
 
     return False, "md"
@@ -328,10 +328,16 @@ class ProjectReasoningRunner:
             f"### PROJECT WORKSPACE REASONING PROTOCOL:\n"
             f"1. **MANDATORY DOCUMENT GROUNDING:** Never guess or invent what is inside an uploaded project file. "
             f"Read the attached project file extracts carefully (and call `read_project_document` if a file was truncated or needs deeper inspection).\n"
-            f"2. **EXTERNAL RESEARCH POLICY:**\n{web_rule}\n"
-            f"3. **DELIVERABLE CREATION & PLACEMENT:**\n{deliverable_rule}\n"
-            f"4. **REASONING ESCALATION:**\n{ramp_rule}\n"
-            f"5. **HONESTY & PRECISION:** Cite exact section names, thresholds, and committee roles from the uploaded document(s), "
+            f"2. **NATIVE MULTIMODAL PDF & IMAGE READING:** Scanned PDFs, PDFs with handwritten edits, and project images "
+            f"are attached natively as binary parts or returned by `read_project_document(filename, start_page=..., end_page=...)`. "
+            f"Read them directly — NEVER delegate PDF reading to `delegate_moderate_task` or open files in Chrome to take screenshots.\n"
+            f"3. **COPYRIGHT / RECITATION SAFETY:** When reformatting or adapting published source material (e.g., printed recipes, "
+            f"articles, forms) with user edits, write clean, natural original wording for instructions and prose while preserving exact "
+            f"measurements, ingredients, factual details, and every user edit — do NOT ask tools for verbatim copying of published prose.\n"
+            f"4. **EXTERNAL RESEARCH POLICY:**\n{web_rule}\n"
+            f"5. **DELIVERABLE CREATION & PLACEMENT:**\n{deliverable_rule}\n"
+            f"6. **REASONING ESCALATION:**\n{ramp_rule}\n"
+            f"7. **HONESTY & PRECISION:** Cite exact section names, thresholds, and committee roles from the uploaded document(s), "
             f"give concrete named programs/policies when web search is enabled, and tell the user the exact filename(s) and location(s) saved.\n"
             f"{img_rule}"
         )
@@ -371,7 +377,26 @@ class ProjectReasoningRunner:
                 f"[END ATTACHED PROJECT DOCUMENTS CONTEXT]\n\n"
                 f"USER REQUEST:\n{user_text.strip()}"
             )
-        contents.append(types.Content(role="user", parts=[types.Part.from_text(text=turn_payload)]))
+        turn_parts: List[Any] = [types.Part.from_text(text=turn_payload)]
+        if eager_docs and hasattr(self.project_service, "collect_project_multimodal_files"):
+            try:
+                mm_files = self.project_service.collect_project_multimodal_files(project_id)
+                for mm in mm_files:
+                    fp = mm.get("file_path") or ""
+                    mime = mm.get("mime_type") or ""
+                    if not fp or not mime or not os.path.isfile(fp):
+                        continue
+                    try:
+                        with open(fp, "rb") as fh:
+                            raw_bytes = fh.read()
+                        if raw_bytes:
+                            turn_parts.append(types.Part.from_bytes(data=raw_bytes, mime_type=mime))
+                    except Exception as mm_read_err:
+                        logger.warning("[PROJECT_AGENT] Could not read multimodal file '%s': %s", fp, mm_read_err)
+            except Exception as mm_err:
+                logger.warning("[PROJECT_AGENT] Multimodal collection failed for project '%s': %s", project_id, mm_err)
+
+        contents.append(types.Content(role="user", parts=turn_parts))
         return contents, doc_bundle
 
     async def run_turn(
@@ -470,6 +495,10 @@ class ProjectReasoningRunner:
         grounding_links: List[Tuple[str, str]] = []
         used_neon = "neon" in model_id.lower()
         used_tools: List[str] = []
+        recitation_retries = 0
+        last_finish_reason = ""
+        last_tool_error = ""
+        hit_max_iterations = False
 
         for step in range(1, self.max_iterations + 1):
             gen_config = types.GenerateContentConfig(**cfg_kwargs)
@@ -500,12 +529,44 @@ class ProjectReasoningRunner:
 
             grounding_links.extend(_extract_grounding_links(response))
             candidates = getattr(response, "candidates", None) or []
+            appended_candidate = False
             if candidates and getattr(candidates[0], "content", None):
                 contents.append(candidates[0].content)
+                appended_candidate = True
 
             fn_calls = getattr(response, "function_calls", None) or []
             if not fn_calls:
                 final_answer = _extract_response_text(response)
+                finish_reason = (
+                    str(getattr(candidates[0], "finish_reason", "") or "")
+                    if candidates else "NO_CANDIDATES"
+                )
+                if (
+                    not final_answer
+                    and "RECITATION" in finish_reason.upper()
+                    and recitation_retries < 1
+                    and step < self.max_iterations
+                ):
+                    logger.warning(
+                        "[PROJECT_AGENT] Model response blocked by %s on step %d; retrying with paraphrase guidance.",
+                        finish_reason,
+                        step,
+                    )
+                    if appended_candidate:
+                        contents.pop()
+                    contents.append(types.Content(
+                        role="user",
+                        parts=[types.Part.from_text(text=(
+                            "[SYSTEM NOTICE: Your previous response was blocked by Gemini's recitation/copyright filter "
+                            "(FinishReason.RECITATION). Do NOT reproduce published prose verbatim. Rewrite/paraphrase all "
+                            "instructions and narrative text in clean, natural original wording while preserving every exact "
+                            "measurement, ingredient, factual detail, and user/handwritten edit. Still create any requested "
+                            "deliverable tool call now.]"
+                        ))],
+                    ))
+                    recitation_retries += 1
+                    continue
+                last_finish_reason = finish_reason
                 break
 
             tool_parts: List[Any] = []
@@ -545,14 +606,53 @@ class ProjectReasoningRunner:
                 })
                 raw_res = await self.dispatcher.dispatch(fn_name, fn_args)
                 res_dict = dict(raw_res) if isinstance(raw_res, dict) else {"result": raw_res}
-                res_dict.pop("_jpeg_bytes", None)
+                binary_parts = res_dict.pop("_binary_parts", None)
+                jpeg_bytes = res_dict.pop("_jpeg_bytes", None)
+                if res_dict.get("status") in ("error", "blocked"):
+                    last_tool_error = str(
+                        res_dict.get("message") or res_dict.get("error") or f"{fn_name} returned {res_dict.get('status')}"
+                    )
 
                 tool_parts.append(types.Part.from_function_response(name=fn_name, response=res_dict))
+                for bp in (binary_parts or []):
+                    if isinstance(bp, dict) and bp.get("data") and bp.get("mime_type"):
+                        tool_parts.append(types.Part.from_bytes(data=bp["data"], mime_type=bp["mime_type"]))
+                if jpeg_bytes:
+                    tool_parts.append(types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg"))
+
+            if step == self.max_iterations - 2 and self.max_iterations >= 5:
+                tool_parts.append(types.Part.from_text(text=(
+                    f"[PROJECT AGENT BUDGET NOTICE] Only 2 steps remain out of {self.max_iterations}. "
+                    "Immediately create any requested deliverable and provide your final summary now."
+                )))
 
             contents.append(types.Content(role="user", parts=tool_parts))
+        else:
+            hit_max_iterations = True
 
         if not final_answer:
-            final_answer = "Project reasoning completed, but the model returned an empty final summary. Check the project files list for generated deliverables."
+            if hit_max_iterations:
+                err_detail = f" Last tool error: {last_tool_error}" if last_tool_error else ""
+                final_answer = (
+                    f"Project reasoning reached its maximum step limit ({self.max_iterations}/{self.max_iterations}) "
+                    f"before finishing.{err_detail} Please check project files or retry with a more specific step."
+                )
+            elif "RECITATION" in last_finish_reason.upper():
+                final_answer = (
+                    "The model response was blocked by Gemini's recitation/copyright filter (FinishReason.RECITATION) "
+                    "while reproducing published text verbatim. Try asking Soleneth to paraphrase or rewrite the "
+                    "instructions in your own wording while keeping all measurements and edits."
+                )
+            elif last_finish_reason and last_finish_reason not in ("STOP", "FinishReason.STOP"):
+                final_answer = (
+                    f"Project reasoning stopped before producing a final summary "
+                    f"(finish_reason={last_finish_reason}). Check the project files list for generated deliverables."
+                )
+            else:
+                final_answer = (
+                    "Project reasoning completed, but the model returned an empty final summary. "
+                    "Check the project files list for generated deliverables."
+                )
 
         if grounding_links and "http" not in final_answer:
             seen_u = set()

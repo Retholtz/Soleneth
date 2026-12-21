@@ -66,8 +66,10 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
         project_id: Optional[str] = None,
         start_char: int = 0,
         max_chars: int = 80000,
+        start_page: Optional[int] = None,
+        end_page: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Reads the text of a specific file inside the project directory (including PDF/DOCX/XLSX/PPTX extraction)."""
+        """Reads the text of a specific file inside the project directory, attaching PDF/image binaries natively for multimodal reading."""
         pid = _get_target_project(project_id)
         if not pid:
             return {"status": "error", "message": "No active project selected."}
@@ -87,7 +89,7 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
             limit = max(1000, int(max_chars or 80000))
             sliced = full_content[start:start + limit]
             truncated = (start + len(sliced)) < total_chars
-            return {
+            res: Dict[str, Any] = {
                 "status": "success",
                 "filename": filename,
                 "content": sliced,
@@ -95,6 +97,58 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
                 "start_char": start,
                 "truncated": truncated,
             }
+
+            ext = os.path.splitext(filename)[1].lower()
+            max_inline_bytes = 18 * 1024 * 1024
+            if ext == ".pdf":
+                pmeta = project_service.inspect_pdf_metadata(target)
+                res["page_count"] = int(pmeta.get("page_count") or 0)
+                res["is_scanned"] = bool(pmeta.get("is_scanned"))
+                if (
+                    start_page is not None
+                    or end_page is not None
+                    or pmeta.get("is_scanned")
+                    or int(pmeta.get("size_bytes") or 0) <= 15 * 1024 * 1024
+                ):
+                    pdf_bytes, sp, ep, total_pages = project_service.slice_pdf_pages_bytes(
+                        target,
+                        start_page=start_page,
+                        end_page=end_page,
+                    )
+                    res["page_count"] = total_pages
+                    if len(pdf_bytes) <= max_inline_bytes:
+                        res["_binary_parts"] = [
+                            {"mime_type": "application/pdf", "data": pdf_bytes, "filename": filename}
+                        ]
+                        res["multimodal_attached"] = True
+                        res["pages_attached"] = f"{sp}-{ep}"
+                    else:
+                        res["multimodal_attached"] = False
+                        res["hint"] = (
+                            f"PDF slice ({len(pdf_bytes) // (1024 * 1024)} MB) exceeds the 18 MB inline limit. "
+                            "Call read_project_document again with a narrower start_page/end_page range (e.g. 5-10 pages at a time)."
+                        )
+            elif ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                img_mime_map = {
+                    ".png": "image/png",
+                    ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg",
+                    ".webp": "image/webp",
+                    ".gif": "image/gif",
+                }
+                size_bytes = os.path.getsize(target)
+                if size_bytes <= max_inline_bytes:
+                    with open(target, "rb") as fh:
+                        raw_bytes = fh.read()
+                    res["_binary_parts"] = [
+                        {"mime_type": img_mime_map[ext], "data": raw_bytes, "filename": filename}
+                    ]
+                    res["multimodal_attached"] = True
+                else:
+                    res["multimodal_attached"] = False
+                    res["hint"] = "Image exceeds the 18 MB inline attachment limit."
+
+            return res
         except Exception as e:
             return {"status": "error", "message": f"Failed reading file: {e}"}
 
@@ -338,14 +392,20 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
 
     dispatcher.register_tool(
         name="read_project_document",
-        description="Reads the content of a document stored inside the active project (with optional character slicing for huge files).",
+        description=(
+            "Reads a document stored inside the active project, including native multimodal PDF reading "
+            "(scanned pages, handwritten edits, diagrams, tables) and images, plus optional character slicing "
+            "or PDF page-range selection (start_page/end_page)."
+        ),
         parameters={
             "type": "object",
             "properties": {
-                "filename": {"type": "string", "description": "Name of the file to open (e.g. 'notes.md' or 'policy.docx')."},
+                "filename": {"type": "string", "description": "Name of the file to open (e.g. 'notes.md', 'Scan.pdf', or 'policy.docx')."},
                 "project_id": {"type": "string", "description": "Optional project identifier."},
-                "start_char": {"type": "integer", "description": "Optional character offset for paginated reads (default 0)."},
-                "max_chars": {"type": "integer", "description": "Maximum characters to return (default 80000)."}
+                "start_char": {"type": "integer", "description": "Optional character offset for paginated text reads (default 0)."},
+                "max_chars": {"type": "integer", "description": "Maximum text characters to return (default 80000)."},
+                "start_page": {"type": "integer", "description": "Optional 1-indexed first PDF page to attach for multimodal inspection."},
+                "end_page": {"type": "integer", "description": "Optional 1-indexed last PDF page (inclusive) to attach for multimodal inspection."}
             },
             "required": ["filename"]
         },
