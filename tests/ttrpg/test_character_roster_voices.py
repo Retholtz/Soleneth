@@ -292,42 +292,54 @@ class TestCharacterRosterVoices(unittest.TestCase):
         self.assertTrue(res_en["success"])
         self.assertTrue(res_en["enabled"])
 
+        # Enabling Crew Banter is independent of Economy Mode
         res_cb = bridge.set_game_crew_banter_enabled("elite_dangerous", True)
         self.assertTrue(res_cb["success"])
         self.assertTrue(res_cb["crew_banter_enabled"])
-        self.assertTrue(res_cb["economy_mode"])
+        self.assertFalse(res_cb["economy_mode"])
         roster_state = bridge.get_game_character_roster("elite_dangerous")
         self.assertTrue(roster_state["crew_banter_enabled"])
-        self.assertTrue(roster_state["economy_mode"])
+        self.assertFalse(roster_state["economy_mode"])
 
-        # Turning Economy Mode OFF disables Crew Banter while keeping Character Roster enabled
+        # Toggling Economy Mode ON then OFF leaves Crew Banter and Character Roster enabled
+        res_ec_on = bridge.set_game_economy_mode("elite_dangerous", True)
+        self.assertTrue(res_ec_on["success"])
+        self.assertTrue(res_ec_on["economy_mode"])
+        self.assertTrue(res_ec_on["crew_banter_enabled"])
         res_ec_off = bridge.set_game_economy_mode("elite_dangerous", False)
         self.assertTrue(res_ec_off["success"])
         self.assertFalse(res_ec_off["economy_mode"])
-        self.assertFalse(res_ec_off["crew_banter_enabled"])
+        self.assertTrue(res_ec_off["crew_banter_enabled"])
         self.assertTrue(self.gm.is_character_roster_enabled("elite_dangerous"))
-        self.assertFalse(self.gm.is_crew_banter_enabled("elite_dangerous"))
+        self.assertTrue(self.gm.is_crew_banter_enabled("elite_dangerous"))
 
     def test_crew_banter_toggle_and_multi_segment_parsing(self):
-        # Default False; requires roster enabled + >= 2 enabled characters
+        # Default False; requires roster enabled + >= 2 enabled characters (works even with Economy Mode OFF)
         self.assertFalse(self.gm.is_crew_banter_enabled("elite_dangerous"))
+        self.assertFalse(self.gm.get_economy_mode("elite_dangerous"))
         self.gm.set_crew_banter_enabled("elite_dangerous", True)
         self.assertFalse(self.gm.is_crew_banter_enabled("elite_dangerous"))  # roster still off
 
         self.gm.set_character_roster_enabled("elite_dangerous", True)
         self.assertTrue(self.gm.is_crew_banter_enabled("elite_dangerous"))
+        self.assertFalse(self.gm.get_economy_mode("elite_dangerous"))
 
-        directive_on = self.gm.build_character_roster_directive("elite_dangerous")
+        directive_on = self.gm.build_character_roster_directive("elite_dangerous", include_crew_banter=True)
         self.assertIn("CREW BANTER (ENABLED)", directive_on)
+
+        # Full Live interactive safeguard omits Crew Banter from interactive prompt
+        directive_live = self.gm.build_character_roster_directive("elite_dangerous", include_crew_banter=False)
+        self.assertNotIn("CREW BANTER (ENABLED)", directive_live)
 
         self.gm.set_crew_banter_enabled("elite_dangerous", False)
         directive_off = self.gm.build_character_roster_directive("elite_dangerous")
         self.assertNotIn("CREW BANTER (ENABLED)", directive_off)
 
-        # Inline voice-routing note exists in UI
+        # Inline voice-routing note exists in UI and reflects decoupled behavior
         from pathlib import Path
         html = Path("ui/static/index.html").read_text(encoding="utf-8")
         self.assertIn('id="roster-economy-voice-note"', html)
+        self.assertNotIn("enabling Crew Banter turns Economy Mode ON", html)
 
         # Multi-speaker banter parsing + distinct voice/accent resolution
         sample_lore = (
@@ -378,30 +390,34 @@ class TestCharacterRosterVoices(unittest.TestCase):
         mock_engine.is_tool_executing = False
 
         cc = CompanionChitChatManager(game_manager=self.gm, engine=mock_engine)
-        with patch("core.game_triggers.roll_banter_speaker_count", return_value=2):
-            cc_prompt = cc._build_chitchat_prompt(
-                "elite_dangerous",
-                "Event=FSDJump, Location=HIP 74989",
-                {"emotive_voice": False},
-                banter_angle="fact",
-            )
-        self.assertIn("Game: Elite Dangerous (Milky Way)", cc_prompt)
-        self.assertIn("configured Name", cc_prompt)
+        cc._get_scan_log_path = lambda gid: os.path.join(self._tmp.name, f"{gid}_scan_log.json")
+        try:
+            with patch("core.game_triggers.roll_banter_speaker_count", return_value=2):
+                cc_prompt = cc._build_chitchat_prompt(
+                    "elite_dangerous",
+                    "Event=FSDJump, Location=HIP 74989",
+                    {"emotive_voice": False},
+                    banter_angle="fact",
+                )
+            self.assertIn("Game: Elite Dangerous (Milky Way)", cc_prompt)
+            self.assertIn("configured Name", cc_prompt)
 
-        # ShipTargeted scan of our own hired NPC SLF pilot (Ailany Stark)
-        captured_prompts = []
-        cc._dispatch_or_defer_chat_prompt = lambda gid, p, ttl_sec=15.0: captured_prompts.append(p) or True
-        with patch("core.game_triggers._is_game_process_actively_running", return_value=True):
-            handled = cc.on_telemetry_event(
-                "elite_dangerous",
-                "ShipTargeted",
-                {"TargetLocked": True, "ScanStage": 3, "PilotName": "Ailany Stark", "Ship": "Gu-97"},
-                {},
-            )
-        self.assertTrue(handled)
-        self.assertEqual(len(captured_prompts), 1)
-        self.assertIn("OUR HIRED NPC CREW / DEPLOYED FIGHTER PILOT", captured_prompts[0])
-        self.assertIn("NEVER treat her as an unknown contact or enemy", captured_prompts[0])
+            # ShipTargeted scan of our own hired NPC SLF pilot (Ailany Stark)
+            captured_prompts = []
+            cc._dispatch_or_defer_chat_prompt = lambda gid, p, ttl_sec=15.0: captured_prompts.append(p) or True
+            with patch("core.game_triggers._is_game_process_actively_running", return_value=True):
+                handled = cc.on_telemetry_event(
+                    "elite_dangerous",
+                    "ShipTargeted",
+                    {"TargetLocked": True, "ScanStage": 3, "PilotName": "Ailany Stark", "Ship": "Gu-97"},
+                    {},
+                )
+            self.assertTrue(handled)
+            self.assertEqual(len(captured_prompts), 1)
+            self.assertIn("OUR HIRED NPC CREW / DEPLOYED FIGHTER PILOT", captured_prompts[0])
+            self.assertIn("NEVER treat her as an unknown contact or enemy", captured_prompts[0])
+        finally:
+            cc.stop()
 
     def test_inject_tactical_alert_never_speaks_raw_instructions_on_failure_or_echo(self):
         from core.engine import (
@@ -424,6 +440,7 @@ class TestCharacterRosterVoices(unittest.TestCase):
             eng.client = cli
             eng.genai_client = cli
             eng.config_getter = lambda: {"api": {"agent_name": "Soleneth"}}
+            eng.is_effective_game_mode_active = lambda: True
             eng._get_active_roster_game_id = lambda: None
             eng._get_tier1_fast_model = lambda prefer_fast=True: "gemini-3.8-flash"
             eng._speak_feedback = AsyncMock()

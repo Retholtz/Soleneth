@@ -114,6 +114,12 @@ class TestAmbientRadio(unittest.TestCase):
         self.gm._get_module_local_profile_cfg = lambda *a, **kw: None
 
     def tearDown(self):
+        adapter = getattr(getattr(self, "gm", None), "active_telemetry_adapter", None)
+        if adapter is not None and hasattr(adapter, "stop"):
+            try:
+                adapter.stop()
+            except Exception:
+                pass
         self._tmp_dir.cleanup()
 
     def test_receive_text_populates_traffic_buffer_and_ignores_rote_text(self):
@@ -1728,6 +1734,217 @@ class TestAmbientRadio(unittest.TestCase):
         self.assertEqual(ctx["station_name"], "")
         self.assertFalse(ctx["at_station_instance"])
         tts_mgr.stop()
+
+    def test_ambient_handoff_streams_first_chunk_without_waiting_for_full_synthesis(self):
+        import asyncio
+        from core.engine import SolenethEngine
+
+        pcm_ambient = _make_pcm_sine(650.0, duration_sec=0.15)
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng, max_ambient_queue=2, post_speech_delay_sec=0.02)
+
+        def _wait_ambient_playing():
+            deadline = time.time() + 1.5
+            while not tts_mgr.is_ambient_playing() and time.time() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(tts_mgr.is_ambient_playing())
+
+        try:
+            # 1. Long multi-chunk synthesis while ambient is playing
+            eng = SolenethEngine.__new__(SolenethEngine)
+            eng.audio = None
+            eng.is_speaking = False
+            chunk1 = b"\x01\x02" * 240
+            chunk2 = b"\x03\x04" * 240
+
+            async def _fake_long_synth(*, on_pcm_chunk, **_kw):
+                await asyncio.sleep(0.03)
+                on_pcm_chunk(chunk1)
+                await asyncio.sleep(0.70)
+                on_pcm_chunk(chunk2)
+
+            eng._stream_synthesize_speech = _fake_long_synth
+            emitted = []
+
+            self.assertTrue(tts_mgr.enqueue_ambient(pcm_ambient, apply_bandpass=False, sender="Pilot 1"))
+            _wait_ambient_playing()
+
+            async def _run_long():
+                tok = await eng._synthesize_with_ambient_handoff(
+                    tts_mgr=tts_mgr,
+                    priority=FLOOR_PRIORITY_USER_REPLY,
+                    owner="copilot",
+                    cancel_fn=lambda: False,
+                    on_pcm_chunk=lambda c: emitted.append((time.monotonic(), tts_mgr.is_ambient_playing(), c)),
+                    timeout=3.0,
+                    text="long reply",
+                )
+                self.assertIsNotNone(tok)
+                self.assertTrue(tts_mgr.is_floor_busy())
+                tts_mgr.release_speech_floor(tok)
+
+            asyncio.run(_run_long())
+            self.assertEqual([c for _, _, c in emitted], [chunk1, chunk2])
+            # chunk1 must fire after ambient finished, and strictly before chunk2 finished synthesizing
+            self.assertFalse(emitted[0][1])
+            self.assertFalse(emitted[1][1])
+            self.assertGreaterEqual(emitted[1][0] - emitted[0][0], 0.45)
+            self.assertFalse(tts_mgr.is_floor_busy())
+
+            # 2. Short synthesis finishing before ambient ends
+            short_chunk = b"\x05\x06" * 120
+            short_emitted = []
+
+            async def _fake_short_synth(*, on_pcm_chunk, **_kw):
+                await asyncio.sleep(0.01)
+                on_pcm_chunk(short_chunk)
+
+            eng._stream_synthesize_speech = _fake_short_synth
+            self.assertTrue(tts_mgr.enqueue_ambient(pcm_ambient, apply_bandpass=False, sender="Pilot 2"))
+            _wait_ambient_playing()
+
+            async def _run_short():
+                tok = await eng._synthesize_with_ambient_handoff(
+                    tts_mgr=tts_mgr,
+                    priority=FLOOR_PRIORITY_USER_REPLY,
+                    owner="copilot",
+                    cancel_fn=lambda: False,
+                    on_pcm_chunk=lambda c: short_emitted.append((tts_mgr.is_ambient_playing(), c)),
+                    timeout=3.0,
+                    text="short reply",
+                )
+                self.assertIsNotNone(tok)
+                tts_mgr.release_speech_floor(tok)
+
+            asyncio.run(_run_short())
+            self.assertEqual(short_emitted, [(False, short_chunk)])
+            self.assertFalse(tts_mgr.is_floor_busy())
+
+            # 3. Empty synthesis before ambient ends returns None and does not leak the floor
+            async def _fake_empty_synth(*, on_pcm_chunk, **_kw):
+                await asyncio.sleep(0.01)
+
+            eng._stream_synthesize_speech = _fake_empty_synth
+            empty_emitted = []
+            self.assertTrue(tts_mgr.enqueue_ambient(pcm_ambient, apply_bandpass=False, sender="Pilot 3"))
+            _wait_ambient_playing()
+
+            async def _run_empty():
+                tok = await eng._synthesize_with_ambient_handoff(
+                    tts_mgr=tts_mgr,
+                    priority=FLOOR_PRIORITY_USER_REPLY,
+                    owner="copilot",
+                    cancel_fn=lambda: False,
+                    on_pcm_chunk=empty_emitted.append,
+                    timeout=3.0,
+                    text="empty reply",
+                )
+                self.assertIsNone(tok)
+
+            asyncio.run(_run_empty())
+            self.assertEqual(empty_emitted, [])
+            deadline = time.time() + 1.5
+            while tts_mgr.is_floor_busy() and time.time() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(tts_mgr.is_floor_busy())
+        finally:
+            tts_mgr.stop()
+
+    def test_finish_tts_output_pads_tail_and_banter_holds_ducking(self):
+        import asyncio
+        from unittest.mock import patch
+        from core.engine import SolenethEngine
+
+        # 1. Default inter-speaker breath pause is 0.65s
+        default_mgr = TTSManager(engine=_FakeEngine())
+        try:
+            self.assertAlmostEqual(default_mgr.post_speech_delay_sec, 0.65, places=3)
+        finally:
+            default_mgr.stop()
+
+        # 2. _finish_tts_output appends 220ms silence pad (10560 bytes) after desktop PCM writes
+        written = []
+        flushed = []
+
+        class _FakeAudio:
+            def __init__(self):
+                self.is_speaking = False
+
+            def write_output_chunk(self, data):
+                written.append(data)
+
+            def flush_output(self):
+                flushed.append(len(written))
+
+            def is_output_empty(self):
+                return True
+
+        eng = SolenethEngine.__new__(SolenethEngine)
+        eng.audio = _FakeAudio()
+        eng._companion_server = None
+        eng._phone_tts_utterance_active = False
+        eng._desktop_tts_wrote_pcm = False
+        eng._kill_playback_flag = False
+        eng._display_sleep_audio_logged = False
+
+        with patch("core.display_power.should_suppress_desktop_wake", return_value=False):
+            eng._emit_tts_pcm_chunk(b"\x10\x20" * 50)
+        eng._finish_tts_output()
+        self.assertEqual(len(written), 2)
+        self.assertEqual(written[1], b"\x00" * 10560)
+        self.assertEqual(flushed, [2])
+
+        # No extra pad when nothing new was written
+        written.clear()
+        flushed.clear()
+        eng._finish_tts_output()
+        self.assertEqual(written, [])
+        self.assertEqual(flushed, [0])
+
+        # No pad when playback was killed
+        written.clear()
+        flushed.clear()
+        with patch("core.display_power.should_suppress_desktop_wake", return_value=False):
+            eng._emit_tts_pcm_chunk(b"\x10\x20" * 10)
+        eng._kill_playback_flag = True
+        eng._finish_tts_output()
+        self.assertEqual(len(written), 1)
+        self.assertEqual(flushed, [1])
+
+        # 3. _speak_feedback suppresses standby/listening when has_following_segment=True and emits it on final segment
+        eng2 = SolenethEngine.__new__(SolenethEngine)
+        eng2.audio = _FakeAudio()
+        eng2.is_running = True
+        eng2.is_speaking = False
+        eng2._kill_playback_flag = False
+        eng2._companion_server = None
+        eng2._phone_tts_utterance_active = False
+        eng2._desktop_tts_wrote_pcm = False
+        eng2._display_sleep_audio_logged = False
+        eng2.config_getter = lambda: {"api": {"agent_name": "Soleneth"}}
+        eng2.get_voice_pace = lambda: "natural"
+        eng2.is_on_demand_mode = lambda: True
+        eng2._has_phone_tts_active = lambda: False
+        events = []
+        eng2.notify = lambda ev, payload: events.append((ev, payload.get("state")))
+
+        async def _fake_synth(*, on_pcm_chunk, **_kw):
+            on_pcm_chunk(b"\x01\x02" * 20)
+
+        eng2._stream_synthesize_speech = _fake_synth
+        tts_mgr = TTSManager(engine=_FakeEngine(), post_speech_delay_sec=0.02)
+        eng2.tts_manager = tts_mgr
+        try:
+            asyncio.run(eng2._speak_feedback("First line", has_following_segment=True))
+            self.assertFalse(tts_mgr.is_floor_busy())
+            self.assertEqual(events, [("status", "speaking")])
+
+            events.clear()
+            asyncio.run(eng2._speak_feedback("Second line", has_following_segment=False))
+            self.assertFalse(tts_mgr.is_floor_busy())
+            self.assertEqual(events, [("status", "speaking"), ("status", "standby")])
+        finally:
+            tts_mgr.stop()
 
 
 if __name__ == "__main__":

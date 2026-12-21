@@ -1958,7 +1958,11 @@ class GameEngine:
             caps.update(profile["capabilities"])
         return caps
 
-    def build_system_instruction(self, include_live_telemetry: bool = True) -> Optional[str]:
+    def build_system_instruction(
+        self,
+        include_live_telemetry: bool = True,
+        include_crew_banter: bool = True,
+    ) -> Optional[str]:
         """
         If Game Mode is active, returns the complete immersion system instruction
         including universe rules, out-of-universe deflection directives, and live telemetry context.
@@ -2039,7 +2043,11 @@ class GameEngine:
                     )
             except Exception:
                 pass
-        game_context = self.manager.get_active_game_context(include_personality=False, include_live_telemetry=include_live_telemetry)
+        game_context = self.manager.get_active_game_context(
+            include_personality=False,
+            include_live_telemetry=include_live_telemetry,
+            include_crew_banter=include_crew_banter,
+        )
         return f"{immersion_banner}\n\n{game_context}"
 
     # --- Tool Fencing & Registration ---

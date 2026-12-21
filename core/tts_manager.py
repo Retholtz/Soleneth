@@ -591,7 +591,7 @@ class TTSManager:
         engine: Any = None,
         max_ambient_queue: int = 2,
         playback_callback: Optional[Callable[[bytes, int], Any]] = None,
-        post_speech_delay_sec: float = 0.5,
+        post_speech_delay_sec: float = 0.65,
     ):
         self.engine = engine
         self.max_ambient_queue = max(1, int(max_ambient_queue or 2))

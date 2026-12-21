@@ -4416,59 +4416,82 @@ class SolenethEngine:
                 except Exception:
                     pass
 
-                for idx, (seg_char_id, seg_text, seg_style) in enumerate(segments):
-                    if not seg_text or not getattr(self, "is_running", False):
+                valid_segments = []
+                for raw_seg in segments:
+                    s_cid, s_txt, s_style = raw_seg
+                    if not s_txt:
                         continue
-                    if _looks_like_internal_prompt_directive(seg_text):
+                    if _looks_like_internal_prompt_directive(s_txt):
                         logger.warning("[TELEMETRY] Dropped segment containing internal prompt directive before TTS.")
                         continue
-                    resolved_voice = voice_name if idx == 0 else None
-                    resolved_accent = voice_accent if idx == 0 else None
-                    resolved_pace = None
-                    speaker_source = "Co-Pilot"
-                    speaker_label = ""
+                    valid_segments.append((s_cid, s_txt, s_style))
 
-                    if roster_enabled:
-                        roster_char = gm.resolve_roster_character(
-                            gid,
-                            char_id=seg_char_id or (character_id if idx == 0 else None),
-                            topic_hint=topic_hint or f"{clean_prompt} {seg_text}",
+                suppressed_end_status = False
+                try:
+                    for idx, (seg_char_id, seg_text, seg_style) in enumerate(valid_segments):
+                        if not getattr(self, "is_running", False):
+                            break
+                        resolved_voice = voice_name if idx == 0 else None
+                        resolved_accent = voice_accent if idx == 0 else None
+                        resolved_pace = None
+                        speaker_source = "Co-Pilot"
+                        speaker_label = ""
+
+                        if roster_enabled:
+                            roster_char = gm.resolve_roster_character(
+                                gid,
+                                char_id=seg_char_id or (character_id if idx == 0 else None),
+                                topic_hint=topic_hint or f"{clean_prompt} {seg_text}",
+                            )
+                            if roster_char:
+                                if not resolved_voice:
+                                    resolved_voice = roster_char.get("voice") or None
+                                if not resolved_accent:
+                                    resolved_accent = roster_char.get("accent") or None
+                                if roster_char.get("voice_pace"):
+                                    resolved_pace = normalize_voice_pace(roster_char.get("voice_pace"), default="natural")
+                                s_name = str(roster_char.get("name") or "").strip()
+                                s_pos = str(roster_char.get("position") or "").strip()
+                                speaker_label = s_name or s_pos
+                                if speaker_label:
+                                    speaker_source = speaker_label
+                                prefix_candidates = [
+                                    p for p in (s_name, s_pos, seg_char_id, roster_char.get("id"))
+                                    if p and str(p).strip()
+                                ]
+                                if prefix_candidates:
+                                    pat = r"^(?:" + "|".join(re.escape(str(p).strip()) for p in prefix_candidates) + r")\s*:\s*"
+                                    stripped_seg = re.sub(pat, "", seg_text, count=1, flags=re.IGNORECASE).strip()
+                                    if stripped_seg:
+                                        seg_text = stripped_seg
+
+                        self.post_proactive_event(
+                            alert_text=seg_text,
+                            source=speaker_source,
+                            speaker_label=(speaker_label or None),
                         )
-                        if roster_char:
-                            if not resolved_voice:
-                                resolved_voice = roster_char.get("voice") or None
-                            if not resolved_accent:
-                                resolved_accent = roster_char.get("accent") or None
-                            if roster_char.get("voice_pace"):
-                                resolved_pace = normalize_voice_pace(roster_char.get("voice_pace"), default="natural")
-                            s_name = str(roster_char.get("name") or "").strip()
-                            s_pos = str(roster_char.get("position") or "").strip()
-                            speaker_label = s_name or s_pos
-                            if speaker_label:
-                                speaker_source = speaker_label
-                            prefix_candidates = [
-                                p for p in (s_name, s_pos, seg_char_id, roster_char.get("id"))
-                                if p and str(p).strip()
-                            ]
-                            if prefix_candidates:
-                                pat = r"^(?:" + "|".join(re.escape(str(p).strip()) for p in prefix_candidates) + r")\s*:\s*"
-                                stripped_seg = re.sub(pat, "", seg_text, count=1, flags=re.IGNORECASE).strip()
-                                if stripped_seg:
-                                    seg_text = stripped_seg
-
-                    self.post_proactive_event(
-                        alert_text=seg_text,
-                        source=speaker_source,
-                        speaker_label=(speaker_label or None),
-                    )
-                    await self._speak_feedback(
-                        seg_text,
-                        voice_name=resolved_voice,
-                        voice_accent=resolved_accent,
-                        voice_pace=resolved_pace,
-                        voice_style=seg_style,
-                        floor_priority=FLOOR_PRIORITY_URGENT_ALERT if urgent else FLOOR_PRIORITY_PROACTIVE,
-                    )
+                        has_next = idx < (len(valid_segments) - 1)
+                        fb_kwargs: Dict[str, Any] = {
+                            "voice_name": resolved_voice,
+                            "voice_accent": resolved_accent,
+                            "voice_pace": resolved_pace,
+                            "voice_style": seg_style,
+                            "floor_priority": FLOOR_PRIORITY_URGENT_ALERT if urgent else FLOOR_PRIORITY_PROACTIVE,
+                        }
+                        if has_next:
+                            fb_kwargs["has_following_segment"] = True
+                        suppressed_end_status = has_next
+                        await self._speak_feedback(seg_text, **fb_kwargs)
+                finally:
+                    if suppressed_end_status and getattr(self, "is_running", False):
+                        try:
+                            agent_name_end = (self.config_getter().get("api", {}).get("agent_name", "Soleneth") if callable(self.config_getter) else "Soleneth") or "Soleneth"
+                            if self.is_on_demand_mode():
+                                self.notify("status", {"state": "standby", "message": f"{agent_name_end} is ready (Push-to-Talk)."})
+                            else:
+                                self.notify("status", {"state": "listening", "message": f"{agent_name_end} is listening..."})
+                        except Exception:
+                            pass
             except Exception as fb_err:
                 logger.warning(f"[TELEMETRY] Tactical speech error: {fb_err}")
 
@@ -4775,17 +4798,24 @@ class SolenethEngine:
             self.audio_player.enqueue_chunk(chunk)
         if self.audio:
             self.audio.write_output_chunk(chunk)
+            self._desktop_tts_wrote_pcm = True
         return False
 
-    def _finish_tts_output(self) -> None:
-        """Flushes desktop audio output or emits tts_end to Companion phone clients."""
+    def _finish_tts_output(self, pad_tail_ms: int = 220) -> None:
+        """Flushes desktop audio output (with a short trailing silence pad so hardware buffers drain cleanly) or emits tts_end to Companion phone clients."""
         self._display_sleep_audio_logged = False
         if getattr(self, "_phone_tts_utterance_active", False):
             self._phone_tts_utterance_active = False
             srv = getattr(self, "_companion_server", None)
             if srv is not None and callable(getattr(srv, "broadcast_tts_control", None)):
                 srv.broadcast_tts_control("tts_end", all_clients=True)
+        wrote_desktop = bool(getattr(self, "_desktop_tts_wrote_pcm", False))
+        self._desktop_tts_wrote_pcm = False
         if self.audio:
+            if wrote_desktop and not getattr(self, "_kill_playback_flag", False) and pad_tail_ms > 0:
+                pad_bytes = int(24000 * (pad_tail_ms / 1000.0)) * 2
+                if pad_bytes > 0:
+                    self.audio.write_output_chunk(b"\x00" * pad_bytes)
             self.audio.flush_output()
 
     def stop_playback(self) -> None:
@@ -4793,6 +4823,7 @@ class SolenethEngine:
         if getattr(self, "tts_manager", None) is not None:
             self.tts_manager.preempt_ambient("stop_playback")
         self._kill_playback_flag = True
+        self._desktop_tts_wrote_pcm = False
         if hasattr(self, "_playback_cancel_event") and self._playback_cancel_event:
             self._playback_cancel_event.set()
         if hasattr(self, "audio_player") and self.audio_player:
@@ -4819,6 +4850,7 @@ class SolenethEngine:
     def kill_audio(self):
         """Immediately halts audio playback, cancels in-flight synthesis, and purges all output buffers."""
         self._kill_playback_flag = True
+        self._desktop_tts_wrote_pcm = False
         if hasattr(self, "_playback_cancel_event") and self._playback_cancel_event:
             self._playback_cancel_event.set()
         if hasattr(self, "audio_player") and self.audio_player:
@@ -7546,6 +7578,7 @@ class SolenethEngine:
                         self._kill_playback_flag or stop_playback_event.is_set() or not self.is_running
                     )
                     try:
+                        spoken_segments_count = 0
                         while not cancel_fn():
                             seg_item = await tts_sentence_queue.get()
                             if seg_item is None:
@@ -7569,37 +7602,37 @@ class SolenethEngine:
                             if "[SILENT_OK]" in str(seg).upper() or str(seg).strip().upper() == "SILENT_OK":
                                 continue
 
+                            if spoken_segments_count > 0 and not cancel_fn():
+                                self._finish_tts_output()
+                                while self.audio and not self.audio.is_output_empty() and not cancel_fn():
+                                    await asyncio.sleep(0.04)
+                                pause_end = time.monotonic() + 0.45
+                                while time.monotonic() < pause_end and not cancel_fn():
+                                    await asyncio.sleep(min(0.05, max(0.0, pause_end - time.monotonic())))
+                                if cancel_fn():
+                                    break
+
                             if floor_token is None and tts_mgr is not None and hasattr(tts_mgr, "acquire_speech_floor_async"):
                                 if tts_mgr.is_ambient_playing():
-                                    # Zero-dead-air handoff: synthesize in background while current ambient clip finishes
-                                    pre_chunks: List[bytes] = []
-                                    with tts_mgr.pending_floor_scope(priority=FLOOR_PRIORITY_USER_REPLY):
-                                        await self._stream_synthesize_speech(
-                                            text=seg,
-                                            tts_engine=tts_model,
-                                            voice_name=seg_voice or voice_name,
-                                            client=client,
-                                            on_pcm_chunk=lambda c: pre_chunks.append(c) if (c and not cancel_fn()) else None,
-                                            stop_event=stop_playback_event,
-                                            voice_accent=seg_accent or voice_accent,
-                                            voice_pace=seg_pace or voice_pace,
-                                            voice_style=seg_style,
-                                        )
-                                        if cancel_fn():
-                                            break
-                                        floor_token = await tts_mgr.acquire_speech_floor_async(
-                                            priority=FLOOR_PRIORITY_USER_REPLY,
-                                            owner="copilot",
-                                            timeout=25.0,
-                                            cancel_check=cancel_fn,
-                                        )
+                                    floor_token = await self._synthesize_with_ambient_handoff(
+                                        tts_mgr=tts_mgr,
+                                        priority=FLOOR_PRIORITY_USER_REPLY,
+                                        owner="copilot",
+                                        cancel_fn=cancel_fn,
+                                        on_pcm_chunk=_on_pcm_chunk,
+                                        timeout=25.0,
+                                        text=seg,
+                                        tts_engine=tts_model,
+                                        voice_name=seg_voice or voice_name,
+                                        client=client,
+                                        stop_event=stop_playback_event,
+                                        voice_accent=seg_accent or voice_accent,
+                                        voice_pace=seg_pace or voice_pace,
+                                        voice_style=seg_style,
+                                    )
                                     if cancel_fn() or floor_token is None:
                                         break
-                                    self.is_speaking = True
-                                    for c in pre_chunks:
-                                        if cancel_fn():
-                                            break
-                                        _on_pcm_chunk(c)
+                                    spoken_segments_count += 1
                                     continue
                                 floor_token = await tts_mgr.acquire_speech_floor_async(
                                     priority=FLOOR_PRIORITY_USER_REPLY,
@@ -7622,6 +7655,7 @@ class SolenethEngine:
                                 voice_pace=seg_pace or voice_pace,
                                 voice_style=seg_style,
                             )
+                            spoken_segments_count += 1
                         if self.is_speaking and not self._kill_playback_flag and not stop_playback_event.is_set():
                             self._finish_tts_output()
                         while self.is_speaking and self.audio and not self.audio.is_output_empty() and self.is_running:
@@ -8753,14 +8787,19 @@ class SolenethEngine:
 
         # MODE 2: Video Game Companion Mode (e.g. Crimson Desert, Steam, etc.)
         if not base_inst:
+            allow_interactive_banter = self._desired_pipeline_mode() == "modular"
             if hasattr(self, "game_engine") and self.game_engine and self.game_engine.is_game_mode_active():
                 is_special_mode = True
-                game_instruction = self.game_engine.build_system_instruction()
+                game_instruction = self.game_engine.build_system_instruction(
+                    include_crew_banter=allow_interactive_banter
+                )
                 if game_instruction:
                     base_inst = game_instruction
             elif hasattr(self, "game_mgr") and self.game_mgr and self.game_mgr.is_game_mode_active():
                 is_special_mode = True
-                game_context = self.game_mgr.get_active_game_context()
+                game_context = self.game_mgr.get_active_game_context(
+                    include_crew_banter=allow_interactive_banter
+                )
                 if game_context:
                     base_inst = game_context
 
@@ -9861,6 +9900,123 @@ class SolenethEngine:
 
         return combined_spoken_parts, queued_speech_items
 
+    async def _synthesize_with_ambient_handoff(
+        self,
+        *,
+        tts_mgr: Any,
+        priority: int,
+        owner: str,
+        cancel_fn: Callable[[], bool],
+        on_pcm_chunk: Callable[[bytes], None],
+        on_floor_acquired: Optional[Callable[[str], None]] = None,
+        timeout: float = 25.0,
+        **synth_kwargs: Any,
+    ) -> Optional[str]:
+        """
+        Runs `_stream_synthesize_speech` concurrently with `tts_mgr.acquire_speech_floor_async`
+        while an ambient clip is finishing:
+        - PCM chunks generated before the floor is granted are buffered in order.
+        - The instant the floor is acquired, buffered chunks flush immediately and all
+          remaining chunks stream live to `on_pcm_chunk` instead of waiting for full synthesis.
+        """
+        pre_chunks: List[bytes] = []
+        floor_acquired = False
+        abort_floor_wait = False
+        acquired_token: Optional[str] = None
+        returned_token = False
+        floor_task: Optional[asyncio.Task] = None
+        synth_task: Optional[asyncio.Task] = None
+
+        combined_cancel = lambda: bool(cancel_fn() or abort_floor_wait)
+
+        def _buffered_or_live_chunk(c: bytes) -> None:
+            if not c or cancel_fn():
+                return
+            if floor_acquired:
+                on_pcm_chunk(c)
+            else:
+                pre_chunks.append(c)
+
+        try:
+            with tts_mgr.pending_floor_scope(priority=priority):
+                floor_task = asyncio.create_task(
+                    tts_mgr.acquire_speech_floor_async(
+                        priority=priority,
+                        owner=owner,
+                        timeout=timeout,
+                        cancel_check=combined_cancel,
+                    )
+                )
+                synth_task = asyncio.create_task(
+                    self._stream_synthesize_speech(
+                        on_pcm_chunk=_buffered_or_live_chunk,
+                        **synth_kwargs,
+                    )
+                )
+                done, _ = await asyncio.wait(
+                    {floor_task, synth_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if floor_task in done:
+                    tok = floor_task.result()
+                    if cancel_fn() or tok is None:
+                        if tok:
+                            tts_mgr.release_speech_floor(tok)
+                        synth_task.cancel()
+                        await asyncio.gather(synth_task, return_exceptions=True)
+                        return None
+                    acquired_token = tok
+                    floor_acquired = True
+                    self.is_speaking = True
+                    if callable(on_floor_acquired):
+                        on_floor_acquired(tok)
+                    for c in pre_chunks:
+                        if cancel_fn():
+                            break
+                        on_pcm_chunk(c)
+                    pre_chunks.clear()
+                else:
+                    # Synthesis finished before ambient released the floor
+                    await synth_task
+                    if cancel_fn() or not pre_chunks:
+                        abort_floor_wait = True
+                        res = await asyncio.gather(floor_task, return_exceptions=True)
+                        if res and isinstance(res[0], str) and res[0]:
+                            tts_mgr.release_speech_floor(res[0])
+                        return None
+                    tok = await floor_task
+                    if cancel_fn() or tok is None:
+                        if tok:
+                            tts_mgr.release_speech_floor(tok)
+                        return None
+                    acquired_token = tok
+                    floor_acquired = True
+                    self.is_speaking = True
+                    if callable(on_floor_acquired):
+                        on_floor_acquired(tok)
+                    for c in pre_chunks:
+                        if cancel_fn():
+                            break
+                        on_pcm_chunk(c)
+                    pre_chunks.clear()
+
+            # Pending scope has exited and we hold acquired_token; finish streaming remaining chunks live
+            if synth_task is not None and not synth_task.done():
+                await synth_task
+            returned_token = True
+            return acquired_token
+        finally:
+            abort_floor_wait = True
+            if synth_task is not None and not synth_task.done():
+                synth_task.cancel()
+                await asyncio.gather(synth_task, return_exceptions=True)
+            if floor_task is not None and not floor_task.done():
+                res = await asyncio.gather(floor_task, return_exceptions=True)
+                if res and isinstance(res[0], str) and res[0] and res[0] != acquired_token:
+                    tts_mgr.release_speech_floor(res[0])
+            if acquired_token and not returned_token:
+                tts_mgr.release_speech_floor(acquired_token)
+
     async def _stream_synthesize_speech(
         self,
         text: str,
@@ -10005,6 +10161,8 @@ class SolenethEngine:
         ):
             try:
                 crew_filter_cfg = self._resolve_active_crew_voice_filter()
+                if not isinstance(crew_filter_cfg, dict):
+                    crew_filter_cfg = None
             except Exception:
                 crew_filter_cfg = None
         tts_eng_low = str(tts_engine or "").strip().lower()
@@ -10471,6 +10629,7 @@ class SolenethEngine:
         voice_pace: Optional[str] = None,
         voice_style: str = "",
         floor_priority: int = FLOOR_PRIORITY_USER_REPLY,
+        has_following_segment: bool = False,
     ):
         """Speaks a short feedback utterance (e.g. for fast-path voice interception, alerts, or voice preview)."""
         if not text:
@@ -10502,33 +10661,25 @@ class SolenethEngine:
 
             if tts_mgr is not None and hasattr(tts_mgr, "acquire_speech_floor_async"):
                 if tts_mgr.is_ambient_playing():
-                    pre_chunks: List[bytes] = []
-                    with tts_mgr.pending_floor_scope(priority=floor_priority):
-                        await self._stream_synthesize_speech(
-                            text=text,
-                            tts_engine=tts_m,
-                            voice_name=v_name,
-                            client=cli,
-                            on_pcm_chunk=lambda c: pre_chunks.append(c) if (c and not cancel_fn()) else None,
-                            stop_event=stop_event,
-                            voice_accent=v_accent,
-                            voice_pace=v_pace,
-                            voice_style=voice_style,
-                        )
-                        if cancel_fn() or not pre_chunks:
-                            return
-                        floor_token = await tts_mgr.acquire_speech_floor_async(
-                            priority=floor_priority,
-                            owner="feedback",
-                            timeout=25.0,
-                            cancel_check=cancel_fn,
-                        )
+                    floor_token = await self._synthesize_with_ambient_handoff(
+                        tts_mgr=tts_mgr,
+                        priority=floor_priority,
+                        owner="feedback",
+                        cancel_fn=cancel_fn,
+                        on_pcm_chunk=_on_chunk,
+                        on_floor_acquired=lambda _tok: self.notify("status", {"state": "speaking", "message": text}),
+                        timeout=25.0,
+                        text=text,
+                        tts_engine=tts_m,
+                        voice_name=v_name,
+                        client=cli,
+                        stop_event=stop_event,
+                        voice_accent=v_accent,
+                        voice_pace=v_pace,
+                        voice_style=voice_style,
+                    )
                     if cancel_fn() or floor_token is None:
                         return
-                    self.is_speaking = True
-                    self.notify("status", {"state": "speaking", "message": text})
-                    for c in pre_chunks:
-                        _on_chunk(c)
                 else:
                     floor_token = await tts_mgr.acquire_speech_floor_async(
                         priority=floor_priority,
@@ -10577,7 +10728,7 @@ class SolenethEngine:
             self.is_speaking = False
             if floor_token and tts_mgr is not None and hasattr(tts_mgr, "release_speech_floor"):
                 tts_mgr.release_speech_floor(floor_token)
-            if self.is_running:
+            if self.is_running and (not has_following_segment or cancel_fn()):
                 try:
                     agent_name_fb = (self.config_getter().get("api", {}).get("agent_name", "Soleneth") if callable(self.config_getter) else "Soleneth") or "Soleneth"
                     if self.is_on_demand_mode():

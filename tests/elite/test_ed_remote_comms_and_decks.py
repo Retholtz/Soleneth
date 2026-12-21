@@ -537,5 +537,202 @@ class TestEngineCrewVoiceFilterIntegration(unittest.TestCase):
         self.assertEqual(preview_out, low_pcm)
 
 
+class TestBackpackTelemetryAndStationProtocolFilter(unittest.TestCase):
+    def setUp(self):
+        self.ext = load_bundled_extension("elite_dangerous")
+        self.assertIsNotNone(self.ext)
+
+    def test_on_foot_jokes_remove_false_inventory_premises_and_keep_deck_size(self):
+        mod_path = pathlib.Path("assets/game_modules/elite_dangerous/module.json")
+        raw = json.loads(mod_path.read_text(encoding="utf-8"))
+        ok, sanitized, msg = validate_game_module(raw)
+        self.assertTrue(ok, msg)
+
+        jokes = sanitized["chitchat_context_decks"]["on_foot"]["jokes"]
+        self.assertGreaterEqual(len(jokes), 12)
+        joined = "\n".join(jokes).lower()
+        self.assertNotIn("forgetting a medkit", joined)
+        self.assertNotIn("forty stolen cocktail recipes", joined)
+
+    def test_declarative_adapter_polls_backpack_json_and_summarizes_on_foot(self):
+        from core.game_modules import get_module_for_game
+        from core.telemetry.declarative import DeclarativeFileTelemetryAdapter
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tdir = pathlib.Path(tmpdir)
+            (tdir / "Backpack.json").write_text(
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-20T21:28:16Z",
+                        "event": "Backpack",
+                        "Items": [{"Name": "healthmonitor", "Name_Localised": "Health Monitor", "Count": 1}],
+                        "Components": [{"Name": "graphene", "Name_Localised": "Graphene", "Count": 3}],
+                        "Consumables": [
+                            {"Name": "healthpack", "Name_Localised": "Medkit", "Count": 1},
+                            {"Name": "energycell", "Name_Localised": "Energy Cell", "Count": 2},
+                        ],
+                        "Data": [{"Name": "culinaryrecipes", "Name_Localised": "Culinary Recipes", "Count": 2}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            mod = get_module_for_game("elite_dangerous")
+            prof = {
+                "display_name": "Elite Dangerous",
+                "module_id": "elite_dangerous",
+                "telemetry": dict(mod["telemetry"], dir=str(tdir)),
+            }
+            adapter = DeclarativeFileTelemetryAdapter("elite_dangerous_64", profile=prof, journal_dir=str(tdir))
+            adapter.state["active"] = True
+            adapter.flags["on_foot"] = True
+            adapter._poll_companion_files()
+            st = adapter.get_state()
+            self.assertEqual(st["backpack_consumables"], [{"name": "Medkit", "count": 1}, {"name": "Energy Cell", "count": 2}])
+            self.assertEqual(st["backpack_items"], [{"name": "Health Monitor", "count": 1}])
+            self.assertEqual(st["backpack_components"], [{"name": "Graphene", "count": 3}])
+            self.assertEqual(st["backpack_data"], [{"name": "Culinary Recipes", "count": 2}])
+
+            summary = adapter.get_summary_prompt_context()
+            self.assertIn("- Suit Backpack: Consumables: Medkit x1, Energy Cell x2", summary)
+            self.assertIn("Items: Health Monitor x1", summary)
+            self.assertIn("Data: Culinary Recipes x2", summary)
+            self.assertIn("Components: Graphene x3", summary)
+
+    def test_on_foot_chitchat_grounding_and_joke_prompt_rule(self):
+        with_bp = {
+            "on_foot": True,
+            "on_foot_exterior": True,
+            "star_system": "Los",
+            "station": "Chua's Serenity",
+            "backpack_consumables": [
+                {"name": "Medkit", "count": 1},
+                {"name": "Energy Cell", "count": 2},
+            ],
+            "backpack_data": [{"name": "Culinary Recipes", "count": 2}],
+        }
+        ctx_bp = self.ext.describe_chitchat_context(with_bp)
+        self.assertIn("LIVE SUIT CONSUMABLES", ctx_bp["grounding"])
+        self.assertIn("Medkit x1", ctx_bp["grounding"])
+        self.assertIn("Energy Cell x2", ctx_bp["grounding"])
+        self.assertIn("STRICT ACCURACY", ctx_bp["grounding"])
+        self.assertIn("Culinary Recipes x2", ctx_bp["grounding"])
+
+        without_bp = {
+            "on_foot": True,
+            "on_foot_exterior": True,
+            "star_system": "Los",
+            "station": "Chua's Serenity",
+        }
+        ctx_no_bp = self.ext.describe_chitchat_context(without_bp)
+        self.assertNotIn("LIVE SUIT CONSUMABLES", ctx_no_bp["grounding"])
+        self.assertIn("STRICT ACCURACY", ctx_no_bp["grounding"])
+
+        gm = MagicMock()
+        gm.get_profile.return_value = {"display_name": "Elite Dangerous", "chitchat_history": [], "chitchat_deck_usage": {}}
+        gm.get_callsign.return_value = "Commander"
+        gm.is_character_roster_enabled.return_value = False
+        gm.get_chitchat_deck_usage.return_value = {}
+        gm.active_extensions = {"elite_dangerous": self.ext}
+        gm.active_telemetry_adapter = None
+
+        mgr = CompanionChitChatManager(gm, engine=None)
+        mgr.stop()
+        prompt = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Commander is ON FOOT",
+            {"frequency": "occasional", "screen_peek": False, "allow_profanity": False, "emotive_voice": False},
+            banter_angle="joke",
+            theme_seed="spending five minutes hunting for the settlement power switch",
+            state_snapshot=with_bp,
+        )
+        self.assertIn("strictly consistent with live telemetry", prompt)
+        self.assertIn("Medkit x1", prompt)
+
+    def test_station_protocol_receive_text_filtered_while_real_npc_chatter_passes(self):
+        gm = MagicMock()
+        gm.game_mode_enabled = True
+        gm.active_profile = "elite_dangerous_64"
+        gm.get_profile.return_value = {"display_name": "Elite Dangerous", "process_name": "EliteDangerous64.exe"}
+        gm.active_telemetry_adapter = None
+        gm.active_extensions = {"elite_dangerous": self.ext}
+        fake_eng = SimpleNamespace(is_running=True)
+        mgr = CompanionChitChatManager(gm, engine=fake_eng)
+        mgr.stop()
+        mgr._get_settings = lambda gid: {"frequency": "chatty", "chat_npc": True, "chat_translate": True}
+        mgr._is_suppressed_by_companion = lambda gid: False
+        dispatched = []
+        mgr._dispatch_or_defer_chat_prompt = lambda gid, prompt, ttl_sec=15.0: dispatched.append(prompt) or True
+
+        with patch("core.game_triggers._is_game_process_actively_running", return_value=True):
+            suppressed_events = [
+                {
+                    "event": "ReceiveText",
+                    "From": "Chua's Serenity",
+                    "Message": "$DockingChatter_Neutral;",
+                    "Message_Localised": "Ensure to observe starport protocol during your visit, pilot.",
+                    "Channel": "npc",
+                },
+                {
+                    "event": "ReceiveText",
+                    "From": "Jaques Station",
+                    "Message": "$DockingChatter_Allied;",
+                    "Message_Localised": "Welcome back, friend.",
+                    "Channel": "npc",
+                },
+                {
+                    "event": "ReceiveText",
+                    "From": "Chua's Serenity",
+                    "Message": "$STATION_docking_cancelled;",
+                    "Message_Localised": "Docking request cancelled.",
+                    "Channel": "npc",
+                },
+                {
+                    "event": "ReceiveText",
+                    "From": "Chua's Serenity",
+                    "Message": "$DockingOffenceCleared;",
+                    "Message_Localised": "Docking offence cleared.",
+                    "Channel": "npc",
+                },
+            ]
+            for ev in suppressed_events:
+                self.assertFalse(mgr.on_telemetry_event("elite_dangerous_64", "ReceiveText", ev, {}), ev)
+            self.assertEqual(dispatched, [])
+
+            # Real NPC chatter still dispatches
+            self.assertTrue(
+                mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "ReceiveText",
+                    {
+                        "event": "ReceiveText",
+                        "From": "Beluga Liner",
+                        "Message": "$CruiseLiner_SCPatrol01;",
+                        "Message_Localised": "This liner is in the top 1% of all liners out there.",
+                        "Channel": "npc",
+                    },
+                    {},
+                )
+            )
+            self.assertEqual(len(dispatched), 1)
+            mgr._last_chat_relay_ts = 0.0
+
+            # Pad block warning is not swallowed
+            self.assertTrue(
+                mgr.on_telemetry_event(
+                    "elite_dangerous_64",
+                    "ReceiveText",
+                    {
+                        "event": "ReceiveText",
+                        "From": "Chua's Serenity",
+                        "Message": "$DockingPadBlockWarningComms;",
+                        "Message_Localised": "Pad loitering warning.",
+                        "Channel": "npc",
+                    },
+                    {},
+                )
+            )
+            self.assertEqual(len(dispatched), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

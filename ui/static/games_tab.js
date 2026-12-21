@@ -894,11 +894,6 @@ function renderActiveGameDetail() {
                     const effEcon = res.economy_mode !== undefined ? Boolean(res.economy_mode) : enabled;
                     profile.economy_mode = effEcon;
                     econChk.checked = effEcon;
-                    if (res.crew_banter_enabled !== undefined) {
-                        currentGameCrewBanterEnabled = Boolean(res.crew_banter_enabled);
-                        const banterChkEl = document.getElementById('chk-game-crew-banter');
-                        if (banterChkEl) banterChkEl.checked = currentGameCrewBanterEnabled;
-                    }
                 }
             } catch (err) {
                 console.error("Failed setting game Economy Mode:", err);
@@ -6859,10 +6854,6 @@ async function loadCharacterRoster(gameId) {
             currentGameRoster = Array.isArray(res.roster) ? res.roster : [];
             currentGameRosterEnabled = Boolean(res.enabled);
             currentGameCrewBanterEnabled = Boolean(res.crew_banter_enabled);
-            if (res.economy_mode !== undefined) {
-                const econChkEl = document.getElementById('chk-game-economy-mode');
-                if (econChkEl) econChkEl.checked = Boolean(res.economy_mode);
-            }
             renderCharacterRoster(currentGameRoster, currentGameRosterEnabled, currentGameCrewBanterEnabled);
         }
     } catch (err) {
@@ -7249,12 +7240,6 @@ function initCharacterRosterEvents() {
             const res = await window.pywebview.api.set_game_crew_banter_enabled(activeGameId, enabled);
             if (res && res.success) {
                 currentGameCrewBanterEnabled = Boolean(res.crew_banter_enabled);
-                if (res.economy_mode !== undefined) {
-                    const econChkEl = document.getElementById('chk-game-economy-mode');
-                    if (econChkEl) econChkEl.checked = Boolean(res.economy_mode);
-                    const prof = (typeof currentGamesData === 'object' && currentGamesData?.profiles) ? currentGamesData.profiles[activeGameId] : null;
-                    if (prof) prof.economy_mode = Boolean(res.economy_mode);
-                }
             }
         } catch (err) {
             console.error("set_game_crew_banter_enabled error:", err);

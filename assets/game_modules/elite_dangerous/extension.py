@@ -586,6 +586,67 @@ class EliteDangerousExtension(GameExtension):
                 env_cues.append("breathable atmosphere")
             env_part = f" ({', '.join(env_cues)})" if env_cues else ""
 
+            bp_consumables = st.get("backpack_consumables")
+            bp_items = st.get("backpack_items")
+            bp_data = st.get("backpack_data")
+            if bp_consumables is None:
+                gm = getattr(self, "game_manager", None)
+                adapter = getattr(gm, "active_telemetry_adapter", None) if gm is not None else None
+                if adapter is not None and hasattr(adapter, "get_state"):
+                    try:
+                        full_st = adapter.get_state() or {}
+                        if isinstance(full_st, dict):
+                            if bp_consumables is None:
+                                bp_consumables = full_st.get("backpack_consumables")
+                            if bp_items is None:
+                                bp_items = full_st.get("backpack_items")
+                            if bp_data is None:
+                                bp_data = full_st.get("backpack_data")
+                    except Exception:
+                        pass
+
+            def _fmt_bp_entries(entries: Any, cap: int) -> List[str]:
+                out: List[str] = []
+                if not isinstance(entries, list):
+                    return out
+                for it in entries:
+                    if not isinstance(it, dict):
+                        continue
+                    nm = str(it.get("name") or "").strip()
+                    try:
+                        cnt = int(it.get("count") or 0)
+                    except (TypeError, ValueError):
+                        cnt = 0
+                    if nm and cnt > 0:
+                        out.append(f"{nm} x{cnt}")
+                        if len(out) >= cap:
+                            break
+                return out
+
+            if isinstance(bp_consumables, list):
+                cons_parts = _fmt_bp_entries(bp_consumables, 10)
+                if cons_parts:
+                    backpack_grounding = (
+                        " LIVE SUIT CONSUMABLES (ground truth from Backpack.json): "
+                        + ", ".join(cons_parts)
+                        + ". STRICT ACCURACY: Never claim the Commander is missing a medkit, energy cell, "
+                        "or grenade listed here, and never invent fake suit telemetry readings."
+                    )
+                else:
+                    backpack_grounding = (
+                        " LIVE SUIT CONSUMABLES (ground truth from Backpack.json): Empty (0 consumables carried). "
+                        "STRICT ACCURACY: Never invent fake suit telemetry readings."
+                    )
+            else:
+                backpack_grounding = (
+                    " STRICT ACCURACY: Do not invent fake suit telemetry readings or claim the Commander forgot "
+                    "medkits, energy cells, or gear."
+                )
+
+            loot_parts = _fmt_bp_entries(bp_items, 6) + _fmt_bp_entries(bp_data, 6)
+            if loot_parts:
+                backpack_grounding += " Carried backpack items/data: " + ", ".join(loot_parts[:6]) + "."
+
             return {
                 "context_mode": "on_foot",
                 "phase_override": (
@@ -599,6 +660,7 @@ class EliteDangerousExtension(GameExtension):
                     "or flying the ship. Focus instead on suit/ground overwatch, settlement/concourse/exobiology vibes, "
                     "or playful ship-side check-ins (e.g., coffee getting cold on the bridge, keeping the engines warm, "
                     "holding the ramp ready for a fast dust-off)."
+                    + backpack_grounding
                 ),
                 "suppress_cargo_grounding": True,
                 "suppress_route_grounding": True,

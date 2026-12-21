@@ -2459,7 +2459,8 @@ class CompanionChitChatManager:
             "joke": (
                 f" Tell ONE unmistakable, punchy in-universe JOKE with a clear setup and punchline fitting this game's setting "
                 f"(premise: {clean_angle_seed or 'co-pilot humor'}). If 2+ crew members speak, Speaker 1 delivers the joke and Speaker 2 laughs, groans, or tops the punchline! "
-                "Keep it crisp (1-2 sentences), and NEVER open with 'Quiet stretches...' or talk about stars/coronas."
+                "Keep it crisp (1-2 sentences), and NEVER open with 'Quiet stretches...' or talk about stars/coronas. "
+                "Keep jokes strictly consistent with live telemetry — NEVER pretend to read fake telemetry or contradict the player's actual gear, consumables, or ship status for a punchline."
             ),
             "fact": fact_hint,
             "pop_culture": pop_culture_hint,
@@ -3004,11 +3005,14 @@ class CompanionChitChatManager:
             if (
                 code_low.startswith("$comms_entered:")
                 or msg_low.startswith("entered channel:")
-                or code_low.startswith("$station_docking_granted")
-                or code_low.startswith("$station_docking_denied")
+                or code_low.startswith("$station_docking_")
+                or code_low.startswith("$dockingchatter_")
+                or code_low.startswith("$dockingoffencecleared")
                 or code_low.startswith("$station_nofirezone_")
                 or "no fire zone entered" in msg_low
                 or "no fire zone exited" in msg_low
+                or "observe starport protocol" in msg_low
+                or "observe station protocol" in msg_low
                 or (not raw_sender and ("entered channel" in msg_low or "channel:" in msg_low))
             ):
                 return False

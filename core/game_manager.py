@@ -2028,7 +2028,12 @@ class GameManager:
                 pass
             self._stop_foreground_watcher.wait(interval)
 
-    def get_active_game_context(self, include_personality: bool = True, include_live_telemetry: bool = True) -> str:
+    def get_active_game_context(
+        self,
+        include_personality: bool = True,
+        include_live_telemetry: bool = True,
+        include_crew_banter: bool = True,
+    ) -> str:
         """
         Gathers live context from the active game profile, including scratchpad
         notes and real-time telemetry if available.
@@ -2284,7 +2289,10 @@ class GameManager:
             )
             parts.append(self.build_copilot_personality_directive(profile, include_vibe=not roster_active))
             if roster_active:
-                roster_directive = self.build_character_roster_directive(active_id)
+                roster_directive = self.build_character_roster_directive(
+                    active_id,
+                    include_crew_banter=include_crew_banter,
+                )
                 if roster_directive:
                     parts.append(roster_directive)
 
@@ -2474,8 +2482,6 @@ class GameManager:
                 return {"success": False, "error": f"Game profile '{game_id}' not found."}
             econ_bool = bool(enabled)
             profile["economy_mode"] = econ_bool
-            if not econ_bool and profile.get("character_roster_crew_banter"):
-                profile["character_roster_crew_banter"] = False
             self._save_profiles(self.data, target_game_id=game_id)
             return {
                 "success": True,
@@ -3631,11 +3637,9 @@ class GameManager:
         return bool(profile.get("character_roster_crew_banter", False))
 
     def is_crew_banter_enabled(self, game_id: Optional[str] = None) -> bool:
-        """Returns True only when Character Roster, Economy Mode, and Crew Banter are enabled with >= 2 enabled characters."""
+        """Returns True when Character Roster and Crew Banter are enabled with >= 2 enabled characters."""
         gid = game_id or self.data.get("active_profile")
         if not gid or not self.is_character_roster_enabled(gid):
-            return False
-        if not self.get_economy_mode(gid):
             return False
         if not self.get_crew_banter_flag(gid):
             return False
@@ -3643,15 +3647,13 @@ class GameManager:
         return len(enabled_chars) >= 2
 
     def set_crew_banter_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
-        """Persists Crew Banter for `game_id`; enabling Crew Banter also enables Economy Mode for multi-voice TTS."""
+        """Persists Crew Banter for `game_id` independently of Economy Mode."""
         with self._lock:
             profile = self.get_profile(game_id)
             if not profile:
                 return {"success": False, "error": f"Game profile '{game_id}' not found."}
             banter_bool = bool(enabled)
             profile["character_roster_crew_banter"] = banter_bool
-            if banter_bool:
-                profile["economy_mode"] = True
             self._save_profiles(self.data, target_game_id=game_id)
             return {
                 "success": True,
@@ -4280,7 +4282,11 @@ class GameManager:
         # 4. Primary fallback
         return next((m for m in roster if m.get("is_primary")), None) or roster[0]
 
-    def build_character_roster_directive(self, game_id: Optional[str] = None) -> str:
+    def build_character_roster_directive(
+        self,
+        game_id: Optional[str] = None,
+        include_crew_banter: bool = True,
+    ) -> str:
         """Builds a compact, cache-friendly CHARACTER ROSTER prompt block when enabled."""
         gid = game_id or self.data.get("active_profile")
         if not gid or not self.is_character_roster_enabled(gid):
@@ -4309,7 +4315,7 @@ class GameManager:
             "- Otherwise pick the character whose position/triggers match the topic, or default to the `[PRIMARY]` character.",
             "- Stay fully in that character's persona, keep spoken text strictly verbatim (never put stage directions like `*whispers*` or `(shouting)` inside the spoken line), and never speak the `[CHAR:...]` tag aloud as prose.",
         ])
-        if self.is_crew_banter_enabled(gid):
+        if include_crew_banter and self.is_crew_banter_enabled(gid):
             lines.extend([
                 "CREW BANTER (ENABLED):",
                 "- When a callout, lore/science tidbit, navigation update, or political/security remark naturally invites a cross-station reaction from another crew member (e.g., Navigation makes a route callout and First Officer quips; First Officer shares ship/science lore and Science/Engineering adds a follow-up; or political/security news prompts Tactical/Combat to weigh in), you may emit a brief 2-speaker exchange with EACH speaker on its own line prefixed by `[CHAR:<id>]`.",

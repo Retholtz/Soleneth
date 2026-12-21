@@ -901,14 +901,14 @@
         "checking in casually on the weather, dust, or thin-atmosphere silence outside the suit helmet"
       ],
       "jokes": [
-        "hoarding forty stolen cocktail recipes in a suit pocket and still not owning a single decent shaker",
+        "pausing mid-infiltration to admire a settlement's spotless hydroponic ferns while security patrols right past the window",
         "crouching expertly in stealth mode while forgetting the suit flashlight is shining like a lighthouse",
         "burning through a full suit energy cell just trying to remember which terminal turns off the alarms",
         "settlement security escalating a 100-credit jaywalking scan straight to plasma rifle diplomacy",
         "Apex Interstellar taxis insisting on taking the scenic orbital tour for a five-second surface hop",
         "Vista Genomics paying ten million credits for glowing alien space moss and refusing to take a clear photo",
         "trying to look casual and inconspicuous at the station bar while wearing a heavy Dominator combat suit",
-        "packing enough Arc Cutter energy cells to restart a small moon and still forgetting a medkit",
+        "spending five minutes hunting for the settlement power switch while standing directly under a glowing sign pointing to it",
         "running up four flights of settlement stairs only to realize the data port is in the basement",
         "finding a shiny encrypted schematic right as a passing guard remembers they have eyes",
         "accidentally waving an emote wheel gesture at a heavily armed patrol right before a tense scan",
@@ -4086,7 +4086,8 @@
       "NavRoute.json",
       "Cargo.json",
       "Market.json",
-      "ModulesInfo.json"
+      "ModulesInfo.json",
+      "Backpack.json"
     ],
     "location_fields": {
       "system": "star_system",
@@ -4127,6 +4128,10 @@
       "cargo_count": 0,
       "cargo_capacity": null,
       "cargo_items": [],
+      "backpack_consumables": [],
+      "backpack_items": [],
+      "backpack_components": [],
+      "backpack_data": [],
       "max_jump_range": null,
       "current_jump_range": null,
       "laden_jump_range": null,
@@ -4381,6 +4386,59 @@
               ],
               "count": "Count",
               "stolen": "Stolen"
+            }
+          }
+        }
+      },
+      {
+        "file": "Backpack.json",
+        "fields": {
+          "backpack_consumables": {
+            "list_map": "Consumables",
+            "limit": 15,
+            "title_case_fallback": true,
+            "fields": {
+              "name": [
+                "Name_Localised",
+                "Name"
+              ],
+              "count": "Count"
+            }
+          },
+          "backpack_items": {
+            "list_map": "Items",
+            "limit": 30,
+            "title_case_fallback": true,
+            "fields": {
+              "name": [
+                "Name_Localised",
+                "Name"
+              ],
+              "count": "Count"
+            }
+          },
+          "backpack_components": {
+            "list_map": "Components",
+            "limit": 30,
+            "title_case_fallback": true,
+            "fields": {
+              "name": [
+                "Name_Localised",
+                "Name"
+              ],
+              "count": "Count"
+            }
+          },
+          "backpack_data": {
+            "list_map": "Data",
+            "limit": 30,
+            "title_case_fallback": true,
+            "fields": {
+              "name": [
+                "Name_Localised",
+                "Name"
+              ],
+              "count": "Count"
             }
           }
         }

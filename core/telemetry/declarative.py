@@ -1555,6 +1555,44 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                 if extra_parts:
                     lines.append("- " + " | ".join(extra_parts))
 
+            if fl.get("on_foot") or st.get("on_foot"):
+                bp_cons = st.get("backpack_consumables")
+                bp_items = st.get("backpack_items")
+                bp_data = st.get("backpack_data")
+                bp_comps = st.get("backpack_components")
+                if any(isinstance(x, list) for x in (bp_cons, bp_items, bp_data, bp_comps)):
+                    def _fmt_bp_list(entries: list) -> str:
+                        parts = []
+                        total_nonzero = 0
+                        for it in entries:
+                            if not isinstance(it, dict):
+                                continue
+                            nm = str(it.get("name") or "").strip()
+                            try:
+                                cnt = int(it.get("count") or 0)
+                            except (TypeError, ValueError):
+                                cnt = 0
+                            if nm and cnt > 0:
+                                total_nonzero += 1
+                                if len(parts) < 10:
+                                    parts.append(f"{nm} x{cnt}")
+                        if not parts:
+                            return ""
+                        overflow = max(0, total_nonzero - 10)
+                        return ", ".join(parts) + (f", +{overflow} more" if overflow else "")
+
+                    bp_parts = []
+                    if isinstance(bp_cons, list):
+                        cons_str = _fmt_bp_list(bp_cons)
+                        bp_parts.append(f"Consumables: {cons_str or 'Empty'}")
+                    for lbl, val in (("Items", bp_items), ("Data", bp_data), ("Components", bp_comps)):
+                        if isinstance(val, list):
+                            s = _fmt_bp_list(val)
+                            if s:
+                                bp_parts.append(f"{lbl}: {s}")
+                    if bp_parts:
+                        lines.append("- Suit Backpack: " + " | ".join(bp_parts))
+
             if st.get("route_destination") and int(st.get("route_jumps") or 0) > 0:
                 lines.append(f"- Plotted Route: {st['route_destination']} ({int(st['route_jumps'])} jumps remaining)")
 

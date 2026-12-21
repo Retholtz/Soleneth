@@ -5190,14 +5190,11 @@ class GuiBridge:
             return {"success": False, "error": str(e)}
 
     def set_game_crew_banter_enabled(self, game_id: str, enabled: bool) -> dict:
-        """Enables or disables Crew Banter for `game_id` (syncing Economy Mode ON when enabled)."""
+        """Enables or disables Crew Banter for `game_id` independently of Economy Mode."""
         try:
             res = self.game_mgr.set_crew_banter_enabled(game_id, bool(enabled))
-            if res.get("success") and getattr(self, "engine", None) and hasattr(self.engine, "request_pipeline_sync"):
-                if getattr(self.engine, "is_running", False):
-                    self.engine.request_pipeline_sync(
-                        reason=f"Crew Banter {'ON' if enabled else 'OFF'}"
-                    )
+            if res.get("success") and getattr(self, "engine", None) is not None:
+                self.engine._frozen_economy_sys_inst = ""
             return res
         except Exception as e:
             return {"success": False, "error": str(e)}
