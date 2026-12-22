@@ -2605,6 +2605,36 @@ class GuiBridge:
 
 
 
+    def get_spellcheck_suggestions(self, word: str) -> dict:
+
+        """Checks spelling and returns Windows native suggestions for a single word."""
+
+        from core.spellcheck import check_and_suggest
+
+        return check_and_suggest(word)
+
+
+
+    def spellcheck_add_word(self, word: str) -> dict:
+
+        """Adds a word to the Windows user spellcheck dictionary."""
+
+        from core.spellcheck import add_to_dictionary
+
+        return add_to_dictionary(word)
+
+
+
+    def spellcheck_ignore_word(self, word: str) -> dict:
+
+        """Ignores a word for the current Windows spellcheck session."""
+
+        from core.spellcheck import ignore_word
+
+        return ignore_word(word)
+
+
+
     def send_text_message(self, text: str) -> dict:
 
         """Sends a typed chat prompt to Gemini Live."""
@@ -11049,8 +11079,9 @@ class GuiBridge:
                 webview.OPEN_DIALOG,
                 allow_multiple=True,
                 file_types=(
-                    "Supported Documents (*.pdf;*.docx;*.doc;*.xlsx;*.xls;*.pptx;*.ppt;*.md;*.txt;*.csv;*.rtf;*.json;*.py;*.js;*.html)",
                     "All files (*.*)",
+                    "Images (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.svg;*.ico;*.tif;*.tiff)",
+                    "Supported Documents (*.pdf;*.docx;*.doc;*.xlsx;*.xls;*.pptx;*.ppt;*.md;*.txt;*.csv;*.rtf;*.json;*.py;*.js;*.html)",
                 ),
             )
             if not selected:

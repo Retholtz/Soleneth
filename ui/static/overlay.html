@@ -1093,7 +1093,7 @@
 
     <!-- Max Mode: Chat Text Input Form (Large HUD Only, above HUD Tab Bar) -->
     <form id="hudChatForm" class="hud-chat-form no-drag">
-      <input type="text" id="hudChatInput" class="hud-chat-input" placeholder="Type a message or speak into your microphone..." autocomplete="off">
+      <input type="text" id="hudChatInput" class="hud-chat-input" spellcheck="true" placeholder="Type a message or speak into your microphone..." autocomplete="off">
       <button type="submit" class="hud-chat-send-btn" id="hudSendChatBtn">SEND</button>
     </form>
 
@@ -2784,6 +2784,9 @@
         });
         hudChatInput.addEventListener("keydown", function(e) {
           if (e.key === "Escape") {
+            if (window.SolenethSpellcheck && window.SolenethSpellcheck.isOpen && window.SolenethSpellcheck.isOpen()) {
+              return;
+            }
             hudChatInput.blur();
             if (window.pywebview && window.pywebview.api && window.pywebview.api.set_input_focused) {
               window.pywebview.api.set_input_focused(false);
@@ -2793,7 +2796,7 @@
       }
 
       document.addEventListener("pointerdown", function(e) {
-        if (hudChatInput && document.activeElement === hudChatInput && e.target !== hudChatInput && !e.target.closest("#hudChatForm")) {
+        if (hudChatInput && document.activeElement === hudChatInput && e.target !== hudChatInput && !e.target.closest("#hudChatForm") && !e.target.closest("#solenethSpellcheckMenu")) {
           hudChatInput.blur();
           if (window.pywebview && window.pywebview.api && window.pywebview.api.set_input_focused) {
             window.pywebview.api.set_input_focused(false);
@@ -2950,5 +2953,6 @@
       }
     })();
   </script>
+  <script src="spellcheck_menu.js?v=1"></script>
 </body>
 </html>

@@ -371,6 +371,86 @@ class TestProjectsRefactor(unittest.IsolatedAsyncioTestCase):
         self.project_svc.update_project("oppe_policy", reasoning_mode="hydrogen_high")
         self.assertEqual(self.project_svc.get_reasoning_mode("oppe_policy"), "helium_high")
 
+    def test_file_picker_defaults_to_all_files_and_image_preview_support(self):
+        import io
+        from pathlib import Path
+        from PIL import Image
+        from core.document_viewer import render_file_preview
+
+        bridge = object.__new__(GuiBridge)
+        bridge.project_service = self.project_svc
+        bridge._on_engine_event = MagicMock()
+        bridge._broadcast_companion_tabs_updated = MagicMock()
+
+        # Generate a real PNG image larger than 4KB so len(bytes)//4 != 512
+        img = Image.new("RGBA", (64, 32), (30, 144, 255, 255))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        png_path = os.path.join(self.test_dir, "diagram.png")
+        with open(png_path, "wb") as f:
+            f.write(png_bytes)
+
+        mock_win = MagicMock()
+        mock_win.create_file_dialog.return_value = [png_path]
+        bridge._window = mock_win
+
+        with patch.dict("sys.modules", {"webview": SimpleNamespace(OPEN_DIALOG=10)}):
+            up_res = bridge.pick_and_upload_project_files("oppe_policy")
+        self.assertEqual(up_res["status"], "success")
+        self.assertEqual(up_res["count"], 1)
+
+        # Verify picker defaults to "All files (*.*)" first
+        _, kwargs = mock_win.create_file_dialog.call_args
+        self.assertEqual(kwargs["file_types"][0], "All files (*.*)")
+
+        # Verify image token estimate uses multimodal heuristic (512), not raw bytes // 4
+        meta = up_res["uploaded"][0]
+        self.assertEqual(meta["estimated_tokens"], 512)
+
+        # Verify PNG in-app preview returns image mode with dimensions and base64 data URI
+        prev = bridge.get_project_file_preview("oppe_policy", "diagram.png")
+        self.assertEqual(prev["status"], "success")
+        doc = prev["document"]
+        self.assertEqual(doc["preview_kind"], "image")
+        self.assertEqual(doc["image_width"], 64)
+        self.assertEqual(doc["image_height"], 32)
+        self.assertEqual(doc["image_mime"], "image/png")
+        self.assertIn("64 × 32 px", doc["meta_summary"])
+        self.assertIn('<img class="doc-image-preview" src="data:image/png;base64,', doc["rendered_html"])
+
+        # Verify SVG is safely base64-encoded inside <img> rather than inlined as raw markup
+        svg_path = os.path.join(self.test_dir, "vector.svg")
+        with open(svg_path, "w", encoding="utf-8") as f:
+            f.write('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+        svg_prev = render_file_preview(svg_path, filename="vector.svg")
+        self.assertEqual(svg_prev["status"], "success")
+        svg_doc = svg_prev["document"]
+        self.assertEqual(svg_doc["preview_kind"], "image")
+        self.assertEqual(svg_doc["image_mime"], "image/svg+xml")
+        self.assertIn('<img class="doc-image-preview" src="data:image/svg+xml;base64,', svg_doc["rendered_html"])
+        self.assertNotIn("<script>", svg_doc["rendered_html"])
+
+        # Verify 3-column Projects table and CSS fixes
+        root = Path(__file__).resolve().parents[2]
+        html = (root / "ui" / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<th class="col-tokens">Tokens (Est.)</th>', html)
+        self.assertIn('<th class="col-actions">Actions</th>', html)
+        self.assertNotIn("<th>Type</th>", html)
+        self.assertNotIn("<th>Source</th>", html)
+        self.assertIn("Images, Code)", html)
+
+        js = (root / "ui" / "static" / "projects.js").read_text(encoding="utf-8")
+        self.assertIn('colspan="3"', js)
+        self.assertNotIn('colspan="5"', js)
+        self.assertIn("is-image-mode", js)
+        self.assertIn("doc-source-sub", js)
+
+        css = (root / "ui" / "static" / "style.css").read_text(encoding="utf-8")
+        self.assertIn(".badge-count {\n  display: inline-flex;\n  align-items: center;\n  white-space: nowrap;", css)
+        self.assertIn(".doc-image-preview", css)
+        self.assertIn(".dossier-paper-page.is-image-mode", css)
+
 
 if __name__ == "__main__":
     unittest.main()

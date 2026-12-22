@@ -144,7 +144,7 @@ async function renderActiveProjectWorkspace() {
         if (filesBody) {
             filesBody.innerHTML = `
                 <tr>
-                    <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 24px;">
+                    <td colspan="3" style="text-align: center; color: var(--text-muted); padding: 24px;">
                         Create or select a project on the left to manage documents, scrape web URLs, and enable Cloud Sync.
                     </td>
                 </tr>
@@ -208,7 +208,7 @@ async function refreshProjectFilesList() {
         if (!files || files.length === 0) {
             filesBody.innerHTML = `
                 <tr>
-                    <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 20px;">
+                    <td colspan="3" style="text-align: center; color: var(--text-muted); padding: 20px;">
                         No documents in this project yet. Drag & drop files above or import a Web URL.
                     </td>
                 </tr>
@@ -221,7 +221,7 @@ async function refreshProjectFilesList() {
             const tokFormatted = Number(file.estimated_tokens || 0).toLocaleString();
             const isWeb = Boolean(file.source_url);
 
-            // Document Name & Link Column
+            // Document Name & Subtle Source Column
             const tdDoc = document.createElement('td');
             const docGroup = document.createElement('div');
             docGroup.className = 'doc-cell-group';
@@ -230,79 +230,40 @@ async function refreshProjectFilesList() {
             nameEl.className = 'doc-clickable-name';
             nameEl.textContent = file.filename;
 
+            const sourceSub = document.createElement('div');
+            sourceSub.className = 'doc-source-sub';
+
             if (isWeb) {
-                // Clicking a website document title directly launches default browser and opens the site!
                 nameEl.title = `Click to open website in browser:\n${file.source_url}`;
                 nameEl.onclick = () => handleOpenWebUrl(file.source_url);
-
-                const pillsRow = document.createElement('div');
-                pillsRow.className = 'doc-pills-row';
-
-                const webPill = document.createElement('a');
-                webPill.href = 'javascript:void(0)';
-                webPill.className = 'doc-web-pill';
-                webPill.innerHTML = `🌐 Open Site ↗`;
-                webPill.title = `Open website in browser:\n${file.source_url}`;
-                webPill.onclick = (e) => {
-                    e.stopPropagation();
-                    handleOpenWebUrl(file.source_url);
-                };
-
-                const docketPill = document.createElement('a');
-                docketPill.href = 'javascript:void(0)';
-                docketPill.className = 'doc-docket-pill';
-                docketPill.innerHTML = `📄 Local Docket`;
-                docketPill.title = `Open local markdown docket file on disk (${file.filename})`;
-                docketPill.onclick = (e) => {
-                    e.stopPropagation();
-                    handleOpenProjectFile(file.filename);
-                };
-
-                pillsRow.appendChild(webPill);
-                pillsRow.appendChild(docketPill);
-
-                docGroup.appendChild(nameEl);
-                docGroup.appendChild(pillsRow);
+                sourceSub.textContent = '🌐 Web URL';
+                sourceSub.title = file.source_url;
             } else {
-                // Local upload / generated deliverable: open in-app document viewer
                 nameEl.title = `Click to preview document (${file.filename})`;
                 nameEl.onclick = () => handleOpenProjectFile(file.filename);
-                docGroup.appendChild(nameEl);
+                if (file.source_type === 'agent_artifact') {
+                    sourceSub.textContent = '🤖 Agent Artifact';
+                } else if (file.source_type === 'google_drive') {
+                    sourceSub.textContent = '☁️ Google Drive';
+                } else {
+                    sourceSub.textContent = '📄 Local Upload';
+                }
             }
+
+            docGroup.appendChild(nameEl);
+            docGroup.appendChild(sourceSub);
             tdDoc.appendChild(docGroup);
             tr.appendChild(tdDoc);
 
-            // Type Column
-            const tdType = document.createElement('td');
-            tdType.innerHTML = `<span class="badge-status badge-info">${escapeProjHtml(file.file_type || '.txt')}</span>`;
-            tr.appendChild(tdType);
-
             // Tokens Column
             const tdTokens = document.createElement('td');
+            tdTokens.className = 'col-tokens';
             tdTokens.innerHTML = `<span class="badge-count">~${tokFormatted} tokens</span>`;
             tr.appendChild(tdTokens);
 
-            // Source Column
-            const tdSource = document.createElement('td');
-            if (isWeb) {
-                const srcBtn = document.createElement('button');
-                srcBtn.type = 'button';
-                srcBtn.className = 'source-badge-link';
-                srcBtn.innerHTML = `🌐 Web URL <span style="font-size: 10px;">↗</span>`;
-                srcBtn.title = `Launch browser and open:\n${file.source_url}`;
-                srcBtn.onclick = () => handleOpenWebUrl(file.source_url);
-                tdSource.appendChild(srcBtn);
-            } else if (file.source_type === 'agent_artifact') {
-                tdSource.innerHTML = `<span class="source-label">🤖 Agent Artifact</span>`;
-            } else if (file.source_type === 'google_drive') {
-                tdSource.innerHTML = `<span class="source-label">☁️ Google Drive</span>`;
-            } else {
-                tdSource.innerHTML = `<span class="source-label">📄 Local Upload</span>`;
-            }
-            tr.appendChild(tdSource);
-
             // Actions Column
             const tdActions = document.createElement('td');
+            tdActions.className = 'col-actions';
             const actGroup = document.createElement('div');
             actGroup.className = 'file-action-buttons';
 
@@ -360,8 +321,8 @@ function closeProjectDocViewerModal() {
     const pageEl = document.getElementById('projectDocPaperPage');
     if (pageEl) {
         pageEl.innerHTML = '';
-        pageEl.classList.remove('is-pdf-mode');
-        if (pageEl.parentElement) pageEl.parentElement.classList.remove('is-pdf-mode');
+        pageEl.classList.remove('is-pdf-mode', 'is-image-mode');
+        if (pageEl.parentElement) pageEl.parentElement.classList.remove('is-pdf-mode', 'is-image-mode');
     }
     projDocViewerFilename = null;
     projDocViewerRawText = '';
@@ -438,6 +399,7 @@ async function handleOpenProjectFile(filename) {
             const themeBtn = document.getElementById('projDocThemeBtn');
             const printBtn = document.getElementById('projDocPrintBtn');
             const isPdf = (doc.preview_kind === 'pdf');
+            const isImage = (doc.preview_kind === 'image');
 
             if (titleEl) titleEl.textContent = doc.title || doc.filename;
             if (metaEl) metaEl.textContent = doc.meta_summary || doc.filename;
@@ -446,21 +408,27 @@ async function handleOpenProjectFile(filename) {
             if (printBtn) printBtn.style.display = isPdf ? 'none' : '';
             if (copyRichBtn) {
                 copyRichBtn.textContent = doc.supports_rich_copy ? '📋 COPY FOR WORD/DOCS' : '📋 COPY TEXT';
-                copyRichBtn.style.display = (!isPdf || Boolean(doc.plain_text)) ? '' : 'none';
+                copyRichBtn.style.display = (!isImage && (!isPdf || Boolean(doc.plain_text))) ? '' : 'none';
             }
             if (copyRawBtn) {
-                copyRawBtn.style.display = (!isPdf && projDocViewerRawText) ? '' : 'none';
+                copyRawBtn.style.display = (!isPdf && !isImage && projDocViewerRawText) ? '' : 'none';
             }
 
             if (pageEl) {
                 pageEl.innerHTML = doc.rendered_html || '';
                 pageEl.classList.toggle('is-pdf-mode', isPdf);
+                pageEl.classList.toggle('is-image-mode', isImage);
                 if (pageEl.parentElement) {
                     pageEl.parentElement.classList.toggle('is-pdf-mode', isPdf);
+                    pageEl.parentElement.classList.toggle('is-image-mode', isImage);
                 }
                 if (isPdf) {
                     pageEl.classList.remove('fixed-page', 'dark-mode');
                     pageEl.style.zoom = '1';
+                } else if (isImage) {
+                    projDocViewerZoom = 'fit';
+                    applyProjDocViewerTheme();
+                    applyProjDocViewerZoom();
                 } else {
                     pageEl.querySelectorAll('table').forEach(tbl => {
                         if (!tbl.parentElement || !tbl.parentElement.classList.contains('dossier-table-wrap')) {
@@ -1173,10 +1141,16 @@ function initProjectChatUI() {
     if (chatForm && chatInput) {
         chatInput.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
+                if (window.SolenethSpellcheck && window.SolenethSpellcheck.isOpen && window.SolenethSpellcheck.isOpen()) {
+                    return;
+                }
                 chatInput.blur();
                 if (window.pywebview?.api?.set_input_focused) {
                     window.pywebview.api.set_input_focused(false);
                 }
+            } else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing) {
+                e.preventDefault();
+                chatForm.dispatchEvent(new Event('submit', { cancelable: true }));
             }
         });
         chatForm.onsubmit = async (e) => {

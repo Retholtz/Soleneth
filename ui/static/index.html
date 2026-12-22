@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Soleneth</title>
-  <link rel="stylesheet" href="style.css?v=11">
+  <link rel="stylesheet" href="style.css?v=13">
   <link rel="stylesheet" href="roleplay.css?v=1">
 </head>
 <body>
@@ -1829,7 +1829,7 @@
                 <div class="ingestion-tray">
                   <div id="file-dropzone" class="dropzone">
                     <div class="dropzone-stack">
-                      <p>📄 Drag &amp; Drop Files (PDF, DOCX, XLSX, PPTX, MD, TXT, CSV, Code)</p>
+                      <p>📄 Drag &amp; Drop Files (PDF, DOCX, XLSX, PPTX, MD, TXT, CSV, Images, Code)</p>
                       <button type="button" id="btn-upload-project-doc" class="cyber-btn btn-primary-sm" title="Browse computer files to upload into this project">📤 Upload Document</button>
                     </div>
                     <input type="file" id="file-upload-input" multiple style="display: none;">
@@ -1848,10 +1848,8 @@
                     <thead>
                       <tr>
                         <th>Document</th>
-                        <th>Type</th>
-                        <th>Tokens (Est.)</th>
-                        <th>Source</th>
-                        <th>Actions</th>
+                        <th class="col-tokens">Tokens (Est.)</th>
+                        <th class="col-actions">Actions</th>
                       </tr>
                     </thead>
                     <tbody id="project-files-body">
@@ -1913,8 +1911,8 @@
                   </div>
 
                   <!-- In-Panel Chat Input Form -->
-                  <form id="projectChatForm" class="dedicated-chat-form">
-                    <input type="text" id="projectChatInput" class="chat-input" placeholder="Type a message or speak into your microphone..." autocomplete="off">
+                  <form id="projectChatForm" class="dedicated-chat-form project-chat-form">
+                    <textarea id="projectChatInput" class="chat-input project-chat-textarea" rows="4" wrap="soft" spellcheck="true" placeholder="Type a message or speak into your microphone... (Enter to send, Shift+Enter for new line)" autocomplete="off"></textarea>
                     <button type="submit" class="hud-btn-secondary" id="btnSendProjectChat">SEND</button>
                   </form>
                 </div>
@@ -2059,7 +2057,7 @@
 
                 <!-- In-Panel Character Action Input Form -->
                 <form id="rpStoryChatForm" class="dedicated-chat-form rp-story-form">
-                  <input type="text" id="rpStoryChatInput" class="chat-input" placeholder="State your character's action or speak to the Game Master..." autocomplete="off">
+                  <input type="text" id="rpStoryChatInput" class="chat-input" spellcheck="true" placeholder="State your character's action or speak to the Game Master..." autocomplete="off">
                   <button type="submit" class="hud-btn-secondary" id="btnSendRpStory">ACT</button>
                 </form>
               </div>
@@ -4998,7 +4996,7 @@
 
       <!-- Chat Text Input Form -->
       <form id="chatForm" class="chat-input-form">
-        <input type="text" id="chatTextInput" class="chat-input" placeholder="Type a message or speak into your microphone..." autocomplete="off">
+        <input type="text" id="chatTextInput" class="chat-input" spellcheck="true" placeholder="Type a message or speak into your microphone..." autocomplete="off">
         <button type="submit" class="hud-btn-secondary" id="sendChatBtn">SEND</button>
       </form>
 
@@ -9083,10 +9081,11 @@
   <script src="settings.js?v=p16"></script>
   <script src="games_tab.js?v=p17"></script>
   <script src="programs_tab.js?v=p11"></script>
-  <script src="projects.js?v=p14"></script>
+  <script src="spellcheck_menu.js?v=1"></script>
+  <script src="projects.js?v=p16"></script>
   <script src="edit_character_modal.js?v=p11"></script>
   <script src="roleplay.js?v=p15"></script>
   <script src="main.js?v=p11"></script>
-  <script src="app.js?v=p18"></script>
+  <script src="app.js?v=p19"></script>
 </body>
 </html>

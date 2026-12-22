@@ -4825,6 +4825,9 @@ function initRolePlayStoryChatUI() {
     if (storyForm && storyInput) {
         storyInput.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
+                if (window.SolenethSpellcheck && window.SolenethSpellcheck.isOpen && window.SolenethSpellcheck.isOpen()) {
+                    return;
+                }
                 storyInput.blur();
                 if (window.pywebview?.api?.set_input_focused) {
                     window.pywebview.api.set_input_focused(false);

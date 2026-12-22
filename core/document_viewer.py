@@ -1320,6 +1320,95 @@ def _render_xlsx_to_html(filepath: str, max_rows: int = 500, max_cols: int = 40)
     return "\n".join(parts), "\n".join(plain_lines), meta
 
 
+_IMAGE_PREVIEW_EXTS = (
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".bmp",
+    ".ico",
+    ".svg",
+    ".tif",
+    ".tiff",
+)
+
+_IMAGE_MIME_MAP = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".svg": "image/svg+xml",
+    ".tif": "image/png",
+    ".tiff": "image/png",
+}
+
+_IMAGE_MAX_RAW_BYTES = 20 * 1024 * 1024
+
+
+def _render_image_to_html(filepath: str) -> Tuple[str, str, str, int, int, str]:
+    """Renders a local image file as a base64 data URI inside an XSS-safe <img> tag."""
+    import io
+
+    base_name = os.path.basename(filepath)
+    ext = os.path.splitext(base_name)[1].lower()
+    ext_label = ext.lstrip(".").upper() or "IMAGE"
+    file_size = os.path.getsize(filepath)
+    size_str = _format_size(file_size)
+    mime = _IMAGE_MIME_MAP.get(ext, "image/png")
+
+    with open(filepath, "rb") as fh:
+        raw_bytes = fh.read()
+
+    img_w = 0
+    img_h = 0
+    out_bytes = raw_bytes
+
+    if ext != ".svg":
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                img_w, img_h = img.size
+                needs_convert = ext in (".tif", ".tiff")
+                needs_downscale = file_size > _IMAGE_MAX_RAW_BYTES
+                if needs_convert or needs_downscale:
+                    work = img.copy()
+                    if needs_downscale:
+                        work.thumbnail((2400, 2400))
+                        img_w, img_h = work.size
+                    buf = io.BytesIO()
+                    if ext in (".jpg", ".jpeg") and not needs_convert:
+                        if work.mode not in ("RGB", "L"):
+                            work = work.convert("RGB")
+                        work.save(buf, format="JPEG", quality=88)
+                        mime = "image/jpeg"
+                    else:
+                        if work.mode in ("CMYK", "P"):
+                            work = work.convert("RGBA")
+                        work.save(buf, format="PNG")
+                        mime = "image/png"
+                    out_bytes = buf.getvalue()
+        except Exception as exc:
+            logger.debug(f"[DOC_VIEWER] Pillow metadata/conversion fallback for '{base_name}': {exc}")
+
+    b64 = base64.b64encode(out_bytes).decode("ascii")
+    rendered_html = (
+        '<div class="doc-image-viewer-shell">'
+        f'<img class="doc-image-preview" src="data:{mime};base64,{b64}" '
+        f'alt="{html.escape(base_name, quote=True)}" />'
+        '</div>'
+    )
+    if img_w > 0 and img_h > 0:
+        meta_info = f"{img_w} × {img_h} px · {ext_label} · {size_str}"
+    else:
+        meta_info = f"{ext_label} · {size_str}"
+    return rendered_html, "", meta_info, img_w, img_h, mime
+
+
 def _render_pdf_to_html(filepath: str) -> Tuple[str, str, str, str, int, bool]:
     """Renders a local PDF using Edge WebView2's native PDF viewer via a loopback-only URL."""
     base_name = os.path.basename(filepath)
@@ -1628,6 +1717,15 @@ def render_file_preview(filepath: str, filename: str = "") -> Dict[str, Any]:
                 "pdf_url": pdf_url,
                 "page_count": page_count,
                 "is_scanned": is_scanned,
+            }
+
+        elif ext in _IMAGE_PREVIEW_EXTS:
+            rendered_html, plain_text, meta_info, img_w, img_h, img_mime = _render_image_to_html(abs_fp)
+            preview_kind = "image"
+            extra_fields = {
+                "image_width": img_w,
+                "image_height": img_h,
+                "image_mime": img_mime,
             }
 
         elif ext in (".txt", ".rtf", ".log", ".json", ".py", ".js", ".ts", ".html", ".css", ".xml", ".yaml", ".yml", ".ini", ".cfg", ".sql", ".sh", ".ps1"):

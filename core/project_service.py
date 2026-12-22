@@ -615,9 +615,13 @@ class ProjectService:
                 logger.warning(f"[PROJECT] Failed copying '{fname}' to Google Drive: {e}")
 
         # 2. Pull Google Drive -> Local (files added/edited in Google Drive)
+        image_exts = {
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".tif", ".tiff"
+        }
         allowed_exts = {
             ".pdf", ".txt", ".md", ".csv", ".py", ".json", ".js", ".html", ".css",
-            ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rtf"
+            ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rtf",
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"
         }
         for fname in os.listdir(drive_dir):
             if fname.startswith(".") or fname.lower() == "desktop.ini":
@@ -638,6 +642,8 @@ class ProjectService:
                     extracted = self.extract_file_text(local_fpath)
                     if extracted:
                         est_tokens = self.estimate_tokens(extracted)
+                    elif ext in image_exts:
+                        est_tokens = 512
                     meta = ProjectFileMetadata(
                         filename=fname,
                         file_type=ext,
@@ -1033,7 +1039,10 @@ class ProjectService:
             except Exception:
                 pass
 
-        if ext in (".pdf", ".docx", ".xlsx", ".pptx", ".zip", ".exe", ".bin"):
+        if ext in (
+            ".pdf", ".docx", ".xlsx", ".pptx", ".zip", ".exe", ".bin",
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".tif", ".tiff",
+        ):
             return ""
 
         try:
@@ -1130,6 +1139,9 @@ class ProjectService:
             f.write(content_bytes)
 
         # Estimate tokens
+        image_exts = {
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".tif", ".tiff"
+        }
         est_tokens = len(content_bytes) // 4
         ext_low = os.path.splitext(safe_filename)[1].lower()
         try:
@@ -1140,8 +1152,11 @@ class ProjectService:
                 pmeta = self.inspect_pdf_metadata(target_path)
                 if int(pmeta.get("page_count") or 0) > 0:
                     est_tokens = max(1, int(pmeta["page_count"])) * 1200
+            elif ext_low in image_exts:
+                est_tokens = 512
         except Exception:
-            pass
+            if ext_low in image_exts:
+                est_tokens = 512
 
         meta = ProjectFileMetadata(
             filename=safe_filename,

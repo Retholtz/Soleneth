@@ -950,6 +950,9 @@ window.solenethUI = {
 
     // Deselect input on clicking outside so global hotkey (Space) immediately works
     document.addEventListener("pointerdown", (e) => {
+      if (e.target && e.target.closest && e.target.closest("#solenethSpellcheckMenu")) {
+        return;
+      }
       const active = document.activeElement;
       if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
         if (e.target !== active) {
@@ -972,6 +975,9 @@ window.solenethUI = {
     if (chatInputEl) {
       chatInputEl.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
+          if (window.SolenethSpellcheck && window.SolenethSpellcheck.isOpen && window.SolenethSpellcheck.isOpen()) {
+            return;
+          }
           chatInputEl.blur();
           if (window.pywebview?.api?.set_input_focused) {
             window.pywebview.api.set_input_focused(false);

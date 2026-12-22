@@ -1765,6 +1765,24 @@ class HUDBridge:
             return self._bridge.set_input_focused(focused)
         return {"success": False}
 
+    def get_spellcheck_suggestions(self, word: str) -> dict:
+        """Relays spellcheck lookup from HUD overlay to GuiBridge."""
+        if hasattr(self._bridge, "get_spellcheck_suggestions"):
+            return self._bridge.get_spellcheck_suggestions(word)
+        return {"word": word or "", "misspelled": False, "suggestions": [], "available": False}
+
+    def spellcheck_add_word(self, word: str) -> dict:
+        """Relays spellcheck add-to-dictionary from HUD overlay to GuiBridge."""
+        if hasattr(self._bridge, "spellcheck_add_word"):
+            return self._bridge.spellcheck_add_word(word)
+        return {"success": False, "error": "Bridge not available"}
+
+    def spellcheck_ignore_word(self, word: str) -> dict:
+        """Relays spellcheck ignore-word from HUD overlay to GuiBridge."""
+        if hasattr(self._bridge, "spellcheck_ignore_word"):
+            return self._bridge.spellcheck_ignore_word(word)
+        return {"success": False, "error": "Bridge not available"}
+
     def get_game_hud_panel(self, game_id: str) -> dict:
         """Discovers and loads optional `hud.html` + declarative `hud_tabs` metadata for `game_id`."""
         try:
