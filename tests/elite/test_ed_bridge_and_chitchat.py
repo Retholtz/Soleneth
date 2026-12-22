@@ -1455,6 +1455,105 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
         self.assertIn("Plotted next hop", res2["ack"])
         mock_nav.search_and_route_destination.assert_called_once_with(destination_name="Trade Dest")
 
+    def test_hybrid_target_vs_plot_uses_real_telemetry_and_checks_on_route_distance(self):
+        from core.game_nav import should_target_next_hop_instead_of_plot
+
+        # 1. On-route Neutron hop labeled jumps_to_next=1 beyond 6x boosted range (445 > 421.56) -> Plot Route
+        hop_over = {
+            "active_route_type": "neutron",
+            "active_next_hop": {"index": 2, "system": "Too Far Neutron", "jumps_to_next": 1, "is_macro_spine": False, "distance_ly": 445.0},
+            "routes": {
+                "neutron": {
+                    "hops": [
+                        {"index": 1, "system": "Prev Neutron", "is_neutron": True, "status": "completed"},
+                        {"index": 2, "system": "Too Far Neutron", "jumps_to_next": 1, "is_macro_spine": False, "distance_ly": 445.0, "status": "current"},
+                    ]
+                }
+            },
+            "telemetry": {
+                "star_system": "Prev Neutron",
+                "current_jump_range": 70.26,
+                "laden_jump_range": 70.26,
+                "has_mkii_fsd": True,
+                "is_supercharged": True,
+            },
+        }
+        self.assertFalse(should_target_next_hop_instead_of_plot(hop_over))
+
+        # 2. Same ship at a Neutron Star with distance_ly=418.0 (<= 421.56) even before JetConeBoost -> Set Target
+        hop_boost_ok = {
+            **hop_over,
+            "active_next_hop": {"index": 2, "system": "Reachable Neutron", "jumps_to_next": 1, "is_macro_spine": False, "distance_ly": 418.0},
+            "routes": {
+                "neutron": {
+                    "hops": [
+                        {"index": 1, "system": "Prev Neutron", "is_neutron": True, "status": "completed"},
+                        {"index": 2, "system": "Reachable Neutron", "jumps_to_next": 1, "is_macro_spine": False, "distance_ly": 418.0, "status": "current"},
+                    ]
+                }
+            },
+        }
+        self.assertTrue(should_target_next_hop_instead_of_plot(hop_boost_ok, {"star_system": "Prev Neutron", "fsd_supercharged": False}))
+
+        # 3. Non-neutron star unboosted: 120 LY (> 70.26) -> Plot Route; 65 LY (<= 70.26) -> Set Target
+        def _make_unboosted(dist_ly):
+            return {
+                "active_route_type": "neutron",
+                "active_next_hop": {"index": 2, "system": "Next Hop", "jumps_to_next": 1, "is_macro_spine": False, "distance_ly": dist_ly},
+                "routes": {
+                    "neutron": {
+                        "hops": [
+                            {"index": 1, "system": "Fuel Star", "is_neutron": False, "status": "completed"},
+                            {"index": 2, "system": "Next Hop", "jumps_to_next": 1, "is_macro_spine": False, "distance_ly": dist_ly, "status": "current"},
+                        ]
+                    }
+                },
+                "telemetry": {
+                    "star_system": "Fuel Star",
+                    "current_jump_range": 70.26,
+                    "laden_jump_range": 70.26,
+                    "has_mkii_fsd": True,
+                    "is_supercharged": False,
+                },
+            }
+
+        self.assertFalse(should_target_next_hop_instead_of_plot(_make_unboosted(120.0), {"fsd_supercharged": False, "star_class": "K"}))
+        self.assertTrue(should_target_next_hop_instead_of_plot(_make_unboosted(65.0), {"fsd_supercharged": False, "star_class": "K"}))
+
+        # 4. Real telemetry keys (laden_jump_range, no jump_range_ly) on Cargo Vector
+        cargo_base = {
+            "active_route_type": "cargo",
+            "routes": {"cargo": {"hops": [{"index": 1, "system": "Src", "status": "completed"}, {"index": 2, "system": "Dst", "distance_ly": 30.0}]}},
+            "telemetry": {"star_system": "Src", "laden_jump_range": 45.0, "current_jump_range": 52.0},
+        }
+        self.assertTrue(should_target_next_hop_instead_of_plot({**cargo_base, "active_next_hop": {"index": 2, "system": "Dst", "distance_ly": 30.0}}))
+        self.assertFalse(should_target_next_hop_instead_of_plot({**cargo_base, "active_next_hop": {"index": 2, "system": "Dst", "distance_ly": 60.0}}))
+
+        # 5. Off-route supercharged 6x Caspian Explorer with coords: 380 LY -> Set Target; 450 LY -> Plot Route
+        def _make_off_route(x_coord):
+            return {
+                "active_route_type": "neutron",
+                "active_next_hop": {"index": 2, "system": "Detour Target", "jumps_to_next": 1, "is_macro_spine": False, "coords": [x_coord, 0.0, 0.0]},
+                "routes": {
+                    "neutron": {
+                        "hops": [
+                            {"index": 1, "system": "Prev Neutron", "is_neutron": True, "status": "completed"},
+                            {"index": 2, "system": "Detour Target", "jumps_to_next": 1, "is_macro_spine": False, "status": "current"},
+                        ]
+                    }
+                },
+                "telemetry": {
+                    "star_system": "Detour Star",
+                    "star_pos": [0.0, 0.0, 0.0],
+                    "current_jump_range": 70.26,
+                    "has_mkii_fsd": True,
+                    "is_supercharged": True,
+                },
+            }
+
+        self.assertTrue(should_target_next_hop_instead_of_plot(_make_off_route(380.0)))
+        self.assertFalse(should_target_next_hop_instead_of_plot(_make_off_route(450.0)))
+
     def test_chitchat_prompt_grounds_empty_and_loaded_cargo(self):
         from assets.game_modules.elite_dangerous.extension import EliteDangerousExtension
 

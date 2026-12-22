@@ -35,6 +35,7 @@ DEFAULT_XENO_MIN_PAYOUT_CR = 7_000_000
 NEUTRON_RANGE_SAFETY_BUFFER_LY = 0.5
 NEUTRON_DIRECT_GALAXY_MAX_LY = 5000.0
 NEUTRON_ROLLING_WINDOW_LY = 4000.0
+NEUTRON_INITIAL_ROLLING_WINDOW_LY = 2500.0
 NEUTRON_ROLLING_EXPAND_THRESHOLD_HOPS = 3
 NEUTRON_CONSTANT_MASS_SCALE = 100.0
 NEUTRON_AUTO_REFUEL_PCT = 28.0
@@ -1171,7 +1172,7 @@ class ElitePlotterManager:
                     tel=tel_copy,
                     is_supercharged=anchor_is_neutron,
                 )
-                g_res = self._submit_and_poll_spansh("generic/route", g_params, timeout_sec=18.0)
+                g_res = self._submit_and_poll_spansh("generic/route", g_params, timeout_sec=35.0)
                 g_jumps = g_res.get("jumps") or []
                 if not isinstance(g_jumps, list) or len(g_jumps) < 2:
                     return {"success": False, "reason": "empty_galaxy_response"}
@@ -1196,6 +1197,10 @@ class ElitePlotterManager:
                             break
                     if cur_spine_idx is None:
                         return {"success": False, "reason": "no_macro_spine"}
+                    if cur_spine_idx < 1 or str(cur_hops[cur_spine_idx - 1].get("system") or "").strip().lower() != anchor_sys.lower():
+                        return {"success": False, "reason": "anchor_moved"}
+                    prev_cur_hop = self._get_current_hop(cur_route)
+                    prev_cur_sys = str((prev_cur_hop or {}).get("system") or "").strip().lower()
                     cur_next_idx = None
                     for idx in range(cur_spine_idx, len(cur_hops)):
                         if str(cur_hops[idx].get("system") or "").strip().lower() == next_anchor_sys.lower():
@@ -1207,8 +1212,17 @@ class ElitePlotterManager:
                     cur_route["hops"] = cur_hops[:cur_spine_idx] + new_resolved[1:] + cur_hops[cur_next_idx + 1:]
                     self._recompute_neutron_totals(cur_route)
                     self._recompute_route_progress(cur_route)
+                    new_cur_hop = self._get_current_hop(cur_route)
+                    new_cur_sys = str((new_cur_hop or {}).get("system") or "").strip().lower()
+                    should_copy_hop = (
+                        self._state.get("active_route_type") == "neutron"
+                        and bool(new_cur_sys)
+                        and new_cur_sys != prev_cur_sys
+                    )
                     self._save_state()
                     cb = self._on_route_updated
+                if should_copy_hop:
+                    self._push_hop_to_clipboard("neutron")
                 if cb is not None:
                     snap_to_notify = self.get_snapshot()
                     try:
@@ -1558,6 +1572,7 @@ class ElitePlotterManager:
 
         hops: List[Dict[str, Any]] = []
         routing_mode = "spansh_spine"
+        timed_out_refinement = False
         if len(spine_hops) >= 2:
             if total_dist <= NEUTRON_DIRECT_GALAXY_MAX_LY:
                 anchor_idx = len(spine_hops) - 1
@@ -1570,7 +1585,7 @@ class ElitePlotterManager:
                         break
                     acc_ly += step_d
                     anchor_idx = idx
-                    if acc_ly >= NEUTRON_ROLLING_WINDOW_LY:
+                    if acc_ly >= NEUTRON_INITIAL_ROLLING_WINDOW_LY:
                         break
 
             anchor_hop = spine_hops[anchor_idx]
@@ -1603,14 +1618,24 @@ class ElitePlotterManager:
                             resolved_hops[0]["status"] = "completed"
                         hops = resolved_hops + copy.deepcopy(spine_hops[anchor_idx + 1:])
                         routing_mode = "galaxy_exact" if is_full_route else "galaxy_rolling"
+            except TimeoutError as exc:
+                logger.info("Initial Galaxy Plotter refinement timed out; retrying in background (%s)", exc)
+                timed_out_refinement = True
             except Exception as exc:
                 logger.info("Galaxy Plotter refinement unavailable, using Spansh spine (%s)", exc)
 
         if not hops:
-            for sh in spine_hops:
-                sh["is_macro_spine"] = False
-            hops = spine_hops
-            routing_mode = "spansh_spine"
+            if timed_out_refinement and len(spine_hops) >= 2:
+                spine_hops[0]["is_macro_spine"] = False
+                for sh in spine_hops[1:]:
+                    sh["is_macro_spine"] = True
+                hops = spine_hops
+                routing_mode = "galaxy_rolling"
+            else:
+                for sh in spine_hops:
+                    sh["is_macro_spine"] = False
+                hops = spine_hops
+                routing_mode = "spansh_spine"
 
         resolved_cnt = sum(1 for h in hops if not h.get("is_macro_spine"))
         spine_cnt = sum(1 for h in hops if h.get("is_macro_spine"))
@@ -1649,6 +1674,8 @@ class ElitePlotterManager:
             self._save_state()
         if set_active:
             copied_sys = self._push_hop_to_clipboard("neutron")
+        if timed_out_refinement:
+            self.expand_neutron_window(sync=False)
 
         cur_hop = self._get_current_hop(route_obj)
         return {
@@ -1811,6 +1838,8 @@ class ElitePlotterManager:
             self._save_state()
         if set_active:
             copied_sys = self._push_hop_to_clipboard("neutron")
+        if timed_out_refinement:
+            self.expand_neutron_window(sync=False)
 
         cur_hop = self._get_current_hop(route_obj)
         return {

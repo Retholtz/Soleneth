@@ -1520,6 +1520,193 @@ class TestGemini4LiveVoiceLibraryAndSpeed(unittest.TestCase):
         self.assertEqual(leak_prompts, [f"<speak>\n{full_line}\n</speak>", f"<speak>\n{full_line}\n</speak>"])
         self.assertEqual(leak_pcm, [])
 
+    def test_single_word_tail_clip_prewarm_ttl_and_callout_serialization(self):
+        import asyncio
+        import time
+        from collections import OrderedDict
+        from unittest.mock import AsyncMock
+        from core.engine import SolenethEngine, _detect_live_tts_clipped_tail
+
+        # 1. Single-word clip caught when aligned by a 2-word bigram & final word len >= 3
+        self.assertEqual(
+            _detect_live_tts_clipped_tail(
+                "Watching those gas giants blur past makes me feel like we've gone straight to plaid, Commander.",
+                "Watching those gas giants blur past makes me feel like we've gone straight to plaid,",
+            ),
+            "Commander.",
+        )
+        # Complete line still returns None
+        self.assertIsNone(
+            _detect_live_tts_clipped_tail(
+                "Watching those gas giants blur past makes me feel like we've gone straight to plaid, Commander.",
+                "Watching those gas giants blur past makes me feel like we've gone straight to plaid, Commander.",
+            )
+        )
+        # Short 1-word trailing token (< 3 chars) without multi-word drop is ignored
+        self.assertIsNone(
+            _detect_live_tts_clipped_tail(
+                "Check the fuel gauge and top it off now ok",
+                "Check the fuel gauge and top it off now",
+            )
+        )
+        # 1-word tail NOT aligned by bigram (only fallback single-word match) returns None
+        self.assertIsNone(
+            _detect_live_tts_clipped_tail(
+                "Check the fuel gauge and line up on the neutron star",
+                "Check the fuel gauge and align on a neutron",
+            )
+        )
+
+        # 2. Pre-warmed socket TTL (>45s) discards stale socket cleanly and opens fresh socket
+        def _make_ttl_eng():
+            eng = MagicMock(spec=SolenethEngine)
+            eng.is_running = True
+            eng._kill_playback_flag = False
+            eng._text_queue = asyncio.Queue()
+            eng.audio = MagicMock()
+            eng.user_memory = None
+            eng.config_getter = MagicMock(return_value={"api": {}})
+            eng.get_voice_pace = MagicMock(return_value="natural")
+            eng.is_game_economy_mode_active = MagicMock(return_value=False)
+            eng.is_ttrpg_session_active = MagicMock(return_value=False)
+            eng.game_engine = None
+            eng.game_mgr = None
+            eng.notify = MagicMock()
+            eng.kill_audio = MagicMock()
+            eng._handle_tts_failure = MagicMock()
+            eng._resolve_active_feature_tag = SolenethEngine._resolve_active_feature_tag.__get__(eng, SolenethEngine)
+            eng._resolve_live_model_id = MagicMock(return_value="gemini-live-1")
+            eng._build_live_thinking_config = SolenethEngine._build_live_thinking_config
+            eng._build_gemini_live_tts_config = SolenethEngine._build_gemini_live_tts_config.__get__(eng, SolenethEngine)
+            eng._prewarm_tts_live_session = AsyncMock()
+            eng._TTS_LIVE_PREWARM_TTL_SEC = SolenethEngine._TTS_LIVE_PREWARM_TTL_SEC
+            return eng
+
+        # Case A: Stale socket (>45s old) -> __aexit__ called on stale ctx, NOT sent to, fresh socket opened
+        eng_stale = _make_ttl_eng()
+        tts_key, _, _ = eng_stale._build_gemini_live_tts_config("Sulafat", "default", "natural")
+        stale_ctx = MagicMock()
+        stale_ctx.__aexit__ = AsyncMock(return_value=False)
+        stale_sess = MagicMock()
+        stale_sess.send_client_content = AsyncMock()
+        eng_stale._tts_live_cache = OrderedDict({tts_key: (stale_ctx, stale_sess)})
+        eng_stale._tts_live_cache_ts = {tts_key: time.monotonic() - 60.0}
+        eng_stale._tts_live_lock = asyncio.Lock()
+
+        fresh_connects = {"n": 0}
+        pcm_ok = b"\x05\x06" * 200
+
+        def _fresh_connect(model=None, config=None):
+            fresh_connects["n"] += 1
+
+            class _Ctx:
+                async def __aenter__(self_c):
+                    class _Sess:
+                        async def send_client_content(self_s, turns=None, turn_complete=True):
+                            pass
+
+                        def receive(self_s):
+                            async def _gen():
+                                yield SimpleNamespace(
+                                    server_content=SimpleNamespace(
+                                        output_transcription=SimpleNamespace(text="All systems nominal."),
+                                        model_turn=SimpleNamespace(
+                                            parts=[SimpleNamespace(inline_data=SimpleNamespace(data=pcm_ok))]
+                                        ),
+                                        turn_complete=True,
+                                    ),
+                                    usage_metadata=None,
+                                )
+                            return _gen()
+                    return _Sess()
+
+                async def __aexit__(self_c, exc_type, exc, tb):
+                    return False
+            return _Ctx()
+
+        cli_stale = MagicMock()
+        cli_stale.aio.live.connect = MagicMock(side_effect=_fresh_connect)
+        emitted_stale = []
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng_stale,
+                text="All systems nominal.",
+                tts_engine="gemini_live",
+                voice_name="Sulafat",
+                client=cli_stale,
+                on_pcm_chunk=emitted_stale.append,
+            )
+        )
+        stale_ctx.__aexit__.assert_awaited_once()
+        stale_sess.send_client_content.assert_not_called()
+        self.assertEqual(fresh_connects["n"], 1)
+        self.assertEqual(emitted_stale, [pcm_ok])
+
+        # Case B: Fresh socket (<45s old) -> reused directly with zero fresh connect calls
+        eng_fresh = _make_ttl_eng()
+        reused_ctx = MagicMock()
+        reused_ctx.__aexit__ = AsyncMock(return_value=False)
+
+        class _ReusedSess:
+            def __init__(self):
+                self.sent = 0
+
+            async def send_client_content(self, turns=None, turn_complete=True):
+                self.sent += 1
+
+            def receive(self):
+                async def _gen():
+                    yield SimpleNamespace(
+                        server_content=SimpleNamespace(
+                            output_transcription=SimpleNamespace(text="All systems nominal."),
+                            model_turn=SimpleNamespace(
+                                parts=[SimpleNamespace(inline_data=SimpleNamespace(data=pcm_ok))]
+                            ),
+                            turn_complete=True,
+                        ),
+                        usage_metadata=None,
+                    )
+                return _gen()
+
+        reused_sess = _ReusedSess()
+        eng_fresh._tts_live_cache = OrderedDict({tts_key: (reused_ctx, reused_sess)})
+        eng_fresh._tts_live_cache_ts = {tts_key: time.monotonic()}
+        eng_fresh._tts_live_lock = asyncio.Lock()
+
+        cli_fresh = MagicMock()
+        cli_fresh.aio.live.connect = MagicMock(side_effect=AssertionError("Should reuse fresh cached socket!"))
+        asyncio.run(
+            SolenethEngine._stream_synthesize_speech_unlocked(
+                eng_fresh,
+                text="All systems nominal.",
+                tts_engine="gemini_live",
+                voice_name="Sulafat",
+                client=cli_fresh,
+                on_pcm_chunk=lambda _c: None,
+            )
+        )
+        self.assertEqual(reused_sess.sent, 1)
+        reused_ctx.__aexit__.assert_awaited_once()
+
+        # 3. _get_proactive_callout_lock serializes multi-speaker proactive callouts completely
+        async def _run_serialized():
+            eng_lock = SolenethEngine.__new__(SolenethEngine)
+            order = []
+
+            async def _run_callout(label, segs):
+                async with eng_lock._get_proactive_callout_lock():
+                    for s in segs:
+                        order.append(f"{label}:{s}")
+                        await asyncio.sleep(0.01)
+
+            await asyncio.gather(
+                _run_callout("A", ("1", "2")),
+                _run_callout("B", ("1", "2")),
+            )
+            return order
+
+        self.assertEqual(asyncio.run(_run_serialized()), ["A:1", "A:2", "B:1", "B:2"])
+
 
 if __name__ == "__main__":
     unittest.main()

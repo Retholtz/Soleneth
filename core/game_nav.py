@@ -51,19 +51,55 @@ def should_target_next_hop_instead_of_plot(hop_res: Any, telemetry_state: Option
                 tel[k] = v
 
     cur_sys = str(tel.get("star_system") or "").strip()
-    try:
-        jump_range = float(tel.get("jump_range_ly") or 0.0)
-    except (TypeError, ValueError):
-        jump_range = 0.0
-    try:
-        boost_mult = float(tel.get("fsd_boost_multiplier") or 4.0)
-    except (TypeError, ValueError):
-        boost_mult = 4.0
-
     routes_map = hop_res.get("routes") if isinstance(hop_res.get("routes"), dict) else {}
     rt_route = routes_map.get(active_rt) if isinstance(routes_map.get(active_rt), dict) else {}
     hops_list = rt_route.get("hops") if isinstance(rt_route.get("hops"), list) else []
 
+    def _first_positive_float(*vals: Any) -> float:
+        for v in vals:
+            if v is None or v == "":
+                continue
+            try:
+                f = float(v)
+                if f > 0.0:
+                    return f
+            except (TypeError, ValueError):
+                continue
+        return 0.0
+
+    if active_rt == "cargo":
+        jump_range = _first_positive_float(
+            tel.get("laden_jump_range"),
+            tel.get("current_jump_range"),
+            tel.get("jump_range_ly"),
+            tel.get("max_jump_range"),
+        )
+    else:
+        jump_range = _first_positive_float(
+            tel.get("current_jump_range"),
+            tel.get("laden_jump_range"),
+            tel.get("jump_range_ly"),
+            tel.get("max_jump_range"),
+            rt_route.get("safe_jump_range"),
+        )
+
+    boost_mult = _first_positive_float(
+        tel.get("fsd_boost_multiplier"),
+        rt_route.get("supercharge_multiplier"),
+    )
+    if boost_mult <= 0.0:
+        ship_blob = f"{tel.get('ship_type') or ''} {tel.get('ship_name') or ''}".lower()
+        if bool(tel.get("has_mkii_fsd")) or "caspian" in ship_blob or "explorer_nx" in ship_blob:
+            boost_mult = 6.0
+        else:
+            boost_mult = 4.0
+
+    if isinstance(telemetry_state, dict) and "fsd_supercharged" in telemetry_state and telemetry_state["fsd_supercharged"] is not None:
+        is_supercharged = bool(telemetry_state["fsd_supercharged"])
+    else:
+        is_supercharged = bool(tel.get("fsd_supercharged") or tel.get("is_supercharged"))
+
+    prev_hop: Dict[str, Any] = {}
     prev_sys = ""
     cur_hop_sys = str(cur_hop.get("system") or "").strip()
     cur_idx = cur_hop.get("index")
@@ -78,8 +114,9 @@ def should_target_next_hop_instead_of_plot(hop_res: Any, telemetry_state: Option
             if isinstance(h, dict) and str(h.get("system") or "").strip().lower() == cur_hop_sys.lower() and h.get("status") != "completed":
                 matched_idx = i
                 break
-    if matched_idx is not None and matched_idx > 0:
-        prev_sys = str((hops_list[matched_idx - 1] or {}).get("system") or "").strip()
+    if matched_idx is not None and matched_idx > 0 and isinstance(hops_list[matched_idx - 1], dict):
+        prev_hop = hops_list[matched_idx - 1]
+        prev_sys = str(prev_hop.get("system") or "").strip()
 
     is_on_route = (not prev_sys) or (not cur_sys) or (cur_sys.lower() == prev_sys.lower())
 
@@ -94,6 +131,15 @@ def should_target_next_hop_instead_of_plot(hop_res: Any, telemetry_state: Option
             except (TypeError, ValueError):
                 pass
         if is_on_route:
+            try:
+                dist_ly = float(cur_hop.get("distance_ly") or 0.0)
+            except (TypeError, ValueError):
+                dist_ly = 0.0
+            if dist_ly > 0.0 and jump_range > 0.5:
+                at_neutron_star = str(tel.get("star_class") or "").strip().upper() == "N" or bool(prev_hop.get("is_neutron"))
+                can_boost = is_supercharged or at_neutron_star
+                allowed_range = (jump_range * max(1.0, boost_mult)) if can_boost else jump_range
+                return dist_ly <= allowed_range
             return True
         cur_star_pos = tel.get("star_pos")
         hop_coords = cur_hop.get("coords") if cur_hop.get("coords") is not None else cur_hop.get("star_pos")
@@ -110,7 +156,7 @@ def should_target_next_hop_instead_of_plot(hop_res: Any, telemetry_state: Option
                 dz = float(cur_star_pos[2]) - float(hop_coords[2])
                 actual_dist = (dx * dx + dy * dy + dz * dz) ** 0.5
                 safe_base = jump_range - 0.5
-                is_boosted = bool(tel.get("fsd_supercharged")) or str(tel.get("star_class") or "").strip().upper() == "N"
+                is_boosted = is_supercharged or str(tel.get("star_class") or "").strip().upper() == "N"
                 allowed_range = safe_base * max(1.0, boost_mult) if is_boosted else safe_base
                 return actual_dist <= allowed_range
             except (TypeError, ValueError):

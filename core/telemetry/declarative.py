@@ -256,6 +256,12 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
         with self._lock:
             return dict(self.flags)
 
+    def update_derived_fields(self, updates: Dict[str, Any]) -> None:
+        if not isinstance(updates, dict) or not updates:
+            return
+        with self._lock:
+            self.state.update(updates)
+
     def get_location(self) -> Dict[str, Any]:
         loc_map = self._tel_cfg.get("location_fields") if isinstance(self._tel_cfg.get("location_fields"), dict) else {}
         sys_key = str(loc_map.get("system") or "star_system")
@@ -1494,8 +1500,26 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                     if shields_val is not None
                     else ""
                 )
-                jump_val = st.get("max_jump_range")
-                jump_str = f" | Max Jump: {round(float(jump_val), 1)} LY" if isinstance(jump_val, (int, float)) and jump_val > 0 else ""
+                laden_val = st.get("laden_jump_range")
+                cur_val = st.get("current_jump_range")
+                max_val = st.get("max_jump_range")
+                flyable_val = (
+                    laden_val
+                    if isinstance(laden_val, (int, float)) and laden_val > 0
+                    else (cur_val if isinstance(cur_val, (int, float)) and cur_val > 0 else None)
+                )
+                has_max = isinstance(max_val, (int, float)) and max_val > 0
+                if flyable_val is not None and has_max:
+                    if abs(float(max_val) - float(flyable_val)) >= 0.05:
+                        jump_str = f" | Jump: {round(float(flyable_val), 2)} LY laden (Unladen Max: {round(float(max_val), 1)} LY)"
+                    else:
+                        jump_str = f" | Jump: {round(float(flyable_val), 2)} LY"
+                elif flyable_val is not None:
+                    jump_str = f" | Jump: {round(float(flyable_val), 2)} LY laden"
+                elif has_max:
+                    jump_str = f" | Unladen Max Jump: {round(float(max_val), 1)} LY"
+                else:
+                    jump_str = ""
                 ship_disp = st.get("ship_display_name") or st.get("ship_type", "Unknown")
                 lines.append(f"- Vessel: {st.get('ship_name', 'Unknown')} ({ship_disp}){hull_str}{shields_str}{jump_str}")
 

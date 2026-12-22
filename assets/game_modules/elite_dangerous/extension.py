@@ -1303,6 +1303,16 @@ class EliteDangerousExtension(GameExtension):
                     }
                     self._emit_synthetic_event(game_id, "UndiscoveredSystemDetected", synth_ev, state_snapshot)
 
+        if ev_name in ("Loadout", "Cargo", "LoadGame"):
+            try:
+                self._compute_live_jump_ranges(
+                    game_id,
+                    state_snapshot if isinstance(state_snapshot, dict) else {},
+                    game_manager=self.game_manager,
+                )
+            except Exception as e:
+                logger.debug("[ED_EXT] _compute_live_jump_ranges on %s error: %s", ev_name, e)
+
         is_hyperspace_start = (
             ev_name == "StartJump"
             and isinstance(raw_event, dict)
@@ -1554,7 +1564,59 @@ class EliteDangerousExtension(GameExtension):
                 pass
         if "fsd_supercharged" in tel or "is_supercharged" in tel:
             out["is_supercharged"] = bool(tel.get("is_supercharged") or tel.get("fsd_supercharged"))
+        if out.get("laden_jump_range", 0.0) > 0 and game_manager is not None:
+            try:
+                adapter = getattr(game_manager, "active_telemetry_adapter", None) or getattr(game_manager, "ed_watcher", None)
+                if adapter is not None and hasattr(adapter, "update_derived_fields"):
+                    adapter.update_derived_fields({
+                        "current_jump_range": out["current_jump_range"],
+                        "laden_jump_range": out["laden_jump_range"],
+                    })
+            except Exception:
+                pass
         return out
+
+    @staticmethod
+    def _sanitize_llm_jump_range(
+        plotter: Any,
+        raw_jump_range: Any,
+        prefer_laden: bool = True,
+    ) -> Optional[float]:
+        """Prevents LLM tool calls from overriding computed laden/current range with unladen Max Jump."""
+        if raw_jump_range is None:
+            return None
+        try:
+            val = float(raw_jump_range)
+        except (TypeError, ValueError):
+            return None
+        if val <= 0:
+            return None
+        tel = getattr(plotter, "telemetry", None) if plotter is not None else None
+        if not isinstance(tel, dict):
+            return val
+        if prefer_laden:
+            target_jr = float(tel.get("laden_jump_range") or tel.get("current_jump_range") or 0.0)
+        else:
+            target_jr = float(tel.get("current_jump_range") or tel.get("laden_jump_range") or 0.0)
+        unladen_max = float(tel.get("max_jump_range") or 0.0)
+        if target_jr > 0 and unladen_max > target_jr + 0.05 and val > target_jr + 0.05:
+            if prefer_laden:
+                logger.info(
+                    "[ED_EXT] Ignoring LLM jump_range=%.2f LY above computed laden range %.2f LY (unladen max %.2f LY).",
+                    val,
+                    target_jr,
+                    unladen_max,
+                )
+                return None
+            if abs(val - unladen_max) <= 0.25 or abs(val - round(unladen_max, 1)) <= 0.25:
+                logger.info(
+                    "[ED_EXT] Ignoring LLM jump_range=%.2f LY matching unladen max %.2f LY (current %.2f LY).",
+                    val,
+                    unladen_max,
+                    target_jr,
+                )
+                return None
+        return val
 
     _CARRIER_CALLSIGN_RE = re.compile(r"^[A-Za-z0-9]{3}-[A-Za-z0-9]{3}$")
 
@@ -2050,7 +2112,7 @@ class EliteDangerousExtension(GameExtension):
             "   - For live Powerplay 2.0 pledge/rank/merits/system stance, BGS faction influences, active conflicts, or BGS "
             "tick countdown, call `get_bgs_powerplay_status`.\n"
             "   - For planetary Lat/Long waypoints, call `manage_surface_waypoint`.\n"
-            "   - For Neutron Superhighway, Cargo Vector trade routes (both A↔B trade loops and multi-hop trade runs), or Xeno-Survey exobiology routes, call `plot_neutron_route`, `plot_cargo_vector`, or `plot_xeno_survey` (they automatically use live ship/system telemetry and populate the Plotter tab & next-hop clipboard). Use `clear_plotter_route` to remove/clear an active or named plotter route.\n"
+            "   - For Neutron Superhighway, Cargo Vector trade routes (both A↔B trade loops and multi-hop trade runs), or Xeno-Survey exobiology routes, call `plot_neutron_route`, `plot_cargo_vector`, or `plot_xeno_survey` (they automatically use live ship/system telemetry and populate the Plotter tab & next-hop clipboard; omit `jump_range` unless the Commander explicitly states a custom jump range number). Use `clear_plotter_route` to remove/clear an active or named plotter route.\n"
             "   - **20,000 LY Galaxy Map Cap Rule:** Elite's in-game Galaxy Map router (`search_and_route_destination`) cannot plot courses longer than 20,000 LY. Whenever the Commander asks to plot a course to a system, Engineer, station, or POI more than 20,000 LY from their current location (e.g. Bubble <-> Colonia / Sagittarius A* / Beagle Point), use `plot_neutron_route` (Neutron Superhighway) instead of `search_and_route_destination`, and tell the Commander you plotted a Neutron Superhighway due to Elite's 20,000 LY in-game Galaxy Map limit.\n"
             "   - For Fleet Carrier Tritium routing or Cartography Run (formerly Road to Riches) exploration plotting (with optional `max_results` stops 1–100 and `max_ls`), call `plot_carrier_route` or `plot_road_to_riches`.\n"
             "   - For active plotter status (including an active Shadow Run in the plotter/HUD), copying the next hop, skipping/advancing a hop, or toggling Cargo Vector `loop`/`multi_hop` mode, call `manage_active_route`.\n"
@@ -2438,7 +2500,7 @@ class EliteDangerousExtension(GameExtension):
                 "properties": {
                     "source": {"type": "string", "description": "Optional starting star system (defaults to current system)."},
                     "destination": {"type": "string", "description": "Optional destination system (omit for loop mode)."},
-                    "jump_range": {"type": "number", "description": "Ship jump range in LY (defaults to active ship)."},
+                    "jump_range": {"type": "number", "description": "Optional custom jump range override in LY. OMIT unless the Commander explicitly specifies a custom jump range number — omitting uses the ship's exact computed flyable jump range (never pass Unladen/Max Jump from telemetry)."},
                     "radius": {"type": "integer", "description": "Search radius in LY (default 25)."},
                     "max_results": {"type": "integer", "description": "Number of stops/systems to include (1–100, default 25)."},
                     "min_value": {"type": "integer", "description": "Minimum body scan/map value in Cr (default 500000)."},
@@ -2457,13 +2519,28 @@ class EliteDangerousExtension(GameExtension):
             use_mapping_value: bool = True,
             max_ls: int = 5000,
         ) -> Dict[str, Any]:
+            sanitized_jr = jump_range
+            if jump_range is not None:
+                try:
+                    plotter = ext.plotter or (getattr(game_manager, "ed_plotter", None) if game_manager is not None else None)
+                    adapter = getattr(game_manager, "active_telemetry_adapter", None) or getattr(game_manager, "ed_watcher", None) if game_manager is not None else None
+                    live_tel = adapter.get_state() if (adapter is not None and hasattr(adapter, "get_state")) else {}
+                    if plotter is not None and isinstance(live_tel, dict):
+                        plotter.sync_telemetry_from_state(live_tel)
+                        gid_cur = str(getattr(adapter, "game_id", "") or "elite_dangerous")
+                        jr_info = ext._compute_live_jump_ranges(gid_cur, live_tel, game_manager=game_manager)
+                        if jr_info.get("max_jump_range", 0.0) > 0:
+                            plotter.sync_telemetry_from_state(jr_info)
+                    sanitized_jr = ext._sanitize_llm_jump_range(plotter, jump_range, prefer_laden=False)
+                except Exception:
+                    sanitized_jr = jump_range
             return ext.handle_bridge_action(
                 "plot_spansh_route",
                 {
                     "route_type": "riches",
                     "source": source,
                     "destination": destination,
-                    "jump_range": jump_range,
+                    "jump_range": sanitized_jr,
                     "radius": radius,
                     "max_results": max_results,
                     "min_value": min_value,
@@ -2988,7 +3065,7 @@ class EliteDangerousExtension(GameExtension):
                     },
                     "jump_range": {
                         "type": "number",
-                        "description": "Optional laden ship jump range in LY (auto-filled from Loadout telemetry if omitted).",
+                        "description": "Optional custom jump range override in LY. OMIT unless the Commander explicitly specifies a custom jump range number — omitting uses the ship's exact computed laden jump range (never pass Unladen/Max Jump from telemetry).",
                     },
                     "efficiency": {
                         "type": "integer",
@@ -3010,7 +3087,7 @@ class EliteDangerousExtension(GameExtension):
             res = plotter.plot_neutron_route(
                 destination=destination,
                 source=source or None,
-                jump_range=(float(jump_range) if jump_range and float(jump_range) > 0 else None),
+                jump_range=ext._sanitize_llm_jump_range(plotter, jump_range, prefer_laden=True),
                 efficiency=int(efficiency or 60),
                 set_active=True,
             )
@@ -3022,11 +3099,16 @@ class EliteDangerousExtension(GameExtension):
                     ge.on_notify("ed_plotter_update", {"success": True, **plotter.get_snapshot()})
                 except Exception:
                     pass
+            safe_cap_str = ""
+            if res.get("safe_jump_range") and res.get("max_boosted_ly"):
+                safe_cap_str = f", safe cap {res.get('safe_jump_range')} LY / {res.get('max_boosted_ly')} LY boosted"
             return {
                 "status": "success",
                 "route_type": "neutron",
                 "start_system": res.get("start_system"),
                 "destination_system": res.get("destination_system"),
+                "safe_jump_range": res.get("safe_jump_range"),
+                "max_boosted_ly": res.get("max_boosted_ly"),
                 "total_hops": res.get("total_hops"),
                 "total_jumps": res.get("total_jumps"),
                 "remaining_ly": res.get("remaining_ly"),
@@ -3034,7 +3116,7 @@ class EliteDangerousExtension(GameExtension):
                 "clipboard_copied": res.get("clipboard_copied"),
                 "message": (
                     f"Plotted Neutron Superhighway from {res.get('start_system')} to {res.get('destination_system')} "
-                    f"({res.get('total_jumps')} jumps, {res.get('remaining_ly')} LY). "
+                    f"({res.get('total_jumps')} jumps, {res.get('remaining_ly')} LY{safe_cap_str}). "
                     f"Next hop '{res.get('next_hop')}' copied to clipboard."
                 ),
             }
@@ -3074,7 +3156,7 @@ class EliteDangerousExtension(GameExtension):
                     },
                     "jump_range": {
                         "type": "number",
-                        "description": "Optional ship jump range in LY (auto-filled from Loadout telemetry if omitted).",
+                        "description": "Optional custom jump range override in LY. OMIT unless the Commander explicitly specifies a custom jump range number — omitting uses the ship's exact computed laden jump range (never pass Unladen/Max Jump from telemetry).",
                     },
                     "cargo_capacity": {
                         "type": "integer",
@@ -3128,7 +3210,7 @@ class EliteDangerousExtension(GameExtension):
                 source_system=source_system or None,
                 source_station=source_station or None,
                 max_hops=eff_hops,
-                jump_range=(float(jump_range) if jump_range and float(jump_range) > 0 else None),
+                jump_range=ext._sanitize_llm_jump_range(plotter, jump_range, prefer_laden=True),
                 cargo_capacity=(int(cargo_capacity) if cargo_capacity and int(cargo_capacity) > 0 else None),
                 facility_filter=facility_filter or None,
                 max_ls=int(max_ls or 5000),
@@ -3189,7 +3271,7 @@ class EliteDangerousExtension(GameExtension):
                     },
                     "jump_range": {
                         "type": "number",
-                        "description": "Optional ship jump range in LY (auto-filled from Loadout telemetry if omitted).",
+                        "description": "Optional custom jump range override in LY. OMIT unless the Commander explicitly specifies a custom jump range number — omitting uses the ship's exact computed flyable jump range (never pass Unladen/Max Jump from telemetry).",
                     },
                     "high_payout_only": {
                         "type": "boolean",
@@ -3228,7 +3310,7 @@ class EliteDangerousExtension(GameExtension):
             res = plotter.plot_xeno_survey(
                 source_system=source or None,
                 destination_system=destination,
-                jump_range=(float(jump_range) if jump_range and float(jump_range) > 0 else None),
+                jump_range=ext._sanitize_llm_jump_range(plotter, jump_range, prefer_laden=False),
                 radius=float(radius or 50.0),
                 max_systems=int(max_systems or 25),
                 max_ls=int(max_ls or 5000),

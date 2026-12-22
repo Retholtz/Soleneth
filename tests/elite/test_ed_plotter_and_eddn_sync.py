@@ -1935,6 +1935,232 @@ class TestRollingGalaxyPlotterAndCallouts(unittest.TestCase):
         finally:
             cc.stop()
 
+    def test_llm_jump_range_guard_prevents_unladen_override(self):
+        from types import SimpleNamespace
+
+        ext_mod = load_bundled_submodule("elite_dangerous", "extension")
+        EliteDangerousExtension = ext_mod.EliteDangerousExtension
+
+        captured_tools = {}
+
+        class _FakeDispatcher:
+            def register(self, name, description="", parameters=None):
+                def _dec(fn):
+                    captured_tools[name] = fn
+                    return fn
+                return _dec
+
+        def _fake_http(method, url, data=None, timeout_sec=15.0):
+            if url.endswith("/api/route"):
+                return 200, {
+                    "status": "ok",
+                    "result": {
+                        "distance": 1200.0,
+                        "system_jumps": [
+                            {"system": "Colonia", "distance_jumped": 0.0, "distance_left": 1200.0, "neutron_star": False, "star_class": "G", "jumps": 0},
+                            {"system": "Kali", "distance_jumped": 1200.0, "distance_left": 0.0, "neutron_star": False, "star_class": "K", "jumps": 4},
+                        ],
+                    },
+                }
+            return 404, {"error": "Not found"}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plotter = ElitePlotterManager(
+                state_path=os.path.join(tmpdir, "p.json"),
+                clipboard_fn=lambda _: True,
+                http_fn=_fake_http,
+                poll_interval_sec=0.01,
+            )
+            plotter.sync_telemetry_from_state({
+                "star_system": "Colonia",
+                "ship_type": "explorer_nx",
+                "has_mkii_fsd": True,
+                "max_jump_range": 75.58,
+                "unladen_mass": 1501.849976,
+                "fuel_capacity": 128.0,
+                "fuel_reserve_capacity": 1.14,
+                "cargo_capacity": 12,
+                "cargo_count": 12,
+                "fsd_booster_bonus": 10.5,
+                "fsd_max_fuel": 6.8,
+                "fsd_optimal_mass": 7528.04,
+                "fsd_fuel_power": 2.5,
+            })
+            self.assertAlmostEqual(plotter.telemetry["laden_jump_range"], 70.26, places=2)
+
+            ext = EliteDangerousExtension()
+            ext.plotter = plotter
+            fake_adapter = SimpleNamespace(
+                game_id="elite_dangerous",
+                get_state=lambda: {
+                    "star_system": "Colonia",
+                    "ship_type": "explorer_nx",
+                    "max_jump_range": 75.58,
+                    "unladen_mass": 1501.849976,
+                    "fuel_capacity": 128.0,
+                    "fuel_reserve_capacity": 1.14,
+                    "cargo_capacity": 12,
+                    "cargo_count": 12,
+                },
+            )
+            fake_gm = SimpleNamespace(
+                ed_plotter=plotter,
+                active_telemetry_adapter=fake_adapter,
+                ed_watcher=fake_adapter,
+                _game_engine=None,
+                data={"active_profile": "elite_dangerous"},
+                get_profile=lambda gid: {"display_name": "Elite Dangerous", "process_name": "EliteDangerous64.exe"},
+            )
+            ext._compute_live_jump_ranges = lambda gid, tel, game_manager=None: {
+                "max_jump_range": 75.58,
+                "current_jump_range": 70.26,
+                "laden_jump_range": 70.26,
+                "unladen_mass": 1501.849976,
+                "fuel_capacity": 128.0,
+                "fuel_reserve_capacity": 1.14,
+                "cargo_capacity": 12,
+                "cargo_count": 12,
+                "fsd_booster_bonus": 10.5,
+                "fsd_max_fuel": 6.8,
+                "fsd_optimal_mass": 7528.04,
+                "fsd_fuel_power": 2.5,
+                "has_mkii_fsd": True,
+            }
+            ext.register_tools(_FakeDispatcher(), game_manager=fake_gm, engine=None)
+
+            # LLM passing unladen rounded Max Jump (75.6 LY) must be ignored in favor of laden (70.26 - 0.5 = 69.76 LY)
+            res_unladen = captured_tools["plot_neutron_route"](destination="Kali", source="Colonia", jump_range=75.6)
+            self.assertEqual(res_unladen["status"], "success")
+            self.assertAlmostEqual(res_unladen["safe_jump_range"], 69.76, places=2)
+            self.assertAlmostEqual(res_unladen["max_boosted_ly"], 418.6, places=1)
+            self.assertIn("69.76 LY", res_unladen["message"])
+            self.assertIn("418.6 LY boosted", res_unladen["message"])
+
+            # Explicit lower custom jump range (60.0 LY) must be respected (60.0 - 0.5 = 59.5 LY)
+            res_custom = captured_tools["plot_neutron_route"](destination="Kali", source="Colonia", jump_range=60.0)
+            self.assertEqual(res_custom["status"], "success")
+            self.assertAlmostEqual(res_custom["safe_jump_range"], 59.5, places=2)
+            self.assertAlmostEqual(res_custom["max_boosted_ly"], 357.0, places=1)
+
+    def test_declarative_summary_exposes_laden_and_unladen_jump_range(self):
+        from core.telemetry.declarative import DeclarativeFileTelemetryAdapter
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            adapter = DeclarativeFileTelemetryAdapter(
+                game_id="elite_dangerous",
+                profile={"display_name": "Elite Dangerous", "process_name": "EliteDangerous64.exe"},
+                journal_dir=tmpdir,
+            )
+            adapter.update_derived_fields({
+                "active": True,
+                "star_system": "Colonia",
+                "ship_type": "explorer_nx",
+                "ship_name": "Caspian",
+                "max_jump_range": 75.58,
+            })
+            summary_unladen_only = adapter.get_summary_prompt_context()
+            self.assertIn("Unladen Max Jump: 75.6 LY", summary_unladen_only)
+            self.assertNotIn(" | Max Jump:", summary_unladen_only)
+
+            adapter.update_derived_fields({
+                "current_jump_range": 70.26,
+                "laden_jump_range": 70.26,
+            })
+            summary_with_laden = adapter.get_summary_prompt_context()
+            self.assertIn("Jump: 70.26 LY laden (Unladen Max: 75.6 LY)", summary_with_laden)
+
+    def test_neutron_initial_timeout_stays_rolling_and_refines_async(self):
+        from unittest.mock import patch
+
+        mode_state = {"generic_mode": "timeout"}
+        captured_urls = []
+
+        def _fake_http(method, url, data=None, timeout_sec=15.0):
+            captured_urls.append((url, dict(data) if isinstance(data, dict) else data))
+            if url.endswith("/api/route"):
+                return 200, {
+                    "status": "ok",
+                    "result": {
+                        "distance": 12000.0,
+                        "system_jumps": [
+                            {"system": "Colonia", "distance_jumped": 0.0, "distance_left": 12000.0, "neutron_star": False, "star_class": "G", "jumps": 0},
+                            {"system": "Anchor1", "distance_jumped": 2600.0, "distance_left": 9400.0, "neutron_star": True, "star_class": "N", "jumps": 7},
+                            {"system": "Anchor2", "distance_jumped": 3000.0, "distance_left": 6400.0, "neutron_star": True, "star_class": "N", "jumps": 8},
+                            {"system": "Kali", "distance_jumped": 6400.0, "distance_left": 0.0, "neutron_star": False, "star_class": "K", "jumps": 16},
+                        ],
+                    },
+                }
+            if url.endswith("/api/generic/route"):
+                if mode_state["generic_mode"] == "timeout":
+                    raise TimeoutError("Spansh job timed out")
+                if mode_state["generic_mode"] == "error":
+                    return 404, {"error": "Not found"}
+                return 200, {
+                    "status": "ok",
+                    "result": {
+                        "jumps": [
+                            {"name": "Colonia", "distance": 0.0, "distance_to_destination": 2600.0, "has_neutron": False, "is_scoopable": True, "must_refuel": False, "fuel_in_tank": 128.0},
+                            {"name": "RefinedHop1", "distance": 410.0, "distance_to_destination": 2190.0, "has_neutron": True, "is_scoopable": False, "must_refuel": False, "fuel_in_tank": 121.2},
+                            {"name": "Anchor1", "distance": 2190.0, "distance_to_destination": 0.0, "has_neutron": True, "is_scoopable": False, "must_refuel": False, "fuel_in_tank": 114.4},
+                        ]
+                    },
+                }
+            return 404, {"error": "Not found"}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            notified = []
+            pm = ElitePlotterManager(
+                state_path=os.path.join(tmpdir, "p.json"),
+                clipboard_fn=lambda _: True,
+                http_fn=_fake_http,
+                poll_interval_sec=0.01,
+                on_route_updated=lambda snap: notified.append(snap),
+            )
+            pm.sync_telemetry_from_state({
+                "star_system": "Colonia",
+                "ship_type": "explorer_nx",
+                "has_mkii_fsd": True,
+                "max_jump_range": 75.58,
+                "laden_jump_range": 70.26,
+                "unladen_mass": 1501.85,
+                "cargo_capacity": 12,
+                "fuel_capacity": 128.0,
+                "fuel_reserve_capacity": 1.14,
+                "fsd_max_fuel": 6.8,
+                "fsd_booster_bonus": 10.5,
+                "fsd_optimal_mass": 7528.04,
+                "fsd_fuel_power": 2.5,
+            })
+
+            # 1. TimeoutError -> stays galaxy_rolling and queues background expand_neutron_window(sync=False)
+            with patch.object(pm, "expand_neutron_window", return_value={"success": True, "started": True}) as mock_expand:
+                res_to = pm.plot_neutron_route("Kali")
+                self.assertTrue(res_to["success"])
+                self.assertEqual(res_to["routing_mode"], "galaxy_rolling")
+                hops_to = res_to["route"]["hops"]
+                self.assertFalse(hops_to[0]["is_macro_spine"])
+                self.assertTrue(all(h["is_macro_spine"] for h in hops_to[1:]))
+                mock_expand.assert_called_once_with(sync=False)
+
+            # 2. Now background expansion succeeds and notifies on_route_updated
+            mode_state["generic_mode"] = "ok"
+            exp_res = pm.expand_neutron_window(sync=True)
+            self.assertTrue(exp_res["success"])
+            snap = pm.get_snapshot()
+            self.assertEqual(
+                [h["system"] for h in snap["routes"]["neutron"]["hops"]],
+                ["Colonia", "RefinedHop1", "Anchor1", "Anchor2", "Kali"],
+            )
+            self.assertEqual(len(notified), 1)
+            self.assertEqual(pm.last_copied_hop, "RefinedHop1")
+
+            # 3. Non-timeout error -> still falls back to spansh_spine
+            mode_state["generic_mode"] = "error"
+            res_err = pm.plot_neutron_route("Kali")
+            self.assertTrue(res_err["success"])
+            self.assertEqual(res_err["routing_mode"], "spansh_spine")
+            self.assertTrue(all(not h["is_macro_spine"] for h in res_err["route"]["hops"]))
+
 
 if __name__ == "__main__":
     unittest.main()
