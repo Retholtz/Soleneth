@@ -4029,6 +4029,13 @@ function initGamesTabEvents() {
             renderRepoModulesModal();
         });
     });
+    document.getElementById('select-repo-modules-sort')?.addEventListener('change', (e) => {
+        repoModalSort = e.target?.value || 'game_official';
+        renderRepoModulesModal();
+    });
+    document.getElementById('btn-close-repo-preview-modal')?.addEventListener('click', closeRepoModulePreview);
+    document.getElementById('btn-close-repo-preview-footer')?.addEventListener('click', closeRepoModulePreview);
+    document.getElementById('btn-repo-preview-install')?.addEventListener('click', handleInstallFromPreview);
 
     // Optional Local Game STT Downloader (above Linked Games)
     wireLocalGameSttDownloader();
@@ -4142,6 +4149,7 @@ function initGamesTabEvents() {
     };
     wireModalBackdropClose('modal-add-game', closeAddGameModal);
     wireModalBackdropClose('modal-repo-modules', closeRepoModulesModal);
+    wireModalBackdropClose('modal-repo-module-preview', closeRepoModulePreview);
     wireModalBackdropClose('modal-add-keybind', closeAddKeybindModal);
     wireModalBackdropClose('modal-edit-macro', closeMacroModal);
     wireModalBackdropClose('modal-roster-character', closeRosterCharModal);
@@ -4152,9 +4160,14 @@ function initGamesTabEvents() {
     initCarrierRosterEvents('squadron_carrier');
     initGameSectionAccordions();
 
-    // Close modals on Escape key
+    // Close modals on Escape key (close Preview modal first without closing the repo browser underneath)
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
+            const previewModal = document.getElementById('modal-repo-module-preview');
+            if (previewModal && !previewModal.classList.contains('hidden')) {
+                closeRepoModulePreview();
+                return;
+            }
             closeAddGameModal();
             closeRepoModulesModal();
             closeAddKeybindModal();
@@ -7717,8 +7730,10 @@ window.handleDesktopModulesUpdated = function () {
 
 let repoModalModules = [];
 let repoModalFilter = 'all';
+let repoModalSort = 'game_official';
 let repoModalSearch = '';
 let repoModalMeta = { offline: false, from_cache: false, last_synced: null, message: '', error: '' };
+let repoPreviewState = { entry: null, data: null, activeTab: 'overview', hudSubTab: '', phoneSubTab: '', seq: 0 };
 
 let addGameRepoMatch = null;
 let addGameRepoMatchIgnored = false;
@@ -7730,6 +7745,54 @@ function formatLastSyncedTimestamp(ts) {
     const d = new Date(Number(ts) * 1000);
     if (Number.isNaN(d.getTime())) return '';
     return `Synced ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+function formatRepoUpdatedDate(isoStr) {
+    if (!isoStr) return '';
+    const d = new Date(String(isoStr));
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+function _buildRepoStatsSummaryParts(stats) {
+    if (!stats || typeof stats !== 'object') return [];
+    const parts = [];
+    if (stats.keybind_count > 0) parts.push(`${stats.keybind_count} binds`);
+    if (stats.trigger_count > 0) parts.push(`${stats.trigger_count} triggers`);
+    if (stats.sequence_count > 0) parts.push(`${stats.sequence_count} macros`);
+    if (stats.vr_preset_count > 0) parts.push(`${stats.vr_preset_count} VR`);
+    if (stats.companion_tab_count > 0) parts.push(`${stats.companion_tab_count} deck tabs`);
+    if (stats.hud_tab_count > 0) parts.push(`${stats.hud_tab_count} HUD tabs`);
+    if (stats.character_count > 0) parts.push(`${stats.character_count} crew`);
+    return parts;
+}
+
+function _confirmSwitchPackIfNeeded(entry) {
+    if (!entry || !entry.installed_other_author) return true;
+    const gameName = entry.name || entry.game_id || entry.id;
+    const curAuthor = entry.installed_game_author || entry.installed_game_author_id || 'current author';
+    const curVer = entry.installed_game_version ? ` v${entry.installed_game_version}` : '';
+    const newAuthor = entry.author || entry.author_id || 'this author';
+    const newVer = entry.version ? ` v${entry.version}` : '';
+    return confirm(
+        `Replace ${curAuthor}'s ${gameName} pack${curVer} with ${newAuthor}'s${newVer}?\n\n` +
+        `Soleneth keeps one active pack per game. Your personal game profile, callsign, and notes will be preserved.`
+    );
+}
+
+async function _performRepoModuleInstall(entry) {
+    if (!entry || !window.pywebview?.api?.install_repo_module) {
+        return { ok: false, error: 'Repository install API unavailable.' };
+    }
+    const res = await window.pywebview.api.install_repo_module(
+        entry.id,
+        entry.download_url || null,
+        true,
+        entry.panel_url || null,
+        entry.companion_panel_url || null,
+        entry.hud_url || null,
+    );
+    return res;
 }
 
 async function refreshRepoUpdateBadge(forceRefresh = false) {
@@ -7757,9 +7820,11 @@ function openRepoModulesModal() {
     const modal = document.getElementById('modal-repo-modules');
     if (!modal) return;
     const searchInput = document.getElementById('input-repo-modules-search');
+    const sortSelect = document.getElementById('select-repo-modules-sort');
     repoModalFilter = 'all';
     repoModalSearch = '';
     if (searchInput) searchInput.value = '';
+    if (sortSelect) sortSelect.value = repoModalSort;
     document.querySelectorAll('#repo-modules-filter-pills .repo-filter-pill').forEach((p) => {
         p.classList.toggle('active', p.dataset.repoFilter === 'all');
     });
@@ -7769,6 +7834,7 @@ function openRepoModulesModal() {
 }
 
 function closeRepoModulesModal() {
+    closeRepoModulePreview();
     const modal = document.getElementById('modal-repo-modules');
     if (modal) modal.classList.add('hidden');
 }
@@ -7828,6 +7894,120 @@ async function loadRepoModulesModal(forceRefresh = false) {
     }
 }
 
+function _sortRepoEntries(list, sortMode) {
+    const copy = list.slice();
+    if (sortMode === 'updated') {
+        copy.sort((a, b) => {
+            const ta = a.updated_at ? Date.parse(a.updated_at) || 0 : 0;
+            const tb = b.updated_at ? Date.parse(b.updated_at) || 0 : 0;
+            if (tb !== ta) return tb - ta;
+            if (Boolean(a.official) !== Boolean(b.official)) return a.official ? -1 : 1;
+            return String(a.author || a.author_id || '').localeCompare(String(b.author || b.author_id || ''));
+        });
+    } else if (sortMode === 'author') {
+        copy.sort((a, b) => {
+            const cmp = String(a.author || a.author_id || '').localeCompare(String(b.author || b.author_id || ''));
+            if (cmp !== 0) return cmp;
+            return String(a.name || a.game_id || '').localeCompare(String(b.name || b.game_id || ''));
+        });
+    } else {
+        copy.sort((a, b) => {
+            const gc = String(a.game_id || a.id || '').localeCompare(String(b.game_id || b.id || ''));
+            if (gc !== 0) return gc;
+            if (Boolean(a.official) !== Boolean(b.official)) return a.official ? -1 : 1;
+            return String(a.author_id || a.author || '').localeCompare(String(b.author_id || b.author || ''));
+        });
+    }
+    return copy;
+}
+
+function _renderRepoModuleCardHtml(m) {
+    const installedVer = m.installed_version || m.local_version || '';
+    const versionBadge = m.update_available && installedVer
+        ? `<span class="badge-status badge-online" style="font-size: 0.68rem;">v${escapeGameHtml(installedVer)} → v${escapeGameHtml(m.version || '1.0.0')}</span>`
+        : `<span class="field-hint" style="font-size: 0.72rem;">v${escapeGameHtml(m.version || '1.0.0')}</span>`;
+
+    const officialBadge = m.official
+        ? `<span class="repo-official-badge" title="Official first-party Soleneth module">✅ Official</span>`
+        : `<span class="repo-community-badge" title="Community-contributed pack">👤 Community</span>`;
+
+    const updatedLabel = formatRepoUpdatedDate(m.updated_at);
+    const updatedBadge = updatedLabel
+        ? `<span class="repo-updated-badge" title="Last updated ${escapeGameHtml(m.updated_at)}">🕒 ${escapeGameHtml(updatedLabel)}</span>`
+        : '';
+
+    const originBadge = m.installed && m.has_user_override
+        ? `<span class="field-hint" style="font-size: 0.68rem;">• User Override</span>`
+        : (m.installed && m.is_bundled ? `<span class="field-hint" style="font-size: 0.68rem;">• Bundled</span>` : '');
+
+    const panelBadgeHtml = (m.has_panel || m.local_has_panel)
+        ? `<span class="repo-panel-pill" title="Includes a sandboxed custom dashboard panel (auto-installed with module)">🧩 ${escapeGameHtml(m.panel_label || 'Dashboard')} Panel</span>`
+        : '';
+    const companionBadgeHtml = (m.has_companion_panel || m.local_has_companion_panel)
+        ? `<span class="repo-panel-pill repo-companion-panel-pill" title="Includes a sandboxed Phone Companion Deck UI (auto-installed with module)">📱 ${escapeGameHtml(m.companion_panel_label || m.panel_label || 'Deck')} (Phone)</span>`
+        : '';
+
+    const skipFeatures = new Set(['Official', 'Desktop Panel', 'Phone Companion']);
+    const featureBadgesHtml = Array.isArray(m.features)
+        ? m.features
+            .filter((f) => f && !skipFeatures.has(f))
+            .map((f) => `<span class="repo-feature-badge">${escapeGameHtml(f)}</span>`)
+            .join('')
+        : '';
+
+    const pillsRow = (panelBadgeHtml || companionBadgeHtml || featureBadgesHtml)
+        ? `<div style="display: flex; flex-wrap: wrap; gap: 5px; align-items: center;">${panelBadgeHtml}${companionBadgeHtml}${featureBadgesHtml}</div>`
+        : '';
+
+    const statsParts = _buildRepoStatsSummaryParts(m.stats);
+    const statsHtml = statsParts.length
+        ? `<div class="repo-stats-line">${statsParts.map((p) => `<span>${escapeGameHtml(p)}</span>`).join('<span>•</span>')}</div>`
+        : '';
+
+    const gameKey = m.game_id || m.id;
+    let primaryAction = '';
+    if (m.installed && m.update_available) {
+        primaryAction = `<button type="button" class="btn-primary-sm btn-repo-modal-install" data-mod-id="${escapeGameHtml(m.id)}">⬆️ Update</button>`;
+    } else if (m.installed) {
+        primaryAction = `<span class="badge-status badge-online" style="font-size: 0.72rem;">Installed ✓</span>`;
+    } else if (m.installed_other_author) {
+        primaryAction = `<button type="button" class="btn-primary-sm btn-repo-modal-install" data-mod-id="${escapeGameHtml(m.id)}">🔄 Switch Pack</button>`;
+    } else {
+        primaryAction = `<button type="button" class="btn-primary-sm btn-repo-modal-install" data-mod-id="${escapeGameHtml(m.id)}">📥 Install</button>`;
+    }
+
+    const previewBtn = `<button type="button" class="btn-secondary-sm btn-repo-modal-preview" data-mod-id="${escapeGameHtml(m.id)}" title="Inspect module details and sandboxed HTML panels without installing">👁️ Preview</button>`;
+
+    const removeBtn = (m.installed && m.has_user_override)
+        ? `<button type="button" class="btn-danger-sm btn-repo-modal-uninstall" data-game-id="${escapeGameHtml(gameKey)}" data-is-bundled="${m.is_bundled ? '1' : '0'}" title="${m.is_bundled ? 'Remove downloaded override and revert to bundled default' : 'Remove downloaded module override'}">${m.is_bundled ? '↩️ Revert' : '🗑️ Remove'}</button>`
+        : '';
+
+    return `
+        <div class="repo-module-card${m.official ? ' is-official' : ''}">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
+                <div style="min-width: 0;">
+                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                        <strong style="color: var(--text-main); font-size: 0.92rem;">${escapeGameHtml(m.author || m.author_id || 'Community')}</strong>
+                        ${officialBadge}
+                        ${updatedBadge}
+                    </div>
+                    <div class="field-hint" style="font-size: 0.7rem; margin-top: 2px;">${escapeGameHtml(m.package_id || `${gameKey}/${m.author_id || 'community'}`)} ${originBadge}</div>
+                </div>
+                ${versionBadge}
+            </div>
+            <div class="field-hint" style="font-size: 0.78rem; line-height: 1.4;">${escapeGameHtml(m.description || 'Declarative Soleneth game module.')}</div>
+            ${pillsRow}
+            ${statsHtml}
+            <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: auto; padding-top: 4px;">
+                ${primaryAction}
+                ${previewBtn}
+                ${removeBtn}
+                <a class="btn-secondary-sm" href="${escapeGameHtml(m.download_url || '#')}" target="_blank" rel="noopener noreferrer" download style="text-decoration: none; margin-left: auto;">⬇️ JSON</a>
+            </div>
+        </div>
+    `;
+}
+
 function renderRepoModulesModal() {
     const grid = document.getElementById('repo-modules-grid');
     const banner = document.getElementById('repo-modules-banner');
@@ -7856,10 +8036,10 @@ function renderRepoModulesModal() {
     }
 
     if (repoModalModules.length === 0) {
-        if (countEl) countEl.textContent = '0 modules';
+        if (countEl) countEl.textContent = '0 packs';
         const emptyMsg = repoModalMeta.message || repoModalMeta.error || 'GitHub module repository is unreachable and no local cache is available.';
         grid.innerHTML = `
-            <div class="plotter-empty-cell" style="grid-column: 1 / -1; padding: 28px 16px;">
+            <div class="plotter-empty-cell" style="padding: 28px 16px;">
                 <div style="margin-bottom: 10px;">${escapeGameHtml(emptyMsg)}</div>
                 <button type="button" class="btn-primary-sm" id="btn-repo-empty-retry">↻ Retry GitHub Sync</button>
             </div>
@@ -7870,6 +8050,7 @@ function renderRepoModulesModal() {
 
     const q = (repoModalSearch || '').toLowerCase();
     const filtered = repoModalModules.filter((m) => {
+        if (repoModalFilter === 'official' && !m.official) return false;
         if (repoModalFilter === 'not_installed' && m.installed) return false;
         if (repoModalFilter === 'installed' && !m.installed) return false;
         if (repoModalFilter === 'updates' && !m.update_available) return false;
@@ -7877,97 +8058,99 @@ function renderRepoModulesModal() {
         if (repoModalFilter === 'with_companion_panel' && !(m.has_companion_panel || m.local_has_companion_panel)) return false;
         if (!q) return true;
         const procs = Array.isArray(m.process_names) ? m.process_names.join(' ') : '';
+        const featTerms = Array.isArray(m.features) ? m.features.join(' ') : '';
         const panelTerms = (m.has_panel || m.local_has_panel) ? `${m.panel_label || 'Dashboard'} panel` : '';
         const compTerms = (m.has_companion_panel || m.local_has_companion_panel)
             ? `${m.companion_panel_label || m.panel_label || 'Deck'} phone companion panel`
             : '';
-        const haystack = `${m.name || ''} ${m.id || ''} ${m.description || ''} ${m.author || ''} ${procs} ${panelTerms} ${compTerms}`.toLowerCase();
+        const haystack = `${m.name || ''} ${m.id || ''} ${m.game_id || ''} ${m.package_id || ''} ${m.description || ''} ${m.author || ''} ${m.author_id || ''} ${procs} ${featTerms} ${panelTerms} ${compTerms}`.toLowerCase();
         return haystack.includes(q);
     });
 
-    if (countEl) {
-        countEl.textContent = `${filtered.length} of ${repoModalModules.length} module${repoModalModules.length === 1 ? '' : 's'}`;
-    }
-
     if (filtered.length === 0) {
-        grid.innerHTML = '<div class="plotter-empty-cell" style="grid-column: 1 / -1;">No modules match your search or filter.</div>';
+        if (countEl) countEl.textContent = `0 of ${repoModalModules.length} packs`;
+        grid.innerHTML = '<div class="plotter-empty-cell">No modules match your search or filter.</div>';
         return;
     }
 
-    grid.innerHTML = filtered.map((m) => {
-        const installedVer = m.installed_version || m.local_version || '';
-        const versionBadge = m.update_available && installedVer
-            ? `<span class="badge-status badge-online" style="font-size: 0.68rem;">v${escapeGameHtml(installedVer)} → v${escapeGameHtml(m.version || '1.0.0')}</span>`
-            : `<span class="field-hint" style="font-size: 0.72rem;">v${escapeGameHtml(m.version || '1.0.0')}</span>`;
+    const entryById = new Map();
+    filtered.forEach((m) => entryById.set(String(m.id), m));
 
-        const originBadge = m.has_user_override
-            ? `<span class="field-hint" style="font-size: 0.68rem;">• User Override</span>`
-            : (m.is_bundled ? `<span class="field-hint" style="font-size: 0.68rem;">• Bundled</span>` : '');
-
-        const exePillsHtml = Array.isArray(m.process_names) && m.process_names.length
-            ? m.process_names.map((exe) => `<span class="repo-exe-pill">${escapeGameHtml(exe)}</span>`).join('')
-            : '';
-        const panelBadgeHtml = (m.has_panel || m.local_has_panel)
-            ? `<span class="repo-panel-pill" title="Includes a sandboxed custom dashboard panel (auto-installed with module)">🧩 ${escapeGameHtml(m.panel_label || 'Dashboard')} Panel</span>`
-            : '';
-        const companionBadgeHtml = (m.has_companion_panel || m.local_has_companion_panel)
-            ? `<span class="repo-panel-pill repo-companion-panel-pill" title="Includes a sandboxed Phone Companion Deck UI (auto-installed with module)">📱 ${escapeGameHtml(m.companion_panel_label || m.panel_label || 'Deck')} (Phone)</span>`
-            : '';
-        const pillsRow = (exePillsHtml || panelBadgeHtml || companionBadgeHtml)
-            ? `<div style="display: flex; flex-wrap: wrap; gap: 5px; align-items: center;">${panelBadgeHtml}${companionBadgeHtml}${exePillsHtml}</div>`
-            : '';
-
-        let primaryAction = '';
-        if (!m.installed) {
-            primaryAction = `<button type="button" class="btn-primary-sm btn-repo-modal-install" data-mod-id="${escapeGameHtml(m.id)}" data-dl-url="${escapeGameHtml(m.download_url || '')}" data-panel-url="${escapeGameHtml(m.panel_url || '')}" data-companion-panel-url="${escapeGameHtml(m.companion_panel_url || '')}">📥 Install</button>`;
-        } else if (m.update_available) {
-            primaryAction = `<button type="button" class="btn-primary-sm btn-repo-modal-install" data-mod-id="${escapeGameHtml(m.id)}" data-dl-url="${escapeGameHtml(m.download_url || '')}" data-panel-url="${escapeGameHtml(m.panel_url || '')}" data-companion-panel-url="${escapeGameHtml(m.companion_panel_url || '')}">⬆️ Update</button>`;
-        } else {
-            primaryAction = `<span class="badge-status badge-online" style="font-size: 0.72rem;">Installed ✓</span>`;
+    const sortedAll = _sortRepoEntries(filtered, repoModalSort);
+    const groups = new Map();
+    sortedAll.forEach((m) => {
+        const gid = m.game_id || m.id;
+        if (!groups.has(gid)) {
+            groups.set(gid, {
+                game_id: gid,
+                name: m.name || gid,
+                process_names: Array.isArray(m.process_names) ? m.process_names : [],
+                packs: [],
+            });
         }
+        groups.get(gid).packs.push(m);
+    });
 
-        const removeBtn = m.has_user_override
-            ? `<button type="button" class="btn-danger-sm btn-repo-modal-uninstall" data-mod-id="${escapeGameHtml(m.id)}" data-is-bundled="${m.is_bundled ? '1' : '0'}" title="${m.is_bundled ? 'Remove downloaded override and revert to bundled default' : 'Remove downloaded module override'}">${m.is_bundled ? '↩️ Revert' : '🗑️ Remove'}</button>`
+    const orderedGroups = Array.from(groups.values());
+    if (repoModalSort === 'game_official') {
+        orderedGroups.sort((a, b) => String(a.name || a.game_id).localeCompare(String(b.name || b.game_id)));
+    }
+
+    if (countEl) {
+        const gCount = orderedGroups.length;
+        countEl.textContent = `${filtered.length} pack${filtered.length === 1 ? '' : 's'} across ${gCount} game${gCount === 1 ? '' : 's'}`;
+    }
+
+    grid.innerHTML = orderedGroups.map((g) => {
+        const exePillsHtml = g.process_names.length
+            ? g.process_names.map((exe) => `<span class="repo-exe-pill">${escapeGameHtml(exe)}</span>`).join('')
             : '';
-
+        const packCountBadge = g.packs.length > 1
+            ? `<span class="repo-pack-count-badge">${g.packs.length} packs available</span>`
+            : '';
+        const sortedPacks = _sortRepoEntries(g.packs, repoModalSort === 'author' ? 'author' : (repoModalSort === 'updated' ? 'updated' : 'game_official'));
         return `
-            <div class="repo-module-card">
-                <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
-                    <div>
-                        <strong style="color: var(--text-main); font-size: 0.94rem;">🎮 ${escapeGameHtml(m.name || m.id)}</strong>
-                        <div class="field-hint" style="font-size: 0.72rem;">by ${escapeGameHtml(m.author || 'Community')} ${originBadge}</div>
+            <div class="repo-game-group">
+                <div class="repo-game-group-header">
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <strong style="color: var(--text-main); font-size: 0.96rem;">🎮 ${escapeGameHtml(g.name)}</strong>
+                        ${packCountBadge}
                     </div>
-                    ${versionBadge}
+                    <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
+                        ${exePillsHtml}
+                    </div>
                 </div>
-                <div class="field-hint" style="font-size: 0.78rem; line-height: 1.4;">${escapeGameHtml(m.description || 'Declarative Soleneth game module.')}</div>
-                ${pillsRow}
-                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 4px;">
-                    ${primaryAction}
-                    ${removeBtn}
-                    <a class="btn-secondary-sm" href="${escapeGameHtml(m.download_url || '#')}" target="_blank" rel="noopener noreferrer" download style="text-decoration: none; margin-left: auto;">⬇️ Download JSON</a>
+                <div class="repo-game-group-cards">
+                    ${sortedPacks.map(_renderRepoModuleCardHtml).join('')}
                 </div>
             </div>
         `;
     }).join('');
 
+    grid.querySelectorAll('.btn-repo-modal-preview').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const entry = entryById.get(btn.dataset.modId);
+            if (entry) openRepoModulePreview(entry);
+        });
+    });
+
     grid.querySelectorAll('.btn-repo-modal-install').forEach((btn) => {
         btn.addEventListener('click', async () => {
-            const mid = btn.dataset.modId;
-            const dlUrl = btn.dataset.dlUrl || null;
-            const panelUrl = btn.dataset.panelUrl || null;
-            const compPanelUrl = btn.dataset.companionPanelUrl || null;
+            const entry = entryById.get(btn.dataset.modId);
+            if (!entry) return;
+            if (!_confirmSwitchPackIfNeeded(entry)) return;
             const origText = btn.textContent;
             btn.disabled = true;
             btn.textContent = 'Installing…';
             try {
-                const res = await window.pywebview.api.install_repo_module(mid, dlUrl, true, panelUrl, compPanelUrl);
+                const res = await _performRepoModuleInstall(entry);
                 if (res && res.ok) {
                     if (res.game_id) activeGameId = res.game_id;
                     await loadGamesUI();
                     if (activeGameId) await refreshCustomPanelForActiveGame(activeGameId);
                     await loadRepoModulesModal(false);
                     if (window.solenethUI?.showToast) {
-                        window.solenethUI.showToast(`Installed ${res.module?.name || mid}`);
+                        window.solenethUI.showToast(`Installed ${res.module?.name || entry.name || entry.id} (${entry.author || entry.author_id})`);
                     }
                 } else {
                     btn.disabled = false;
@@ -7984,15 +8167,15 @@ function renderRepoModulesModal() {
 
     grid.querySelectorAll('.btn-repo-modal-uninstall').forEach((btn) => {
         btn.addEventListener('click', async () => {
-            const mid = btn.dataset.modId;
+            const gid = btn.dataset.gameId;
             const isBundled = btn.dataset.isBundled === '1';
             const msg = isBundled
-                ? `Remove downloaded override for "${mid}" and revert to the bundled default module? Your personal game profile and notes will be preserved.`
-                : `Remove downloaded module "${mid}" from data/game_modules/? Your personal game profile and notes will be preserved.`;
+                ? `Remove downloaded override for "${gid}" and revert to the bundled default module? Your personal game profile and notes will be preserved.`
+                : `Remove downloaded module "${gid}" from data/game_modules/? Your personal game profile and notes will be preserved.`;
             if (!confirm(msg)) return;
             btn.disabled = true;
             try {
-                const res = await window.pywebview.api.uninstall_user_module(mid);
+                const res = await window.pywebview.api.uninstall_user_module(gid);
                 if (res && res.ok) {
                     await loadGamesUI();
                     if (activeGameId) await refreshCustomPanelForActiveGame(activeGameId);
@@ -8000,8 +8183,8 @@ function renderRepoModulesModal() {
                     if (window.solenethUI?.showToast) {
                         window.solenethUI.showToast(
                             res.reverted_to_bundled
-                                ? `Reverted ${mid} to bundled default`
-                                : `Removed user module ${mid}`
+                                ? `Reverted ${gid} to bundled default`
+                                : `Removed user module ${gid}`
                         );
                     }
                 } else {
@@ -8014,6 +8197,502 @@ function renderRepoModulesModal() {
             }
         });
     });
+}
+
+function closeRepoModulePreview() {
+    const modal = document.getElementById('modal-repo-module-preview');
+    if (modal) modal.classList.add('hidden');
+    const host = document.getElementById('repo-preview-iframe-host');
+    if (host) host.innerHTML = '';
+    repoPreviewState = { entry: null, data: null, activeTab: 'overview', hudSubTab: '', phoneSubTab: '', seq: repoPreviewState.seq + 1 };
+}
+
+async function openRepoModulePreview(entry) {
+    const modal = document.getElementById('modal-repo-module-preview');
+    const titleEl = document.getElementById('repo-preview-title');
+    const badgesEl = document.getElementById('repo-preview-badges');
+    const subEl = document.getElementById('repo-preview-subtitle');
+    const compareEl = document.getElementById('repo-preview-compare-banner');
+    const tabsEl = document.getElementById('repo-preview-tabs');
+    const bodyEl = document.getElementById('repo-preview-body');
+    const installBtn = document.getElementById('btn-repo-preview-install');
+    if (!modal || !bodyEl) return;
+
+    const seq = ++repoPreviewState.seq;
+    repoPreviewState = { entry, data: null, activeTab: 'overview', hudSubTab: '', phoneSubTab: '', seq };
+
+    if (titleEl) titleEl.textContent = `${entry.name || entry.game_id || entry.id}`;
+    if (subEl) subEl.textContent = `by ${entry.author || entry.author_id || 'Community'} • v${entry.version || '1.0.0'} • ${entry.package_id || entry.id}`;
+    if (badgesEl) {
+        const updLabel = formatRepoUpdatedDate(entry.updated_at);
+        badgesEl.innerHTML = [
+            entry.official ? '<span class="repo-official-badge">✅ Official</span>' : '<span class="repo-community-badge">👤 Community</span>',
+            updLabel ? `<span class="repo-updated-badge">🕒 ${escapeGameHtml(updLabel)}</span>` : '',
+        ].filter(Boolean).join('');
+    }
+    if (compareEl) compareEl.className = 'hidden';
+    if (tabsEl) tabsEl.innerHTML = '<button type="button" class="repo-preview-tab active">Overview</button>';
+    bodyEl.innerHTML = '<div class="plotter-empty-cell" style="padding: 36px 16px;">Fetching module details &amp; sandboxed panels from GitHub...</div>';
+    if (installBtn) {
+        installBtn.disabled = true;
+        installBtn.textContent = 'Loading…';
+    }
+    modal.classList.remove('hidden');
+
+    if (!window.pywebview?.api?.preview_repo_module) {
+        bodyEl.innerHTML = '<div class="plotter-empty-cell">Preview API unavailable in this build.</div>';
+        return;
+    }
+
+    try {
+        const res = await window.pywebview.api.preview_repo_module(
+            entry.id,
+            entry.download_url || null,
+            entry.panel_url || null,
+            entry.companion_panel_url || null,
+            entry.hud_url || null,
+        );
+        if (seq !== repoPreviewState.seq) return;
+        if (!res || !res.ok) {
+            bodyEl.innerHTML = `<div class="plotter-empty-cell">⚠️ ${escapeGameHtml((res && res.error) || 'Failed loading preview.')}</div>`;
+            return;
+        }
+        repoPreviewState.data = res;
+        repoPreviewState.entry = res.entry || entry;
+        renderRepoModulePreview();
+    } catch (err) {
+        if (seq !== repoPreviewState.seq) return;
+        console.error('openRepoModulePreview error:', err);
+        bodyEl.innerHTML = '<div class="plotter-empty-cell">⚠️ Network error loading module preview.</div>';
+    }
+}
+
+function renderRepoModulePreview() {
+    const data = repoPreviewState.data;
+    if (!data) return;
+    const entry = data.entry || repoPreviewState.entry || {};
+    const summary = data.manifest_summary || {};
+    const panels = data.panels || {};
+    const current = data.current_installed || null;
+
+    const compareEl = document.getElementById('repo-preview-compare-banner');
+    const tabsEl = document.getElementById('repo-preview-tabs');
+    const bodyEl = document.getElementById('repo-preview-body');
+    const installBtn = document.getElementById('btn-repo-preview-install');
+    if (!tabsEl || !bodyEl) return;
+
+    if (compareEl) {
+        if (entry.installed_other_author && current) {
+            compareEl.className = 'repo-preview-compare-banner is-overwrite';
+            compareEl.innerHTML = `⚠️ <strong>Installing this pack will replace</strong> your active <em>${escapeGameHtml(current.author || current.author_id || 'current')}</em> pack (<code>v${escapeGameHtml(current.version || '1.0.0')}</code>) for <strong>${escapeGameHtml(entry.name || entry.game_id)}</strong>. Your personal game profile and notes will stay intact.`;
+        } else if (entry.installed && entry.update_available && current) {
+            compareEl.className = 'repo-preview-compare-banner';
+            compareEl.innerHTML = `⬆️ Update available: <code>v${escapeGameHtml(current.version || '1.0.0')}</code> → <code>v${escapeGameHtml(entry.version || '1.0.0')}</code>.`;
+        } else if (entry.installed) {
+            compareEl.className = 'repo-preview-compare-banner';
+            compareEl.innerHTML = `✅ This pack (<code>v${escapeGameHtml(entry.version || '1.0.0')}</code>) is currently installed for <strong>${escapeGameHtml(entry.name || entry.game_id)}</strong>.`;
+        } else {
+            compareEl.className = 'hidden';
+            compareEl.innerHTML = '';
+        }
+    }
+
+    if (installBtn) {
+        if (entry.installed && !entry.update_available) {
+            installBtn.disabled = true;
+            installBtn.textContent = 'Installed ✓';
+        } else if (entry.update_available) {
+            installBtn.disabled = false;
+            installBtn.textContent = `⬆️ Update to v${entry.version || '1.0.0'}`;
+        } else if (entry.installed_other_author) {
+            installBtn.disabled = false;
+            installBtn.textContent = `🔄 Switch to ${entry.author || entry.author_id}`;
+        } else {
+            installBtn.disabled = false;
+            installBtn.textContent = '📥 Install Module';
+        }
+    }
+
+    const tabs = [{ id: 'overview', label: '📋 Overview' }];
+    const hasCustomComp = Boolean(panels.has_companion_panel && panels.companion_panel_html);
+    const hasGenericCompTabs = Array.isArray(summary.companion_tabs) && summary.companion_tabs.length > 0;
+    if (panels.has_panel && panels.panel_html) {
+        tabs.push({ id: 'panel', label: `🧩 ${panels.panel_label || 'Dashboard'} Panel` });
+    }
+    if (hasCustomComp || hasGenericCompTabs) {
+        tabs.push({ id: 'companion', label: `📱 ${panels.companion_panel_label || 'Deck'} (Phone)` });
+    }
+    if (panels.has_hud && panels.hud_html) {
+        tabs.push({ id: 'hud', label: '🪟 HUD Overlay' });
+    }
+    if (!tabs.some((t) => t.id === repoPreviewState.activeTab)) {
+        repoPreviewState.activeTab = 'overview';
+    }
+
+    tabsEl.innerHTML = tabs.map((t) => `
+        <button type="button" class="repo-preview-tab${t.id === repoPreviewState.activeTab ? ' active' : ''}" data-preview-tab="${escapeGameHtml(t.id)}">${escapeGameHtml(t.label)}</button>
+    `).join('');
+
+    tabsEl.querySelectorAll('.repo-preview-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            repoPreviewState.activeTab = btn.dataset.previewTab || 'overview';
+            renderRepoModulePreview();
+        });
+    });
+
+    const activeTab = repoPreviewState.activeTab;
+    if (activeTab === 'overview') {
+        const feats = Array.isArray(entry.features) ? entry.features : [];
+        const featsHtml = feats.length
+            ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;">${feats.map((f) => `<span class="repo-feature-badge">${escapeGameHtml(f)}</span>`).join('')}</div>`
+            : '';
+        const tel = summary.telemetry || {};
+        const exes = Array.isArray(summary.executables) ? summary.executables : [];
+        const statCards = [
+            { lbl: 'Telemetry', val: tel.provider_type || 'none' },
+            { lbl: 'Keybinds', val: summary.keybind_total ?? 0 },
+            { lbl: 'Triggers', val: summary.trigger_total ?? 0 },
+            { lbl: 'Macros', val: summary.sequence_total ?? 0 },
+            { lbl: 'VR Presets', val: (summary.vr_presets || []).length },
+            { lbl: 'Deck Tabs', val: (summary.companion_tabs || []).length },
+            { lbl: 'HUD Tabs', val: (summary.hud_tabs || []).length },
+            { lbl: 'Characters', val: (summary.characters || []).length },
+            { lbl: 'POIs', val: summary.poi_count ?? 0 },
+        ];
+
+        const sections = [];
+        sections.push(`
+            <div class="repo-preview-section">
+                <div style="color: var(--text-main); font-size: 0.84rem; line-height: 1.45;">${escapeGameHtml(entry.description || 'Declarative Soleneth game module.')}</div>
+                ${featsHtml}
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center;">
+                    ${exes.map((e) => `<span class="repo-exe-pill">${escapeGameHtml(e)}</span>`).join('')}
+                    ${summary.universe_name ? `<span class="field-hint" style="font-size:0.72rem;">• Universe: ${escapeGameHtml(summary.universe_name)}</span>` : ''}
+                    ${summary.input_mode ? `<span class="field-hint" style="font-size:0.72rem;">• Input: ${escapeGameHtml(summary.input_mode)}</span>` : ''}
+                </div>
+            </div>
+        `);
+
+        sections.push(`
+            <div class="repo-preview-stats-grid">
+                ${statCards.map((s) => `<div class="repo-preview-stat-box"><div class="val">${escapeGameHtml(String(s.val))}</div><div class="lbl">${escapeGameHtml(s.lbl)}</div></div>`).join('')}
+            </div>
+        `);
+
+        if (panels.errors && Object.keys(panels.errors).length > 0) {
+            sections.push(`
+                <div class="repo-preview-section">
+                    <h4>⚠️ Panel Preview Notices</h4>
+                    ${Object.entries(panels.errors).map(([k, v]) => `<div class="field-hint" style="font-size:0.75rem;">${escapeGameHtml(k)}: ${escapeGameHtml(v)}</div>`).join('')}
+                </div>
+            `);
+        }
+
+        if (Array.isArray(summary.triggers) && summary.triggers.length > 0) {
+            sections.push(`
+                <div class="repo-preview-section">
+                    <h4>Voice &amp; Event Triggers (${summary.trigger_total})</h4>
+                    <div class="repo-preview-list-grid">
+                        ${summary.triggers.map((t) => `<div class="repo-preview-chip-item"><strong>${escapeGameHtml(t.name || t.id)}</strong><div class="field-hint" style="font-size:0.68rem;">${escapeGameHtml(t.event || '')}${t.action_type ? ` → ${escapeGameHtml(t.action_type)}` : ''}</div></div>`).join('')}
+                    </div>
+                </div>
+            `);
+        }
+
+        if (Array.isArray(summary.keybinds) && summary.keybinds.length > 0) {
+            sections.push(`
+                <div class="repo-preview-section">
+                    <h4>Keybinds &amp; Scanner Actions (${summary.keybind_total})</h4>
+                    <div class="repo-preview-list-grid">
+                        ${summary.keybinds.map((k) => `<div class="repo-preview-chip-item"><strong>${escapeGameHtml(k.name)}</strong> <span class="repo-exe-pill">${escapeGameHtml(k.key || '—')}</span></div>`).join('')}
+                    </div>
+                </div>
+            `);
+        }
+
+        if (Array.isArray(summary.sequences) && summary.sequences.length > 0) {
+            sections.push(`
+                <div class="repo-preview-section">
+                    <h4>Sequences / Macros (${summary.sequence_total})</h4>
+                    <div class="repo-preview-list-grid">
+                        ${summary.sequences.map((s) => `<div class="repo-preview-chip-item"><strong>${escapeGameHtml(s.name)}</strong> <span class="field-hint" style="font-size:0.68rem;">(${s.step_count} steps)</span></div>`).join('')}
+                    </div>
+                </div>
+            `);
+        }
+
+        if (Array.isArray(summary.vr_presets) && summary.vr_presets.length > 0) {
+            sections.push(`
+                <div class="repo-preview-section">
+                    <h4>VR Presets</h4>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">${summary.vr_presets.map((p) => `<span class="repo-feature-badge">${escapeGameHtml(p)}</span>`).join('')}</div>
+                </div>
+            `);
+        }
+
+        if (Array.isArray(summary.characters) && summary.characters.length > 0) {
+            sections.push(`
+                <div class="repo-preview-section">
+                    <h4>Default Character Roster (${summary.characters.length})</h4>
+                    <div class="repo-preview-list-grid">
+                        ${summary.characters.map((c) => `<div class="repo-preview-chip-item"><strong>${escapeGameHtml(c.name)}</strong><div class="field-hint" style="font-size:0.68rem;">${escapeGameHtml(c.position || '')}${c.voice ? ` • ${escapeGameHtml(c.voice)}` : ''}</div></div>`).join('')}
+                    </div>
+                </div>
+            `);
+        }
+
+        if (summary.special_instructions) {
+            sections.push(`
+                <div class="repo-preview-section">
+                    <h4>Setup Instructions</h4>
+                    <div class="field-hint" style="font-size:0.76rem;white-space:pre-wrap;line-height:1.45;">${escapeGameHtml(summary.special_instructions)}</div>
+                </div>
+            `);
+        }
+
+        bodyEl.innerHTML = sections.join('');
+        return;
+    }
+
+    const resolvedTheme = typeof _getResolvedDesktopTheme === 'function' ? _getResolvedDesktopTheme() : 'dark';
+    const previewStateMsg = {
+        type: 'soleneth:state',
+        game_id: entry.game_id || entry.id || '',
+        status: 'preview',
+        active_game: entry.name || entry.game_id || '',
+        telemetry: {},
+        flags: { preview_mode: true },
+        tab_data: {},
+    };
+
+    const _mountPreviewIframe = (hostEl, html, onLoadedExtra) => {
+        const iframe = document.createElement('iframe');
+        iframe.setAttribute('sandbox', 'allow-scripts');
+        iframe.referrerPolicy = 'no-referrer';
+        iframe.style.cssText = 'width: 100%; height: 100%; border: 0; background: transparent; display: block;';
+        iframe.addEventListener('load', () => {
+            if (!iframe.contentWindow) return;
+            try {
+                iframe.contentWindow.postMessage({ type: 'soleneth:theme', theme: resolvedTheme }, '*');
+                iframe.contentWindow.postMessage(previewStateMsg, '*');
+                if (typeof onLoadedExtra === 'function') onLoadedExtra(iframe);
+            } catch (_) {}
+        });
+        iframe.srcdoc = injectPanelCsp(html);
+        hostEl.appendChild(iframe);
+        return iframe;
+    };
+
+    if (activeTab === 'hud') {
+        if (!panels.hud_html) {
+            bodyEl.innerHTML = '<div class="plotter-empty-cell">HUD overlay HTML unavailable.</div>';
+            return;
+        }
+        const hudTabsRaw = Array.isArray(summary.hud_tabs) ? summary.hud_tabs : [];
+        const hudBottomTabs = [
+            { id: 'chat', label: 'Chat', hide_chat_input: false },
+            ...hudTabsRaw.filter((t) => t && t.id && t.id !== 'chat'),
+        ];
+        if (!repoPreviewState.hudSubTab || !hudBottomTabs.some((t) => t.id === repoPreviewState.hudSubTab)) {
+            repoPreviewState.hudSubTab = hudTabsRaw.length > 0 ? hudTabsRaw[0].id : 'chat';
+        }
+        const curHudTab = repoPreviewState.hudSubTab;
+        const barHtml = hudBottomTabs.map((t) => `
+            <button type="button" class="repo-preview-bottom-tab${t.id === curHudTab ? ' active' : ''}" data-hud-subtab="${escapeGameHtml(t.id)}">${escapeGameHtml(t.label || t.id)}</button>
+        `).join('');
+
+        bodyEl.innerHTML = `
+            <div class="repo-preview-hud-shell">
+                <div class="repo-preview-viewport">
+                    <div id="repo-preview-hud-chat-view" class="repo-preview-mock-pane${curHudTab === 'chat' ? '' : ' hidden'}">
+                        <div class="repo-preview-mock-badge">🎙️ Floating HUD — Chat</div>
+                        <strong style="color: var(--text-main); font-size: 0.96rem;">${escapeGameHtml(entry.name || entry.game_id)}</strong>
+                        <p class="field-hint" style="font-size: 0.78rem; max-width: 320px; margin: 0;">Live voice transcripts, quick replies, and co-pilot callouts appear here during gameplay. Switch bottom tabs to preview the module's custom overlay views.</p>
+                    </div>
+                    <div id="repo-preview-iframe-host" class="repo-preview-iframe-wrap${curHudTab === 'chat' ? ' hidden' : ''}"></div>
+                </div>
+                <div id="repo-preview-hud-tab-bar" class="repo-preview-bottom-bar" role="tablist" aria-label="HUD Overlay Tabs">
+                    ${barHtml}
+                </div>
+            </div>
+        `;
+
+        const host = document.getElementById('repo-preview-iframe-host');
+        const chatView = document.getElementById('repo-preview-hud-chat-view');
+        const hudIframe = host ? _mountPreviewIframe(host, panels.hud_html, (frame) => {
+            if (repoPreviewState.hudSubTab && repoPreviewState.hudSubTab !== 'chat') {
+                frame.contentWindow.postMessage({
+                    type: 'soleneth:switch_hud_tab',
+                    tab: repoPreviewState.hudSubTab,
+                    mode: 'normal',
+                }, '*');
+            }
+        }) : null;
+
+        document.querySelectorAll('#repo-preview-hud-tab-bar .repo-preview-bottom-tab').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const targetId = btn.dataset.hudSubtab || 'chat';
+                repoPreviewState.hudSubTab = targetId;
+                document.querySelectorAll('#repo-preview-hud-tab-bar .repo-preview-bottom-tab').forEach((b) => {
+                    b.classList.toggle('active', b === btn);
+                });
+                const isChat = targetId === 'chat';
+                if (chatView) chatView.classList.toggle('hidden', !isChat);
+                if (host) host.classList.toggle('hidden', isChat);
+                if (!isChat && hudIframe && hudIframe.contentWindow) {
+                    try {
+                        hudIframe.contentWindow.postMessage({
+                            type: 'soleneth:switch_hud_tab',
+                            tab: targetId,
+                            mode: 'normal',
+                        }, '*');
+                    } catch (_) {}
+                }
+            });
+        });
+        return;
+    }
+
+    if (activeTab === 'companion') {
+        const phoneBottomTabs = hasCustomComp
+            ? [
+                { id: 'hud', icon: '🎙️', label: 'HUD', kind: 'hud' },
+                { id: 'custom_panel', icon: '🎮', label: panels.companion_panel_label || 'Deck', kind: 'custom_panel' },
+            ]
+            : [
+                { id: 'hud', icon: '🎙️', label: 'HUD', kind: 'hud' },
+                ...(summary.companion_tabs || []).filter((t) => t && t.id && t.id !== 'hud').map((t) => ({
+                    id: t.id,
+                    icon: t.icon || '📋',
+                    label: t.label || t.id,
+                    kind: 'generic',
+                    widget: t.widget || '',
+                    source: t.source || '',
+                })),
+            ];
+
+        if (!repoPreviewState.phoneSubTab || !phoneBottomTabs.some((t) => t.id === repoPreviewState.phoneSubTab)) {
+            repoPreviewState.phoneSubTab = hasCustomComp
+                ? 'custom_panel'
+                : (phoneBottomTabs.length > 1 ? phoneBottomTabs[1].id : 'hud');
+        }
+        const curPhoneTab = repoPreviewState.phoneSubTab;
+        const barHtml = phoneBottomTabs.map((t) => `
+            <button type="button" class="repo-preview-bottom-tab is-phone${t.id === curPhoneTab ? ' active' : ''}" data-phone-subtab="${escapeGameHtml(t.id)}">
+                <span class="repo-preview-bottom-icon">${escapeGameHtml(t.icon)}</span>
+                <span class="repo-preview-bottom-label">${escapeGameHtml(t.label)}</span>
+            </button>
+        `).join('');
+
+        const renderGenericPaneHtml = (tabObj) => {
+            if (!tabObj || tabObj.kind !== 'generic') return '';
+            return `
+                <div class="repo-preview-mock-badge">${escapeGameHtml(tabObj.icon)} Companion Deck Tab</div>
+                <strong style="color: var(--text-main); font-size: 0.98rem;">${escapeGameHtml(tabObj.label)}</strong>
+                <div style="display: flex; gap: 6px; flex-wrap: wrap; justify-content: center;">
+                    ${tabObj.widget ? `<span class="repo-feature-badge">Widget: ${escapeGameHtml(tabObj.widget)}</span>` : ''}
+                    ${tabObj.source ? `<span class="repo-exe-pill">Source: ${escapeGameHtml(tabObj.source)}</span>` : ''}
+                </div>
+                <p class="field-hint" style="font-size: 0.76rem; max-width: 280px; margin: 0;">Rendered automatically by Soleneth's built-in Phone Companion Deck widgets when this game is active.</p>
+            `;
+        };
+        const initTabObj = phoneBottomTabs.find((t) => t.id === curPhoneTab);
+
+        bodyEl.innerHTML = `
+            <div class="repo-preview-phone-shell">
+                <div class="repo-preview-viewport">
+                    <div id="repo-preview-phone-hud-view" class="repo-preview-mock-pane${curPhoneTab === 'hud' ? '' : ' hidden'}">
+                        <div class="repo-preview-mock-badge">🎙️ Companion HUD</div>
+                        <strong style="color: var(--text-main); font-size: 0.98rem;">${escapeGameHtml(entry.name || entry.game_id)}</strong>
+                        <p class="field-hint" style="font-size: 0.76rem; max-width: 280px; margin: 0;">Universal voice HUD with push-to-talk, status indicator, and live transcript feed. Tap the bottom tab to switch back to the game deck.</p>
+                    </div>
+                    ${hasCustomComp
+                        ? `<div id="repo-preview-iframe-host" class="repo-preview-iframe-wrap${curPhoneTab === 'custom_panel' ? '' : ' hidden'}"></div>`
+                        : `<div id="repo-preview-phone-generic-view" class="repo-preview-mock-pane${curPhoneTab !== 'hud' ? '' : ' hidden'}">${renderGenericPaneHtml(initTabObj)}</div>`
+                    }
+                </div>
+                <div id="repo-preview-phone-tab-bar" class="repo-preview-bottom-bar is-phone" role="tablist" aria-label="Phone Companion Tabs">
+                    ${barHtml}
+                </div>
+            </div>
+        `;
+
+        const host = document.getElementById('repo-preview-iframe-host');
+        const hudView = document.getElementById('repo-preview-phone-hud-view');
+        const genericView = document.getElementById('repo-preview-phone-generic-view');
+        if (hasCustomComp && host) {
+            _mountPreviewIframe(host, panels.companion_panel_html);
+        }
+
+        document.querySelectorAll('#repo-preview-phone-tab-bar .repo-preview-bottom-tab').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const targetId = btn.dataset.phoneSubtab || 'hud';
+                repoPreviewState.phoneSubTab = targetId;
+                document.querySelectorAll('#repo-preview-phone-tab-bar .repo-preview-bottom-tab').forEach((b) => {
+                    b.classList.toggle('active', b === btn);
+                });
+                const isHud = targetId === 'hud';
+                if (hudView) hudView.classList.toggle('hidden', !isHud);
+                if (hasCustomComp && host) {
+                    host.classList.toggle('hidden', isHud);
+                } else if (genericView) {
+                    genericView.classList.toggle('hidden', isHud);
+                    if (!isHud) {
+                        const tObj = phoneBottomTabs.find((t) => t.id === targetId);
+                        genericView.innerHTML = renderGenericPaneHtml(tObj);
+                    }
+                }
+            });
+        });
+        return;
+    }
+
+    if (!panels.panel_html) {
+        bodyEl.innerHTML = '<div class="plotter-empty-cell">Panel HTML unavailable.</div>';
+        return;
+    }
+
+    bodyEl.innerHTML = '<div id="repo-preview-iframe-host" class="repo-preview-iframe-shell"></div>';
+    const host = document.getElementById('repo-preview-iframe-host');
+    if (!host) return;
+    _mountPreviewIframe(host, panels.panel_html);
+}
+
+async function handleInstallFromPreview() {
+    const entry = repoPreviewState.data?.entry || repoPreviewState.entry;
+    if (!entry) return;
+    if (!_confirmSwitchPackIfNeeded(entry)) return;
+    const installBtn = document.getElementById('btn-repo-preview-install');
+    const origText = installBtn ? installBtn.textContent : '';
+    if (installBtn) {
+        installBtn.disabled = true;
+        installBtn.textContent = 'Installing…';
+    }
+    try {
+        const res = await _performRepoModuleInstall(entry);
+        if (res && res.ok) {
+            if (res.game_id) activeGameId = res.game_id;
+            closeRepoModulePreview();
+            await loadGamesUI();
+            if (activeGameId) await refreshCustomPanelForActiveGame(activeGameId);
+            await loadRepoModulesModal(false);
+            if (window.solenethUI?.showToast) {
+                window.solenethUI.showToast(`Installed ${res.module?.name || entry.name || entry.id} (${entry.author || entry.author_id})`);
+            }
+        } else {
+            if (installBtn) {
+                installBtn.disabled = false;
+                installBtn.textContent = origText;
+            }
+            alert((res && res.error) || 'Failed installing module.');
+        }
+    } catch (err) {
+        if (installBtn) {
+            installBtn.disabled = false;
+            installBtn.textContent = origText;
+        }
+        console.error('handleInstallFromPreview error:', err);
+    }
 }
 
 function resetAddGameRepoMatch() {
@@ -8073,7 +8752,10 @@ function renderAddGameRepoMatchBanner() {
     const author = escapeGameHtml(m.author || 'Soleneth');
     const panelSuffix = (m.has_panel ? ` + sandboxed ${escapeGameHtml(m.panel_label || 'Dashboard')} dashboard` : '')
         + (m.has_companion_panel ? ' + Phone Companion UI' : '');
-    textEl.innerHTML = `<strong>Community Module Available:</strong> <em>${escapeGameHtml(m.name || m.id)}</em> (<code>v${ver}</code> by ${author}) — includes pre-built telemetry, keybinds &amp; Companion HUD${panelSuffix}.`;
+    const packNote = (m.available_pack_count && m.available_pack_count > 1)
+        ? ` (${m.available_pack_count} author packs available in Community Modules)`
+        : '';
+    textEl.innerHTML = `<strong>Community Module Available:</strong> <em>${escapeGameHtml(m.name || m.id)}</em> (<code>v${ver}</code> by ${author}) — includes pre-built telemetry, keybinds &amp; Companion HUD${panelSuffix}${packNote}.`;
     if (descEl) {
         descEl.textContent = m.description || '';
     }
@@ -8100,7 +8782,7 @@ async function handleUseAddGameRepoModule() {
     try {
         let res;
         if (m.installed && !m.update_available && window.pywebview.api.ensure_game_profile_for_module) {
-            res = await window.pywebview.api.ensure_game_profile_for_module(m.id, true);
+            res = await window.pywebview.api.ensure_game_profile_for_module(m.game_id || m.id, true);
         } else if (window.pywebview.api.install_repo_module) {
             res = await window.pywebview.api.install_repo_module(
                 m.id,
@@ -8108,6 +8790,7 @@ async function handleUseAddGameRepoModule() {
                 true,
                 m.panel_url || null,
                 m.companion_panel_url || null,
+                m.hud_url || null,
             );
         }
         if (res && res.ok) {

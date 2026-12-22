@@ -588,6 +588,313 @@ class TestRepoModuleSync(unittest.TestCase):
             self.assertTrue(personal_profile.is_file())
             self.assertTrue(any(e.get("removed") and e.get("companion_panel_removed") for e in events))
 
+    def test_nested_catalog_metadata_and_official_first_sorting(self):
+        from core.module_manager import ModuleManager
+
+        nested_index = {
+            "schema_version": 1,
+            "modules": [
+                {
+                    "id": "star_citizen__sally",
+                    "package_id": "star_citizen/sally",
+                    "game_id": "star_citizen",
+                    "author_id": "sally",
+                    "official": False,
+                    "name": "Star Citizen",
+                    "version": "1.2.0",
+                    "description": "Sally's mining pack",
+                    "author": "Sally",
+                    "updated_at": "2026-12-20T12:00:00-05:00",
+                    "process_names": ["StarCitizen.exe"],
+                    "download_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/star_citizen/sally/module.json",
+                    "has_panel": False,
+                    "has_companion_panel": False,
+                    "has_hud": True,
+                    "hud_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/star_citizen/sally/hud.html",
+                    "features": ["HUD Overlay", "Voice Triggers"],
+                    "stats": {"telemetry_provider": "vision_hud", "trigger_count": 5, "keybind_count": 12},
+                },
+                {
+                    "id": "star_citizen",
+                    "package_id": "star_citizen/soleneth",
+                    "game_id": "star_citizen",
+                    "author_id": "soleneth",
+                    "official": True,
+                    "name": "Star Citizen",
+                    "version": "1.0.0",
+                    "description": "Official pack",
+                    "author": "Soleneth",
+                    "updated_at": "2026-12-18T12:00:00-05:00",
+                    "process_names": ["StarCitizen.exe"],
+                    "download_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/star_citizen/soleneth/module.json",
+                    "has_panel": True,
+                    "panel_label": "Cockpit",
+                    "panel_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/star_citizen/soleneth/panel.html",
+                    "features": ["Official", "Desktop Panel", "VR Presets"],
+                    "stats": {"telemetry_provider": "native_file", "vr_preset_count": 3},
+                },
+                {
+                    "id": "star_citizen__joe",
+                    "package_id": "star_citizen/joe",
+                    "game_id": "star_citizen",
+                    "author_id": "joe",
+                    "official": False,
+                    "name": "Star Citizen",
+                    "version": "1.1.0",
+                    "description": "Joe's combat pack",
+                    "author": "Joe",
+                    "updated_at": "2026-12-21T12:00:00-05:00",
+                    "process_names": ["StarCitizen.exe"],
+                    "download_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/star_citizen/joe/module.json",
+                    "features": ["Keybind Scanner"],
+                    "stats": {"keybind_count": 20},
+                },
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "cache.json"
+            user_dir = Path(tmp) / "user_modules"
+            user_dir.mkdir(parents=True, exist_ok=True)
+            mgr = ModuleManager(
+                user_modules_dir=str(user_dir),
+                cache_path=str(cache_file),
+                http_fetcher=lambda u, t=10.0: json.dumps(nested_index).encode("utf-8"),
+            )
+            res = mgr.list_repo_modules(force_refresh=True)
+            self.assertTrue(res["ok"])
+            mods = res["modules"]
+            self.assertEqual(
+                [m["package_id"] for m in mods],
+                ["star_citizen/soleneth", "star_citizen/joe", "star_citizen/sally"],
+            )
+            self.assertTrue(mods[0]["official"])
+            self.assertFalse(mods[1]["official"])
+            self.assertTrue(mods[2]["has_hud"])
+            self.assertIn("HUD Overlay", mods[2]["features"])
+            self.assertEqual(mods[2]["stats"]["trigger_count"], 5)
+
+            matched = mgr.match_repo_module(exe_name="StarCitizen.exe")
+            self.assertIsNotNone(matched)
+            self.assertEqual(matched["package_id"], "star_citizen/soleneth")
+            self.assertEqual(matched["available_pack_count"], 3)
+
+    def test_multi_author_single_slot_switch_and_hud_lifecycle(self):
+        from core.module_manager import ModuleManager
+
+        repo_index = {
+            "schema_version": 1,
+            "modules": [
+                {
+                    "id": "star_citizen__joe",
+                    "package_id": "star_citizen/joe",
+                    "game_id": "star_citizen",
+                    "author_id": "joe",
+                    "official": False,
+                    "name": "Star Citizen",
+                    "version": "1.0.0",
+                    "author": "Joe",
+                    "process_names": ["StarCitizen.exe"],
+                    "download_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/star_citizen/joe/module.json",
+                    "has_hud": True,
+                    "hud_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/star_citizen/joe/hud.html",
+                },
+                {
+                    "id": "star_citizen__sally",
+                    "package_id": "star_citizen/sally",
+                    "game_id": "star_citizen",
+                    "author_id": "sally",
+                    "official": False,
+                    "name": "Star Citizen",
+                    "version": "2.0.0",
+                    "author": "Sally",
+                    "process_names": ["StarCitizen.exe"],
+                    "download_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/star_citizen/sally/module.json",
+                    "has_hud": False,
+                },
+            ],
+        }
+
+        def _fetch(url: str, timeout: float = 10.0) -> bytes:
+            if url.endswith("index.json"):
+                return json.dumps(repo_index).encode("utf-8")
+            if url.endswith("hud.html"):
+                return b"<html><body>Joe HUD</body></html>"
+            if "/joe/" in url:
+                return json.dumps({
+                    "module_id": "star_citizen",
+                    "display_name": "Star Citizen",
+                    "version": "1.0.0",
+                    "author": "Joe",
+                }).encode("utf-8")
+            return json.dumps({
+                "module_id": "star_citizen",
+                "display_name": "Star Citizen",
+                "version": "2.0.0",
+                "author": "Sally",
+            }).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "cache.json"
+            user_dir = Path(tmp) / "data" / "game_modules"
+            user_dir.mkdir(parents=True, exist_ok=True)
+            personal_dir = Path(tmp) / "data" / "games"
+            personal_dir.mkdir(parents=True, exist_ok=True)
+            personal_profile = personal_dir / "star_citizen.json"
+            personal_profile.write_text(json.dumps({"callsign": "Ace", "notes": "keep"}), encoding="utf-8")
+
+            mgr = ModuleManager(
+                user_modules_dir=str(user_dir),
+                cache_path=str(cache_file),
+                http_fetcher=_fetch,
+            )
+
+            with patch("core.module_manager.get_game_modules_dirs", return_value=[str(user_dir)]):
+                mgr.list_repo_modules(force_refresh=True)
+
+                # Install Joe's pack (with hud.html)
+                inst_joe = mgr.install_repo_module("star_citizen__joe")
+                self.assertTrue(inst_joe["ok"])
+                self.assertTrue(inst_joe["hud_installed"])
+                self.assertTrue((user_dir / "star_citizen.solenethmodule.json").is_file())
+                self.assertTrue((user_dir / "star_citizen" / "hud.html").is_file())
+
+                listed_after_joe = mgr.list_repo_modules(force_refresh=False)
+                joe_e = next(m for m in listed_after_joe["modules"] if m["id"] == "star_citizen__joe")
+                sally_e = next(m for m in listed_after_joe["modules"] if m["id"] == "star_citizen__sally")
+                self.assertTrue(joe_e["installed"])
+                self.assertFalse(joe_e["installed_other_author"])
+                self.assertFalse(joe_e["update_available"])
+                # Sally's higher version must NOT flag Joe's install as update_available
+                self.assertFalse(sally_e["installed"])
+                self.assertTrue(sally_e["installed_other_author"])
+                self.assertFalse(sally_e["update_available"])
+                self.assertEqual(sally_e["installed_game_author"], "Joe")
+                self.assertEqual(listed_after_joe["update_count"], 0)
+
+                # Switch to Sally's pack -> single-slot overwrite & stale hud.html removed
+                inst_sally = mgr.install_repo_module("star_citizen__sally")
+                self.assertTrue(inst_sally["ok"])
+                self.assertFalse(inst_sally["hud_installed"])
+                self.assertFalse((user_dir / "star_citizen" / "hud.html").exists())
+                self.assertEqual(inst_sally["module"]["author_id"], "sally")
+                self.assertEqual(inst_sally["module"]["version"], "2.0.0")
+                self.assertTrue(personal_profile.is_file())
+
+                # Uninstall removes canonical override cleanly
+                uninst = mgr.uninstall_user_module("star_citizen")
+                self.assertTrue(uninst["ok"])
+                self.assertFalse((user_dir / "star_citizen.solenethmodule.json").exists())
+                self.assertTrue(personal_profile.is_file())
+
+    def test_preview_repo_module_read_only_and_security(self):
+        from core.module_manager import ModuleManager
+
+        repo_index = {
+            "schema_version": 1,
+            "modules": [
+                {
+                    "id": "star_citizen__joe",
+                    "package_id": "star_citizen/joe",
+                    "game_id": "star_citizen",
+                    "author_id": "joe",
+                    "official": False,
+                    "name": "Star Citizen",
+                    "version": "1.0.0",
+                    "author": "Joe",
+                    "download_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/star_citizen/joe/module.json",
+                    "has_panel": True,
+                    "panel_label": "Bridge",
+                    "panel_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/star_citizen/joe/panel.html",
+                    "has_hud": True,
+                    "hud_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/star_citizen/joe/hud.html",
+                }
+            ],
+        }
+
+        def _fetch(url: str, timeout: float = 10.0) -> bytes:
+            if url.endswith("index.json"):
+                return json.dumps(repo_index).encode("utf-8")
+            if url.endswith("panel.html"):
+                return b"<html><body>Preview Panel</body></html>"
+            if url.endswith("hud.html"):
+                return b"<html><body>Preview HUD</body></html>"
+            return json.dumps({
+                "module_id": "star_citizen",
+                "display_name": "Star Citizen",
+                "version": "1.0.0",
+                "author": "Joe",
+                "executables": ["StarCitizen.exe"],
+                "keybinds": {"landing gear": {"key": "n", "description": "Toggle gear"}},
+                "default_triggers": [{"id": "gear_up", "name": "Gear Up", "event": "Liftoff", "action_type": "keybind"}],
+                "default_vr_presets": {"Combat": {}},
+                "companion_tabs": [{"id": "cargo", "label": "Cargo", "icon": "📦", "widget": "inventory", "source": "cargo"}],
+                "hud_tabs": [{"id": "route", "label": "Route", "hide_chat_input": True}],
+                "telemetry": {"provider_type": "vision_hud"},
+            }).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "cache.json"
+            user_dir = Path(tmp) / "data" / "game_modules"
+            user_dir.mkdir(parents=True, exist_ok=True)
+            mgr = ModuleManager(
+                user_modules_dir=str(user_dir),
+                cache_path=str(cache_file),
+                http_fetcher=_fetch,
+            )
+            mgr.list_repo_modules(force_refresh=True)
+
+            # Untrusted URL rejected cleanly
+            bad = mgr.preview_repo_module(
+                "star_citizen__joe",
+                download_url="https://evil.example.com/module.json",
+            )
+            self.assertFalse(bad["ok"])
+            self.assertIn("Untrusted", bad["error"])
+
+            # Valid preview returns full summary + panels with ZERO disk writes
+            prev = mgr.preview_repo_module("star_citizen__joe")
+            self.assertTrue(prev["ok"])
+            self.assertEqual(prev["manifest_summary"]["keybind_total"], 1)
+            self.assertEqual(prev["manifest_summary"]["trigger_total"], 1)
+            self.assertEqual(prev["manifest_summary"]["vr_presets"], ["Combat"])
+            self.assertEqual(prev["manifest_summary"]["companion_tabs"][0]["widget"], "inventory")
+            self.assertEqual(prev["manifest_summary"]["companion_tabs"][0]["source"], "cargo")
+            self.assertTrue(prev["manifest_summary"]["hud_tabs"][0]["hide_chat_input"])
+            self.assertTrue(prev["panels"]["has_panel"])
+            self.assertTrue(prev["panels"]["has_hud"])
+            self.assertIn("Preview Panel", prev["panels"]["panel_html"])
+            self.assertEqual(list(user_dir.iterdir()), [])
+
+    def test_frontend_preview_modal_badges_and_sort_wired(self):
+        html = (REPO_ROOT / "ui" / "static" / "index.html").read_text(encoding="utf-8")
+        js = (REPO_ROOT / "ui" / "static" / "games_tab.js").read_text(encoding="utf-8")
+        comp_js = (REPO_ROOT / "ui" / "static" / "companion.js").read_text(encoding="utf-8")
+
+        for el_id in (
+            "select-repo-modules-sort",
+            "modal-repo-module-preview",
+            "repo-preview-title",
+            "repo-preview-compare-banner",
+            "repo-preview-tabs",
+            "repo-preview-body",
+            "btn-repo-preview-install",
+        ):
+            self.assertIn(el_id, html)
+            self.assertIn(el_id, js)
+
+        self.assertIn('data-repo-filter="official"', html)
+        self.assertIn("preview_repo_module", js)
+        self.assertIn("repo-official-badge", js)
+        self.assertIn("repo-updated-badge", js)
+        self.assertIn("repo-feature-badge", js)
+        self.assertIn("repo-game-group", js)
+        self.assertIn("repo-preview-hud-tab-bar", js)
+        self.assertIn("repo-preview-phone-tab-bar", js)
+        self.assertIn("soleneth:switch_hud_tab", js)
+        self.assertIn("hud_url", comp_js)
+        self.assertIn("Switch on PC", comp_js)
+
 
 if __name__ == "__main__":
     unittest.main()

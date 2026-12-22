@@ -33,6 +33,7 @@ from core.game_modules import (
     _normalize_id,
     get_game_companion_panel,
     get_game_custom_panel,
+    get_game_hud_panel,
     get_game_modules_dirs,
     get_user_modules_dir,
     load_all_game_modules,
@@ -117,12 +118,23 @@ def _module_dict_to_summary(mod_id: str, mod_data: Dict[str, Any]) -> Dict[str, 
     if isinstance(proc_names, str):
         proc_names = [proc_names]
     proc_names = [str(p).strip() for p in proc_names if str(p).strip()]
+    author_str = str(mod_data.get("author") or "Soleneth").strip()
+    author_id = _normalize_id(
+        mod_data.get("_installed_author_id")
+        or mod_data.get("author_id")
+        or ("soleneth" if author_str.lower() == "soleneth" else author_str)
+    ) or "community"
+    package_id = str(mod_data.get("_installed_package_id") or f"{mod_id}/{author_id}").strip()
     return {
         "id": mod_id,
+        "game_id": mod_id,
+        "author_id": author_id,
+        "package_id": package_id,
+        "official": author_id == "soleneth",
         "name": str(mod_data.get("display_name") or mod_data.get("name") or mod_id.replace("_", " ").title()).strip(),
         "version": str(mod_data.get("version") or mod_data.get("schema_version") or "1.0.0").strip(),
         "description": str(mod_data.get("description") or mod_data.get("summary") or "").strip(),
-        "author": str(mod_data.get("author") or "Soleneth").strip(),
+        "author": author_str,
         "process_names": proc_names,
         "file_path": str(mod_data.get("_source_path") or ""),
         "installed": True,
@@ -361,42 +373,111 @@ class ModuleManager:
         local_by_id: Dict[str, Dict[str, Any]],
         origins: Dict[str, Dict[str, bool]],
     ) -> Dict[str, Any]:
-        local = local_by_id.get(item["id"])
-        orig = origins.get(item["id"], {})
         item_copy = dict(item)
-        installed_ver = local["version"] if local else None
-        item_copy["installed"] = local is not None
+        raw_id = str(item_copy.get("id") or "").strip()
+        game_id = _normalize_id(item_copy.get("game_id") or item_copy.get("module_id") or raw_id)
+        author_str = str(item_copy.get("author") or "Community").strip()
+        author_id = _normalize_id(
+            item_copy.get("author_id")
+            or ("soleneth" if author_str.lower() == "soleneth" else author_str)
+        ) or "community"
+        official = bool(item_copy.get("official")) if "official" in item_copy else (author_id == "soleneth")
+        package_id = str(item_copy.get("package_id") or f"{game_id}/{author_id}").strip()
+        has_panel = bool(item_copy.get("has_panel", False))
+        has_comp = bool(item_copy.get("has_companion_panel", False))
+        has_hud = bool(item_copy.get("has_hud", False))
+        has_ext = bool(item_copy.get("has_extension", False))
+
+        raw_features = item_copy.get("features")
+        features = (
+            [str(f).strip() for f in raw_features if str(f).strip()]
+            if isinstance(raw_features, list)
+            else []
+        )
+        if not features:
+            if official:
+                features.append("Official")
+            if has_panel:
+                features.append("Desktop Panel")
+            if has_comp:
+                features.append("Phone Companion")
+            if has_hud:
+                features.append("HUD Overlay")
+            if has_ext:
+                features.append("Signed Extension")
+
+        stats = dict(item_copy.get("stats")) if isinstance(item_copy.get("stats"), dict) else {}
+
+        local = local_by_id.get(game_id)
+        orig = origins.get(game_id, {})
+        game_installed = local is not None
+        same_pack = bool(
+            local and (
+                local.get("package_id") == package_id
+                or local.get("author_id") == author_id
+            )
+        )
+        installed_ver = local["version"] if same_pack else None
+
+        item_copy["game_id"] = game_id
+        item_copy["author_id"] = author_id
+        item_copy["package_id"] = package_id
+        item_copy["official"] = official
+        item_copy["updated_at"] = str(item_copy.get("updated_at") or "").strip()
+        item_copy["features"] = features
+        item_copy["stats"] = stats
+
+        item_copy["installed"] = same_pack
+        item_copy["installed_other_author"] = bool(game_installed and not same_pack)
+        item_copy["game_installed"] = game_installed
         item_copy["installed_version"] = installed_ver
         item_copy["local_version"] = installed_ver or ""
-        item_copy["update_available"] = bool(local and is_newer_version(item_copy["version"], installed_ver))
+        item_copy["installed_game_version"] = local["version"] if local else None
+        item_copy["installed_game_author"] = local.get("author") if local else None
+        item_copy["installed_game_author_id"] = local.get("author_id") if local else None
+        item_copy["installed_game_package_id"] = local.get("package_id") if local else None
+        item_copy["update_available"] = bool(
+            same_pack and is_newer_version(item_copy["version"], installed_ver)
+        )
         item_copy["is_bundled"] = bool(orig.get("is_bundled", False))
         item_copy["has_user_override"] = bool(orig.get("has_user_override", False))
-        item_copy["has_panel"] = bool(item.get("has_panel", False))
-        item_copy["panel_label"] = str(item.get("panel_label") or "").strip()[:24] or "Dashboard"
-        item_copy["panel_url"] = str(item.get("panel_url") or "").strip() or None
-        item_copy["has_companion_panel"] = bool(item.get("has_companion_panel", False))
+        item_copy["has_panel"] = has_panel
+        item_copy["panel_label"] = str(item_copy.get("panel_label") or "").strip()[:24] or "Dashboard"
+        item_copy["panel_url"] = str(item_copy.get("panel_url") or "").strip() or None
+        item_copy["has_companion_panel"] = has_comp
         item_copy["companion_panel_label"] = (
-            str(item.get("companion_panel_label") or item.get("panel_label") or "").strip()[:24] or "Deck"
+            str(item_copy.get("companion_panel_label") or item_copy.get("panel_label") or "").strip()[:24] or "Deck"
         )
-        item_copy["companion_panel_url"] = str(item.get("companion_panel_url") or "").strip() or None
+        item_copy["companion_panel_url"] = str(item_copy.get("companion_panel_url") or "").strip() or None
+        item_copy["has_hud"] = has_hud
+        item_copy["hud_url"] = str(item_copy.get("hud_url") or "").strip() or None
 
         panel_extra_dirs = list(self._extra_dirs)
         if self._user_modules_dir:
             panel_extra_dirs.append(self._user_modules_dir)
         try:
-            local_panel = get_game_custom_panel(item["id"], extra_dirs=panel_extra_dirs or None)
+            local_panel = get_game_custom_panel(game_id, extra_dirs=panel_extra_dirs or None)
             item_copy["local_has_panel"] = bool(local_panel.get("has_panel"))
         except Exception:
             item_copy["local_has_panel"] = False
         try:
             local_comp = get_game_companion_panel(
-                item["id"],
+                game_id,
                 extra_dirs=panel_extra_dirs or None,
                 include_html=False,
             )
             item_copy["local_has_companion_panel"] = bool(local_comp.get("has_panel"))
         except Exception:
             item_copy["local_has_companion_panel"] = False
+        try:
+            local_hud = get_game_hud_panel(
+                game_id,
+                extra_dirs=panel_extra_dirs or None,
+                include_html=False,
+            )
+            item_copy["local_has_hud"] = bool(local_hud.get("has_panel"))
+        except Exception:
+            item_copy["local_has_hud"] = False
         return item_copy
 
     def _get_local_summary_and_origins(self) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, bool]]]:
@@ -480,6 +561,15 @@ class ModuleManager:
                     dl_url = str(item.get("download_url") or item.get("url") or "").strip()
                     if not mid or not dl_url:
                         continue
+                    game_id = _normalize_id(item.get("game_id") or item.get("module_id") or mid)
+                    author_str = str(item.get("author") or "Community").strip()
+                    author_id = _normalize_id(
+                        item.get("author_id")
+                        or ("soleneth" if author_str.lower() == "soleneth" else author_str)
+                    ) or "community"
+                    official = bool(item.get("official")) if "official" in item else (author_id == "soleneth")
+                    package_id = str(item.get("package_id") or f"{game_id}/{author_id}").strip()
+                    updated_at = str(item.get("updated_at") or "").strip()
                     raw_panel_url = str(item.get("panel_url") or "").strip() or None
                     has_panel = bool(item.get("has_panel", False))
                     panel_label = str(item.get("panel_label") or "").strip()[:24] or "Dashboard"
@@ -488,15 +578,43 @@ class ModuleManager:
                     comp_panel_label = (
                         str(item.get("companion_panel_label") or item.get("panel_label") or "").strip()[:24] or "Deck"
                     )
+                    has_hud = bool(item.get("has_hud", False))
+                    raw_hud_url = str(item.get("hud_url") or "").strip() or None
                     has_extension = bool(item.get("has_extension", False))
                     ext_sig_url = str(item.get("extension_sig_url") or "").strip() or None
                     ext_files = item.get("extension_files")
+
+                    raw_features = item.get("features")
+                    features = (
+                        [str(f).strip() for f in raw_features if str(f).strip()]
+                        if isinstance(raw_features, list)
+                        else []
+                    )
+                    if not features:
+                        if official:
+                            features.append("Official")
+                        if has_panel:
+                            features.append("Desktop Panel")
+                        if has_comp_panel:
+                            features.append("Phone Companion")
+                        if has_hud:
+                            features.append("HUD Overlay")
+                        if has_extension:
+                            features.append("Signed Extension")
+
+                    stats = dict(item.get("stats")) if isinstance(item.get("stats"), dict) else {}
+
                     entries.append({
                         "id": mid,
-                        "name": str(item.get("name") or item.get("display_name") or mid.replace("_", " ").title()).strip(),
+                        "package_id": package_id,
+                        "game_id": game_id,
+                        "author_id": author_id,
+                        "official": official,
+                        "name": str(item.get("name") or item.get("display_name") or game_id.replace("_", " ").title()).strip(),
                         "version": str(item.get("version") or "1.0.0").strip(),
                         "description": str(item.get("description") or "").strip(),
-                        "author": str(item.get("author") or "Community").strip(),
+                        "author": author_str,
+                        "updated_at": updated_at,
                         "process_names": list(item.get("process_names") or []),
                         "game_ids": list(item.get("game_ids") or []),
                         "download_url": dl_url,
@@ -506,10 +624,17 @@ class ModuleManager:
                         "has_companion_panel": has_comp_panel,
                         "companion_panel_label": comp_panel_label,
                         "companion_panel_url": raw_comp_url,
+                        "has_hud": has_hud,
+                        "hud_url": raw_hud_url,
                         "has_extension": has_extension,
                         "extension_sig_url": ext_sig_url,
                         "extension_files": ext_files,
+                        "features": features,
+                        "stats": stats,
                     })
+                entries.sort(
+                    key=lambda e: (e["game_id"], 0 if e["official"] else 1, e["author_id"])
+                )
                 with self._lock:
                     self._repo_cache = [dict(e) for e in entries]
                     self._repo_cache_ts = now
@@ -672,8 +797,16 @@ class ModuleManager:
         if matched is None:
             return None
 
+        matched_game_id = _normalize_id(matched.get("game_id") or matched.get("id") or "")
+        pack_count = sum(
+            1
+            for item in entries
+            if _normalize_id(item.get("game_id") or item.get("id") or "") == matched_game_id
+        )
         local_by_id, origins = self._get_local_summary_and_origins()
-        return self._enrich_repo_entry(matched, local_by_id, origins)
+        enriched = self._enrich_repo_entry(matched, local_by_id, origins)
+        enriched["available_pack_count"] = max(1, pack_count)
+        return enriched
 
     @staticmethod
     def validate_module_payload(raw_bytes: bytes) -> Dict[str, Any]:
@@ -712,19 +845,36 @@ class ModuleManager:
         except Exception as exc:
             raise ValueError(f"Custom panel HTML must be valid UTF-8 text: {exc}") from exc
 
-    def _find_cached_repo_entry(self, clean_id: str) -> Optional[Dict[str, Any]]:
+    def _find_cached_repo_entry(self, raw_key: str) -> Optional[Dict[str, Any]]:
+        raw_clean = str(raw_key or "").strip()
+        clean_id = _normalize_id(raw_clean)
+        if not raw_clean and not clean_id:
+            return None
+
+        def _match_in_list(items: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            for item in items:
+                if raw_clean and str(item.get("package_id") or "").strip() == raw_clean:
+                    return dict(item)
+            for item in items:
+                if clean_id and _normalize_id(item.get("id") or "") == clean_id:
+                    return dict(item)
+            for item in items:
+                if clean_id and _normalize_id(item.get("game_id") or item.get("id") or "") == clean_id:
+                    return dict(item)
+            return None
+
         url = self.get_repo_index_url()
         with self._lock:
             if self._repo_cache is not None and (not url or self._repo_cache_url == url):
-                for item in self._repo_cache:
-                    if item.get("id") == clean_id:
-                        return dict(item)
+                hit = _match_in_list(self._repo_cache)
+                if hit is not None:
+                    return hit
         if url:
             disk = self._load_disk_cache(url)
             if disk is not None:
-                for item in disk[0]:
-                    if item.get("id") == clean_id:
-                        return dict(item)
+                hit = _match_in_list(disk[0])
+                if hit is not None:
+                    return hit
         return None
 
     def _remove_user_subdir_file(self, user_dir: str, mod_id: str, filename: str) -> bool:
@@ -750,10 +900,11 @@ class ModuleManager:
         return removed
 
     def _remove_user_panel_files(self, user_dir: str, mod_id: str) -> bool:
-        """Deletes `panel.html` and `companion.html` in `data/game_modules/<mod_id>/` and prunes empty dir."""
+        """Deletes `panel.html`, `companion.html`, and `hud.html` in `data/game_modules/<mod_id>/` and prunes empty dir."""
         rem_panel = self._remove_user_subdir_file(user_dir, mod_id, "panel.html")
         rem_comp = self._remove_user_subdir_file(user_dir, mod_id, "companion.html")
-        return rem_panel or rem_comp
+        rem_hud = self._remove_user_subdir_file(user_dir, mod_id, "hud.html")
+        return rem_panel or rem_comp or rem_hud
 
     @staticmethod
     def _write_user_subdir_html(user_dir: str, mod_id: str, filename: str, html_text: str) -> None:
@@ -913,36 +1064,172 @@ class ModuleManager:
             logger.info("[MODULES] Verified and installed signed Ed25519 extension for '%s' (%d files).", module_id, len(manifest_keys))
             return True, reason
 
-    def install_repo_module(
+    @staticmethod
+    def _build_preview_manifest_summary(data: Dict[str, Any]) -> Dict[str, Any]:
+        """Builds a compact read-only summary of a module.json for the Preview Module modal."""
+        proc_names = data.get("process_names") or data.get("executables") or []
+        if isinstance(proc_names, str):
+            proc_names = [proc_names]
+        executables = [str(p).strip() for p in proc_names if str(p).strip()]
+
+        tel = data.get("telemetry") if isinstance(data.get("telemetry"), dict) else {}
+        telemetry_summary = {
+            "provider_type": str(tel.get("provider_type") or tel.get("adapter") or "none").strip(),
+            "poll_interval_sec": tel.get("poll_interval_sec"),
+            "hud_bar_count": len(tel.get("hud_bars")) if isinstance(tel.get("hud_bars"), list) else 0,
+            "alert_rule_count": len(tel.get("alert_rules")) if isinstance(tel.get("alert_rules"), dict) else 0,
+            "http_endpoint": str(tel.get("http_endpoint") or "").strip(),
+        }
+
+        kb_items: List[Dict[str, str]] = []
+        keybinds_raw = data.get("keybinds") if isinstance(data.get("keybinds"), dict) else {}
+        for k_name, k_def in keybinds_raw.items():
+            if isinstance(k_def, dict):
+                mods = [str(m).strip() for m in (k_def.get("modifiers") or []) if str(m).strip()]
+                key_str = "+".join(mods + ([str(k_def.get("key")).strip()] if k_def.get("key") else []))
+                desc = str(k_def.get("description") or "").strip()
+            else:
+                key_str = str(k_def or "").strip()
+                desc = ""
+            kb_items.append({"name": str(k_name).strip(), "key": key_str, "description": desc})
+
+        binds_scanner = data.get("binds_scanner") if isinstance(data.get("binds_scanner"), dict) else {}
+        scanner_actions = binds_scanner.get("actions") if isinstance(binds_scanner.get("actions"), dict) else {}
+        for a_key, a_def in scanner_actions.items():
+            phrase = str(a_def.get("phrase") or a_key).strip() if isinstance(a_def, dict) else str(a_key)
+            desc = str(a_def.get("description") or "XML Keybind Scanner action").strip() if isinstance(a_def, dict) else ""
+            kb_items.append({"name": phrase, "key": "auto-scan", "description": desc})
+
+        triggers_raw = data.get("default_triggers") if isinstance(data.get("default_triggers"), list) else []
+        triggers_preview = []
+        for t in triggers_raw[:30]:
+            if not isinstance(t, dict):
+                continue
+            triggers_preview.append({
+                "id": str(t.get("id") or "").strip(),
+                "name": str(t.get("name") or t.get("id") or "").strip(),
+                "event": str(t.get("event") or "").strip(),
+                "action_type": str(t.get("action_type") or "").strip(),
+                "enabled": bool(t.get("enabled", True)),
+            })
+
+        sequences_raw = data.get("sequences") if isinstance(data.get("sequences"), dict) else {}
+        sequences_preview = []
+        for s_name, s_def in list(sequences_raw.items())[:20]:
+            steps = s_def.get("steps") if isinstance(s_def, dict) and isinstance(s_def.get("steps"), list) else []
+            aliases = s_def.get("aliases") if isinstance(s_def, dict) and isinstance(s_def.get("aliases"), list) else []
+            sequences_preview.append({
+                "name": str(s_name).strip(),
+                "step_count": len(steps),
+                "aliases": [str(a).strip() for a in aliases if str(a).strip()][:5],
+            })
+
+        vr_raw = data.get("default_vr_presets") if isinstance(data.get("default_vr_presets"), dict) else {}
+        vr_presets = [str(k).strip() for k in vr_raw.keys() if str(k).strip()]
+
+        comp_tabs_raw = data.get("companion_tabs") if isinstance(data.get("companion_tabs"), list) else []
+        companion_tabs = [
+            {
+                "id": str(t.get("id") or "").strip(),
+                "label": str(t.get("label") or t.get("id") or "").strip(),
+                "icon": str(t.get("icon") or "").strip(),
+                "widget": str(t.get("widget") or "").strip(),
+                "source": str(t.get("source") or "").strip(),
+            }
+            for t in comp_tabs_raw
+            if isinstance(t, dict)
+        ]
+
+        hud_tabs_raw = data.get("hud_tabs") if isinstance(data.get("hud_tabs"), list) else []
+        hud_tabs = [
+            {
+                "id": str(t.get("id") or "").strip(),
+                "label": str(t.get("label") or t.get("id") or "").strip(),
+                "hide_chat_input": bool(t.get("hide_chat_input", False)),
+            }
+            for t in hud_tabs_raw
+            if isinstance(t, dict)
+        ]
+
+        roster_raw = data.get("default_character_roster") if isinstance(data.get("default_character_roster"), list) else []
+        characters = [
+            {
+                "name": str(c.get("name") or c.get("id") or "").strip(),
+                "position": str(c.get("position") or "").strip(),
+                "voice": str(c.get("voice") or "").strip(),
+            }
+            for c in roster_raw
+            if isinstance(c, dict)
+        ]
+
+        pois_raw = data.get("default_pois") if isinstance(data.get("default_pois"), list) else []
+        resources_raw = data.get("companion_resources") if isinstance(data.get("companion_resources"), dict) else {}
+        companion_resources = []
+        for r_key, r_val in resources_raw.items():
+            if isinstance(r_val, dict):
+                companion_resources.append({
+                    "category": str(r_key).strip(),
+                    "name": str(r_val.get("name") or r_val.get("domain") or r_key).strip(),
+                    "domain": str(r_val.get("domain") or "").strip(),
+                })
+
+        return {
+            "executables": executables,
+            "telemetry": telemetry_summary,
+            "keybinds": kb_items[:40],
+            "keybind_total": len(kb_items),
+            "triggers": triggers_preview,
+            "trigger_total": len(triggers_raw),
+            "sequences": sequences_preview,
+            "sequence_total": len(sequences_raw),
+            "vr_presets": vr_presets,
+            "companion_tabs": companion_tabs,
+            "hud_tabs": hud_tabs,
+            "characters": characters,
+            "poi_count": len(pois_raw),
+            "companion_resources": companion_resources,
+            "special_instructions": str(data.get("special_instructions") or "").strip(),
+            "universe_name": str(data.get("universe_name") or "").strip(),
+            "input_mode": str(data.get("input_mode") or "autonomous").strip(),
+        }
+
+    def preview_repo_module(
         self,
         module_id: str,
         download_url: Optional[str] = None,
         panel_url: Optional[str] = None,
         companion_panel_url: Optional[str] = None,
-        extension_sig_url: Optional[str] = None,
-        extension_files: Optional[Any] = None,
+        hud_url: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Downloads, validates, and installs a `.solenethmodule.json` (plus optional `panel.html`
-        and `companion.html`) from the configured GitHub repository into `data/game_modules/`,
-        reloads the registry, and broadcasts `modules_updated`.
+        Fetches and validates a remote module pack strictly in memory (zero disk writes)
+        so users can inspect its metadata and live sandboxed HTML panels before installing
+        or overwriting their active pack for that game.
         """
-        clean_id = _normalize_id(module_id)
-        if not clean_id:
+        raw_key = str(module_id or "").strip()
+        clean_id = _normalize_id(raw_key)
+        if not raw_key and not clean_id:
             return {"ok": False, "error": "Invalid module_id."}
 
-        repo_entry = self._find_cached_repo_entry(clean_id)
+        repo_entry = self._find_cached_repo_entry(raw_key)
         target_url = str(download_url or "").strip()
+        if not target_url and repo_entry:
+            target_url = str(repo_entry.get("download_url") or "").strip()
+
         if not target_url:
             repo_res = self.list_repo_modules(force_refresh=False)
             for item in repo_res.get("modules") or []:
-                if item.get("id") == clean_id:
+                if (
+                    str(item.get("package_id") or "").strip() == raw_key
+                    or _normalize_id(item.get("id") or "") == clean_id
+                    or _normalize_id(item.get("game_id") or "") == clean_id
+                ):
                     repo_entry = dict(item)
                     target_url = str(item.get("download_url") or "").strip()
                     break
 
         if not target_url:
-            return {"ok": False, "error": f"Module '{clean_id}' not found in repository index."}
+            return {"ok": False, "error": f"Module '{raw_key or clean_id}' not found in repository index."}
 
         if not is_trusted_repo_url(target_url):
             return {
@@ -956,7 +1243,140 @@ class ModuleManager:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-        # Check optional panel & companion sync before committing files so untrusted/oversized payloads reject cleanly
+        game_id = _normalize_id(data.get("module_id") or (repo_entry or {}).get("game_id") or clean_id) or clean_id
+        author_str = str(data.get("author") or (repo_entry or {}).get("author") or "Community").strip()
+        author_id = _normalize_id(
+            (repo_entry or {}).get("author_id")
+            or data.get("author_id")
+            or ("soleneth" if author_str.lower() == "soleneth" else author_str)
+        ) or "community"
+        package_id = str((repo_entry or {}).get("package_id") or f"{game_id}/{author_id}").strip()
+        base_entry = dict(repo_entry) if repo_entry else {
+            "id": clean_id or game_id,
+            "game_id": game_id,
+            "author_id": author_id,
+            "package_id": package_id,
+            "official": author_id == "soleneth",
+            "name": str(data.get("display_name") or data.get("name") or game_id.replace("_", " ").title()).strip(),
+            "version": str(data.get("version") or "1.0.0").strip(),
+            "description": str(data.get("description") or "").strip(),
+            "author": author_str,
+            "updated_at": "",
+            "process_names": list(data.get("process_names") or data.get("executables") or []),
+            "download_url": target_url,
+            "has_panel": bool(panel_url),
+            "panel_label": str(data.get("panel_label") or "Dashboard").strip()[:24] or "Dashboard",
+            "panel_url": panel_url or None,
+            "has_companion_panel": bool(companion_panel_url),
+            "companion_panel_label": str(
+                data.get("companion_panel_label") or data.get("panel_label") or "Deck"
+            ).strip()[:24] or "Deck",
+            "companion_panel_url": companion_panel_url or None,
+            "has_hud": bool(hud_url),
+            "hud_url": hud_url or None,
+            "has_extension": False,
+        }
+
+        local_by_id, origins = self._get_local_summary_and_origins()
+        enriched_entry = self._enrich_repo_entry(base_entry, local_by_id, origins)
+        current_installed = local_by_id.get(game_id)
+
+        resolved_panel_url = str(panel_url or enriched_entry.get("panel_url") or "").strip()
+        resolved_comp_url = str(companion_panel_url or enriched_entry.get("companion_panel_url") or "").strip()
+        resolved_hud_url = str(hud_url or enriched_entry.get("hud_url") or "").strip()
+
+        panel_errors: Dict[str, str] = {}
+        panel_html: Optional[str] = None
+        if resolved_panel_url and (panel_url or enriched_entry.get("has_panel")):
+            try:
+                panel_html = self._validate_and_fetch_panel(resolved_panel_url)
+            except Exception as exc:
+                panel_errors["panel"] = str(exc)
+
+        companion_html: Optional[str] = None
+        if resolved_comp_url and (companion_panel_url or enriched_entry.get("has_companion_panel")):
+            try:
+                companion_html = self._validate_and_fetch_panel(resolved_comp_url)
+            except Exception as exc:
+                panel_errors["companion"] = str(exc)
+
+        hud_html: Optional[str] = None
+        if resolved_hud_url and (hud_url or enriched_entry.get("has_hud")):
+            try:
+                hud_html = self._validate_and_fetch_panel(resolved_hud_url)
+            except Exception as exc:
+                panel_errors["hud"] = str(exc)
+
+        return {
+            "ok": True,
+            "entry": enriched_entry,
+            "manifest_summary": self._build_preview_manifest_summary(data),
+            "panels": {
+                "has_panel": bool(panel_html),
+                "panel_label": enriched_entry.get("panel_label") or "Dashboard",
+                "panel_html": panel_html,
+                "has_companion_panel": bool(companion_html),
+                "companion_panel_label": enriched_entry.get("companion_panel_label") or "Deck",
+                "companion_panel_html": companion_html,
+                "has_hud": bool(hud_html),
+                "hud_html": hud_html,
+                "errors": panel_errors,
+            },
+            "current_installed": current_installed,
+        }
+
+    def install_repo_module(
+        self,
+        module_id: str,
+        download_url: Optional[str] = None,
+        panel_url: Optional[str] = None,
+        companion_panel_url: Optional[str] = None,
+        extension_sig_url: Optional[str] = None,
+        extension_files: Optional[Any] = None,
+        hud_url: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Downloads, validates, and installs a `.solenethmodule.json` (plus optional `panel.html`,
+        `companion.html`, and `hud.html`) from the configured GitHub repository into
+        `data/game_modules/`, reloads the registry, and broadcasts `modules_updated`.
+        """
+        raw_key = str(module_id or "").strip()
+        clean_id = _normalize_id(raw_key)
+        if not raw_key and not clean_id:
+            return {"ok": False, "error": "Invalid module_id."}
+
+        repo_entry = self._find_cached_repo_entry(raw_key)
+        target_url = str(download_url or "").strip()
+        if not target_url and repo_entry:
+            target_url = str(repo_entry.get("download_url") or "").strip()
+        if not target_url:
+            repo_res = self.list_repo_modules(force_refresh=False)
+            for item in repo_res.get("modules") or []:
+                if (
+                    str(item.get("package_id") or "").strip() == raw_key
+                    or _normalize_id(item.get("id") or "") == clean_id
+                    or _normalize_id(item.get("game_id") or "") == clean_id
+                ):
+                    repo_entry = dict(item)
+                    target_url = str(item.get("download_url") or "").strip()
+                    break
+
+        if not target_url:
+            return {"ok": False, "error": f"Module '{raw_key or clean_id}' not found in repository index."}
+
+        if not is_trusted_repo_url(target_url):
+            return {
+                "ok": False,
+                "error": "Untrusted module download host. Only HTTPS GitHub URLs are allowed.",
+            }
+
+        try:
+            raw_bytes = self._http_fetcher(target_url, 15.0)
+            data = self.validate_module_payload(raw_bytes)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+        # Check optional panel, companion & HUD sync before committing files so untrusted/oversized payloads reject cleanly
         explicit_panel_url = str(panel_url or "").strip()
         repo_has_panel = bool(repo_entry and repo_entry.get("has_panel"))
         repo_panel_url = str((repo_entry or {}).get("panel_url") or "").strip()
@@ -968,6 +1388,12 @@ class ModuleManager:
         repo_comp_url = str((repo_entry or {}).get("companion_panel_url") or "").strip()
         resolved_comp_url = explicit_comp_url or (repo_comp_url if repo_has_comp else "")
         should_install_comp = bool(explicit_comp_url or (repo_has_comp and repo_comp_url))
+
+        explicit_hud_url = str(hud_url or "").strip()
+        repo_has_hud = bool(repo_entry and repo_entry.get("has_hud"))
+        repo_hud_url = str((repo_entry or {}).get("hud_url") or "").strip()
+        resolved_hud_url = explicit_hud_url or (repo_hud_url if repo_has_hud else "")
+        should_install_hud = bool(explicit_hud_url or (repo_has_hud and repo_hud_url))
 
         panel_html: Optional[str] = None
         if should_install_panel:
@@ -983,8 +1409,29 @@ class ModuleManager:
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
-        final_id = _normalize_id(data.get("module_id") or clean_id) or clean_id
+        hud_html: Optional[str] = None
+        if should_install_hud:
+            try:
+                hud_html = self._validate_and_fetch_panel(resolved_hud_url)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        final_id = _normalize_id(
+            data.get("module_id") or (repo_entry or {}).get("game_id") or clean_id
+        ) or clean_id
+        resolved_author_id = _normalize_id(
+            (repo_entry or {}).get("author_id")
+            or data.get("author_id")
+            or ("soleneth" if str(data.get("author") or "").strip().lower() == "soleneth" else str(data.get("author") or "community"))
+        ) or "community"
         data["module_id"] = final_id
+        data["author_id"] = resolved_author_id
+        data["_installed_author_id"] = resolved_author_id
+        data["_installed_package_id"] = str(
+            (repo_entry or {}).get("package_id") or f"{final_id}/{resolved_author_id}"
+        )
+        data["_installed_from_url"] = target_url
+
         user_dir = self._get_target_user_dir()
         target_path = os.path.join(user_dir, f"{final_id}.solenethmodule.json")
         tmp_path = target_path + ".tmp"
@@ -1021,6 +1468,16 @@ class ModuleManager:
         else:
             self._remove_user_subdir_file(user_dir, final_id, "companion.html")
 
+        hud_installed = False
+        if hud_html is not None:
+            try:
+                self._write_user_subdir_html(user_dir, final_id, "hud.html", hud_html)
+                hud_installed = True
+            except Exception as exc:
+                return {"ok": False, "error": f"Failed writing HUD panel HTML: {exc}"}
+        else:
+            self._remove_user_subdir_file(user_dir, final_id, "hud.html")
+
         # Stage, verify (Ed25519), and apply official Python extension update if declared
         repo_has_ext = bool(repo_entry and repo_entry.get("has_extension"))
         resolved_sig_url = str(extension_sig_url or (repo_entry or {}).get("extension_sig_url") or "").strip()
@@ -1051,6 +1508,7 @@ class ModuleManager:
             "module": installed_summary,
             "panel_installed": panel_installed,
             "companion_panel_installed": companion_installed,
+            "hud_installed": hud_installed,
             "extension_installed": extension_installed,
             "extension_verified": extension_verified,
             "local_modules": self.list_local_modules(),
@@ -1062,8 +1520,8 @@ class ModuleManager:
                 logger.debug(f"[MODULES] on_modules_updated callback error: {cb_err}")
 
         logger.info(
-            f"[MODULES] Installed module '{final_id}' to {target_path} "
-            f"(panel_installed={panel_installed}, companion_panel_installed={companion_installed})"
+            f"[MODULES] Installed module '{final_id}' ({data['_installed_package_id']}) to {target_path} "
+            f"(panel_installed={panel_installed}, companion_panel_installed={companion_installed}, hud_installed={hud_installed})"
         )
         return {
             "ok": True,
@@ -1074,12 +1532,13 @@ class ModuleManager:
             "extension_message": extension_message if should_sync_ext else "",
             "panel_installed": panel_installed,
             "companion_panel_installed": companion_installed,
+            "hud_installed": hud_installed,
         }
 
     def uninstall_user_module(self, module_id: str) -> Dict[str, Any]:
         """
         Safely removes only the user-installed override file in `data/game_modules/<module_id>.solenethmodule.json`
-        and any downloaded `panel.html` / `companion.html`, never touching bundled `assets/game_modules/`
+        and any downloaded `panel.html` / `companion.html` / `hud.html`, never touching bundled `assets/game_modules/`
         or personal profiles in `data/games/`.
         """
         clean_id = _normalize_id(module_id)
@@ -1094,8 +1553,9 @@ class ModuleManager:
         has_json = os.path.isfile(target_path)
         has_panel = os.path.isfile(os.path.join(user_dir, clean_id, "panel.html"))
         has_companion = os.path.isfile(os.path.join(user_dir, clean_id, "companion.html"))
+        has_hud = os.path.isfile(os.path.join(user_dir, clean_id, "hud.html"))
 
-        if not has_json and not has_panel and not has_companion:
+        if not has_json and not has_panel and not has_companion and not has_hud:
             return {"ok": False, "error": f"No user-installed override found for '{clean_id}'."}
 
         if has_json:
@@ -1106,6 +1566,7 @@ class ModuleManager:
 
         panel_removed = self._remove_user_subdir_file(user_dir, clean_id, "panel.html")
         companion_removed = self._remove_user_subdir_file(user_dir, clean_id, "companion.html")
+        hud_removed = self._remove_user_subdir_file(user_dir, clean_id, "hud.html")
 
         try:
             load_all_game_modules(extra_dirs=[user_dir])
@@ -1118,6 +1579,7 @@ class ModuleManager:
             "removed": True,
             "panel_removed": panel_removed,
             "companion_panel_removed": companion_removed,
+            "hud_removed": hud_removed,
             "reverted_to_bundled": fallback is not None,
             "module": fallback,
             "local_modules": self.list_local_modules(),
@@ -1130,7 +1592,7 @@ class ModuleManager:
 
         logger.info(
             f"[MODULES] Uninstalled user override '{clean_id}' ({target_path}, "
-            f"panel_removed={panel_removed}, companion_panel_removed={companion_removed})"
+            f"panel_removed={panel_removed}, companion_panel_removed={companion_removed}, hud_removed={hud_removed})"
         )
         return {
             "ok": True,
@@ -1138,6 +1600,7 @@ class ModuleManager:
             "removed_path": target_path,
             "panel_removed": panel_removed,
             "companion_panel_removed": companion_removed,
+            "hud_removed": hud_removed,
             "reverted_to_bundled": fallback is not None,
             "module": fallback,
         }

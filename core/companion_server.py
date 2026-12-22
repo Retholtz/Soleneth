@@ -1893,6 +1893,7 @@ class CompanionServer:
         download_url = str((body or {}).get("download_url") or "").strip() or None
         panel_url = str((body or {}).get("panel_url") or "").strip() or None
         companion_panel_url = str((body or {}).get("companion_panel_url") or "").strip() or None
+        hud_url = str((body or {}).get("hud_url") or "").strip() or None
         if not module_id:
             return web.json_response({"ok": False, "error": "Missing module_id"}, status=400)
         try:
@@ -1902,6 +1903,9 @@ class CompanionServer:
                 download_url,
                 panel_url,
                 companion_panel_url,
+                None,
+                None,
+                hud_url,
             )
         except Exception as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=500)

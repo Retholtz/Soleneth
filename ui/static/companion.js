@@ -3744,10 +3744,18 @@
         listEl.innerHTML = state.repoModules.map((m) => {
           const actionHtml = (m.installed && !m.update_available)
             ? `<span class="mod-installed-badge">Installed ✓</span>`
-            : `<button type="button" class="btn-primary btn-install-repo-mod" data-mod-id="${escapeHtml(m.id)}" data-dl-url="${escapeHtml(m.download_url || '')}" data-panel-url="${escapeHtml(m.panel_url || '')}" data-companion-panel-url="${escapeHtml(m.companion_panel_url || '')}" style="padding: 6px 12px; font-size: 0.78rem;">${m.update_available ? '⬆️ Update on PC' : '📥 Install to PC'}</button>`;
+            : `<button type="button" class="btn-primary btn-install-repo-mod" data-mod-id="${escapeHtml(m.id)}" data-game-name="${escapeHtml(m.name || m.game_id || m.id)}" data-author="${escapeHtml(m.author || m.author_id || 'Community')}" data-cur-author="${escapeHtml(m.installed_game_author || '')}" data-other-author="${m.installed_other_author ? '1' : '0'}" data-dl-url="${escapeHtml(m.download_url || '')}" data-panel-url="${escapeHtml(m.panel_url || '')}" data-companion-panel-url="${escapeHtml(m.companion_panel_url || '')}" data-hud-url="${escapeHtml(m.hud_url || '')}" style="padding: 6px 12px; font-size: 0.78rem;">${m.update_available ? '⬆️ Update on PC' : (m.installed_other_author ? '🔄 Switch on PC' : '📥 Install to PC')}</button>`;
+          const updStr = m.updated_at ? (() => { const d = new Date(m.updated_at); return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }); })() : '';
+          const skipFeats = new Set(['Official', 'Desktop Panel', 'Phone Companion']);
+          const featBadges = Array.isArray(m.features)
+            ? m.features.filter((f) => f && !skipFeats.has(f)).map((f) => `<span class="badge-muted">${escapeHtml(f)}</span>`)
+            : [];
           const badges = [
+            m.official ? `<span class="badge-muted" style="color:#6ee7b7;border-color:rgba(16,185,129,0.45);">✅ Official</span>` : '',
+            updStr ? `<span class="badge-muted">🕒 ${escapeHtml(updStr)}</span>` : '',
             (m.has_panel || m.local_has_panel) ? `<span class="badge-muted">🧩 ${escapeHtml(m.panel_label || 'Bridge')} Panel</span>` : '',
             (m.has_companion_panel || m.local_has_companion_panel) ? `<span class="badge-muted">📱 ${escapeHtml(m.companion_panel_label || m.panel_label || 'Deck')} (Phone)</span>` : '',
+            ...featBadges,
           ].filter(Boolean).join(' ');
           return `
             <div class="mod-card">
@@ -3767,9 +3775,19 @@
         listEl.querySelectorAll('.btn-install-repo-mod').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const mid = btn.getAttribute('data-mod-id');
+            const isOtherAuthor = btn.getAttribute('data-other-author') === '1';
+            if (isOtherAuthor) {
+              const gName = btn.getAttribute('data-game-name') || mid;
+              const curA = btn.getAttribute('data-cur-author') || 'the current author';
+              const newA = btn.getAttribute('data-author') || 'this author';
+              if (!confirm(`Replace ${curA}'s ${gName} pack with ${newA}'s? Your personal game profile will be preserved.`)) {
+                return;
+              }
+            }
             const dlUrl = btn.getAttribute('data-dl-url');
             const panelUrl = btn.getAttribute('data-panel-url') || null;
             const companionPanelUrl = btn.getAttribute('data-companion-panel-url') || null;
+            const hudUrl = btn.getAttribute('data-hud-url') || null;
             btn.disabled = true;
             btn.textContent = 'Installing…';
             try {
@@ -3782,6 +3800,7 @@
                   download_url: dlUrl,
                   panel_url: panelUrl,
                   companion_panel_url: companionPanelUrl,
+                  hud_url: hudUrl,
                 }),
               });
               const r = await resp.json();
@@ -3791,12 +3810,12 @@
               } else {
                 showToast(r.error || 'Install failed');
                 btn.disabled = false;
-                btn.textContent = '📥 Install to PC';
+                btn.textContent = isOtherAuthor ? '🔄 Switch on PC' : '📥 Install to PC';
               }
             } catch (_) {
               showToast('Network error installing module');
               btn.disabled = false;
-              btn.textContent = '📥 Install to PC';
+              btn.textContent = isOtherAuthor ? '🔄 Switch on PC' : '📥 Install to PC';
             }
           });
         });

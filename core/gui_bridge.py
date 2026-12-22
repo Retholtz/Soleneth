@@ -14635,6 +14635,25 @@ class GuiBridge:
                 pass
         return {"ok": bool(matched_gid), "game_id": matched_gid}
 
+    def preview_repo_module(
+        self,
+        module_id: str,
+        download_url: Optional[str] = None,
+        panel_url: Optional[str] = None,
+        companion_panel_url: Optional[str] = None,
+        hud_url: Optional[str] = None,
+    ) -> dict:
+        try:
+            return self._get_module_manager().preview_repo_module(
+                module_id,
+                download_url=download_url,
+                panel_url=panel_url,
+                companion_panel_url=companion_panel_url,
+                hud_url=hud_url,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     def install_repo_module(
         self,
         module_id: str,
@@ -14642,6 +14661,7 @@ class GuiBridge:
         ensure_profile: Any = False,
         panel_url: Optional[str] = None,
         companion_panel_url: Optional[str] = None,
+        hud_url: Optional[str] = None,
     ) -> dict:
         try:
             if isinstance(ensure_profile, str) and not panel_url:
@@ -14652,9 +14672,11 @@ class GuiBridge:
                 download_url=download_url,
                 panel_url=panel_url,
                 companion_panel_url=companion_panel_url,
+                hud_url=hud_url,
             )
             if isinstance(res, dict) and res.get("ok") and bool(ensure_profile):
-                ens = self.ensure_game_profile_for_module(module_id, activate=True)
+                installed_game_id = (res.get("module") or {}).get("id") or module_id
+                ens = self.ensure_game_profile_for_module(installed_game_id, activate=True)
                 if ens.get("game_id"):
                     res["game_id"] = ens["game_id"]
             return res

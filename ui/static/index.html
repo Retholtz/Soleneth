@@ -5196,13 +5196,21 @@
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
           <div id="repo-modules-filter-pills" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
             <button type="button" class="repo-filter-pill active" data-repo-filter="all">All</button>
+            <button type="button" class="repo-filter-pill" data-repo-filter="official">✅ Official</button>
             <button type="button" class="repo-filter-pill" data-repo-filter="not_installed">Not Installed</button>
             <button type="button" class="repo-filter-pill" data-repo-filter="installed">Installed</button>
             <button type="button" class="repo-filter-pill" data-repo-filter="updates">Updates Available</button>
             <button type="button" class="repo-filter-pill" data-repo-filter="with_panel">🧩 With Panel</button>
             <button type="button" class="repo-filter-pill" data-repo-filter="with_companion_panel">📱 Phone Panel</button>
           </div>
-          <span id="repo-modules-count" class="field-hint" style="font-size: 0.75rem;"></span>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <select id="select-repo-modules-sort" class="modal-input" style="padding: 4px 8px; font-size: 0.74rem; width: auto; min-width: 175px;" aria-label="Sort community modules">
+              <option value="game_official">Game A–Z (Official First)</option>
+              <option value="updated">Recently Updated</option>
+              <option value="author">Author A–Z</option>
+            </select>
+            <span id="repo-modules-count" class="field-hint" style="font-size: 0.75rem;"></span>
+          </div>
         </div>
 
         <div id="repo-modules-banner" class="hidden"></div>
@@ -5213,6 +5221,36 @@
       </div>
       <div class="modal-footer">
         <button type="button" id="btn-close-repo-modules-footer" class="btn-secondary-sm" style="padding: 7px 16px;">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Preview Community Module (Sandboxed, Read-Only) -->
+  <div id="modal-repo-module-preview" class="modal-overlay hidden">
+    <div class="modal-card repo-preview-modal-card">
+      <div class="modal-header">
+        <div style="display: flex; flex-direction: column; gap: 4px; min-width: 0;">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <h3 id="repo-preview-title" style="margin: 0; font-size: 1.02rem; color: var(--text-main);">Preview Module</h3>
+            <span id="repo-preview-badges" style="display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap;"></span>
+          </div>
+          <span id="repo-preview-subtitle" class="field-hint" style="font-size: 0.75rem;"></span>
+        </div>
+        <button type="button" class="modal-close-btn" id="btn-close-repo-preview-modal" title="Close preview">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 10px; min-height: 0; flex: 1;">
+        <div id="repo-preview-compare-banner" class="hidden"></div>
+        <div id="repo-preview-tabs" class="repo-preview-tabs"></div>
+        <div id="repo-preview-body" class="repo-preview-body">
+          <div class="plotter-empty-cell">Loading module preview...</div>
+        </div>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <span class="field-hint" style="font-size: 0.72rem;">Sandboxed read-only preview — nothing is written until you install.</span>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <button type="button" id="btn-close-repo-preview-footer" class="btn-secondary-sm" style="padding: 7px 16px;">Close</button>
+          <button type="button" id="btn-repo-preview-install" class="btn-primary-sm" style="padding: 7px 16px;">📥 Install Module</button>
+        </div>
       </div>
     </div>
   </div>
