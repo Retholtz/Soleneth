@@ -2657,6 +2657,136 @@ class TestAmbientRadio(unittest.TestCase):
             "Entering a Criminal Sector now.",
         )
 
+    def test_ambient_npc_chatter_blocks_commander_and_crew_cmdr_names(self):
+        buf = LocalTrafficBuffer(ttl_seconds=480.0, max_entries=15)
+        # Reject Crew CMDR own ship, Crew CMDR other player, CMDR prefix, and bare player name
+        self.assertIsNone(buf.record_ship_targeted({
+            "event": "ShipTargeted",
+            "TargetLocked": True,
+            "PilotName": "$RolePanel2_crew; $cmdr_decorate:#name=Retholtz;",
+            "PilotName_Localised": "Crew CMDR Retholtz",
+            "Ship_Localised": "Caspian Explorer",
+        }, commander_name="Retholtz"))
+        self.assertIsNone(buf.record_ship_targeted({
+            "event": "ShipTargeted",
+            "TargetLocked": True,
+            "PilotName": "$RolePanel2_crew; $cmdr_decorate:#name=OtherPilot;",
+            "PilotName_Localised": "Crew CMDR OtherPilot",
+            "Ship_Localised": "Anaconda",
+        }, commander_name="Retholtz"))
+        self.assertIsNone(buf.record_ship_targeted({
+            "event": "ShipTargeted",
+            "TargetLocked": True,
+            "PilotName_Localised": "CMDR Retholtz",
+            "Ship_Localised": "Krait MkII",
+        }, commander_name="Retholtz"))
+        self.assertIsNone(buf.record_ship_targeted({
+            "event": "ShipTargeted",
+            "TargetLocked": True,
+            "PilotName_Localised": "Retholtz",
+            "Ship_Localised": "Krait MkII",
+        }, commander_name="Retholtz"))
+        # Accept normal NPC
+        self.assertIsNotNone(buf.record_ship_targeted({
+            "event": "ShipTargeted",
+            "TargetLocked": True,
+            "PilotName_Localised": "System Authority Vessel",
+            "Ship_Localised": "Viper MkIII",
+        }, commander_name="Retholtz"))
+
+        # Reject ReceiveText matching Crew CMDR or player name
+        self.assertIsNone(buf.record_receive_text({
+            "event": "ReceiveText",
+            "From_Localised": "Crew CMDR Retholtz",
+            "Channel": "npc",
+            "Message_Localised": "Standing by.",
+        }, commander_name="Retholtz"))
+        self.assertIsNone(buf.record_receive_text({
+            "event": "ReceiveText",
+            "From_Localised": "Retholtz",
+            "Channel": "local",
+            "Message_Localised": "Standing by.",
+        }, commander_name="Retholtz"))
+
+        self.gm.set_ambient_radio_settings(
+            "elite_dangerous_64",
+            frequency="moderate",
+            station_enabled=False,
+            npc_enabled=True,
+            carrier_enabled=False,
+            bandpass_filter=False,
+        )
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng)
+        tts_calls = []
+
+        # 1. Learning Commander purges pre-existing buffer entry & ignores own ShipTargeted
+        radio = AmbientRadioEngine(
+            self.gm,
+            engine=fake_eng,
+            tts_manager=tts_mgr,
+            llm_generator=lambda p, m: "This is Commander Retholtz requesting approach vector.",
+            tts_synthesizer=lambda t, v, a, p: (tts_calls.append(t) or _make_pcm_sine(900.0, 0.05)),
+            start_loop=False,
+        )
+        try:
+            radio.traffic_buffer._upsert({
+                "key": "retholtz",
+                "pilot_name": "Retholtz",
+                "ship_type": "Caspian Explorer",
+                "star_system": "Sol",
+                "source": "ShipTargetted",
+            }, now=time.time())
+            radio.handle_telemetry_event("elite_dangerous_64", "Commander", {"event": "Commander", "Name": "Retholtz"})
+            self.assertEqual(len(radio.traffic_buffer.get_entries()), 0)
+
+            res_ignored = radio.handle_telemetry_event("elite_dangerous_64", "ShipTargeted", {
+                "event": "ShipTargeted",
+                "TargetLocked": True,
+                "PilotName": "$RolePanel2_crew; $cmdr_decorate:#name=Retholtz;",
+                "PilotName_Localised": "Crew CMDR Retholtz",
+                "Ship_Localised": "Caspian Explorer",
+            })
+            self.assertIsNone(res_ignored)
+
+            # 2. Prompt includes explicit negative rule against player's name
+            p_npc = AmbientRadioEngine.build_npc_chatter_prompt(
+                {"pilot_name": "Hauler ALP-12", "ship_type": "Type-9 Heavy"},
+                {"star_system": "Sol", "commander_name": "Retholtz"},
+            )
+            self.assertIn("Retholtz", p_npc)
+            self.assertIn("NEVER use or impersonate the player's Commander name", p_npc)
+
+            # 3. Trigger skips buffered commander entry and drops leaked LLM line before TTS
+            radio.traffic_buffer._upsert({
+                "key": "crew cmdr retholtz",
+                "pilot_name": "Crew CMDR Retholtz",
+                "ship_type": "Caspian Explorer",
+                "star_system": "Sol",
+                "source": "ShipTargetted",
+            }, now=time.time())
+            res_tick = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+            self.assertEqual(res_tick, {"action": "npc_skipped", "reason": "commander_name_leak"})
+            self.assertEqual(len(tts_calls), 0)
+
+            # 4. Pop-culture cameo leaking Commander's name is discarded and falls back to normal NPC line
+            radio._llm_generator = lambda p, m: (
+                json.dumps({"speaker_name": "Commander Retholtz", "gender": "male", "accent": "default", "line": "Red leader standing by."})
+                if "POP CULTURE" in p
+                else "Miner VKT-44 entering the belt, keeping comms clear."
+            )
+            self.gm.set_chitchat_settings("elite_dangerous_64", topic_pop_culture=True)
+            radio._pop_culture_cameo_prob = 1.0
+            radio._last_pop_culture_cameo_ts = 0.0
+            res_cameo = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+            self.assertIsNotNone(res_cameo)
+            self.assertFalse(res_cameo.get("pop_culture_cameo", False))
+            self.assertEqual(res_cameo["action"], "npc_chatter")
+            self.assertNotIn("retholtz", res_cameo["sender"].lower())
+            self.assertNotIn("retholtz", res_cameo["line"].lower())
+        finally:
+            radio.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

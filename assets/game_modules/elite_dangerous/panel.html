@@ -3753,6 +3753,21 @@
               <div class="stat-box"><span class="cell-label">Max Dist From Start</span><span class="cell-value">${Math.round(Number(exp.Greatest_Distance_From_Start || 0)).toLocaleString()} ly</span></div>
             </div>${crimeStripHtml}`;
         }
+        const unsoldMeta = (s && typeof s === 'object' ? s : {});
+        const bioFfBonus = Number(unsoldMeta.unsold_exobio_ff_bonus_cr || 0);
+        const bioFfCnt = Number(unsoldMeta.unsold_exobio_ff_count || 0);
+        const bioRegCnt = Number(unsoldMeta.unsold_exobio_regular_count || 0);
+        const carto1st = Number(unsoldMeta.unsold_carto_first_discovered_cr || 0) + Number(unsoldMeta.unsold_carto_first_mapped_cr || 0);
+        const cartoNew = Number(unsoldMeta.unsold_carto_new_bodies || 0);
+        const cartoEst = Number(unsoldMeta.unsold_carto_established_bodies || 0);
+        const riskDetailParts = [];
+        if (Number(unsoldMeta.unsold_exobio_cr || 0) > 0) {
+          riskDetailParts.push(`Bio ${formatCreditsShort(unsoldMeta.unsold_exobio_cr || 0)}${bioFfBonus > 0 ? ` (+${formatCreditsShort(bioFfBonus)} FF)` : ''} [${bioFfCnt} FF / ${bioRegCnt} reg]`);
+        }
+        if (Number(unsoldMeta.unsold_carto_cr || 0) > 0) {
+          riskDetailParts.push(`Expl ${formatCreditsShort(unsoldMeta.unsold_carto_cr || 0)}${carto1st > 0 ? ` (+${formatCreditsShort(carto1st)} 1st)` : ''} [${cartoNew} new / ${cartoEst} est]`);
+        }
+        const riskDetailHtml = riskDetailParts.length ? `<div style="font-size:0.65rem;color:var(--text-dim);margin-top:2px;">${riskDetailParts.map(esc).join(' • ')}</div>` : '';
         const html = `
           <div class="stat-mini-grid">
             <div class="stat-box"><span class="cell-label">Total Jumps</span><span class="cell-value">${Number(s.total_jumps || 0).toLocaleString()}</span></div>
@@ -3761,7 +3776,7 @@
             <div class="stat-box"><span class="cell-label">Stations Docked</span><span class="cell-value">${Number(s.total_docks || 0).toLocaleString()}</span></div>
             <div class="stat-box"><span class="cell-label">Bounties</span><span class="cell-value">${Number(s.total_bounties || 0).toLocaleString()} (${formatCreditsShort(s.total_bounty_credits || 0)})</span></div>
             <div class="stat-box"><span class="cell-label">Exobiology Species</span><span class="cell-value">${Number(s.exobiology_species || 0).toLocaleString()}</span></div>
-            <div class="stat-box"><span class="cell-label">Unsold Data at Risk</span><span class="cell-value" style="color:${totalRisk > 0 ? 'var(--amber-bright)' : 'inherit'};">${formatCreditsShort(totalRisk)}</span></div>
+            <div class="stat-box"><span class="cell-label">Unsold Data at Risk</span><span class="cell-value" style="color:${totalRisk > 0 ? 'var(--amber-bright)' : 'inherit'};">${formatCreditsShort(totalRisk)}</span>${riskDetailHtml}</div>
           </div>${codexRowHtml}`;
         setHtmlIfChanged(body, html);
 
@@ -6853,7 +6868,29 @@
         const riskVal = document.getElementById('valUnsoldRisk');
         if (riskBox) riskBox.classList.toggle('has-risk', unsoldTotal > 0);
         if (riskVal) {
-          riskVal.textContent = `${formatCreditsShort(unsoldTotal)} (Exobio: ${formatCreditsShort(unsold.unsold_exobio_cr || 0)} [${Number(unsold.unsold_exobio_count || 0)}] • Carto: ${formatCreditsShort(unsold.unsold_carto_cr || 0)} [${Number(unsold.unsold_carto_bodies || 0)}])`;
+          const exoTot = Number(unsold.unsold_exobio_cr || 0);
+          const exoBase = Number(unsold.unsold_exobio_base_cr || exoTot);
+          const exoFf = Number(unsold.unsold_exobio_ff_bonus_cr || 0);
+          const exoFfCnt = Number(unsold.unsold_exobio_ff_count || 0);
+          const exoRegCnt = Number(unsold.unsold_exobio_regular_count || 0);
+          const exoCnt = Number(unsold.unsold_exobio_count || (exoFfCnt + exoRegCnt));
+          const cartoTot = Number(unsold.unsold_carto_cr || 0);
+          const cartoFss = Number(unsold.unsold_carto_fss_cr || 0);
+          const cartoDss = Number(unsold.unsold_carto_dss_cr || 0) + Number(unsold.unsold_carto_efficiency_cr || 0);
+          const carto1st = Number(unsold.unsold_carto_first_discovered_cr || 0) + Number(unsold.unsold_carto_first_mapped_cr || 0);
+          const cartoNew = Number(unsold.unsold_carto_new_bodies || 0);
+          const cartoEst = Number(unsold.unsold_carto_established_bodies || 0);
+          const cartoCnt = Number(unsold.unsold_carto_bodies || (cartoNew + cartoEst));
+          const bioLine = exoFf > 0
+            ? `Bio: ${formatCreditsShort(exoTot)} (${formatCreditsShort(exoBase)} base + ${formatCreditsShort(exoFf)} FF • ${exoFfCnt} FF, ${exoRegCnt} reg)`
+            : `Bio: ${formatCreditsShort(exoTot)} (${exoRegCnt || exoCnt} reg)`;
+          const explParts = [];
+          if (cartoFss > 0) explParts.push(`FSS ${formatCreditsShort(cartoFss)}`);
+          if (cartoDss > 0) explParts.push(`DSS ${formatCreditsShort(cartoDss)}`);
+          if (carto1st > 0) explParts.push(`1st +${formatCreditsShort(carto1st)}`);
+          const sysScope = (cartoNew > 0 || cartoEst > 0) ? `${cartoNew} new, ${cartoEst} est` : `${cartoCnt}`;
+          const explLine = `Expl: ${formatCreditsShort(cartoTot)} (${explParts.length ? `${explParts.join(' + ')} • ` : ''}${sysScope})`;
+          riskVal.innerHTML = `${esc(formatCreditsShort(unsoldTotal))}<div style="font-size:0.66rem;font-weight:500;opacity:0.86;margin-top:2px;">${esc(bioLine)}<br>${esc(explLine)}</div>`;
         }
 
         const ms = t.ed_massacre_stacks || {};

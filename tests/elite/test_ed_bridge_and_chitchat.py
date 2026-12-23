@@ -2331,6 +2331,7 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
             )
             ge = GameEngine(profiles_path=str(prof_path))
             ge.manager.game_mode_enabled = True
+            ge.manager.active_telemetry_adapter = None
             ge.engine = MagicMock(is_running=True)
             cc = CompanionChitChatManager(ge.manager, engine=ge.engine, scan_log_dir=tmpdir)
             cc.stop()
@@ -2386,6 +2387,217 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
                         "LegalStatus": "Wanted",
                     }, {}))
                     self.assertEqual(mock_disp.call_count, 3)
+            finally:
+                ge.stop()
+
+    def test_own_ship_target_recognition_in_nomad_and_srv_telemetry_mapping(self):
+        from core.game_triggers import CompanionChitChatManager
+        from core.telemetry.declarative import DeclarativeFileTelemetryAdapter
+
+        mod_path = Path(__file__).resolve().parents[2] / "assets" / "game_modules" / "elite_dangerous" / "module.json"
+        mod_cfg = json.loads(mod_path.read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            adapter = DeclarativeFileTelemetryAdapter(
+                game_id="elite_dangerous_64",
+                profile={"telemetry": mod_cfg["telemetry"]},
+                journal_dir=tmpdir,
+            )
+            adapter._parse_event_line(json.dumps({
+                "event": "LoadGame",
+                "Commander": "Retholtz",
+                "Ship": "Lander01",
+                "Ship_Localised": "Nomad",
+            }))
+            st = adapter.get_state()
+            self.assertEqual(st["ship_display_name"], "Nomad")
+            self.assertEqual(st["commander_name"], "Retholtz")
+
+            adapter._parse_event_line(json.dumps({
+                "event": "LaunchSRV",
+                "SRVType": "lander01",
+                "SRVType_Localised": "Nomad",
+            }))
+            self.assertEqual(adapter.get_state()["srv_type"], "Nomad")
+
+            adapter._parse_event_line(json.dumps({
+                "event": "DockSRV",
+                "SRVType": "lander01",
+                "SRVType_Localised": "Nomad",
+            }))
+            self.assertIsNone(adapter.get_state().get("srv_type"))
+
+            prof_path = Path(tmpdir) / "games.json"
+            prof_path.write_text(
+                json.dumps({
+                    "active_profile": "elite_dangerous_64",
+                    "profiles": {
+                        "elite_dangerous_64": {
+                            "display_name": "Elite Dangerous",
+                            "process_name": "EliteDangerous64.exe",
+                            "chitchat_frequency": "chatty",
+                            "chitchat_ship_scan": True,
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            ge = GameEngine(profiles_path=str(prof_path))
+            ge.manager.game_mode_enabled = True
+            ge.manager.active_telemetry_adapter = adapter
+            ge.engine = MagicMock(is_running=True)
+            cc = CompanionChitChatManager(ge.manager, engine=ge.engine, scan_log_dir=tmpdir)
+            cc.stop()
+            try:
+                own_ship_ev = {
+                    "event": "ShipTargeted",
+                    "TargetLocked": True,
+                    "Ship": "explorer_nx",
+                    "Ship_Localised": "Caspian Explorer",
+                    "ScanStage": 3,
+                    "PilotName": "$RolePanel2_crew; $cmdr_decorate:#name=Retholtz;",
+                    "PilotName_Localised": "Crew CMDR Retholtz",
+                    "PilotRank": "Elite",
+                    "ShieldHealth": 100.0,
+                    "HullHealth": 100.0,
+                    "Power": "Aisling Duval",
+                    "LegalStatus": "Clean",
+                }
+                with patch("core.game_triggers._is_game_process_actively_running", return_value=True), \
+                     patch.object(cc, "_dispatch_or_defer_chat_prompt", return_value=True) as mock_disp:
+                    # 1. Own parked ship while in Nomad -> OWN MOTHERSHIP playful check-in
+                    self.assertTrue(cc.on_telemetry_event(
+                        "elite_dangerous_64",
+                        "ShipTargeted",
+                        own_ship_ev,
+                        {"in_srv": True, "ship_type": "Lander01"},
+                    ))
+                    prompt = mock_disp.call_args[0][1]
+                    self.assertIn("OWN MOTHERSHIP", prompt)
+                    self.assertIn("the Nomad", prompt)
+                    self.assertNotIn("Pilot=Human player", prompt)
+                    self.assertNotIn("Power=Aisling Duval", prompt)
+                    self.assertNotIn("Rank=Elite", prompt)
+
+                    # 2. Repeat lock on own ship in same session -> deduplicated
+                    cc._last_ship_scan_ts = 0.0
+                    self.assertFalse(cc.on_telemetry_event(
+                        "elite_dangerous_64",
+                        "ShipTargeted",
+                        own_ship_ev,
+                        {"in_srv": True, "ship_type": "Lander01"},
+                    ))
+
+                    # 3. Another player's crewed ship -> normal Human player contact
+                    cc._last_ship_scan_ts = 0.0
+                    other_ev = dict(
+                        own_ship_ev,
+                        PilotName="$RolePanel2_crew; $cmdr_decorate:#name=OtherGuy;",
+                        PilotName_Localised="Crew CMDR OtherGuy",
+                    )
+                    self.assertTrue(cc.on_telemetry_event(
+                        "elite_dangerous_64",
+                        "ShipTargeted",
+                        other_ev,
+                        {"in_srv": True, "ship_type": "Lander01"},
+                    ))
+                    other_prompt = mock_disp.call_args[0][1]
+                    self.assertNotIn("OWN MOTHERSHIP", other_prompt)
+                    self.assertIn("Pilot=Human player Crew CMDR OtherGuy", other_prompt)
+            finally:
+                ge.stop()
+
+    def test_own_slf_pilot_target_recognition_uses_memory_name_and_excludes_fer_de_lance(self):
+        from core.game_triggers import CompanionChitChatManager, _is_slf_ship
+
+        self.assertTrue(_is_slf_ship("empire_fighter", "Gu-97"))
+        self.assertTrue(_is_slf_ship("gdn_hybrid_fighter_v3", "Lance"))
+        self.assertFalse(_is_slf_ship("ferdelance", "Fer-de-Lance"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prof_path = Path(tmpdir) / "games.json"
+            prof_path.write_text(
+                json.dumps({
+                    "active_profile": "elite_dangerous_64",
+                    "profiles": {
+                        "elite_dangerous_64": {
+                            "display_name": "Elite Dangerous",
+                            "process_name": "EliteDangerous64.exe",
+                            "chitchat_frequency": "chatty",
+                            "chitchat_ship_scan": True,
+                            "game_memories": [
+                                {
+                                    "category": "npc",
+                                    "fact": "User has a crew member and fighter pilot named Stark.",
+                                }
+                            ],
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            ge = GameEngine(profiles_path=str(prof_path))
+            ge.manager.game_mode_enabled = True
+            ge.manager.active_telemetry_adapter = None
+            ge.engine = MagicMock(is_running=True)
+            cc = CompanionChitChatManager(ge.manager, engine=ge.engine, scan_log_dir=tmpdir)
+            cc.stop()
+            try:
+                slf_ev = {
+                    "event": "ShipTargeted",
+                    "TargetLocked": True,
+                    "Ship": "empire_fighter",
+                    "Ship_Localised": "Gu-97",
+                    "ScanStage": 3,
+                    "PilotName": "$RolePanel2_crew; $cmdr_decorate:#name=Retholtz;",
+                    "PilotName_Localised": "Crew CMDR Retholtz",
+                    "PilotRank": "Elite",
+                    "SquadronID": "TTSV",
+                    "ShieldHealth": 100.0,
+                    "HullHealth": 100.0,
+                    "LegalStatus": "Clean",
+                    "Power": "Aisling Duval",
+                }
+                with patch("core.game_triggers._is_game_process_actively_running", return_value=True), \
+                     patch.object(cc, "_dispatch_or_defer_chat_prompt", return_value=True) as mock_disp:
+                    # 1. Own SLF (Gu-97) even when slf_deployed is unset -> OWN SLF PILOT using memory name Stark
+                    self.assertTrue(cc.on_telemetry_event(
+                        "elite_dangerous_64",
+                        "ShipTargeted",
+                        slf_ev,
+                        {"commander_name": "Retholtz"},
+                    ))
+                    slf_prompt = mock_disp.call_args[0][1]
+                    self.assertIn("OWN SLF PILOT", slf_prompt)
+                    self.assertIn("OWN deployed hired NPC fighter pilot (Stark)", slf_prompt)
+                    self.assertIn("Pilot=Stark", slf_prompt)
+                    self.assertIn("Ship=Gu-97", slf_prompt)
+                    self.assertNotIn("OWN MOTHERSHIP", slf_prompt)
+                    self.assertNotIn("Pilot=Human player", slf_prompt)
+                    self.assertNotIn("Power=Aisling Duval", slf_prompt)
+                    self.assertNotIn("Rank=Elite", slf_prompt)
+
+                    # 2. Repeat lock on own SLF in same session -> deduplicated
+                    cc._last_ship_scan_ts = 0.0
+                    self.assertFalse(cc.on_telemetry_event(
+                        "elite_dangerous_64",
+                        "ShipTargeted",
+                        slf_ev,
+                        {"commander_name": "Retholtz"},
+                    ))
+
+                    # 3. Own Fer-de-Lance is classified as OWN MOTHERSHIP, NOT as an SLF
+                    cc._last_ship_scan_ts = 0.0
+                    fdl_ev = dict(slf_ev, Ship="ferdelance", Ship_Localised="Fer-de-Lance")
+                    self.assertTrue(cc.on_telemetry_event(
+                        "elite_dangerous_64",
+                        "ShipTargeted",
+                        fdl_ev,
+                        {"commander_name": "Retholtz", "in_srv": True, "ship_type": "Lander01"},
+                    ))
+                    fdl_prompt = mock_disp.call_args[0][1]
+                    self.assertIn("OWN MOTHERSHIP", fdl_prompt)
+                    self.assertNotIn("OWN SLF PILOT", fdl_prompt)
             finally:
                 ge.stop()
 

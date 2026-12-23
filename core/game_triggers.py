@@ -24,6 +24,110 @@ from core.logger import get_logger
 
 logger = get_logger("GameTriggers")
 
+_CMDR_DECORATE_NAME_RE = re.compile(r"\$cmdr_decorate:#name=([^;]+);?", re.IGNORECASE)
+_CMDR_PREFIX_OR_CREW_RE = re.compile(r"(?:^|\b)(?:crew\s+)?cmdr\.?\s+(.+)$", re.IGNORECASE)
+
+
+def _normalize_commander_name(raw_name: Any) -> str:
+    """Normalizes a Commander name, stripping leading CMDR/Commander prefixes."""
+    s = re.sub(r"\s+", " ", str(raw_name or "").strip())
+    if not s:
+        return ""
+    s = re.sub(r"^(?:cmdr|commander)\.?\s+", "", s, flags=re.IGNORECASE).strip()
+    if s.lower() in ("unknown", "none", "—", "-"):
+        return ""
+    return s
+
+
+def _parse_cmdr_target(pilot_loc: Any = "", pilot_raw: Any = "") -> Tuple[bool, str]:
+    """
+    Detects human CMDR targets (including 'Crew CMDR <Name>' and
+    '$RolePanel2_crew; $cmdr_decorate:#name=<Name>;') and returns (is_player, cmdr_name).
+    """
+    raw_s = str(pilot_raw or "").strip()
+    loc_s = str(pilot_loc or "").strip()
+    for cand in (raw_s, loc_s):
+        if not cand:
+            continue
+        m = _CMDR_DECORATE_NAME_RE.search(cand)
+        if m:
+            return True, _normalize_commander_name(m.group(1))
+    for cand in (loc_s, raw_s):
+        if not cand:
+            continue
+        m = _CMDR_PREFIX_OR_CREW_RE.search(cand)
+        if m:
+            return True, _normalize_commander_name(m.group(1))
+    if "$cmdr_decorate" in raw_s.lower() or "$cmdr_decorate" in loc_s.lower():
+        return True, ""
+    return False, ""
+
+
+def _resolve_current_vehicle_label(state: Dict[str, Any]) -> str:
+    """Returns a friendly spoken label for the player's current vehicle when away from the main ship."""
+    tokens = " ".join(
+        str(state.get(k) or "").strip().lower()
+        for k in ("srv_type", "ship_type", "ship_display_name")
+    )
+    if "lander01" in tokens or "nomad" in tokens:
+        return "the Nomad"
+    if "scorpion" in tokens or "combat_multicrew_srv" in tokens:
+        return "the Scorpion"
+    if "scarab" in tokens or "testbuggy" in tokens:
+        return "the Scarab"
+    if state.get("in_fighter"):
+        return "the fighter"
+    if state.get("in_srv"):
+        return "the SRV"
+    if state.get("on_foot"):
+        return "on foot"
+    return ""
+
+
+_SLF_SHIP_CODES = (
+    "empire_fighter",
+    "federation_fighter",
+    "independent_fighter",
+    "gdn_hybrid_fighter",
+)
+_SLF_SHIP_EXACT_NAMES = frozenset({
+    "gu-97",
+    "gu-97 imperial fighter",
+    "imperial fighter",
+    "f63 condor",
+    "condor",
+    "taipan",
+    "taipan fighter",
+    "xg7 trident",
+    "trident",
+    "xg8 javelin",
+    "javelin",
+    "xg9 lance",
+    "lance",
+})
+_SLF_SHIP_SUBSTRINGS = (
+    "gu-97",
+    "f63 condor",
+    "taipan",
+    "imperial fighter",
+    "xg7 trident",
+    "xg8 javelin",
+    "xg9 lance",
+)
+
+
+def _is_slf_ship(raw_ship_code: Any = "", ship_display: Any = "") -> bool:
+    """Returns True only for Ship-Launched Fighters (excludes Fer-de-Lance)."""
+    code = str(raw_ship_code or "").strip().lower()
+    disp = str(ship_display or "").strip().lower()
+    if any(tok in code for tok in _SLF_SHIP_CODES):
+        return True
+    if disp in _SLF_SHIP_EXACT_NAMES:
+        return True
+    if any(tok in disp for tok in _SLF_SHIP_SUBSTRINGS):
+        return True
+    return False
+
 
 def evaluate_trigger_condition(condition: str, state: Optional[Dict[str, Any]], flags: Optional[Dict[str, bool]] = None) -> bool:
     """
@@ -811,6 +915,26 @@ class GameTriggerEngine:
                             pass
                 has_fuel_scoop = state_snapshot.get("has_fuel_scoop") if isinstance(state_snapshot, dict) else None
                 if not is_test:
+                    ad_flags_fl: Dict[str, Any] = {}
+                    if self.game_manager is not None:
+                        adapter_fl_v = getattr(self.game_manager, "active_telemetry_adapter", None)
+                        if adapter_fl_v is not None and hasattr(adapter_fl_v, "get_state_flags"):
+                            try:
+                                ad_flags_fl = adapter_fl_v.get_state_flags() or {}
+                            except Exception:
+                                ad_flags_fl = {}
+                    not_in_main_ship = any(
+                        bool((state_snapshot.get(k) if isinstance(state_snapshot, dict) else None) is True)
+                        or bool(ad_flags_fl.get(k) is True)
+                        for k in ("in_srv", "in_fighter", "on_foot")
+                    )
+                    if not_in_main_ship:
+                        logger.debug("[TRIGGERS] Suppressed '%s' while not in main ship (SRV/Nomad, Fighter, or On Foot).", rule_name)
+                        return {
+                            "status": "suppressed_not_in_main_ship",
+                            "rule": rule_name,
+                            "message": "Suppressed ship fuel warning while in SRV/Nomad, Fighter, or On Foot.",
+                        }
                     if scooping_fuel:
                         logger.debug("[TRIGGERS] Suppressed '%s' while actively scooping fuel.", rule_name)
                         return {
@@ -2711,6 +2835,7 @@ class CompanionChitChatManager:
             "session_id": session_id,
             "scanned_targets": {},
             "own_crew_nod_done": False,
+            "own_ship_nod_done": False,
         }
         try:
             if os.path.isfile(path):
@@ -2722,6 +2847,7 @@ class CompanionChitChatManager:
                         "session_id": session_id,
                         "scanned_targets": dict(targets) if isinstance(targets, dict) else {},
                         "own_crew_nod_done": bool(data.get("own_crew_nod_done", False)),
+                        "own_ship_nod_done": bool(data.get("own_ship_nod_done", False)),
                     }
         except Exception as e:
             logger.debug("[CHITCHAT] Failed loading session scan log: %s", e)
@@ -3347,7 +3473,7 @@ class CompanionChitChatManager:
         # Dedicated Target / Ship Scan Commentary (e.g. ShipTargeted ScanStage >= 3 or generic target_scan events)
         ev_low = str(event_type or "").strip().lower()
         is_target_scan = bool(
-            ev_low in ("shiptargeted", "target_scan", "ship_scan")
+            ev_low in ("shiptargeted", "shiptargetted", "target_scan", "ship_scan")
             or (ev_dict.get("TargetLocked") is True and ev_dict.get("ScanStage") is not None)
         )
         if is_target_scan:
@@ -3372,15 +3498,17 @@ class CompanionChitChatManager:
             if self._is_suppressed_by_companion(game_id):
                 return False
 
-            pilot = str(ev_dict.get("PilotName_Localised") or ev_dict.get("PilotName") or "").strip()
+            pilot_raw = str(ev_dict.get("PilotName") or "").strip()
+            pilot_loc = str(ev_dict.get("PilotName_Localised") or "").strip()
+            pilot = pilot_loc or pilot_raw
             ship = str(ev_dict.get("Ship_Localised") or ev_dict.get("Ship") or "").strip()
             raw_ship_code = str(ev_dict.get("Ship") or "").strip().lower()
             if not pilot and not ship:
                 return False
-            if pilot.startswith("$") and ev_dict.get("PilotName_Localised"):
-                pilot = str(ev_dict.get("PilotName_Localised")).strip()
+            if pilot.startswith("$") and pilot_loc:
+                pilot = pilot_loc
 
-            is_player = pilot.upper().startswith("CMDR ")
+            is_player, target_cmdr_name = _parse_cmdr_target(pilot_loc, pilot_raw)
             rank = str(ev_dict.get("PilotRank") or "").strip()
             legal = str(ev_dict.get("LegalStatus") or "").strip()
             bounty = ev_dict.get("Bounty")
@@ -3389,42 +3517,79 @@ class CompanionChitChatManager:
             shield = ev_dict.get("ShieldHealth")
             hull = ev_dict.get("HullHealth")
 
-            # Merge live adapter state when state_snapshot omits crew_name / slf_deployed
+            # Merge live adapter state for crew, commander identity, and vehicle context
             merged_state = dict(state_snapshot or {})
             adapter = getattr(self.game_manager, "active_telemetry_adapter", None) if self.game_manager else None
-            if adapter is not None and hasattr(adapter, "get_state") and (not merged_state.get("crew_name") or "slf_deployed" not in merged_state):
+            if adapter is not None and hasattr(adapter, "get_state"):
                 try:
                     ad_st = adapter.get_state() or {}
-                    for k_fb in ("crew_name", "slf_deployed", "slf_player_controlled"):
+                    for k_fb in (
+                        "crew_name",
+                        "slf_deployed",
+                        "slf_player_controlled",
+                        "commander_name",
+                        "in_srv",
+                        "in_fighter",
+                        "on_foot",
+                        "in_main_ship",
+                        "ship_type",
+                        "ship_display_name",
+                        "ship_name",
+                        "srv_type",
+                    ):
                         if k_fb not in merged_state or not merged_state.get(k_fb):
                             if k_fb in ad_st:
                                 merged_state[k_fb] = ad_st[k_fb]
                 except Exception:
                     pass
 
-            is_own_crew = False
-            if pilot and not is_player:
-                try:
-                    from core.game_macro_runner import _extract_profile_npc_names
-                    prof_obj = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else {}
-                    known_npcs = _extract_profile_npc_names(prof_obj or {}, merged_state)
-                    pilot_low = pilot.lower()
-                    pilot_tokens = {t.strip(".,!?;:\"'()") for t in pilot_low.split() if len(t.strip(".,!?;:\"'()")) >= 3}
-                    for npc_tok in known_npcs:
-                        nl = str(npc_tok or "").strip().lower()
-                        if not nl:
-                            continue
-                        if nl == pilot_low or (len(nl) >= 4 and (nl in pilot_low or nl in pilot_tokens)):
-                            is_own_crew = True
-                            break
-                except Exception:
-                    pass
+            prof_obj = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else {}
+            own_cmdr_name = _normalize_commander_name(merged_state.get("commander_name"))
+            if not own_cmdr_name:
+                radio = getattr(self.game_manager, "ambient_radio", None) if self.game_manager else None
+                if radio is not None and hasattr(radio, "_get_ctx"):
+                    try:
+                        own_cmdr_name = _normalize_commander_name((radio._get_ctx(game_id) or {}).get("commander_name"))
+                    except Exception:
+                        pass
+            if not own_cmdr_name and isinstance(prof_obj, dict):
+                own_cmdr_name = _normalize_commander_name(prof_obj.get("commander_name"))
+
+            known_npcs: List[str] = []
+            try:
+                from core.game_macro_runner import _extract_profile_npc_names
+                known_npcs = _extract_profile_npc_names(prof_obj or {}, merged_state)
+            except Exception:
+                known_npcs = []
+            npc_crew_display_name = (
+                str(merged_state.get("crew_name") or "").strip()
+                or (str(known_npcs[0]).strip() if known_npcs else "")
+            )
+
+            is_slf_target = _is_slf_ship(raw_ship_code, ship)
+            is_own_cmdr_target = bool(
+                is_player
+                and own_cmdr_name
+                and target_cmdr_name
+                and own_cmdr_name.lower() == target_cmdr_name.lower()
+            )
+            is_own_ship = bool(is_own_cmdr_target and not is_slf_target)
+            is_own_crew = bool(is_own_cmdr_target and is_slf_target)
+
+            if not is_own_crew and pilot and not is_player:
+                pilot_low = pilot.lower()
+                pilot_tokens = {t.strip(".,!?;:\"'()") for t in pilot_low.split() if len(t.strip(".,!?;:\"'()")) >= 3}
+                for npc_tok in known_npcs:
+                    nl = str(npc_tok or "").strip().lower()
+                    if not nl:
+                        continue
+                    if nl == pilot_low or (len(nl) >= 4 and (nl in pilot_low or nl in pilot_tokens)):
+                        is_own_crew = True
+                        break
 
             # Heuristic fallback: if our NPC SLF is deployed and we target a Clean allied SLF with no bounty
             if not is_own_crew and not is_player and merged_state.get("slf_deployed") and not merged_state.get("slf_player_controlled"):
-                slf_tokens = ("empire_fighter", "federation_fighter", "independent_fighter", "gdn_hybrid_fighter", "gu-97", "f63 condor", "taipan", "trident", "javelin", "lance")
-                ship_chk = f"{raw_ship_code} {ship.lower()}"
-                if any(tok in ship_chk for tok in slf_tokens) and (not legal or legal.lower() == "clean") and not bounty:
+                if is_slf_target and (not legal or legal.lower() == "clean") and not bounty:
                     is_own_crew = True
 
             now = time.time()
@@ -3455,12 +3620,20 @@ class CompanionChitChatManager:
                 scan_log = self._load_session_scan_log(game_id)
                 scanned_targets = scan_log["scanned_targets"]
 
-                if is_own_crew:
+                if is_own_ship:
+                    # Single playful crew nod per session when targeting our own mothership
+                    if scan_log.get("own_ship_nod_done"):
+                        return False
+                    scan_log["own_ship_nod_done"] = True
+                    scanned_targets[f"own_ship:{target_key}"] = now
+                    self._save_session_scan_log(game_id, scan_log)
+                    self._last_ship_scan_ts = now
+                elif is_own_crew:
                     # Single friendly nod per session for our own SLF pilot; silent on all repeat scans
                     if scan_log.get("own_crew_nod_done"):
                         return False
                     scan_log["own_crew_nod_done"] = True
-                    scanned_targets[target_key] = now
+                    scanned_targets[f"own_crew:{target_key}"] = now
                     self._save_session_scan_log(game_id, scan_log)
                     self._last_ship_scan_ts = now
                 else:
@@ -3473,45 +3646,98 @@ class CompanionChitChatManager:
                     self._save_session_scan_log(game_id, scan_log)
                     self._last_ship_scan_ts = now
 
-            facts = []
-            if pilot:
-                facts.append(f"Pilot={'Human player ' + pilot if is_player else pilot}")
-            if is_own_crew:
-                facts.append("Relation=OUR HIRED NPC CREW / DEPLOYED FIGHTER PILOT (friendly wingman — NOT an enemy or stranger)")
-            if ship:
-                facts.append(f"Ship={ship}")
-            if rank:
-                facts.append(f"Rank={rank}")
-            if legal:
-                facts.append(f"Status={legal}")
-            if bounty:
-                try:
-                    facts.append(f"Bounty={int(bounty):,} cr")
-                except Exception:
-                    facts.append(f"Bounty={bounty}")
-            if shield is not None:
-                try:
-                    s_pct = round(float(shield))
-                    facts.append("Shields=NONE (0%, shieldless!)" if s_pct <= 0 else f"Shields={s_pct}%")
-                except Exception:
-                    pass
-            if hull is not None:
-                try:
-                    facts.append(f"Hull={round(float(hull))}%")
-                except Exception:
-                    pass
-            if faction:
-                facts.append(f"Faction={faction}")
-            if power:
-                facts.append(f"Power={power}")
+            if is_own_ship:
+                facts = [
+                    f"Relation=OUR OWN MOTHERSHIP (belongs to Commander {own_cmdr_name} — NOT another commander or stranger)"
+                ]
+                if ship:
+                    facts.append(f"Ship={ship}")
+                if shield is not None:
+                    try:
+                        s_pct = round(float(shield))
+                        facts.append("Shields=NONE (0%, shieldless!)" if s_pct <= 0 else f"Shields={s_pct}%")
+                    except Exception:
+                        pass
+                if hull is not None:
+                    try:
+                        facts.append(f"Hull={round(float(hull))}%")
+                    except Exception:
+                        pass
 
-            if is_own_crew:
+                vehicle_label = _resolve_current_vehicle_label(merged_state)
+                if vehicle_label == "on foot":
+                    vehicle_clause = " while the Commander is out on foot"
+                elif vehicle_label:
+                    vehicle_clause = f" while the Commander is out in {vehicle_label}"
+                else:
+                    vehicle_clause = ""
+                play_vehicle = vehicle_label if (vehicle_label and vehicle_label != "on foot") else "the rover"
                 scan_prompt = (
-                    f"[IN-GAME TARGET SCAN] "
-                    f"Sensors just scanned our OWN deployed hired NPC fighter pilot: {', '.join(facts)}. "
-                    f"Give her ONE brief, friendly 1-sentence nod as our friendly crewmate/SLF wingman (e.g., checking her shields/hull or wishing her good hunting — NEVER treat her as an unknown contact or enemy)."
+                    f"[IN-GAME TARGET SCAN — OWN MOTHERSHIP] "
+                    f"The Commander just targeted our OWN ship ({ship or 'our ship'}){vehicle_clause}: {', '.join(facts)}. "
+                    f"CRITICAL: This is OUR OWN ship belonging to the Commander — NEVER comment that it belongs to another commander or treat it as an outside contact! "
+                    f"Give ONE warm, playful 1-sentence in-character crew check-in from aboard our ship "
+                    f"(e.g., letting them know we're keeping the coffee hot for when they get back, telling them to let us know when they're done playing in {play_vehicle}, "
+                    f"or joking about keeping the helm warm — vary it naturally)."
+                )
+            elif is_own_crew:
+                crew_label = npc_crew_display_name or (pilot if (pilot and not is_player) else "our hired NPC fighter pilot")
+                facts = [
+                    f"Pilot={crew_label}",
+                    "Relation=OUR OWN HIRED NPC CREW / DEPLOYED FIGHTER PILOT (friendly wingman — NOT another Commander, enemy, or stranger)",
+                ]
+                if ship:
+                    facts.append(f"Ship={ship}")
+                if shield is not None:
+                    try:
+                        s_pct = round(float(shield))
+                        facts.append("Shields=NONE (0%, shieldless!)" if s_pct <= 0 else f"Shields={s_pct}%")
+                    except Exception:
+                        pass
+                if hull is not None:
+                    try:
+                        facts.append(f"Hull={round(float(hull))}%")
+                    except Exception:
+                        pass
+                pilot_ref = f" ({npc_crew_display_name})" if npc_crew_display_name else ""
+                scan_prompt = (
+                    f"[IN-GAME TARGET SCAN — OWN SLF PILOT] "
+                    f"Sensors just scanned our OWN deployed hired NPC fighter pilot{pilot_ref}: {', '.join(facts)}. "
+                    f"CRITICAL: This is OUR OWN hired NPC crewmate flying our deployed fighter — NEVER treat her as another Commander, an Elite Powerplay contact, or an enemy! "
+                    f"Give her ONE brief, friendly 1-sentence nod as our friendly crewmate/SLF wingman "
+                    f"(e.g., checking her shields/hull, greeting {npc_crew_display_name or 'her'} by name, or wishing her good hunting)."
                 )
             else:
+                facts = []
+                if pilot:
+                    facts.append(f"Pilot={'Human player ' + pilot if is_player else pilot}")
+                if ship:
+                    facts.append(f"Ship={ship}")
+                if rank:
+                    facts.append(f"Rank={rank}")
+                if legal:
+                    facts.append(f"Status={legal}")
+                if bounty:
+                    try:
+                        facts.append(f"Bounty={int(bounty):,} cr")
+                    except Exception:
+                        facts.append(f"Bounty={bounty}")
+                if shield is not None:
+                    try:
+                        s_pct = round(float(shield))
+                        facts.append("Shields=NONE (0%, shieldless!)" if s_pct <= 0 else f"Shields={s_pct}%")
+                    except Exception:
+                        pass
+                if hull is not None:
+                    try:
+                        facts.append(f"Hull={round(float(hull))}%")
+                    except Exception:
+                        pass
+                if faction:
+                    facts.append(f"Faction={faction}")
+                if power:
+                    facts.append(f"Power={power}")
+
                 scan_prompt = (
                     f"[IN-GAME TARGET SCAN] "
                     f"Sensors just completed a full scan on target: {', '.join(facts)}. "

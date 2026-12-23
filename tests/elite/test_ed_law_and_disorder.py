@@ -494,6 +494,34 @@ class TestEliteLawAndDisorder(unittest.TestCase):
         for req_ev in ("Docked", "DockingRequested", "DockingGranted", "ApproachSettlement"):
             self.assertIn(req_ev, handled_events)
 
+    def test_shiptargeted_bounty_callout_skips_own_ship(self):
+        emitted = []
+        eng = _callouts.EliteCalloutsEngine(
+            game_manager=_FakeGM(),
+            callout_dispatcher=lambda p: emitted.append(p),
+            dedup_window_sec=0.0,
+        )
+        try:
+            eng.handle_telemetry_event(
+                "elite_dangerous",
+                "ShipTargeted",
+                {
+                    "event": "ShipTargeted",
+                    "TargetLocked": True,
+                    "ScanStage": 3,
+                    "PilotName": "$RolePanel2_crew; $cmdr_decorate:#name=Retholtz;",
+                    "PilotName_Localised": "Crew CMDR Retholtz",
+                    "Ship": "explorer_nx",
+                    "Ship_Localised": "Caspian Explorer",
+                    "GlobalBounty": 250000,
+                    "LegalStatus": "Wanted",
+                },
+                state_snapshot={"commander_name": "Retholtz"},
+            )
+            self.assertEqual(len(emitted), 0)
+        finally:
+            eng.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

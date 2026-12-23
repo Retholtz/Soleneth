@@ -39,6 +39,7 @@ GAME_COMPACTOR_PROMPT = """Summarize the active in-game co-pilot context and tac
 - KEY RECENT DECISIONS & TACTICAL DIRECTIVES: Critical rules, navigation choices, or commands given in the last 10 minutes.
 - NOTABLE DISCOVERIES/INTEL: Landmarks, items, or clues mentioned recently.
 
+Preserve exact recent system/planet/moon designations (e.g., '59 Virginis 7 g a'), target biologicals/species/commodities, and current destination verbatim so short spoken follow-ups resolve cleanly.
 Omit conversational pleasantries, greetings, and system metadata. Output only the structured facets above."""
 
 TTRPG_COMPACTOR_PROMPT = """Summarize the active tabletop roleplaying campaign state into the following structured Game Master working-memory facets (keep each concise and under 25 words):
@@ -242,16 +243,52 @@ class SessionLifecycleManager:
         """Returns seconds elapsed since current session started."""
         return time.time() - self.session_start_time
 
+    def get_seed_turns_for_chat(
+        self,
+        max_turns: int = 6,
+        max_chars_per_turn: int = 800,
+    ) -> List[Dict[str, str]]:
+        """
+        Returns recent sanitized conversation turns normalized for `client.chats.create(history=...)`:
+        strictly alternating `user` -> `model` roles, starting with `user` and ending with `model`.
+        """
+        raw = self.get_active_context_turns()
+        if not raw or max_turns <= 0:
+            return []
+        recent = raw[-int(max_turns):]
+        normalized: List[Dict[str, str]] = []
+        for t in recent:
+            raw_role = str(t.get("role") or "").strip().lower()
+            role = "model" if raw_role in ("assistant", "model") else "user"
+            text = str(t.get("content") or "").strip()
+            if not text:
+                continue
+            if max_chars_per_turn > 0 and len(text) > max_chars_per_turn:
+                text = text[:max_chars_per_turn].rstrip() + "..."
+            if normalized and normalized[-1]["role"] == role:
+                merged = f"{normalized[-1]['content']}\n{text}"
+                if max_chars_per_turn > 0 and len(merged) > max_chars_per_turn:
+                    merged = merged[:max_chars_per_turn].rstrip() + "..."
+                normalized[-1]["content"] = merged
+            else:
+                normalized.append({"role": role, "content": text})
+        while normalized and normalized[0]["role"] != "user":
+            normalized.pop(0)
+        while normalized and normalized[-1]["role"] != "model":
+            normalized.pop()
+        return normalized
+
     def needs_rotation(
         self,
         duration_override: Optional[float] = None,
         turns_override: Optional[int] = None,
+        tool_chars_override: Optional[int] = None,
     ) -> bool:
         """
         Checks whether the session has reached the rotation threshold:
           - turn_count >= turns_override (or configured limit)
           - duration >= duration_override (or configured limit)
-          - tool execution chars >= configured limit
+          - tool execution chars >= tool_chars_override (or configured limit)
         """
         with self._lock:
             if self.rotation_in_progress:
@@ -268,8 +305,9 @@ class SessionLifecycleManager:
                 logger.info(f"[LIFECYCLE] NEEDS_ROTATION: elapsed ({elapsed:.0f}s) >= threshold ({max_dur:.0f}s)")
                 return True
 
-            if self.tool_execution_chars >= self.rotation_threshold_tool_chars:
-                logger.info(f"[LIFECYCLE] NEEDS_ROTATION: tool_chars ({self.tool_execution_chars}) >= threshold ({self.rotation_threshold_tool_chars})")
+            max_tool_chars = int(tool_chars_override) if tool_chars_override is not None else self.rotation_threshold_tool_chars
+            if self.tool_execution_chars >= max_tool_chars:
+                logger.info(f"[LIFECYCLE] NEEDS_ROTATION: tool_chars ({self.tool_execution_chars}) >= threshold ({max_tool_chars})")
                 return True
 
             return False

@@ -210,6 +210,81 @@ class TestTwoTierMemorySystem(unittest.IsolatedAsyncioTestCase):
         self.assertIn("search_copilot_log", instruction)
         engine.stop()
 
+    def test_needs_rotation_tool_chars_override_and_seed_turns(self):
+        """Verifies tool_chars_override and alternating user->model seed turn normalization."""
+        self.lifecycle.record_tool_chars(25000)
+        self.assertTrue(self.lifecycle.needs_rotation())
+        self.assertFalse(self.lifecycle.needs_rotation(tool_chars_override=60000))
+        self.assertTrue(self.lifecycle.needs_rotation(tool_chars_override=20000))
+
+        self.lifecycle.record_turn("assistant", "Orphan leading model reply")
+        self.lifecycle.record_turn("user", "Where should we go in 59 Virginis?")
+        self.lifecycle.record_turn("assistant", "Head to 59 Virginis 7 g a for Frutexa Acus.")
+        self.lifecycle.record_turn("user", "What about 7 e?")
+        self.lifecycle.record_turn("assistant", "7 e has Frutexa Acus and Tubus Compagibus.")
+        self.lifecycle.record_turn("user", "Trailing unanswered user turn")
+
+        seed = self.lifecycle.get_seed_turns_for_chat(max_turns=6)
+        self.assertEqual([t["role"] for t in seed], ["user", "model", "user", "model"])
+        self.assertIn("59 Virginis 7 g a", seed[1]["content"])
+
+    def test_execute_turn_modular_preserves_compacted_summary(self):
+        """Verifies _execute_turn_modular carries last_summary in both Economy and non-Economy modes."""
+        from core.engine import SolenethEngine
+
+        eng = SolenethEngine.__new__(SolenethEngine)
+        eng.session_lifecycle = SessionLifecycleManager(chats_dir=self.chats_dir)
+        eng.session_lifecycle.last_summary = (
+            "- LOCATION & VESSEL/STATUS: 59 Virginis 7 g a\n"
+            "- NOTABLE DISCOVERIES/INTEL: Frutexa Acus and Tubus Compagibus"
+        )
+        eng._frozen_economy_sys_inst = ""
+        eng._frozen_economy_gid = ""
+        eng._frozen_economy_summary = ""
+        eng._reset_context_flag = False
+        eng.config_getter = lambda: {"api": {"temperature": 0.7}}
+        eng._get_active_cortex_profile = lambda: "gemini-3.8-flash:instant"
+        eng._get_user_personality_instruction = lambda: ""
+        eng._build_system_instruction = lambda: "BASE_SYSTEM_PROMPT"
+        eng._filter_tools_for_workspace = lambda tools: tools
+        eng._resolve_dynamic_thinking_budget = lambda _p: ("none", 0)
+        eng.is_effective_game_mode_active = lambda: True
+        eng.is_ttrpg_session_active = lambda: False
+        eng.is_game_economy_mode_active = lambda: True
+        eng.dispatcher = MagicMock()
+        eng.dispatcher.get_routed_tool_declarations.return_value = []
+        eng.game_mgr = MagicMock()
+        eng.game_mgr.data = {"active_profile": "elite_dangerous_64"}
+        eng.game_engine = MagicMock()
+        eng.game_engine.build_system_instruction.return_value = "STATIC_GAME_BASE"
+
+        # Economy Mode: compacted summary injected and stays frozen across turns until summary changes
+        cfg1 = eng._execute_turn_modular("What do we want on GA again?")
+        self.assertIn("59 Virginis 7 g a", cfg1.system_instruction)
+        self.assertIn("ACTIVE IN-GAME TACTICAL STATE", cfg1.system_instruction)
+        self.assertEqual(eng.game_engine.build_system_instruction.call_count, 1)
+
+        cfg2 = eng._execute_turn_modular("Still there?")
+        self.assertEqual(cfg1.system_instruction, cfg2.system_instruction)
+        self.assertEqual(eng.game_engine.build_system_instruction.call_count, 1)
+
+        # Updating last_summary triggers a rebuild in Economy Mode
+        eng.session_lifecycle.last_summary = "- LOCATION: LFT 601 A 4\n- TARGET: Stratum Tectonicas"
+        cfg3 = eng._execute_turn_modular("Next stop?")
+        self.assertIn("LFT 601 A 4", cfg3.system_instruction)
+        self.assertEqual(eng.game_engine.build_system_instruction.call_count, 2)
+
+        # Clearing last_summary removes it cleanly
+        eng.session_lifecycle.last_summary = ""
+        cfg4 = eng._execute_turn_modular("New task")
+        self.assertNotIn("LFT 601 A 4", cfg4.system_instruction)
+
+        # Non-Economy Mode: also carries last_summary when present
+        eng.is_game_economy_mode_active = lambda: False
+        eng.session_lifecycle.last_summary = "- TARGET: Concha Biconcavis on Nitrogen world"
+        cfg5 = eng._execute_turn_modular("Remind me")
+        self.assertIn("Concha Biconcavis", cfg5.system_instruction)
+
 
 if __name__ == "__main__":
     unittest.main()

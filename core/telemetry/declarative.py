@@ -137,6 +137,7 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
         self.on_poi_update: Optional[Callable[[str, Dict[str, Any]], None]] = None
         self._last_threshold_values: Dict[str, float] = {}
         self._last_ratio_denominators: Dict[str, Tuple[float, float]] = {}
+        self._forbid_flag_cleared_at: Dict[str, float] = {}
         self._last_route_destination: Optional[str] = None
         self._nav_route_systems: List[str] = []
 
@@ -724,6 +725,9 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                             self.state[state_key] = val
 
                 now_status_ts = time.time()
+                for fname, was_set in prev_flags.items():
+                    if was_set is True and not bool(self.flags.get(fname, False)):
+                        self._forbid_flag_cleared_at[fname] = now_status_ts
 
                 # Optional declarative computed percentage/ratios (e.g. fuel_pct = fuel_main / fuel_capacity * 100)
                 computed_ratios = self._tel_cfg.get("computed_ratios") or {}
@@ -731,12 +735,25 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                     for out_key, rspec in computed_ratios.items():
                         if not isinstance(rspec, dict):
                             continue
+                        forbid_flags = [str(x).strip() for x in (rspec.get("forbid_flags") or []) if str(x or "").strip()]
+                        if forbid_flags and any(bool(self.flags.get(ff, False)) for ff in forbid_flags):
+                            stale_suffix = f":{out_key}"
+                            for stale_k in [k for k in self._last_threshold_values if k.endswith(stale_suffix)]:
+                                self._last_threshold_values.pop(stale_k, None)
+                            continue
                         num = self.state.get(str(rspec.get("numerator") or ""))
                         den = self.state.get(str(rspec.get("denominator") or ""))
                         try:
                             num_f = float(num)
                             den_f = float(den)
                             if den_f > 0:
+                                ratio_grace = float(rspec.get("forbid_flags_grace_sec") or 6.0) if forbid_flags else 0.0
+                                if forbid_flags and num_f <= 0.0 and any(
+                                    (cleared_at := self._forbid_flag_cleared_at.get(ff, 0.0)) > 0.0
+                                    and (now_status_ts - cleared_at) < ratio_grace
+                                    for ff in forbid_flags
+                                ):
+                                    continue
                                 prev_den_entry = self._last_ratio_denominators.get(out_key)
                                 if prev_den_entry is None:
                                     self._last_ratio_denominators[out_key] = (den_f, 0.0)
@@ -766,6 +783,19 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                         sfield = str(tr.get("state_field") or "").strip()
                         if not ev_name or not sfield:
                             continue
+                        tkey = f"{ev_name}:{sfield}"
+                        forbid_flags = [str(x).strip() for x in (tr.get("forbid_flags") or []) if str(x or "").strip()]
+                        if forbid_flags:
+                            grace_sec = float(tr.get("forbid_flags_grace_sec") if tr.get("forbid_flags_grace_sec") is not None else 6.0)
+                            in_forbidden = any(bool(self.flags.get(ff, False)) for ff in forbid_flags)
+                            in_grace = any(
+                                (cleared_at := self._forbid_flag_cleared_at.get(ff, 0.0)) > 0.0
+                                and (now_status_ts - cleared_at) < grace_sec
+                                for ff in forbid_flags
+                            )
+                            if in_forbidden or in_grace:
+                                self._last_threshold_values.pop(tkey, None)
+                                continue
                         den_info = self._last_ratio_denominators.get(sfield)
                         if den_info and den_info[1] > 0.0 and (now_status_ts - den_info[1]) < 6.0:
                             continue
@@ -783,7 +813,6 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                             in_zone = True
                         if above is not None and cur_v > float(above):
                             in_zone = True
-                        tkey = f"{ev_name}:{sfield}"
                         prev_v = self._last_threshold_values.get(tkey)
                         if in_zone and (prev_v is None or abs(cur_v - prev_v) >= 1.0):
                             self._last_threshold_values[tkey] = cur_v

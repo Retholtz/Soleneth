@@ -750,6 +750,79 @@ class TestEDJournalIndexer(unittest.TestCase):
                 ext.stop()
                 indexer.stop()
 
+    def test_unsold_data_itemized_breakdown_new_vs_established_and_was_mapped_latch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            indexer = JournalIndexer(db_path=os.path.join(tmp, "history.db"), journal_dir=os.path.join(tmp, "journals"))
+            try:
+                # 1. Established populated system (Merti, Pop=52271): WasMapped latches True across scans, no 1st bonuses
+                indexer.process_live_event("FSDJump", {"event": "FSDJump", "timestamp": "2026-12-23T16:50:00Z", "StarSystem": "Merti", "Population": 52271})
+                indexer.process_live_event("Scan", {
+                    "event": "Scan", "timestamp": "2026-12-23T16:51:24Z", "ScanType": "AutoScan",
+                    "StarSystem": "Merti", "BodyName": "Merti 4 a", "BodyID": 5,
+                    "PlanetClass": "Icy body", "WasDiscovered": True, "WasMapped": True, "WasFootfalled": False,
+                })
+                indexer.process_live_event("Scan", {
+                    "event": "Scan", "timestamp": "2026-12-23T16:52:26Z", "ScanType": "Detailed",
+                    "StarSystem": "Merti", "BodyName": "Merti 4 a", "BodyID": 5,
+                    "PlanetClass": "Icy body", "WasDiscovered": True, "WasMapped": False, "WasFootfalled": False,
+                })
+                indexer.process_live_event("SAAScanComplete", {
+                    "event": "SAAScanComplete", "timestamp": "2026-12-23T16:52:27Z",
+                    "StarSystem": "Merti", "BodyName": "Merti 4 a", "BodyID": 5, "ProbesUsed": 4, "EfficiencyTarget": 6,
+                })
+                indexer.process_live_event("ScanOrganic", {
+                    "event": "ScanOrganic", "timestamp": "2026-12-23T16:56:07Z",
+                    "ScanType": "Analyse", "Genus_Localised": "Fonticulua", "Species_Localised": "Fonticulua Segmentatus",
+                    "StarSystem": "Merti", "Body": 5,
+                })
+                u1 = indexer.get_unsold_data()
+                self.assertEqual(u1["unsold_exobio_regular_count"], 1)
+                self.assertEqual(u1["unsold_exobio_ff_count"], 0)
+                self.assertEqual(u1["unsold_exobio_base_cr"], 19_010_800)
+                self.assertEqual(u1["unsold_exobio_ff_bonus_cr"], 0)
+                self.assertEqual(u1["unsold_exobio_cr"], 19_010_800)
+                self.assertEqual(u1["unsold_carto_established_bodies"], 1)
+                self.assertEqual(u1["unsold_carto_new_bodies"], 0)
+                self.assertEqual(u1["unsold_carto_first_discovered_cr"], 0)
+                self.assertEqual(u1["unsold_carto_first_mapped_cr"], 0)
+                self.assertEqual(u1["unsold_carto_efficiency_cr"], 2_000)
+
+                # 2. Uninhabited new system (Pop=0): awards First Footfall + First Discovered + First Mapped + Efficiency
+                indexer.process_live_event("FSDJump", {"event": "FSDJump", "timestamp": "2026-12-23T17:00:00Z", "StarSystem": "Dryao Chrea AA-A h1", "Population": 0})
+                indexer.process_live_event("Scan", {
+                    "event": "Scan", "timestamp": "2026-12-23T17:01:00Z", "ScanType": "Detailed",
+                    "StarSystem": "Dryao Chrea AA-A h1", "BodyName": "Dryao Chrea AA-A h1 1", "BodyID": 1,
+                    "PlanetClass": "High metal content body", "TerraformState": "Terraformable",
+                    "WasDiscovered": False, "WasMapped": False, "WasFootfalled": False,
+                })
+                indexer.process_live_event("SAAScanComplete", {
+                    "event": "SAAScanComplete", "timestamp": "2026-12-23T17:02:00Z",
+                    "StarSystem": "Dryao Chrea AA-A h1", "BodyName": "Dryao Chrea AA-A h1 1", "BodyID": 1,
+                    "ProbesUsed": 5, "EfficiencyTarget": 6,
+                })
+                indexer.process_live_event("ScanOrganic", {
+                    "event": "ScanOrganic", "timestamp": "2026-12-23T17:05:00Z",
+                    "ScanType": "Analyse", "Genus_Localised": "Stratum", "Species_Localised": "Stratum Tectonicas",
+                    "StarSystem": "Dryao Chrea AA-A h1", "Body": 1,
+                })
+                u2 = indexer.get_unsold_data()
+                self.assertEqual(u2["unsold_exobio_ff_count"], 1)
+                self.assertEqual(u2["unsold_exobio_regular_count"], 1)
+                self.assertEqual(u2["unsold_exobio_ff_bonus_cr"], 19_010_800 * 4)
+                self.assertEqual(u2["unsold_carto_new_bodies"], 1)
+                self.assertEqual(u2["unsold_carto_established_bodies"], 1)
+                self.assertGreater(u2["unsold_carto_first_discovered_cr"], 0)
+                self.assertGreater(u2["unsold_carto_first_mapped_cr"], 0)
+
+                # 3. Sell resets both breakdown sets cleanly
+                indexer.process_live_event("SellExplorationData", {"event": "SellExplorationData", "timestamp": "2026-12-23T17:20:00Z"})
+                indexer.process_live_event("SellOrganicData", {"event": "SellOrganicData", "timestamp": "2026-12-23T17:20:01Z"})
+                u3 = indexer.get_unsold_data()
+                for k, v in u3.items():
+                    self.assertEqual(v, 0, f"Expected {k} to reset to 0, got {v}")
+            finally:
+                indexer.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

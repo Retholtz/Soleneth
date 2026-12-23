@@ -2864,7 +2864,25 @@
             </div>
             <div class="unsold-risk-pill ${unsoldTotal > 0 ? 'has-risk' : ''}">
               <span style="color:var(--dim);text-transform:uppercase;font-size:0.66rem;font-weight:700;">Unsold Data at Risk</span>
-              <strong style="color:${unsoldTotal > 0 ? 'var(--amber-bright)' : 'inherit'};">${formatCreditsShort(unsoldTotal)} (Exo ${formatCreditsShort(unsold.unsold_exobio_cr || 0)} • Carto ${formatCreditsShort(unsold.unsold_carto_cr || 0)})</strong>
+              <strong style="color:${unsoldTotal > 0 ? 'var(--amber-bright)' : 'inherit'};">${formatCreditsShort(unsoldTotal)}</strong>
+              <div style="font-size:0.64rem;color:var(--dim);margin-top:2px;line-height:1.35;">
+                ${(() => {
+                  const exoTot = Number(unsold.unsold_exobio_cr || 0);
+                  const exoFf = Number(unsold.unsold_exobio_ff_bonus_cr || 0);
+                  const exoFfCnt = Number(unsold.unsold_exobio_ff_count || 0);
+                  const exoRegCnt = Number(unsold.unsold_exobio_regular_count || 0);
+                  const exoCnt = Number(unsold.unsold_exobio_count || (exoFfCnt + exoRegCnt));
+                  const cartoTot = Number(unsold.unsold_carto_cr || 0);
+                  const carto1st = Number(unsold.unsold_carto_first_discovered_cr || 0) + Number(unsold.unsold_carto_first_mapped_cr || 0);
+                  const cartoNew = Number(unsold.unsold_carto_new_bodies || 0);
+                  const cartoEst = Number(unsold.unsold_carto_established_bodies || 0);
+                  const bTxt = exoFf > 0
+                    ? `Bio: ${formatCreditsShort(exoTot)} (+${formatCreditsShort(exoFf)} FF • ${exoFfCnt} FF, ${exoRegCnt} reg)`
+                    : `Bio: ${formatCreditsShort(exoTot)} (${exoRegCnt || exoCnt} reg)`;
+                  const eTxt = `Expl: ${formatCreditsShort(cartoTot)}${carto1st > 0 ? ` (+${formatCreditsShort(carto1st)} 1st)` : ''} • ${cartoNew} new, ${cartoEst} est`;
+                  return `${esc(bTxt)}<br>${esc(eTxt)}`;
+                })()}
+              </div>
             </div>
           </div>
           <div class="card">

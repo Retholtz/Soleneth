@@ -4113,6 +4113,7 @@
       "supercruise": false,
       "ship_type": "Unknown",
       "ship_name": "Unknown",
+      "srv_type": null,
       "ship_pad_size": "M",
       "needs_large_pad": false,
       "star_pos": null,
@@ -4626,6 +4627,7 @@
               "independant_trader": "Keelback",
               "krait_light": "Krait Phantom",
               "krait_mkii": "Krait Mark II",
+              "lander01": "Nomad",
               "mamba": "Mamba",
               "mandalay": "Mandalay",
               "orca": "Orca",
@@ -4635,6 +4637,8 @@
               "python": "Python",
               "python_nx": "Python Mark II",
               "sidewinder": "Sidewinder",
+              "testbuggy": "Scarab",
+              "combat_multicrew_srv_01": "Scorpion",
               "type6": "Type-6 Transporter",
               "type6_military": "Keelback",
               "type7": "Type-7 Transporter",
@@ -5102,6 +5106,7 @@
               "independant_trader": "Keelback",
               "krait_light": "Krait Phantom",
               "krait_mkii": "Krait Mark II",
+              "lander01": "Nomad",
               "mamba": "Mamba",
               "mandalay": "Mandalay",
               "orca": "Orca",
@@ -5111,6 +5116,8 @@
               "python": "Python",
               "python_nx": "Python Mark II",
               "sidewinder": "Sidewinder",
+              "testbuggy": "Scarab",
+              "combat_multicrew_srv_01": "Scorpion",
               "type6": "Type-6 Transporter",
               "type6_military": "Keelback",
               "type7": "Type-7 Transporter",
@@ -5156,6 +5163,39 @@
           "slf_deployed": false,
           "slf_player_controlled": false
         }
+      },
+      {
+        "events": [
+          "LaunchSRV"
+        ],
+        "set_state": {
+          "srv_type": {
+            "path": [
+              "SRVType_Localised",
+              "SRVType"
+            ]
+          }
+        },
+        "derived_rules": [
+          {
+            "source_state": "srv_type",
+            "target_state": "srv_type",
+            "fallback_to_source": true,
+            "value_map": {
+              "lander01": "Nomad",
+              "testbuggy": "Scarab",
+              "combat_multicrew_srv_01": "Scorpion"
+            }
+          }
+        ]
+      },
+      {
+        "events": [
+          "DockSRV"
+        ],
+        "clear_state": [
+          "srv_type"
+        ]
       },
       {
         "events": [
@@ -5320,6 +5360,7 @@
               "krait_light": "Krait Phantom",
               "krait_mkii": "Krait Mark II",
               "lakonminer": "Type-11 Prospector",
+              "lander01": "Nomad",
               "mamba": "Mamba",
               "mandalay": "Mandalay",
               "mediumsmuggler01": "Copperhead",
@@ -5333,6 +5374,8 @@
               "python_nx": "Python Mark II",
               "sidewinder": "Sidewinder",
               "smallcombat01_nx": "Kestrel Mark II",
+              "testbuggy": "Scarab",
+              "combat_multicrew_srv_01": "Scorpion",
               "type6": "Type-6 Transporter",
               "type6_military": "Keelback",
               "type7": "Type-7 Transporter",

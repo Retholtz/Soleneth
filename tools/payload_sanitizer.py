@@ -204,6 +204,7 @@ EXEMPT_TOOLS = {
     "query_system_intel",
     "query_commander_history",
     "query_underworld",
+    "manage_active_route",
     "get_current_game_telemetry",
     "get_trade_profit_summary",
 }

@@ -659,6 +659,81 @@ class TestEliteCalloutsAndBookmarks(unittest.TestCase):
             finally:
                 indexer.stop()
 
+    def test_first_footfall_population_guard_and_fonticulua_segmentatus_value(self):
+        from assets.game_modules.elite_dangerous.callouts import EliteCalloutsEngine, estimate_species_value
+        from assets.game_modules.elite_dangerous.journal_indexer import JournalIndexer
+        self.assertEqual(estimate_species_value("Fonticulua Segmentatus", "Fonticulua"), 19_010_800)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gm = self._make_game_manager(os.path.join(tmp, "games"), roster_enabled=False)
+            indexer = JournalIndexer(
+                db_path=os.path.join(tmp, "history.db"),
+                journal_dir=os.path.join(tmp, "journals"),
+            )
+            try:
+                emitted = []
+                now_val = [200.0]
+                eng = EliteCalloutsEngine(
+                    game_manager=gm,
+                    journal_indexer=indexer,
+                    callout_dispatcher=lambda p: emitted.append(p),
+                    clock=lambda: now_val[0],
+                )
+
+                # Populated system (Merti, Pop=52271) with WasFootfalled=False -> NO First Footfall bonus
+                eng.handle_telemetry_event("elite_dangerous", "FSDJump", {"event": "FSDJump", "StarSystem": "Merti", "Population": 52271})
+                eng.handle_telemetry_event("elite_dangerous", "Scan", {
+                    "event": "Scan", "StarSystem": "Merti", "BodyName": "Merti 4 a", "BodyID": 5,
+                    "PlanetClass": "Icy body", "AtmosphereType": "NeonRich", "SurfaceTemperature": 64.0,
+                    "WasFootfalled": False, "Radius": 1_000_000.0,
+                })
+                eng.handle_telemetry_event("elite_dangerous", "ScanOrganic", {
+                    "event": "ScanOrganic", "timestamp": "2026-12-23T16:56:07Z",
+                    "ScanType": "Analyse", "Genus_Localised": "Fonticulua",
+                    "Species_Localised": "Fonticulua Segmentatus", "Body": 5,
+                })
+                self.assertEqual(len(emitted), 1)
+                self.assertIn("19.0m cr", emitted[0]["text"].lower())
+                self.assertNotIn("first footfall bonus", emitted[0]["text"].lower())
+
+                # Uninhabited system (Pop=0) with WasFootfalled=False -> genuine 5x First Footfall bonus (95.1M Cr)
+                now_val[0] += 10.0
+                eng.handle_telemetry_event("elite_dangerous", "FSDJump", {"event": "FSDJump", "StarSystem": "Deep Space X1", "Population": 0})
+                eng.handle_telemetry_event("elite_dangerous", "Scan", {
+                    "event": "Scan", "StarSystem": "Deep Space X1", "BodyName": "Deep Space X1 2 a", "BodyID": 2,
+                    "PlanetClass": "Icy body", "AtmosphereType": "Oxygen", "SurfaceTemperature": 150.0,
+                    "WasFootfalled": False, "Radius": 1_000_000.0,
+                })
+                eng.handle_telemetry_event("elite_dangerous", "ScanOrganic", {
+                    "event": "ScanOrganic", "timestamp": "2026-12-23T17:05:00Z",
+                    "ScanType": "Analyse", "Genus_Localised": "Fonticulua",
+                    "Species_Localised": "Fonticulua Segmentatus", "Body": 2,
+                })
+                self.assertEqual(len(emitted), 2)
+                self.assertIn("95.1m cr", emitted[1]["text"].lower())
+                self.assertIn("first footfall bonus", emitted[1]["text"].lower())
+
+                # Uninhabited system but body has Human surface signals -> NO First Footfall bonus
+                now_val[0] += 10.0
+                eng.handle_telemetry_event("elite_dangerous", "SAASignalsFound", {
+                    "event": "SAASignalsFound", "StarSystem": "Deep Space X1", "BodyName": "Deep Space X1 3 a", "BodyID": 3,
+                    "Signals": [{"Type": "$SAA_SignalType_Human;", "Type_Localised": "Human", "Count": 2}],
+                })
+                eng.handle_telemetry_event("elite_dangerous", "Scan", {
+                    "event": "Scan", "StarSystem": "Deep Space X1", "BodyName": "Deep Space X1 3 a", "BodyID": 3,
+                    "WasFootfalled": False, "Radius": 1_000_000.0,
+                })
+                eng.handle_telemetry_event("elite_dangerous", "ScanOrganic", {
+                    "event": "ScanOrganic", "timestamp": "2026-12-23T17:10:00Z",
+                    "ScanType": "Analyse", "Genus_Localised": "Fonticulua",
+                    "Species_Localised": "Fonticulua Segmentatus", "Body": 3,
+                })
+                self.assertEqual(len(emitted), 3)
+                self.assertIn("19.0m cr", emitted[2]["text"].lower())
+                self.assertNotIn("first footfall bonus", emitted[2]["text"].lower())
+            finally:
+                indexer.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

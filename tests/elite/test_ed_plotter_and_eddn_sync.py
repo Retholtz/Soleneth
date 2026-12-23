@@ -2161,6 +2161,337 @@ class TestRollingGalaxyPlotterAndCallouts(unittest.TestCase):
             self.assertEqual(res_err["routing_mode"], "spansh_spine")
             self.assertTrue(all(not h["is_macro_spine"] for h in res_err["route"]["hops"]))
 
+    def test_xeno_bio_predictions_sorting_and_compact_tool_payloads(self):
+        from core.game_extensions import load_bundled_extension
+        from unittest.mock import patch
+
+        callouts_mod = load_bundled_submodule("elite_dangerous", "callouts")
+        predict = callouts_mod.predict_high_value_bio
+        est_val = callouts_mod.estimate_species_value
+
+        # 1a. 59 Virginis 7 g a: Rocky Thin CO2 (151 K, 0.05 g) with Concha/Shrubs -> NO Concha Biconcavis
+        self.assertEqual(est_val("Concha Labiata"), 2_352_400)
+        self.assertEqual(est_val("Concha Biconcavis"), 19_010_800)
+        preds_7ga = predict(
+            {
+                "PlanetClass": "Rocky body",
+                "AtmosphereType": "CarbonDioxide",
+                "SurfaceTemperature": 151.0,
+                "SurfaceGravity": 0.491,
+            },
+            reported_genuses=["Bacterium", "Concha", "Shrubs", "Tussock"],
+        )
+        names_7ga = [p["species"] for p in preds_7ga]
+        self.assertNotIn("Concha Biconcavis", names_7ga)
+        self.assertIn("Frutexa Acus", names_7ga)
+
+        # 1b. Rocky Thin Nitrogen with Concha -> Concha Biconcavis (19.01M)
+        preds_n2 = predict(
+            {
+                "PlanetClass": "Rocky body",
+                "AtmosphereType": "Nitrogen",
+                "SurfaceTemperature": 150.0,
+                "SurfaceGravity": 0.5,
+            },
+            reported_genuses=["Concha"],
+        )
+        self.assertIn("Concha Biconcavis", [p["species"] for p in preds_n2])
+
+        # 1c. 59 Virginis 7 e: Rocky Thin CO2 (162 K, 0.086 g) with Frutexa + Tubus -> both 7.77M predicted
+        preds_7e = predict(
+            {
+                "PlanetClass": "Rocky body",
+                "AtmosphereType": "CarbonDioxide",
+                "SurfaceTemperature": 162.0,
+                "SurfaceGravity": 0.842,
+            },
+            reported_genuses=["Bacterium", "Frutexa", "Tubus", "Tussock"],
+        )
+        names_7e = [p["species"] for p in preds_7e]
+        self.assertIn("Frutexa Acus", names_7e)
+        self.assertIn("Tubus Compagibus", names_7e)
+
+        # 2. plot_xeno_survey passes min_value=7000000, sorts highest payout first, preserves distance_ly
+        captured_params = {}
+
+        def _fake_http(method, url, data=None, timeout_sec=15.0):
+            if url.endswith("/api/exobiology/route"):
+                captured_params.update(data or {})
+                return 200, {"job": "job-xeno-sort"}
+            if url.endswith("/api/results/job-xeno-sort"):
+                return 200, {
+                    "status": "ok",
+                    "result": [
+                        {
+                            "name": "59 Virginis",
+                            "distance": 18.5,
+                            "bodies": [
+                                {
+                                    "name": "59 Virginis 7 e",
+                                    "distance_to_arrival": 2825,
+                                    "landmarks": [
+                                        {"subtype": "Frutexa Acus", "value": 7_774_700},
+                                        {"subtype": "Bacterium Aurasus", "value": 1_000_000},
+                                    ],
+                                },
+                                {
+                                    "name": "59 Virginis 7 g a",
+                                    "distance_to_arrival": 2841,
+                                    "landmarks": [
+                                        {"subtype": "Frutexa Acus", "value": 7_774_700},
+                                        {"subtype": "Tubus Compagibus", "value": 7_774_700},
+                                        {"subtype": "Concha Labiata", "value": 2_352_400},
+                                    ],
+                                },
+                                {
+                                    "name": "59 Virginis 7 z",
+                                    "distance_to_arrival": 1000,
+                                    "landmarks": [
+                                        {"subtype": "Bacterium Aurasus", "value": 1_000_000},
+                                    ],
+                                },
+                            ],
+                        },
+                        {
+                            "name": "LFT 601",
+                            "distance": 22.0,
+                            "bodies": [
+                                {
+                                    "name": "LFT 601 A 4",
+                                    "distance_to_arrival": 345,
+                                    "landmarks": [{"subtype": "Stratum Tectonicas", "value": 19_010_800}],
+                                },
+                            ],
+                        },
+                    ],
+                }
+            return 404, {}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
+            plotter = plotter_mod.ElitePlotterManager(
+                state_path=os.path.join(tmpdir, "plotter_state.json"),
+                http_fn=_fake_http,
+                poll_interval_sec=0.01,
+                clipboard_fn=lambda _txt: True,
+            )
+            plotter.sync_telemetry_from_state({"star_system": "Kali", "max_jump_range": 70.0})
+            res = plotter.plot_xeno_survey(high_payout_only=True, min_payout_cr=7_000_000)
+            self.assertTrue(res["success"])
+            self.assertEqual(int(captured_params.get("min_value") or 0), 7_000_000)
+            self.assertEqual(res["next_body"], "7 g a")
+            self.assertEqual(res["next_body_full"], "59 Virginis 7 g a")
+            self.assertEqual(len(res["next_targets"]), 2)
+            hops = res["route"]["hops"]
+            self.assertEqual(hops[0]["body_full"], "59 Virginis 7 g a")
+            self.assertEqual(hops[0]["distance_ly"], 18.5)
+            self.assertEqual(hops[1]["body_full"], "59 Virginis 7 e")
+            self.assertEqual(hops[1]["distance_ly"], 0.0)
+
+            # 3. Verify manage_active_route(status), query_system_intel compact output, & live telemetry context
+            ext = load_bundled_extension("elite_dangerous")
+            ext.plotter = plotter
+
+            class _GM:
+                data = {"active_profile": "elite_dangerous_64"}
+                ed_plotter = plotter
+
+                def get_profile(self, _gid):
+                    return {"module_id": "elite_dangerous", "display_name": "Elite Dangerous"}
+
+                def _get_live_loc(self):
+                    return {"system_name": "59 Virginis", "body_name": "59 Virginis 7 e"}
+
+            gm = _GM()
+            ext.game_manager = gm
+            ext._get_live_location_fields = lambda _gm=None: {"system_name": "59 Virginis", "body_name": "59 Virginis 7 e"}
+
+            class _CapDisp:
+                def __init__(self):
+                    self.tools = {}
+
+                def register(self, name, description="", parameters=None):
+                    def _dec(fn):
+                        self.tools[name] = fn
+                        return fn
+                    return _dec
+
+            cap = _CapDisp()
+            ext.register_tools(cap, game_manager=gm, engine=None)
+
+            route_status = cap.tools["manage_active_route"](action="status")
+            self.assertTrue(route_status["success"])
+            self.assertNotIn("raw_hops", route_status["route"])
+            self.assertEqual(route_status["route"]["current_hop"]["body_full"], "59 Virginis 7 g a")
+            self.assertEqual(len(route_status["route"]["current_system_hops"]), 2)
+            self.assertLessEqual(len(route_status["route"]["upcoming_hops"]), 6)
+
+            fake_snap = {
+                "star_system": "59 Virginis",
+                "system_info": {"allegiance": "Independent"},
+                "body_count": 25,
+                "known_bodies": 25,
+                "station_count": 32,
+                "settlement_count": 2,
+                "bio_summary": {"has_high_value_bio": True},
+                "bodies": [
+                    {
+                        "name": "59 Virginis 7 g a",
+                        "kind": "planet",
+                        "subtype": "Rocky body",
+                        "bio_signals": 4,
+                        "bio_species": ["Concha", "Frutexa"],
+                        "bio_value_estimate": {
+                            "worth_scanning": True,
+                            "tier": "high_value",
+                            "first_footfall_eligible": True,
+                            "predicted_high_value": [{"species": "Frutexa Acus"}],
+                            "confirmed_species_values": [{"name": "HUGE_DUP"}] * 20,
+                            "max_single_base_cr": 7_774_700,
+                            "max_single_ff_cr": 38_873_500,
+                            "summary": "High value",
+                        },
+                        "materials": {"Iron": 20.0},
+                    },
+                    *[
+                        {"name": f"59 Virginis B {i}", "kind": "planet", "subtype": "Icy body", "bio_signals": 0}
+                        for i in range(20)
+                    ],
+                ],
+                "stations": [
+                    {"name": "Kolmogorov City", "type": "Coriolis", "distance_ls": 7.0, "max_pad": "L"},
+                    *[
+                        {"name": f"CAR-{i}", "type": "Drake-Class Carrier", "distance_ls": 100.0}
+                        for i in range(30)
+                    ],
+                ],
+                "source": "cache",
+            }
+            si_mod = load_bundled_submodule("elite_dangerous", "system_intel")
+            with patch.object(si_mod, "get_ed_system_intel_manager") as mock_im:
+                mock_im.return_value.get_cached_system_intel.return_value = fake_snap
+                intel_res = cap.tools["query_system_intel"](query_type="system_summary", system_name="59 Virginis")
+            self.assertEqual(len(intel_res["bodies"]), 1)
+            self.assertEqual(intel_res["omitted_barren_bodies_count"], 20)
+            self.assertNotIn("confirmed_species_values", intel_res["bodies"][0]["bio_value_estimate"])
+            self.assertNotIn("materials", intel_res["bodies"][0])
+            self.assertEqual(len(intel_res["stations"]), 1)
+            self.assertEqual(intel_res["fleet_carrier_count"], 30)
+            self.assertEqual(len(intel_res["xeno_route_targets_in_system"]), 2)
+
+            live_ctx = ext.describe_live_telemetry_context(
+                "elite_dangerous_64",
+                state_snapshot={"star_system": "59 Virginis", "body": "59 Virginis 7 e"},
+                profile={"module_id": "elite_dangerous"},
+            )
+            self.assertIn("59 Virginis 7 g a", live_ctx)
+            self.assertIn("Frutexa Acus", live_ctx)
+            self.assertIn("Current body (59 Virginis 7 e)", live_ctx)
+
+    def test_nomad_srv_fuel_alert_suppression_and_grace_window(self):
+        from core.telemetry.declarative import DeclarativeFileTelemetryAdapter
+        from core.game_triggers import GameTriggerEngine
+        import time as _time
+
+        with tempfile.TemporaryDirectory() as td:
+            status_path = os.path.join(td, "Status.json")
+            prof = {
+                "display_name": "Elite Dangerous",
+                "process_name": "EliteDangerous64.exe",
+                "telemetry": {
+                    "dir": td,
+                    "status_file": "Status.json",
+                    "bitmask_mappings": {
+                        "Flags": {
+                            "in_main_ship": 16777216,
+                            "in_fighter": 33554432,
+                            "in_srv": 67108864,
+                        },
+                        "Flags2": {"on_foot": 1},
+                    },
+                    "status_fields": {"fuel_main": "Fuel.FuelMain"},
+                    "initial_state": {"fuel_main": 100.0, "fuel_capacity": 128.0, "fuel_pct": 78.1},
+                    "computed_ratios": {
+                        "fuel_pct": {
+                            "numerator": "fuel_main",
+                            "denominator": "fuel_capacity",
+                            "scale": 100.0,
+                            "forbid_flags": ["in_srv", "in_fighter", "on_foot"],
+                            "forbid_flags_grace_sec": 6.0,
+                        }
+                    },
+                    "threshold_events": [
+                        {
+                            "event": "FuelLevel",
+                            "state_field": "fuel_pct",
+                            "below": 25,
+                            "forbid_flags": ["in_srv", "in_fighter", "on_foot"],
+                            "forbid_flags_grace_sec": 6.0,
+                        }
+                    ],
+                },
+            }
+            adp = DeclarativeFileTelemetryAdapter(game_id="elite_dangerous_64", profile=prof, journal_dir=td)
+            fired = []
+            adp.on_event = lambda ev, _raw, st: fired.append((ev, st.get("fuel_pct")))
+
+            # 1. Main ship healthy fuel -> 78.1%
+            with open(status_path, "w", encoding="utf-8") as f:
+                json.dump({"Flags": 16777216, "Flags2": 0, "Fuel": {"FuelMain": 100.0}}, f)
+            adp._poll_status_file()
+            self.assertAlmostEqual(adp.get_state()["fuel_pct"], 78.1, places=1)
+            self.assertEqual([e for e in fired if e[0] == "FuelLevel"], [])
+
+            # 2. Switch into Nomad/SRV reporting FuelMain=0.0 -> fuel_pct preserved, no FuelLevel event
+            with open(status_path, "w", encoding="utf-8") as f:
+                json.dump({"Flags": 67108864, "Flags2": 0, "Fuel": {"FuelMain": 0.0}}, f)
+            adp._poll_status_file()
+            self.assertAlmostEqual(adp.get_state()["fuel_pct"], 78.1, places=1)
+            self.assertEqual([e for e in fired if e[0] == "FuelLevel"], [])
+
+            # 3. Return to main ship -> brief 0.0 tick inside 6s grace window stays suppressed
+            with open(status_path, "w", encoding="utf-8") as f:
+                json.dump({"Flags": 16777216, "Flags2": 0, "Fuel": {"FuelMain": 0.0}}, f)
+            adp._poll_status_file()
+            self.assertAlmostEqual(adp.get_state()["fuel_pct"], 78.1, places=1)
+            self.assertEqual([e for e in fired if e[0] == "FuelLevel"], [])
+
+            # 4. After grace window expires, genuine low fuel fires FuelLevel
+            adp._forbid_flag_cleared_at["in_srv"] = _time.time() - 10.0
+            with open(status_path, "w", encoding="utf-8") as f:
+                json.dump({"Flags": 16777216, "Flags2": 0, "Fuel": {"FuelMain": 8.0}}, f)
+            adp._poll_status_file()
+            self.assertAlmostEqual(adp.get_state()["fuel_pct"], 6.2, places=1)
+            self.assertEqual(len([e for e in fired if e[0] == "FuelLevel"]), 1)
+
+        # 5. GameTriggerEngine safety net suppresses FuelLevel rules while in SRV/Nomad, Fighter, or On Foot
+        class _GM:
+            active_telemetry_adapter = None
+
+            def get_input_mode(self, _gid):
+                return "autonomous"
+
+        te = GameTriggerEngine(game_manager=_GM(), engine=None)
+        try:
+            rule = {
+                "id": "auto_fuel_critical_10",
+                "name": "Critical Fuel Warning (<10%)",
+                "event": "FuelLevel",
+                "action_type": "speak",
+                "speak_text": "Critical fuel!",
+            }
+            for flag_key in ("in_srv", "in_fighter", "on_foot"):
+                res = te.execute_trigger_rule(
+                    "elite_dangerous_64",
+                    rule,
+                    raw_event={"event": "FuelLevel", "fuel_pct": 0.0},
+                    state_snapshot={"fuel_pct": 0.0, flag_key: True},
+                    is_test=False,
+                )
+                self.assertEqual(res["status"], "suppressed_not_in_main_ship")
+        finally:
+            te.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

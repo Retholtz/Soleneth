@@ -6882,7 +6882,7 @@ class SolenethEngine:
             return types.GenerateContentConfig(**stt_cfg_kwargs)
 
         # Multi-turn Cortex chat session factory with Google Search & Function Calling
-        def create_fresh_chat():
+        def create_fresh_chat(initial_history: Optional[List[Any]] = None):
             nonlocal cortex_profile, cortex_model, cortex_thinking_level
             cortex_profile = self._get_active_cortex_profile()
             cortex_model, cortex_thinking_level = resolve_model_profile(
@@ -6905,9 +6905,9 @@ class SolenethEngine:
                 init_think_model, _ = resolve_model_profile(cortex_profile, default_model="gemini-3.8-flash")
                 init_think_lvl = "none"
                 init_think_budget = 0
-            new_chat = client.chats.create(
-                model=cortex_model,
-                config=types.GenerateContentConfig(
+            create_kwargs: Dict[str, Any] = {
+                "model": cortex_model,
+                "config": types.GenerateContentConfig(
                     system_instruction=self._build_system_instruction(),
                     tools=[
                         types.Tool(google_search=types.GoogleSearch()),
@@ -6924,8 +6924,11 @@ class SolenethEngine:
                         thinking_level=init_think_lvl,
                         thinking_budget=init_think_budget,
                     )
-                )
-            )
+                ),
+            }
+            if initial_history:
+                create_kwargs["history"] = initial_history
+            new_chat = client.chats.create(**create_kwargs)
             self.chat = new_chat
             return new_chat
 
@@ -7406,6 +7409,10 @@ class SolenethEngine:
 
                 # Standalone reset command
                 if any(lower_prompt == p or lower_prompt == f"{agent_name.lower()} {p}" for p in reset_phrases):
+                    if getattr(self, "session_lifecycle", None) is not None:
+                        self.session_lifecycle.last_summary = ""
+                    self._frozen_economy_sys_inst = ""
+                    self._frozen_economy_summary = ""
                     chat = create_fresh_chat()
                     logger.info(f"[SESSION] Context reset triggered by voice command: '{display_user_prompt}'")
                     self.notify("chat_event", {
@@ -7436,6 +7443,10 @@ class SolenethEngine:
                             matched_prefix = prefix
                             break
                     if matched_prefix:
+                        if getattr(self, "session_lifecycle", None) is not None:
+                            self.session_lifecycle.last_summary = ""
+                        self._frozen_economy_sys_inst = ""
+                        self._frozen_economy_summary = ""
                         chat = create_fresh_chat()
                         logger.info(f"[SESSION] Context reset with leading phrase '{p}'. Fresh chat session initialized.")
                         display_user_prompt = display_user_prompt[len(matched_prefix):].strip()
@@ -8557,7 +8568,7 @@ class SolenethEngine:
                 # In Economy / Modular mode, Google's 90% prefix cache stays warm across turns,
                 # so use a 15-minute / 24-turn window instead of the 4-minute Live WebSocket window.
                 # Runs silently after turn completion & audio ducking restore to prevent audio glitches.
-                if self.session_lifecycle.needs_rotation(duration_override=900.0, turns_override=24):
+                if self.session_lifecycle.needs_rotation(duration_override=900.0, turns_override=24, tool_chars_override=60000):
                     logger.info("[LIFECYCLE] Modular rotation threshold reached. Compacting context via background compactor...")
                     self.session_lifecycle.flush_session_to_disk()
                     is_ttrpg = self.is_ttrpg_session_active()
@@ -8591,10 +8602,21 @@ class SolenethEngine:
                         is_game_mode=is_gm,
                         is_ttrpg_mode=is_ttrpg,
                     )
-                    chat = create_fresh_chat()
+                    self.session_lifecycle.reset_metrics(retain_recent=6)
+                    seed_turns = (
+                        self.session_lifecycle.get_seed_turns_for_chat(max_turns=6)
+                        if hasattr(self.session_lifecycle, "get_seed_turns_for_chat")
+                        else []
+                    )
+                    seed_contents = [
+                        types.Content(role=t["role"], parts=[types.Part.from_text(text=t["content"])])
+                        for t in seed_turns
+                    ]
+                    chat = create_fresh_chat(initial_history=seed_contents or None)
                     if hasattr(chat, "_config") and getattr(chat, "_config", None) is not None:
                         chat._config.system_instruction = updated_instruction
-                    self.session_lifecycle.reset_metrics()
+                    self._frozen_economy_sys_inst = ""
+                    self._frozen_economy_summary = ""
                     try:
                         import main
                         main.update_session_state(turns=0, start_time=time.time())
@@ -9338,6 +9360,10 @@ class SolenethEngine:
 
         # Keep `system_instruction` 100% byte-identical across turns in Economy Mode (live telemetry
         # is appended to the tail of each user turn instead), preserving Google's 90% prefix cache!
+        # Always carry forward `session_lifecycle.last_summary` after modular context rotation so
+        # compacted working memory is never dropped by per-turn config construction.
+        sl_ref = getattr(self, "session_lifecycle", None)
+        active_summary = str(getattr(sl_ref, "last_summary", "") or "").strip() if sl_ref is not None else ""
         if econ_active:
             mgr = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
             cur_gid = str((getattr(mgr, "data", None) or {}).get("active_profile") or "")
@@ -9345,6 +9371,7 @@ class SolenethEngine:
                 not getattr(self, "_frozen_economy_sys_inst", "")
                 or getattr(self, "_frozen_economy_gid", "") != cur_gid
                 or getattr(self, "_reset_context_flag", False)
+                or getattr(self, "_frozen_economy_summary", "") != active_summary
             ):
                 if hasattr(self, "game_engine") and self.game_engine:
                     static_inst = self.game_engine.build_system_instruction(include_live_telemetry=False) or self._build_system_instruction()
@@ -9353,12 +9380,28 @@ class SolenethEngine:
                 custom_persona = self._get_user_personality_instruction() if hasattr(self, "_get_user_personality_instruction") else ""
                 if isinstance(custom_persona, str) and custom_persona.strip() and custom_persona.strip() not in static_inst:
                     static_inst = static_inst.rstrip() + "\n\nUSER-CONFIGURED PERSONALITY & INSTRUCTIONS:\n" + custom_persona.strip() + "\n"
+                if active_summary and sl_ref is not None and hasattr(sl_ref, "build_compacted_instruction"):
+                    static_inst = sl_ref.build_compacted_instruction(
+                        static_inst,
+                        summary=active_summary,
+                        is_game_mode=True,
+                        is_ttrpg_mode=False,
+                    )
                 self._frozen_economy_sys_inst = static_inst
                 self._frozen_economy_gid = cur_gid
+                self._frozen_economy_summary = active_summary
             turn_sys_inst = self._frozen_economy_sys_inst
         else:
             self._frozen_economy_sys_inst = ""
+            self._frozen_economy_summary = ""
             turn_sys_inst = self._build_system_instruction()
+            if active_summary and sl_ref is not None and hasattr(sl_ref, "build_compacted_instruction"):
+                turn_sys_inst = sl_ref.build_compacted_instruction(
+                    turn_sys_inst,
+                    summary=active_summary,
+                    is_game_mode=self.is_effective_game_mode_active(),
+                    is_ttrpg_mode=self.is_ttrpg_session_active(),
+                )
 
         from core.model_discovery import build_thinking_config, resolve_model_profile
         game_mode_on = self.is_effective_game_mode_active()
