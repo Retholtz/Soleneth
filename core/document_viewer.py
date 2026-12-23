@@ -1728,7 +1728,24 @@ def render_file_preview(filepath: str, filename: str = "") -> Dict[str, Any]:
                 "image_mime": img_mime,
             }
 
-        elif ext in (".txt", ".rtf", ".log", ".json", ".py", ".js", ".ts", ".html", ".css", ".xml", ".yaml", ".yml", ".ini", ".cfg", ".sql", ".sh", ".ps1"):
+        elif ext in (".html", ".htm"):
+            with open(abs_fp, "r", encoding="utf-8", errors="replace") as f:
+                plain_text = f.read()
+            title_match = re.search(r"<title[^>]*>(.*?)</title>", plain_text, re.IGNORECASE | re.DOTALL)
+            if title_match:
+                extracted_title = re.sub(r"\s+", " ", html.unescape(title_match.group(1))).strip()
+                if extracted_title:
+                    title = extracted_title
+            source_html = f'<div class="doc-word-root"><pre class="proj-code-preview"><code>{html.escape(plain_text)}</code></pre></div>'
+            rendered_html = source_html
+            meta_info = f"{len(plain_text.splitlines())} lines · HTML · {size_str}"
+            preview_kind = "html"
+            extra_fields = {
+                "raw_html": plain_text,
+                "source_html": source_html,
+            }
+
+        elif ext in (".txt", ".rtf", ".log", ".json", ".py", ".js", ".ts", ".css", ".xml", ".yaml", ".yml", ".ini", ".cfg", ".sql", ".sh", ".ps1"):
             if ext == ".rtf":
                 from core.project_service import ProjectService
                 plain_text = ProjectService.extract_file_text(abs_fp) or ""

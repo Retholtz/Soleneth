@@ -11,6 +11,10 @@ let instructionsSaveTimer = null;
 let _projectsEventsBound = false;
 let projDocViewerFilename = null;
 let projDocViewerRawText = '';
+let projDocViewerPreviewKind = 'text';
+let projDocViewerRawHtml = '';
+let projDocViewerSourceHtml = '';
+let projDocViewerHtmlMode = 'preview';
 let projDocViewerDarkMode = false;
 let projDocViewerZoom = 'fit';
 
@@ -320,12 +324,69 @@ function closeProjectDocViewerModal() {
     if (modal) modal.classList.add('hidden');
     const pageEl = document.getElementById('projectDocPaperPage');
     if (pageEl) {
+        pageEl.querySelectorAll('iframe').forEach((f) => {
+            try { f.srcdoc = ''; } catch (_) {}
+        });
         pageEl.innerHTML = '';
-        pageEl.classList.remove('is-pdf-mode', 'is-image-mode');
-        if (pageEl.parentElement) pageEl.parentElement.classList.remove('is-pdf-mode', 'is-image-mode');
+        pageEl.classList.remove('is-pdf-mode', 'is-image-mode', 'is-html-mode');
+        if (pageEl.parentElement) pageEl.parentElement.classList.remove('is-pdf-mode', 'is-image-mode', 'is-html-mode');
     }
+    const htmlModeBtn = document.getElementById('projDocHtmlModeBtn');
+    if (htmlModeBtn) htmlModeBtn.classList.add('hidden');
     projDocViewerFilename = null;
     projDocViewerRawText = '';
+    projDocViewerPreviewKind = 'text';
+    projDocViewerRawHtml = '';
+    projDocViewerSourceHtml = '';
+    projDocViewerHtmlMode = 'preview';
+}
+
+function renderProjDocHtmlView() {
+    const modal = document.getElementById('modal-project-doc-viewer');
+    const pageEl = document.getElementById('projectDocPaperPage');
+    const htmlModeBtn = document.getElementById('projDocHtmlModeBtn');
+    const zoomGroup = modal ? modal.querySelector('.dossier-zoom-group') : null;
+    const themeBtn = document.getElementById('projDocThemeBtn');
+    const isHtml = projDocViewerPreviewKind === 'html';
+
+    if (htmlModeBtn) {
+        htmlModeBtn.classList.toggle('hidden', !isHtml);
+        htmlModeBtn.textContent = projDocViewerHtmlMode === 'preview' ? '</> SOURCE' : '🌐 PREVIEW';
+    }
+    if (!pageEl || !isHtml) return;
+
+    if (projDocViewerHtmlMode === 'preview') {
+        pageEl.classList.add('is-html-mode');
+        pageEl.classList.remove('fixed-page', 'dark-mode', 'is-pdf-mode', 'is-image-mode');
+        pageEl.style.zoom = '1';
+        if (pageEl.parentElement) {
+            pageEl.parentElement.classList.add('is-html-mode');
+            pageEl.parentElement.classList.remove('is-pdf-mode', 'is-image-mode');
+        }
+        if (zoomGroup) zoomGroup.style.display = 'none';
+        if (themeBtn) themeBtn.style.display = 'none';
+
+        pageEl.innerHTML = '';
+        const shell = document.createElement('div');
+        shell.className = 'doc-html-viewer-shell';
+        const iframe = document.createElement('iframe');
+        iframe.className = 'doc-html-iframe';
+        iframe.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals');
+        iframe.referrerPolicy = 'no-referrer';
+        iframe.title = projDocViewerFilename || 'HTML Preview';
+        iframe.srcdoc = projDocViewerRawHtml;
+        shell.appendChild(iframe);
+        pageEl.appendChild(shell);
+    } else {
+        pageEl.classList.remove('is-html-mode');
+        if (pageEl.parentElement) pageEl.parentElement.classList.remove('is-html-mode');
+        if (zoomGroup) zoomGroup.style.display = '';
+        if (themeBtn) themeBtn.style.display = '';
+        pageEl.innerHTML = projDocViewerSourceHtml;
+        applyProjDocViewerTheme();
+        applyProjDocViewerZoom();
+        syncProjDocPrintMount();
+    }
 }
 
 function applyProjDocViewerZoom() {
@@ -388,6 +449,10 @@ async function handleOpenProjectFile(filename) {
             const doc = res.document;
             projDocViewerFilename = doc.filename || filename;
             projDocViewerRawText = doc.content_markdown || doc.plain_text || '';
+            projDocViewerPreviewKind = doc.preview_kind || 'text';
+            projDocViewerRawHtml = doc.raw_html || '';
+            projDocViewerSourceHtml = doc.source_html || doc.rendered_html || '';
+            projDocViewerHtmlMode = 'preview';
 
             const modal = document.getElementById('modal-project-doc-viewer');
             const titleEl = document.getElementById('projDocViewerTitle');
@@ -395,67 +460,77 @@ async function handleOpenProjectFile(filename) {
             const pageEl = document.getElementById('projectDocPaperPage');
             const copyRichBtn = document.getElementById('projDocCopyRichBtn');
             const copyRawBtn = document.getElementById('projDocCopyRawBtn');
+            const htmlModeBtn = document.getElementById('projDocHtmlModeBtn');
             const zoomGroup = modal ? modal.querySelector('.dossier-zoom-group') : null;
             const themeBtn = document.getElementById('projDocThemeBtn');
             const printBtn = document.getElementById('projDocPrintBtn');
             const isPdf = (doc.preview_kind === 'pdf');
             const isImage = (doc.preview_kind === 'image');
+            const isHtml = (doc.preview_kind === 'html');
 
             if (titleEl) titleEl.textContent = doc.title || doc.filename;
             if (metaEl) metaEl.textContent = doc.meta_summary || doc.filename;
-            if (zoomGroup) zoomGroup.style.display = isPdf ? 'none' : '';
-            if (themeBtn) themeBtn.style.display = isPdf ? 'none' : '';
+            if (htmlModeBtn) htmlModeBtn.classList.toggle('hidden', !isHtml);
+            if (zoomGroup) zoomGroup.style.display = (isPdf || isHtml) ? 'none' : '';
+            if (themeBtn) themeBtn.style.display = (isPdf || isHtml) ? 'none' : '';
             if (printBtn) printBtn.style.display = isPdf ? 'none' : '';
             if (copyRichBtn) {
                 copyRichBtn.textContent = doc.supports_rich_copy ? '📋 COPY FOR WORD/DOCS' : '📋 COPY TEXT';
                 copyRichBtn.style.display = (!isImage && (!isPdf || Boolean(doc.plain_text))) ? '' : 'none';
             }
             if (copyRawBtn) {
+                copyRawBtn.textContent = isHtml ? 'HTML' : 'MD';
                 copyRawBtn.style.display = (!isPdf && !isImage && projDocViewerRawText) ? '' : 'none';
             }
 
             if (pageEl) {
-                pageEl.innerHTML = doc.rendered_html || '';
-                pageEl.classList.toggle('is-pdf-mode', isPdf);
-                pageEl.classList.toggle('is-image-mode', isImage);
-                if (pageEl.parentElement) {
-                    pageEl.parentElement.classList.toggle('is-pdf-mode', isPdf);
-                    pageEl.parentElement.classList.toggle('is-image-mode', isImage);
-                }
-                if (isPdf) {
-                    pageEl.classList.remove('fixed-page', 'dark-mode');
-                    pageEl.style.zoom = '1';
-                } else if (isImage) {
-                    projDocViewerZoom = 'fit';
-                    applyProjDocViewerTheme();
-                    applyProjDocViewerZoom();
+                if (isHtml) {
+                    renderProjDocHtmlView();
                 } else {
-                    pageEl.querySelectorAll('table').forEach(tbl => {
-                        if (!tbl.parentElement || !tbl.parentElement.classList.contains('dossier-table-wrap')) {
-                            const wrap = document.createElement('div');
-                            wrap.className = 'dossier-table-wrap';
-                            tbl.parentNode.insertBefore(wrap, tbl);
-                            wrap.appendChild(tbl);
-                        }
-                    });
-                    pageEl.querySelectorAll('.doc-xlsx-tab-btn').forEach(tabBtn => {
-                        tabBtn.addEventListener('click', () => {
-                            const idx = tabBtn.dataset.xlsxSheet;
-                            pageEl.querySelectorAll('.doc-xlsx-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.xlsxSheet === idx));
-                            pageEl.querySelectorAll('.doc-xlsx-sheet').forEach(s => s.classList.toggle('active', s.dataset.sheetIdx === idx));
-                            syncProjDocPrintMount();
-                        });
-                    });
-                    const notesChk = pageEl.querySelector('#togglePptxNotesChk');
-                    if (notesChk) {
-                        notesChk.addEventListener('change', () => {
-                            const hide = !notesChk.checked;
-                            pageEl.querySelectorAll('.doc-pptx-notes').forEach(n => n.classList.toggle('hidden-notes', hide));
-                            syncProjDocPrintMount();
-                        });
+                    pageEl.innerHTML = doc.rendered_html || '';
+                    pageEl.classList.toggle('is-pdf-mode', isPdf);
+                    pageEl.classList.toggle('is-image-mode', isImage);
+                    pageEl.classList.remove('is-html-mode');
+                    if (pageEl.parentElement) {
+                        pageEl.parentElement.classList.toggle('is-pdf-mode', isPdf);
+                        pageEl.parentElement.classList.toggle('is-image-mode', isImage);
+                        pageEl.parentElement.classList.remove('is-html-mode');
                     }
-                    applyProjDocViewerTheme();
-                    applyProjDocViewerZoom();
+                    if (isPdf) {
+                        pageEl.classList.remove('fixed-page', 'dark-mode');
+                        pageEl.style.zoom = '1';
+                    } else if (isImage) {
+                        projDocViewerZoom = 'fit';
+                        applyProjDocViewerTheme();
+                        applyProjDocViewerZoom();
+                    } else {
+                        pageEl.querySelectorAll('table').forEach(tbl => {
+                            if (!tbl.parentElement || !tbl.parentElement.classList.contains('dossier-table-wrap')) {
+                                const wrap = document.createElement('div');
+                                wrap.className = 'dossier-table-wrap';
+                                tbl.parentNode.insertBefore(wrap, tbl);
+                                wrap.appendChild(tbl);
+                            }
+                        });
+                        pageEl.querySelectorAll('.doc-xlsx-tab-btn').forEach(tabBtn => {
+                            tabBtn.addEventListener('click', () => {
+                                const idx = tabBtn.dataset.xlsxSheet;
+                                pageEl.querySelectorAll('.doc-xlsx-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.xlsxSheet === idx));
+                                pageEl.querySelectorAll('.doc-xlsx-sheet').forEach(s => s.classList.toggle('active', s.dataset.sheetIdx === idx));
+                                syncProjDocPrintMount();
+                            });
+                        });
+                        const notesChk = pageEl.querySelector('#togglePptxNotesChk');
+                        if (notesChk) {
+                            notesChk.addEventListener('change', () => {
+                                const hide = !notesChk.checked;
+                                pageEl.querySelectorAll('.doc-pptx-notes').forEach(n => n.classList.toggle('hidden-notes', hide));
+                                syncProjDocPrintMount();
+                            });
+                        }
+                        applyProjDocViewerTheme();
+                        applyProjDocViewerZoom();
+                    }
                 }
                 syncProjDocPrintMount();
                 const canvas = pageEl.parentElement;
@@ -963,9 +1038,26 @@ function initProjectsEvents() {
             }
         };
     }
+    const docHtmlModeBtn = document.getElementById('projDocHtmlModeBtn');
+    if (docHtmlModeBtn) {
+        docHtmlModeBtn.onclick = () => {
+            if (projDocViewerPreviewKind !== 'html') return;
+            projDocViewerHtmlMode = projDocViewerHtmlMode === 'preview' ? 'source' : 'preview';
+            renderProjDocHtmlView();
+        };
+    }
     const docPrintBtn = document.getElementById('projDocPrintBtn');
     if (docPrintBtn) {
         docPrintBtn.onclick = () => {
+            if (projDocViewerPreviewKind === 'html' && projDocViewerHtmlMode === 'preview') {
+                const frame = document.querySelector('#projectDocPaperPage .doc-html-iframe');
+                if (frame && frame.contentWindow) {
+                    try {
+                        frame.contentWindow.print();
+                        return;
+                    } catch (_) {}
+                }
+            }
             syncProjDocPrintMount();
             setTimeout(() => window.print(), 60);
         };

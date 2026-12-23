@@ -341,15 +341,24 @@ class ProjectService:
 
         return "\n".join(lines) + "\n"
 
+    _CODE_LIKE_EXTS = frozenset({
+        ".html", ".htm", ".js", ".ts", ".jsx", ".tsx",
+        ".css", ".py", ".json", ".xml", ".sql", ".yaml", ".yml",
+    })
+
     def collect_project_documents_context(
         self,
         project_id: str,
         max_tokens: int = 60000,
         target_filenames: Optional[List[str]] = None,
+        only_target_filenames: bool = False,
+        max_single_code_file_chars: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Extracts and bundles text from project files up to `max_tokens` (~4 chars/token)
         so reasoning engines have verbatim grounding without fabricating document contents.
+        When `only_target_filenames=True` and `target_filenames` is non-empty, only those
+        specific files are read and inlined.
         """
         clean_id = (project_id or "").strip()
         if not clean_id or clean_id not in self.data.get("projects", {}):
@@ -370,6 +379,11 @@ class ProjectService:
             return (is_pri, is_upload, fn)
 
         ordered = sorted(files, key=_sort_key)
+        if only_target_filenames and priority_set:
+            ordered = [
+                meta for meta in ordered
+                if os.path.basename(str(meta.get("filename") or "")).lower() in priority_set
+            ]
         max_chars = max(2000, int(max_tokens) * 4)
         used_chars = 0
         blocks: List[str] = []
@@ -387,9 +401,9 @@ class ProjectService:
             if not os.path.isfile(fpath):
                 continue
 
+            ext_low = os.path.splitext(fname)[1].lower()
             text = self.extract_file_text(fpath)
             if not text or not text.strip():
-                ext_low = os.path.splitext(fname)[1].lower()
                 if ext_low == ".pdf":
                     pmeta = self.inspect_pdf_metadata(fpath)
                     pg_cnt = int(pmeta.get("page_count") or 0)
@@ -407,6 +421,28 @@ class ProjectService:
                 else:
                     continue
 
+            body = text.strip()
+            if (
+                max_single_code_file_chars is not None
+                and ext_low in self._CODE_LIKE_EXTS
+                and len(body) > max_single_code_file_chars
+            ):
+                line_cnt = len(body.splitlines())
+                stub = (
+                    f"=== PROJECT FILE: {fname} (source={meta.get('source_type', 'upload')}, "
+                    f"{len(body):,} chars / {line_cnt:,} lines) ===\n"
+                    f"[Large code/HTML file omitted from inline context to save tokens. "
+                    f"Use search_project_file('{fname}', query), "
+                    f"read_project_document('{fname}', start_line=..., end_line=...), "
+                    f"and patch_project_file('{fname}', target, replacement) for fast targeted edits.]\n"
+                    f"=== END PROJECT FILE: {fname} ==="
+                )
+                blocks.append(stub)
+                included_files.append(fname)
+                truncated_files.append(fname)
+                used_chars += len(stub) + 2
+                continue
+
             remaining = max_chars - used_chars
             if remaining <= 400:
                 truncated_files.append(fname)
@@ -414,7 +450,6 @@ class ProjectService:
 
             header = f"=== PROJECT FILE: {fname} (source={meta.get('source_type', 'upload')}) ===\n"
             footer = f"\n=== END PROJECT FILE: {fname} ==="
-            body = text.strip()
             if len(body) + len(header) + len(footer) > remaining:
                 slice_len = max(200, remaining - len(header) - len(footer) - 80)
                 body = body[:slice_len] + f"\n... [truncated at {slice_len:,} chars; use read_project_document('{fname}') for remainder]"
@@ -439,6 +474,7 @@ class ProjectService:
         max_files: int = 4,
         max_total_bytes: int = 18 * 1024 * 1024,
         target_filenames: Optional[List[str]] = None,
+        only_target_filenames: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Collects project PDFs and image files suitable for native multimodal Gemini attachment
@@ -478,6 +514,8 @@ class ProjectService:
                 break
             fname = meta.get("filename")
             if not fname:
+                continue
+            if only_target_filenames and priority_set and os.path.basename(fname).lower() not in priority_set:
                 continue
             ext = os.path.splitext(fname)[1].lower()
             mime = mime_map.get(ext)

@@ -9063,6 +9063,8 @@ class SolenethEngine:
             project_allowed = {
                 "query_project_knowledge_base",
                 "read_project_document",
+                "search_project_file",
+                "patch_project_file",
                 "save_project_artifact",
                 "create_project_deliverable",
                 "import_project_url",
@@ -9199,6 +9201,8 @@ class SolenethEngine:
         project_only_tools = {
             "query_project_knowledge_base",
             "read_project_document",
+            "search_project_file",
+            "patch_project_file",
             "save_project_artifact",
             "create_project_deliverable",
             "import_project_url",

@@ -26,6 +26,8 @@ logger = get_logger("ProjectAgent")
 PROJECT_AGENT_ALLOWED_TOOLS = {
     "query_project_knowledge_base",
     "read_project_document",
+    "search_project_file",
+    "patch_project_file",
     "save_project_artifact",
     "create_project_deliverable",
     "import_project_url",
@@ -65,18 +67,72 @@ _WEB_SEARCH_PATTERNS = re.compile(
 
 _EAGER_DOC_PATTERNS = re.compile(
     r"\b("
-    r"review|analyze|analyse|summarize|summarise|synopsis|revise|revision|update|"
-    r"compare|inspect|read|check|policy|uploaded|document|documents|file|files|"
-    r"attachment|attach(?:ed)?|pdf|docx|proposal|draft|report|policy\s+i\s+uploaded|"
-    r"recipe|scan|scanned|handwrit\w*|reformat|remake|transcrib\w*|edits?|form|image|photo"
+    r"review|analyze|analyse|summarize|summarise|synopsis|"
+    r"compare|policy|uploaded|document|documents|"
+    r"attachment|attach(?:ed)?|pdf|docx|proposal|draft|report|"
+    r"recipe|scan|scanned|handwrit\w*|reformat|remake|transcrib\w*|form|image|photo|"
+    r"all\s+(?:the\s+)?files|every\s+(?:file|document)|whole\s+project|entire\s+project"
     r")\b",
     re.IGNORECASE,
 )
+
+_BROAD_PROJECT_REVIEW_RE = re.compile(
+    r"\b("
+    r"all\s+(?:the\s+)?files|every\s+(?:file|document)|whole\s+project|entire\s+project|"
+    r"review|analyze|analyse|summarize|summarise|synopsis|compare|audit|policy|reformat|remake"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_MULTIMODAL_INTENT_RE = re.compile(
+    r"\b(pdf|scan|scanned|image|images|photo|picture|screenshot|diagram|handwrit\w*|recipe|visual|page\s*\d+|pages?)\b",
+    re.IGNORECASE,
+)
+
+_ALL_FILES_RE = re.compile(
+    r"\b(all\s+(?:the\s+)?files|every\s+(?:file|document)|whole\s+project|entire\s+project)\b",
+    re.IGNORECASE,
+)
+
+_FILENAME_STOP_TOKENS = frozenset({
+    "file", "files", "site", "page", "main", "data", "docs", "info",
+    "notes", "test", "soleneth", "github", "project", "readme", "home",
+    "html", "json", "text", "copy", "draft", "final", "document", "report",
+})
 
 _NEON_ESCALATION_PATTERNS = re.compile(
     r"\b(use\s+neon|switch\s+to\s+neon|use\s+tier\s*3|use\s+carbon|use\s+argon|neon\s+mode)\b",
     re.IGNORECASE,
 )
+
+
+def extract_mentioned_project_files(
+    user_text: str,
+    project_filenames: Optional[List[str]] = None,
+) -> List[str]:
+    """Returns project filenames referenced by exact basename, stem, or distinctive stem token."""
+    low = str(user_text or "").lower()
+    if not low or not project_filenames:
+        return []
+    matched: List[str] = []
+    seen = set()
+    for fn in project_filenames:
+        raw_fn = str(fn or "").strip()
+        base = os.path.basename(raw_fn).lower()
+        if not base or base in seen:
+            continue
+        stem = base.rsplit(".", 1)[0] if "." in base else base
+        hit = base in low or (len(stem) >= 4 and stem in low)
+        if not hit:
+            for tok in re.split(r"[^a-z0-9]+", stem):
+                if len(tok) >= 4 and tok not in _FILENAME_STOP_TOKENS:
+                    if re.search(rf"\b{re.escape(tok)}\b", low):
+                        hit = True
+                        break
+        if hit:
+            matched.append(raw_fn)
+            seen.add(base)
+    return matched
 
 
 def should_enable_project_web_search(
@@ -97,17 +153,11 @@ def should_eager_load_project_docs(
     user_text: str,
     project_filenames: Optional[List[str]] = None,
 ) -> bool:
-    """Returns True when the user asks to review/analyze/revise project files or names one."""
+    """Returns True when the user asks to review/analyze project files or names one."""
     text = str(user_text or "")
     if _EAGER_DOC_PATTERNS.search(text):
         return True
-    low = text.lower()
-    for fn in (project_filenames or []):
-        base = str(fn or "").strip().lower()
-        stem = base.rsplit(".", 1)[0] if "." in base else base
-        if base and (base in low or (len(stem) >= 4 and stem in low)):
-            return True
-    return False
+    return bool(extract_mentioned_project_files(text, project_filenames))
 
 
 def should_use_neon_directly(user_text: str, reasoning_mode: str = "auto") -> bool:
@@ -328,16 +378,19 @@ class ProjectReasoningRunner:
             f"### PROJECT WORKSPACE REASONING PROTOCOL:\n"
             f"1. **MANDATORY DOCUMENT GROUNDING:** Never guess or invent what is inside an uploaded project file. "
             f"Read the attached project file extracts carefully (and call `read_project_document` if a file was truncated or needs deeper inspection).\n"
-            f"2. **NATIVE MULTIMODAL PDF & IMAGE READING:** Scanned PDFs, PDFs with handwritten edits, and project images "
+            f"2. **TOKEN-EFFICIENT TARGETED EDITING:** For edits to existing HTML/code/text files, prefer "
+            f"`search_project_file(filename, query)` -> `read_project_document(filename, start_line=..., end_line=...)` -> "
+            f"`patch_project_file(filename, target, replacement)` instead of reading entire large files or running multi-step Python inspection scripts.\n"
+            f"3. **NATIVE MULTIMODAL PDF & IMAGE READING:** Scanned PDFs, PDFs with handwritten edits, and project images "
             f"are attached natively as binary parts or returned by `read_project_document(filename, start_page=..., end_page=...)`. "
             f"Read them directly — NEVER delegate PDF reading to `delegate_moderate_task` or open files in Chrome to take screenshots.\n"
-            f"3. **COPYRIGHT / RECITATION SAFETY:** When reformatting or adapting published source material (e.g., printed recipes, "
+            f"4. **COPYRIGHT / RECITATION SAFETY:** When reformatting or adapting published source material (e.g., printed recipes, "
             f"articles, forms) with user edits, write clean, natural original wording for instructions and prose while preserving exact "
             f"measurements, ingredients, factual details, and every user edit — do NOT ask tools for verbatim copying of published prose.\n"
-            f"4. **EXTERNAL RESEARCH POLICY:**\n{web_rule}\n"
-            f"5. **DELIVERABLE CREATION & PLACEMENT:**\n{deliverable_rule}\n"
-            f"6. **REASONING ESCALATION:**\n{ramp_rule}\n"
-            f"7. **HONESTY & PRECISION:** Cite exact section names, thresholds, and committee roles from the uploaded document(s), "
+            f"5. **EXTERNAL RESEARCH POLICY:**\n{web_rule}\n"
+            f"6. **DELIVERABLE CREATION & PLACEMENT:**\n{deliverable_rule}\n"
+            f"7. **REASONING ESCALATION:**\n{ramp_rule}\n"
+            f"8. **HONESTY & PRECISION:** Cite exact section names, thresholds, and committee roles from the uploaded document(s), "
             f"give concrete named programs/policies when web search is enabled, and tell the user the exact filename(s) and location(s) saved.\n"
             f"{img_rule}"
         )
@@ -348,9 +401,11 @@ class ProjectReasoningRunner:
         project_id: str,
         user_text: str,
         eager_docs: bool,
+        project_filenames: Optional[List[str]] = None,
     ) -> Tuple[List[Any], Dict[str, Any]]:
         contents: List[Any] = []
         raw_hist = list(getattr(self.session_mgr, "history", []) or [])
+        hist_turns: List[Any] = []
         for turn in raw_hist[-16:]:
             if not isinstance(turn, dict):
                 continue
@@ -359,44 +414,116 @@ class ProjectReasoningRunner:
             texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
             joined = "\n".join(texts).strip()
             if joined:
-                contents.append(types.Content(role=role, parts=[types.Part.from_text(text=joined)]))
+                hist_turns.append(types.Content(role=role, parts=[types.Part.from_text(text=joined)]))
 
-        token_cap = 60000 if eager_docs else 8000
-        doc_bundle = (
-            self.project_service.collect_project_documents_context(project_id, max_tokens=token_cap)
-            if hasattr(self.project_service, "collect_project_documents_context")
-            else {"text": "", "included_files": [], "truncated_files": [], "total_tokens": 0}
-        )
+        doc_bundle: Dict[str, Any] = {
+            "text": "",
+            "included_files": [],
+            "truncated_files": [],
+            "total_tokens": 0,
+            "mode": "manifest_only",
+        }
+        mm_parts: List[Any] = []
+
+        if eager_docs:
+            filenames = list(project_filenames or [])
+            if not filenames and hasattr(self.project_service, "list_files"):
+                filenames = [
+                    str(f.get("filename") or "")
+                    for f in (self.project_service.list_files(project_id) or [])
+                    if f.get("filename")
+                ]
+
+            mentioned = extract_mentioned_project_files(user_text, filenames)
+            is_broad_review = bool(_BROAD_PROJECT_REVIEW_RE.search(user_text))
+            all_files_req = bool(_ALL_FILES_RE.search(user_text))
+            code_cap = None if is_broad_review else 24000
+
+            if hasattr(self.project_service, "collect_project_documents_context"):
+                if mentioned and not all_files_req:
+                    doc_bundle = dict(
+                        self.project_service.collect_project_documents_context(
+                            project_id,
+                            max_tokens=30000,
+                            target_filenames=mentioned,
+                            only_target_filenames=True,
+                            max_single_code_file_chars=code_cap,
+                        )
+                    )
+                    doc_bundle["mode"] = "targeted"
+                else:
+                    doc_bundle = dict(
+                        self.project_service.collect_project_documents_context(
+                            project_id,
+                            max_tokens=60000,
+                            max_single_code_file_chars=code_cap,
+                        )
+                    )
+                    doc_bundle["mode"] = "full"
+
+            mm_exts = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
+            mentioned_mm = [f for f in mentioned if os.path.splitext(f)[1].lower() in mm_exts]
+            all_are_mm = bool(filenames) and all(os.path.splitext(f)[1].lower() in mm_exts for f in filenames)
+            wants_mm = bool(mentioned_mm) or bool(_MULTIMODAL_INTENT_RE.search(user_text)) or all_are_mm
+
+            if wants_mm and hasattr(self.project_service, "collect_project_multimodal_files"):
+                try:
+                    mm_kwargs: Dict[str, Any] = {}
+                    if mentioned_mm and not all_files_req and not bool(_MULTIMODAL_INTENT_RE.search(user_text)):
+                        mm_kwargs["target_filenames"] = mentioned_mm
+                        mm_kwargs["only_target_filenames"] = True
+                    mm_files = self.project_service.collect_project_multimodal_files(project_id, **mm_kwargs)
+                    for mm in mm_files:
+                        fp = mm.get("file_path") or ""
+                        mime = mm.get("mime_type") or ""
+                        if not fp or not mime or not os.path.isfile(fp):
+                            continue
+                        try:
+                            with open(fp, "rb") as fh:
+                                raw_bytes = fh.read()
+                            if raw_bytes:
+                                mm_parts.append(types.Part.from_bytes(data=raw_bytes, mime_type=mime))
+                        except Exception as mm_read_err:
+                            logger.warning("[PROJECT_AGENT] Could not read multimodal file '%s': %s", fp, mm_read_err)
+                except Exception as mm_err:
+                    logger.warning("[PROJECT_AGENT] Multimodal collection failed for project '%s': %s", project_id, mm_err)
+
         doc_ctx = (doc_bundle.get("text") or "").strip()
-
-        turn_payload = user_text.strip()
-        if doc_ctx:
-            turn_payload = (
+        if doc_ctx or mm_parts:
+            ctx_prefix = (
                 f"[ATTACHED PROJECT DOCUMENTS CONTEXT — READ VERBATIM]\n"
                 f"{doc_ctx}\n"
-                f"[END ATTACHED PROJECT DOCUMENTS CONTEXT]\n\n"
-                f"USER REQUEST:\n{user_text.strip()}"
+                f"[END ATTACHED PROJECT DOCUMENTS CONTEXT]"
+                if doc_ctx
+                else "[ATTACHED PROJECT MULTIMODAL FILES]"
             )
-        turn_parts: List[Any] = [types.Part.from_text(text=turn_payload)]
-        if eager_docs and hasattr(self.project_service, "collect_project_multimodal_files"):
-            try:
-                mm_files = self.project_service.collect_project_multimodal_files(project_id)
-                for mm in mm_files:
-                    fp = mm.get("file_path") or ""
-                    mime = mm.get("mime_type") or ""
-                    if not fp or not mime or not os.path.isfile(fp):
-                        continue
-                    try:
-                        with open(fp, "rb") as fh:
-                            raw_bytes = fh.read()
-                        if raw_bytes:
-                            turn_parts.append(types.Part.from_bytes(data=raw_bytes, mime_type=mime))
-                    except Exception as mm_read_err:
-                        logger.warning("[PROJECT_AGENT] Could not read multimodal file '%s': %s", fp, mm_read_err)
-            except Exception as mm_err:
-                logger.warning("[PROJECT_AGENT] Multimodal collection failed for project '%s': %s", project_id, mm_err)
-
-        contents.append(types.Content(role="user", parts=turn_parts))
+            if hist_turns:
+                # Prefix-cache friendly: keep stable document context BEFORE rolling conversation history
+                contents.append(types.Content(
+                    role="user",
+                    parts=[types.Part.from_text(text=ctx_prefix)] + mm_parts,
+                ))
+                contents.append(types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text="Acknowledged. I have the attached project documents in context.")],
+                ))
+                contents.extend(hist_turns)
+                contents.append(types.Content(
+                    role="user",
+                    parts=[types.Part.from_text(text=user_text.strip())],
+                ))
+            else:
+                turn_payload = f"{ctx_prefix}\n\nUSER REQUEST:\n{user_text.strip()}"
+                contents.append(types.Content(
+                    role="user",
+                    parts=[types.Part.from_text(text=turn_payload)] + mm_parts,
+                ))
+        else:
+            contents.extend(hist_turns)
+            contents.append(types.Content(
+                role="user",
+                parts=[types.Part.from_text(text=user_text.strip())],
+            ))
         return contents, doc_bundle
 
     async def run_turn(
@@ -439,6 +566,27 @@ class ProjectReasoningRunner:
         eager_docs = should_eager_load_project_docs(clean_text, filenames)
         save_to_hub, target_format = detect_documents_hub_request(clean_text)
 
+        sys_inst = self._build_project_agent_instruction(
+            project_id=project_id,
+            allow_web_search=allow_web,
+            reasoning_mode=eff_mode,
+            save_to_hub=save_to_hub,
+            target_format=target_format,
+        )
+        contents, doc_bundle = self._build_conversation_contents(
+            project_id=project_id,
+            user_text=clean_text,
+            eager_docs=eager_docs,
+            project_filenames=filenames,
+        )
+        doc_mode = str(doc_bundle.get("mode") or ("full" if eager_docs else "manifest_only"))
+        inc_cnt = len(doc_bundle.get("included_files") or [])
+        if doc_mode == "targeted":
+            docs_badge = f"Targeted ({inc_cnt})"
+        elif doc_mode == "full":
+            docs_badge = "Full"
+        else:
+            docs_badge = "Manifest only"
         self.notify("status", {
             "state": "thinking",
             "action": f"🧠 {model_label} ({thinking_lvl}): Analyzing project...",
@@ -449,25 +597,12 @@ class ProjectReasoningRunner:
             "name": f"{model_label} ({thinking_lvl.upper()})",
             "content": (
                 f"🧠 [PROJECT AGENT] Model: {model_label} ({thinking_lvl}) | "
-                f"Docs attached: {'Full' if eager_docs else 'Summary'} | "
+                f"Docs attached: {docs_badge} | "
                 f"Web Search: {'ON' if allow_web else 'OFF'}"
             ),
             "workspace_type": "project",
             "context_id": project_id,
         })
-
-        sys_inst = self._build_project_agent_instruction(
-            project_id=project_id,
-            allow_web_search=allow_web,
-            reasoning_mode=eff_mode,
-            save_to_hub=save_to_hub,
-            target_format=target_format,
-        )
-        contents, _ = self._build_conversation_contents(
-            project_id=project_id,
-            user_text=clean_text,
-            eager_docs=eager_docs,
-        )
 
         tool_decls = self._collect_tool_declarations()
         tools_list: List[Any] = []
@@ -581,6 +716,8 @@ class ProjectReasoningRunner:
                 if fn_name in (
                     "query_project_knowledge_base",
                     "read_project_document",
+                    "search_project_file",
+                    "patch_project_file",
                     "save_project_artifact",
                     "create_project_deliverable",
                     "import_project_url",

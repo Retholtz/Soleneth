@@ -68,8 +68,10 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
         max_chars: int = 80000,
         start_page: Optional[int] = None,
         end_page: Optional[int] = None,
+        start_line: Optional[int] = None,
+        end_line: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Reads the text of a specific file inside the project directory, attaching PDF/image binaries natively for multimodal reading."""
+        """Reads text (char or line range) of a project file, attaching PDF/image binaries natively for multimodal reading."""
         pid = _get_target_project(project_id)
         if not pid:
             return {"status": "error", "message": "No active project selected."}
@@ -85,18 +87,39 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
         try:
             full_content = project_service.extract_file_text(target) or ""
             total_chars = len(full_content)
-            start = max(0, int(start_char or 0))
-            limit = max(1000, int(max_chars or 80000))
-            sliced = full_content[start:start + limit]
-            truncated = (start + len(sliced)) < total_chars
-            res: Dict[str, Any] = {
-                "status": "success",
-                "filename": filename,
-                "content": sliced,
-                "total_chars": total_chars,
-                "start_char": start,
-                "truncated": truncated,
-            }
+            if start_line is not None or end_line is not None:
+                all_lines = full_content.splitlines()
+                total_lines = len(all_lines)
+                sl = max(1, int(start_line or 1))
+                el = min(total_lines, int(end_line if end_line is not None else min(total_lines, sl + 199)))
+                if total_lines == 0 or sl > total_lines:
+                    sliced = ""
+                    el = max(sl, 0)
+                else:
+                    sliced = "\n".join(f"{i}: {all_lines[i - 1]}" for i in range(sl, max(sl, el) + 1))
+                res: Dict[str, Any] = {
+                    "status": "success",
+                    "filename": filename,
+                    "content": sliced,
+                    "total_chars": total_chars,
+                    "total_lines": total_lines,
+                    "start_line": sl,
+                    "end_line": el,
+                    "truncated": el < total_lines,
+                }
+            else:
+                start = max(0, int(start_char or 0))
+                limit = max(1000, int(max_chars or 80000))
+                sliced = full_content[start:start + limit]
+                truncated = (start + len(sliced)) < total_chars
+                res = {
+                    "status": "success",
+                    "filename": filename,
+                    "content": sliced,
+                    "total_chars": total_chars,
+                    "start_char": start,
+                    "truncated": truncated,
+                }
 
             ext = os.path.splitext(filename)[1].lower()
             max_inline_bytes = 18 * 1024 * 1024
@@ -151,6 +174,176 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
             return res
         except Exception as e:
             return {"status": "error", "message": f"Failed reading file: {e}"}
+
+    # 2b. Search Within a Project Text/Code File
+    async def search_project_file(
+        filename: str,
+        query: str,
+        project_id: Optional[str] = None,
+        context_lines: int = 3,
+        max_matches: int = 12,
+        is_regex: bool = False,
+        case_sensitive: bool = False,
+    ) -> Dict[str, Any]:
+        """Searches a single project file for matching lines with surrounding numbered context."""
+        import re as _re
+
+        pid = _get_target_project(project_id)
+        if not pid:
+            return {"status": "error", "message": "No active project selected."}
+
+        try:
+            target = project_service.resolve_project_file_path(pid, filename)
+        except PermissionError:
+            return {"status": "error", "message": f"Access denied: invalid filename '{filename}'."}
+
+        if not os.path.isfile(target):
+            return {"status": "error", "message": f"File '{filename}' does not exist in project '{pid}'."}
+
+        clean_query = str(query or "")
+        if not clean_query:
+            return {"status": "error", "message": "Search query cannot be empty."}
+
+        try:
+            ext = os.path.splitext(target)[1].lower()
+            if ext in (".pdf", ".docx", ".pptx", ".xlsx", ".xlsm"):
+                text = project_service.extract_file_text(target) or ""
+            else:
+                with open(target, "r", encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+
+            lines = text.splitlines()
+            ctx = max(0, min(15, int(context_lines if context_lines is not None else 3)))
+            limit = max(1, min(50, int(max_matches if max_matches is not None else 12)))
+
+            matcher = None
+            if is_regex:
+                flags = 0 if case_sensitive else _re.IGNORECASE
+                try:
+                    matcher = _re.compile(clean_query, flags)
+                except _re.error as rx_err:
+                    return {"status": "error", "message": f"Invalid regex query: {rx_err}"}
+
+            needle = clean_query if case_sensitive else clean_query.lower()
+            matches = []
+            total_matches = 0
+            for idx, line in enumerate(lines, start=1):
+                hit = bool(matcher.search(line)) if matcher is not None else (needle in (line if case_sensitive else line.lower()))
+                if hit:
+                    total_matches += 1
+                    if len(matches) < limit:
+                        s_idx = max(1, idx - ctx)
+                        e_idx = min(len(lines), idx + ctx)
+                        snippet = "\n".join(
+                            f"{ln}: {lines[ln - 1]}" for ln in range(s_idx, e_idx + 1)
+                        )
+                        matches.append({"line": idx, "snippet": snippet})
+
+            return {
+                "status": "success",
+                "filename": filename,
+                "total_lines": len(lines),
+                "match_count": total_matches,
+                "truncated": total_matches > limit,
+                "matches": matches,
+            }
+        except Exception as e:
+            return {"status": "error", "message": f"Failed searching file: {e}"}
+
+    # 2c. Targeted Exact-Match Patch for Project Text/Code Files
+    async def patch_project_file(
+        filename: str,
+        target: str,
+        replacement: str,
+        project_id: Optional[str] = None,
+        replace_all: bool = False,
+    ) -> Dict[str, Any]:
+        """Performs an atomic exact-string replacement inside a project text/code/HTML file."""
+        pid = _get_target_project(project_id)
+        if not pid:
+            return {"status": "error", "message": "No active project selected."}
+
+        try:
+            target_path = project_service.resolve_project_file_path(pid, filename)
+        except PermissionError:
+            return {"status": "error", "message": f"Access denied: invalid filename '{filename}'."}
+
+        if not os.path.isfile(target_path):
+            return {"status": "error", "message": f"File '{filename}' does not exist in project '{pid}'."}
+
+        binary_exts = {
+            ".pdf", ".docx", ".pptx", ".xlsx", ".xlsm",
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".zip", ".exe", ".dll",
+        }
+        ext = os.path.splitext(target_path)[1].lower()
+        if ext in binary_exts:
+            return {"status": "error", "message": f"patch_project_file only supports text/code files (got '{ext}')."}
+
+        if not target:
+            return {"status": "error", "message": "Target text cannot be empty."}
+
+        try:
+            with open(target_path, "r", encoding="utf-8") as fh:
+                original = fh.read()
+        except Exception as e:
+            return {"status": "error", "message": f"Failed reading file as UTF-8: {e}"}
+
+        count = original.count(target)
+        if count == 0:
+            return {
+                "status": "error",
+                "message": (
+                    f"Target text not found in '{filename}'. "
+                    "Call search_project_file first to verify exact text."
+                ),
+            }
+        if count > 1 and not replace_all:
+            return {
+                "status": "error",
+                "message": (
+                    f"Target text matched {count} times in '{filename}'. "
+                    "Provide more surrounding lines to make target unique, or pass replace_all=True."
+                ),
+            }
+
+        updated = original.replace(target, replacement) if replace_all else original.replace(target, replacement, 1)
+        replacements = count if replace_all else 1
+        encoded = updated.encode("utf-8")
+
+        tmp_path = f"{target_path}.tmp"
+        try:
+            with open(tmp_path, "wb") as tf:
+                tf.write(encoded)
+            os.replace(tmp_path, target_path)
+        except Exception as e:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+            return {"status": "error", "message": f"Failed writing patched file: {e}"}
+
+        existing_meta = next(
+            (m for m in project_service.list_files(pid) if str(m.get("filename") or "").lower() == os.path.basename(target_path).lower()),
+            {},
+        )
+        project_service.add_file(
+            project_id=pid,
+            filename=os.path.basename(target_path),
+            content_bytes=encoded,
+            source_type=str(existing_meta.get("source_type") or "upload"),
+            source_url=existing_meta.get("source_url"),
+            documents_hub_category=existing_meta.get("documents_hub_category"),
+            documents_hub_filename=existing_meta.get("documents_hub_filename"),
+        )
+        _notify_safe("project_update", {"project_id": pid})
+        return {
+            "status": "success",
+            "filename": os.path.basename(target_path),
+            "replacements": replacements,
+            "total_lines": len(updated.splitlines()),
+            "size_bytes": len(encoded),
+        }
 
     # 3. Save Research / Code Artifact (Project Folder Only)
     async def save_project_artifact(filename: str, content: str, project_id: Optional[str] = None) -> Dict[str, Any]:
@@ -394,7 +587,8 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
         name="read_project_document",
         description=(
             "Reads a document stored inside the active project, including native multimodal PDF reading "
-            "(scanned pages, handwritten edits, diagrams, tables) and images, plus optional character slicing "
+            "(scanned pages, handwritten edits, diagrams, tables) and images, plus optional character slicing, "
+            "1-indexed line-range slicing (start_line/end_line) for code/HTML/text files, "
             "or PDF page-range selection (start_page/end_page)."
         ),
         parameters={
@@ -404,12 +598,56 @@ def register_project_tools(dispatcher, project_service: ProjectService, notebook
                 "project_id": {"type": "string", "description": "Optional project identifier."},
                 "start_char": {"type": "integer", "description": "Optional character offset for paginated text reads (default 0)."},
                 "max_chars": {"type": "integer", "description": "Maximum text characters to return (default 80000)."},
+                "start_line": {"type": "integer", "description": "Optional 1-indexed first line to read (with line numbers)."},
+                "end_line": {"type": "integer", "description": "Optional 1-indexed last line (inclusive) to read."},
                 "start_page": {"type": "integer", "description": "Optional 1-indexed first PDF page to attach for multimodal inspection."},
                 "end_page": {"type": "integer", "description": "Optional 1-indexed last PDF page (inclusive) to attach for multimodal inspection."}
             },
             "required": ["filename"]
         },
         handler=read_project_document
+    )
+
+    dispatcher.register_tool(
+        name="search_project_file",
+        description=(
+            "Searches inside a single project file for a substring or regex and returns matching "
+            "1-indexed line numbers with surrounding context. Use this instead of reading whole large files."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Project filename to search (e.g. 'index.html')."},
+                "query": {"type": "string", "description": "Substring or regex pattern to find."},
+                "project_id": {"type": "string", "description": "Optional project identifier."},
+                "context_lines": {"type": "integer", "description": "Lines of context before/after each match (default 3)."},
+                "max_matches": {"type": "integer", "description": "Maximum match snippets to return (default 12)."},
+                "is_regex": {"type": "boolean", "description": "Treat query as regex when true (default false)."},
+                "case_sensitive": {"type": "boolean", "description": "Case-sensitive search when true (default false)."}
+            },
+            "required": ["filename", "query"]
+        },
+        handler=search_project_file
+    )
+
+    dispatcher.register_tool(
+        name="patch_project_file",
+        description=(
+            "Applies a targeted exact-match replacement inside a project text/code/HTML file atomically. "
+            "Prefer this over writing Python scripts for small edits."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Project filename to edit (e.g. 'index.html')."},
+                "target": {"type": "string", "description": "Exact existing text to replace (include surrounding lines if needed to be unique)."},
+                "replacement": {"type": "string", "description": "Replacement text."},
+                "project_id": {"type": "string", "description": "Optional project identifier."},
+                "replace_all": {"type": "boolean", "description": "Replace every occurrence if true (default false)."}
+            },
+            "required": ["filename", "target", "replacement"]
+        },
+        handler=patch_project_file
     )
 
     dispatcher.register_tool(
