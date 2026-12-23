@@ -65,6 +65,8 @@ window.solenethUI = {
   selectedDossierMarkdown: "",
   dossierDarkMode: false,
   _windowsIsDark: true,
+  _windowsAccentColor: null,
+  _lastResolvedThemeState: null,
   dossierZoom: "fit",
   _isConfigLoaded: false,
   _isConfigLoading: false,
@@ -104,7 +106,7 @@ window.solenethUI = {
     const topMsg = document.getElementById("topSaveStatusMsg");
     if (topMsg) {
       topMsg.textContent = text;
-      topMsg.style.color = isError ? "#f87171" : "var(--accent-emerald)";
+      topMsg.style.color = isError ? "var(--accent-rose)" : "var(--accent-emerald)";
       if (this._topMsgTimer) clearTimeout(this._topMsgTimer);
       this._topMsgTimer = setTimeout(() => {
         topMsg.textContent = "";
@@ -216,35 +218,61 @@ window.solenethUI = {
   // =========================================================================
   // Windows Theme Integration
   // =========================================================================
-  applyTheme: function(themePref) {
-    const pref = String(themePref || this.currentConfig?.ui?.theme || "system").toLowerCase();
-    let resolved = pref;
-    if (pref !== "light" && pref !== "dark") {
-      if (typeof this._windowsIsDark === "boolean") {
-        resolved = this._windowsIsDark ? "dark" : "light";
-      } else if (window.matchMedia) {
-        resolved = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-      } else {
-        resolved = "dark";
+  applyTheme: function(themePref, overrideCustomTheme) {
+    const pref = String(themePref || this.currentConfig?.ui?.theme || "system").trim();
+    const tm = window.SolenethTheme;
+    let resolved = "dark";
+    let resolvedState = null;
+
+    if (tm && typeof tm.resolveThemeState === "function" && typeof tm.applyResolvedTheme === "function") {
+      resolvedState = tm.resolveThemeState(pref, {
+        customTheme: overrideCustomTheme || this.currentConfig?.ui?.custom_theme || {},
+        userPresets: this.currentConfig?.ui?.custom_theme_presets || [],
+        windowsIsDark: this._windowsIsDark,
+        windowsAccentColor: this._windowsAccentColor,
+      });
+      resolved = resolvedState.resolvedBase;
+      tm.applyResolvedTheme(resolvedState, this._windowsAccentColor);
+      if (typeof tm.renderActiveThemeSummary === "function") {
+        tm.renderActiveThemeSummary(resolvedState);
       }
+      this._lastResolvedThemeState = resolvedState;
+    } else {
+      const low = pref.toLowerCase();
+      resolved = low;
+      if (low !== "light" && low !== "dark") {
+        if (typeof this._windowsIsDark === "boolean") {
+          resolved = this._windowsIsDark ? "dark" : "light";
+        } else if (window.matchMedia) {
+          resolved = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        } else {
+          resolved = "dark";
+        }
+      }
+      document.documentElement.setAttribute("data-theme", resolved);
+      document.documentElement.style.colorScheme = resolved;
     }
-    document.documentElement.setAttribute("data-theme", resolved);
-    document.documentElement.style.colorScheme = resolved;
+
+    const themePayload = (tm && typeof tm.buildCrossSurfacePayload === "function" && resolvedState)
+      ? tm.buildCrossSurfacePayload(resolvedState)
+      : { theme: resolved, pref: resolved, label: resolved === "light" ? "Light Theme" : "Dark Theme", is_custom: false, tokens: null };
+
     if (typeof window.syncSandboxedPanelTheme === "function") {
       try {
-        window.syncSandboxedPanelTheme(resolved);
+        window.syncSandboxedPanelTheme(resolved, themePayload);
       } catch (e) {}
     }
     if (window.pywebview?.api?.set_overlay_theme) {
       try {
-        window.pywebview.api.set_overlay_theme(resolved);
+        window.pywebview.api.set_overlay_theme(resolved, themePayload);
       } catch (e) {}
     }
+    return resolvedState;
   },
 
   applyWindowsTheme: async function() {
     if (!window.pywebview || !window.pywebview.api) {
-      this.applyTheme("system");
+      this.applyTheme(this.currentConfig?.ui?.theme || "system");
       return;
     }
     try {
@@ -254,13 +282,13 @@ window.solenethUI = {
           this._windowsIsDark = theme.is_dark;
         }
         if (theme.accent_color) {
-          document.documentElement.style.setProperty("--win-accent", theme.accent_color);
+          this._windowsAccentColor = theme.accent_color;
         }
       }
     } catch (e) {
       console.warn("Could not query Windows theme:", e);
     }
-    this.applyTheme("system");
+    this.applyTheme(this.currentConfig?.ui?.theme || "system");
   },
 
   // =========================================================================
@@ -2491,17 +2519,52 @@ window.solenethUI = {
 
         const themePref = cfg.ui.theme || "system";
         const themeSel = document.getElementById("select-ui-theme");
+        const tm = window.SolenethTheme;
+        if (tm && typeof tm.initModal === "function") {
+          tm.initModal(this);
+        }
         if (themeSel) {
-          themeSel.value = themePref;
+          if (tm && typeof tm.populateThemeDropdown === "function") {
+            tm.populateThemeDropdown(themeSel, cfg.ui.custom_theme_presets || [], themePref);
+          } else {
+            themeSel.value = themePref;
+          }
           if (!themeSel.dataset.wired) {
             themeSel.dataset.wired = "1";
             themeSel.addEventListener("change", () => {
-              this.applyTheme(themeSel.value);
+              const prevResolved = this._lastResolvedThemeState;
+              const nextPref = themeSel.value;
+              if (!this.currentConfig.ui) this.currentConfig.ui = {};
+              this.currentConfig.ui.theme = nextPref;
+              if (nextPref === "custom") {
+                const existingColors = this.currentConfig.ui.custom_theme?.colors;
+                const hasCustomColors = existingColors && typeof existingColors === "object" && Object.keys(existingColors).length > 0;
+                if (!hasCustomColors) {
+                  const seedColors = prevResolved?.colors ? Object.assign({}, prevResolved.colors) : {};
+                  const seedBase = prevResolved?.resolvedBase || "dark";
+                  this.currentConfig.ui.custom_theme = { base: seedBase, colors: seedColors };
+                  this.applyTheme("custom");
+                  if (tm && typeof tm.openCustomizer === "function") {
+                    tm.openCustomizer(this, { base: seedBase, colors: seedColors });
+                  }
+                  return;
+                }
+              }
+              this.applyTheme(nextPref);
               this.scheduleAutoSave("Theme saved");
             });
           }
         }
-        this.applyTheme(themePref);
+        const btnCustomizeTheme = document.getElementById("btn-open-theme-customizer");
+        if (btnCustomizeTheme && !btnCustomizeTheme.dataset.wired) {
+          btnCustomizeTheme.dataset.wired = "1";
+          btnCustomizeTheme.addEventListener("click", () => {
+            if (window.SolenethTheme && typeof window.SolenethTheme.openCustomizer === "function") {
+              window.SolenethTheme.openCustomizer(this);
+            }
+          });
+        }
+        this.applyTheme(themeSel?.value || themePref);
 
         const resolvedHudHotkey = cfg.ui?.hud_mode_hotkey || cfg.hud_mode_hotkey || this.hudModeKey || "Ctrl+Space";
         this.hudModeKey = resolvedHudHotkey;
@@ -2826,6 +2889,8 @@ window.solenethUI = {
         },
         ui: {
           theme: document.getElementById("select-ui-theme")?.value || this.currentConfig?.ui?.theme || "system",
+          custom_theme: this.currentConfig?.ui?.custom_theme || { base: "auto", colors: {} },
+          custom_theme_presets: Array.isArray(this.currentConfig?.ui?.custom_theme_presets) ? this.currentConfig.ui.custom_theme_presets : [],
           floating_overlay: document.getElementById("floatingOverlayMode")?.value || this.currentConfig?.ui?.floating_overlay || "on_minimize",
           minimize_to_tray: document.getElementById("minimizeToTrayCheck") ? document.getElementById("minimizeToTrayCheck").checked : (this.currentConfig?.ui?.minimize_to_tray ?? true),
           hud_mode: document.getElementById("defaultHudModeSelect")?.value || this.hudMode || this.currentConfig?.ui?.hud_mode || "normal",
@@ -3362,7 +3427,7 @@ window.solenethUI = {
     const btnEl = document.getElementById("btn-check-updates");
     if (manual && statusEl) {
       statusEl.textContent = "Checking GitHub Releases...";
-      statusEl.style.color = "#38bdf8";
+      statusEl.style.color = "var(--accent-cyan)";
     }
     if (btnEl) {
       btnEl.disabled = true;
@@ -3375,7 +3440,7 @@ window.solenethUI = {
       if (!res.success) {
         if (manual && statusEl) {
           statusEl.textContent = res.error || "Update check failed.";
-          statusEl.style.color = "#f87171";
+          statusEl.style.color = "var(--accent-rose)";
         }
         return res;
       }
@@ -3384,7 +3449,7 @@ window.solenethUI = {
         this._pendingUpdateInfo = res;
         if (statusEl) {
           statusEl.textContent = `Update available: v${res.latest_version} (Current: v${res.current_version})`;
-          statusEl.style.color = "#34d399";
+          statusEl.style.color = "var(--accent-emerald)";
         }
         if (manual || !res.skipped) {
           this.showUpdateModal(res);
@@ -3392,12 +3457,12 @@ window.solenethUI = {
       } else if (res.no_releases) {
         if (statusEl) {
           statusEl.textContent = `No releases published on GitHub yet (Local: v${res.current_version}).`;
-          statusEl.style.color = "#94a3b8";
+          statusEl.style.color = "var(--text-muted)";
         }
       } else {
         if (statusEl) {
           statusEl.textContent = `Up to date (v${res.current_version}).`;
-          statusEl.style.color = "#34d399";
+          statusEl.style.color = "var(--accent-emerald)";
         }
       }
       return res;
@@ -3405,7 +3470,7 @@ window.solenethUI = {
       console.warn("Update check failed:", err);
       if (manual && statusEl) {
         statusEl.textContent = `Update check error: ${err}`;
-        statusEl.style.color = "#f87171";
+        statusEl.style.color = "var(--accent-rose)";
       }
       return null;
     } finally {
@@ -3576,22 +3641,22 @@ handleDesktopNotification: function(notif) {
         listEl.innerHTML = '';
       }
       const itemEl = document.createElement('div');
-      itemEl.style.cssText = 'background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(56, 189, 248, 0.15); border-radius: 6px; padding: 8px 10px; margin-bottom: 6px;';
+      itemEl.style.cssText = 'background: var(--bg-panel); border: 1px solid rgba(56, 189, 248, 0.15); border-radius: 6px; padding: 8px 10px; margin-bottom: 6px;';
       const timeStr = new Date().toLocaleTimeString();
 
       const headerRow = document.createElement('div');
       headerRow.style.cssText = 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;';
       const titleSpan = document.createElement('span');
-      titleSpan.style.cssText = 'color: #38bdf8; font-weight: 600; font-size: 0.8rem;';
+      titleSpan.style.cssText = 'color: var(--accent-cyan); font-weight: 600; font-size: 0.8rem;';
       titleSpan.textContent = `[${app}] ${title}`;
       const timeSpan = document.createElement('span');
-      timeSpan.style.cssText = 'color: #64748b; font-size: 0.72rem;';
+      timeSpan.style.cssText = 'color: var(--text-muted); font-size: 0.72rem;';
       timeSpan.textContent = timeStr;
       headerRow.appendChild(titleSpan);
       headerRow.appendChild(timeSpan);
 
       const bodyDiv = document.createElement('div');
-      bodyDiv.style.cssText = 'color: #cbd5e1; font-size: 0.78rem; word-break: break-word;';
+      bodyDiv.style.cssText = 'color: var(--text-secondary); font-size: 0.78rem; word-break: break-word;';
       bodyDiv.textContent = body;
 
       itemEl.appendChild(headerRow);
@@ -4265,7 +4330,7 @@ handleDesktopNotification: function(notif) {
         if (statusEl) {
           const capitalized = frequency.charAt(0).toUpperCase() + frequency.slice(1);
           statusEl.innerText = `✓ Saved frequency: ${capitalized}`;
-          statusEl.style.color = "#34c759";
+          statusEl.style.color = "var(--accent-emerald)";
           setTimeout(() => { if (statusEl) statusEl.innerText = ""; }, 2500);
         }
         this.log(`Callsign usage frequency updated: ${frequency}`);
@@ -4294,7 +4359,7 @@ handleDesktopNotification: function(notif) {
           const names = name.split(";").map(n => n.trim()).filter(Boolean);
           const nameDisplay = names.length > 1 ? names.join(", ") : name;
           statusEl.innerText = `✓ Saved callsign(s): ${nameDisplay}`;
-          statusEl.style.color = "#34c759";
+          statusEl.style.color = "var(--accent-emerald)";
           setTimeout(() => { if (statusEl) statusEl.innerText = ""; }, 3000);
         }
         this.log(`Preferred user callsigns updated: ${name}`);
@@ -4471,7 +4536,7 @@ handleDesktopNotification: function(notif) {
         if (valEl) valEl.value = "";
         if (statusEl) {
           statusEl.innerText = `✓ Remembered: [${category}] ${key}`;
-          statusEl.style.color = "#34c759";
+          statusEl.style.color = "var(--accent-emerald)";
           setTimeout(() => { if (statusEl) statusEl.innerText = ""; }, 3000);
         }
         await this.loadUserFacts();
@@ -4572,7 +4637,7 @@ handleDesktopNotification: function(notif) {
 
       tr.innerHTML = `
         <td><span class="fact-badge ${this.escapeHtml(item.category || 'name')}">${this.escapeHtml(item.category || 'name')}</span></td>
-        <td class="fact-key" style="font-weight: 600; color: #fff;">${this.escapeHtml(item.term)}</td>
+        <td class="fact-key" style="font-weight: 600; color: var(--text-main);">${this.escapeHtml(item.term)}</td>
         <td class="fact-value" style="font-style: italic; color: var(--win-accent);">${this.escapeHtml(item.phonetic_guide)}</td>
         <td class="fact-time">${this.escapeHtml(dateDisplay)}</td>
         <td style="text-align: center;">
@@ -4616,7 +4681,7 @@ handleDesktopNotification: function(notif) {
         if (phoneticEl) phoneticEl.value = "";
         if (statusEl) {
           statusEl.innerText = `✓ Added word: '${term}' (${phonetic})`;
-          statusEl.style.color = "#34c759";
+          statusEl.style.color = "var(--accent-emerald)";
           setTimeout(() => { if (statusEl) statusEl.innerText = ""; }, 3000);
         }
         this.log(`Added dictionary term: '${term}' -> '${phonetic}' (${category})`);

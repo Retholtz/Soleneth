@@ -204,7 +204,7 @@ function showSolenethConfirm(message, title = "Confirm Action", confirmBtnText =
                 okBtn.style.borderColor = "#dc2626";
             } else {
                 okBtn.style.background = "#38bdf8";
-                okBtn.style.borderColor = "#0284c7";
+                okBtn.style.borderColor = "var(--accent-cyan)";
             }
         }
         if (iconEl) iconEl.textContent = isDestructive ? "🗑️" : "⚠️";
@@ -251,7 +251,7 @@ function showSolenethAlert(message, title = "Notice") {
         if (okBtn) {
             okBtn.textContent = "OK";
             okBtn.style.background = "#38bdf8";
-            okBtn.style.borderColor = "#0284c7";
+            okBtn.style.borderColor = "var(--accent-cyan)";
         }
         if (iconEl) iconEl.textContent = "ℹ️";
 
@@ -616,7 +616,7 @@ function renderInitiativeLadder() {
                 } else if (dsStatus === "stable" || ds?.successes >= 3 || item.status?.includes("Stable")) {
                     hpDisplay = `<span class="ladder-hp-pill" style="background: rgba(14, 165, 233, 0.3); color: var(--accent-cyan); border: 1px solid #0284c7;" title="Player is Stable at 0 HP">🩹 Stable (0 HP)</span>`;
                 } else {
-                    hpDisplay = `<span class="ladder-hp-pill" style="background: rgba(239, 68, 68, 0.35); color: #f87171; border: 1px solid #ef4444;" title="Player is Dying: Death Saves: ${ds?.successes || 0}S / ${ds?.failures || 0}F">💀 Dying (0 HP)</span>`;
+                    hpDisplay = `<span class="ladder-hp-pill" style="background: rgba(239, 68, 68, 0.35); color: var(--accent-rose); border: 1px solid #ef4444;" title="Player is Dying: Death Saves: ${ds?.successes || 0}S / ${ds?.failures || 0}F">💀 Dying (0 HP)</span>`;
                 }
             } else if (hp !== undefined && max !== undefined) {
                 hpDisplay = `<span class="ladder-hp-pill player-hp" title="Player Health: ${hp}/${max}">${hp}/${max} HP</span>`;
@@ -899,7 +899,7 @@ function renderCardSpellsSection(char) {
   const isOverPrepared = (maxPrepAllowed > 0 && prepLeveledCount > maxPrepAllowed);
   let statusBadgeHtml;
   if (isOverPrepared) {
-    statusBadgeHtml = `<span class="badge-count" style="color: #f87171; background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(239, 68, 68, 0.4); padding: 1px 6px; border-radius: 4px; font-size: 9.5px; font-weight: 700; cursor: pointer;" title="Character is over spell preparation limit! Click to edit character and unprepare spells." onclick="handleOpenEditCharacterModal('${escapeRpJs(String(charId))}')">⚠️ OVER LIMIT: ${prepLeveledCount}/${maxPrepAllowed} PREPPED</span>`;
+    statusBadgeHtml = `<span class="badge-count" style="color: var(--accent-rose); background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(239, 68, 68, 0.4); padding: 1px 6px; border-radius: 4px; font-size: 9.5px; font-weight: 700; cursor: pointer;" title="Character is over spell preparation limit! Click to edit character and unprepare spells." onclick="handleOpenEditCharacterModal('${escapeRpJs(String(charId))}')">⚠️ OVER LIMIT: ${prepLeveledCount}/${maxPrepAllowed} PREPPED</span>`;
   } else if (maxPrepAllowed > 0) {
     const prepColor = (prepLeveledCount === maxPrepAllowed) ? "#2ecc71" : "#00F3FF";
     statusBadgeHtml = `<span class="badge-count" style="color: ${prepColor}; background: rgba(0, 243, 255, 0.08); border: 1px solid rgba(168, 85, 247, 0.3); padding: 1px 6px; border-radius: 4px; font-size: 9.5px; font-weight: 700;" title="Prepared leveled spells / Max allowed (excluding cantrips &amp; always-prepared spells)">${prepLeveledCount}/${maxPrepAllowed} PREPPED</span>`;
@@ -909,11 +909,11 @@ function renderCardSpellsSection(char) {
 
   return `
     <div class="card-section spells-section char-spells-shelf" style="margin-top: 8px; background: var(--bg-elevated); border: 1px solid rgba(168, 85, 247, 0.25); border-radius: 6px; padding: 6px 8px;">
-      <div class="section-header" style="font-size: 10px; font-weight: 700; color: #c084fc; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 5px; display: flex; justify-content: space-between; align-items: center;">
+      <div class="section-header" style="font-size: 10px; font-weight: 700; color: var(--accent-violet); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 5px; display: flex; justify-content: space-between; align-items: center;">
         <span class="section-title">✨ SPELLS &amp; CANTRIPS</span>
         <div style="display: flex; gap: 6px; align-items: center;">
           ${statusBadgeHtml}
-          <button type="button" class="add-sub-item-btn cyber-btn-small" style="padding: 1px 7px; font-size: 9.5px; background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.35);" onclick="handleOpenAddSpellModal('${charNameSafe}')">+ Add Spell</button>
+          <button type="button" class="add-sub-item-btn cyber-btn-small" style="padding: 1px 7px; font-size: 9.5px; background: rgba(168, 85, 247, 0.15); color: var(--accent-violet); border: 1px solid rgba(168, 85, 247, 0.35);" onclick="handleOpenAddSpellModal('${charNameSafe}')">+ Add Spell</button>
         </div>
       </div>
       ${slotsBarHtml}
@@ -1103,7 +1103,7 @@ function renderPartyRoster() {
             bannerEl.innerHTML = `
                 <div style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 0.78rem;">
                     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                        <span style="font-weight: 700; color: #f87171;">⚠️ Confiscated Gear &amp; World Items (${storedItems.length}):</span>
+                        <span style="font-weight: 700; color: var(--accent-rose);">⚠️ Confiscated Gear &amp; World Items (${storedItems.length}):</span>
                         <span style="color: var(--text-secondary); display: inline-flex; flex-wrap: wrap; gap: 4px;">
                             ${storedItems.map(si => {
                                 const isDestroyed = (si.status === 'destroyed' || si.salvageable === false);
@@ -1282,7 +1282,7 @@ function renderPartyRoster() {
                     <div style="margin-top: 4px; padding: 4px 7px; background: rgba(245, 158, 11, 0.08); border: 1px dashed rgba(245, 158, 11, 0.35); border-radius: 4px; font-size: 9.5px; color: var(--accent-amber);">
                         <div style="font-weight: 600;">🐉 Swallowed Gear (Inside ${escapeRpHtml(beastName)}):</div>
                         <div style="color: var(--text-secondary); margin-top: 2px;">${inside.map(s => escapeRpHtml(s.name)).join(", ")}</div>
-                        <div style="font-size: 8.5px; color: #d97706; margin-top: 2px; font-style: italic;">Can be salvaged upon slaying the creature</div>
+                        <div style="font-size: 8.5px; color: var(--accent-amber); margin-top: 2px; font-style: italic;">Can be salvaged upon slaying the creature</div>
                     </div>
                 `);
             }
@@ -1291,9 +1291,9 @@ function renderPartyRoster() {
                 const destLoc = destroyed[0].storage_location || "Lava / Acid";
                 sections.push(`
                     <div style="margin-top: 4px; padding: 4px 7px; background: rgba(71, 85, 105, 0.15); border: 1px dashed rgba(100, 116, 139, 0.4); border-radius: 4px; font-size: 9.5px; color: var(--text-muted);">
-                        <div style="font-weight: 600; color: #f87171;">🔥 Destroyed Gear (Lost Forever):</div>
+                        <div style="font-weight: 600; color: var(--accent-rose);">🔥 Destroyed Gear (Lost Forever):</div>
                         <div style="color: var(--text-secondary); margin-top: 2px; text-decoration: line-through;">${destroyed.map(s => escapeRpHtml(s.name)).join(", ")}</div>
-                        <div style="font-size: 8.5px; color: #ef4444; margin-top: 2px; font-style: italic;">Destroyed in ${escapeRpHtml(destLoc)} • Cannot be recovered</div>
+                        <div style="font-size: 8.5px; color: var(--accent-rose); margin-top: 2px; font-style: italic;">Destroyed in ${escapeRpHtml(destLoc)} • Cannot be recovered</div>
                     </div>
                 `);
             }
@@ -1316,7 +1316,7 @@ function renderPartyRoster() {
                         <div style="display: flex; gap: 4px; align-items: center;">
                             <button type="button" class="cyber-btn-small" style="padding: 1px 6px; font-size: 9.5px;" title="Roll Attack Check" onclick="handleRollWeaponAttack('${escapeRpJs(ch.name)}', '${escapeRpJs(w.name)}', '${escapeRpJs(w.atk_bonus || "+0")}')">🎲 Atk</button>
                             <button type="button" class="cyber-btn-small" style="padding: 1px 6px; font-size: 9.5px;" title="Roll Damage" onclick="handleRollWeaponDamage('${escapeRpJs(ch.name)}', '${escapeRpJs(w.name)}', '${escapeRpJs(w.damage || "1d4")}')">💥 Dmg</button>
-                            <button type="button" class="vital-step-btn" style="font-size: 9px; padding: 0 4px; color: #f87171;" title="Remove Weapon" onclick="handleDeleteWeapon('${escapeRpJs(ch.name)}', '${escapeRpJs(w.name)}')">✕</button>
+                            <button type="button" class="vital-step-btn" style="font-size: 9px; padding: 0 4px; color: var(--accent-rose);" title="Remove Weapon" onclick="handleDeleteWeapon('${escapeRpJs(ch.name)}', '${escapeRpJs(w.name)}')">✕</button>
                         </div>
                     </div>
                 `).join("") : `<div style="font-size: 10.5px; color: var(--text-dim); font-style: italic; padding: 2px 0;">No weapons equipped.</div>`}
@@ -1404,7 +1404,7 @@ function renderPartyRoster() {
         const initBadge = ch.initiative ? `<span class="char-guard-badge" style="color: var(--accent-amber); border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.1);" title="Initiative Modifier">⚡ Init ${escapeRpHtml(ch.initiative)}</span>` : "";
         const speedBadge = ch.speed ? `<span class="char-guard-badge" style="color: var(--text-muted); border-color: rgba(148, 163, 184, 0.35); background: rgba(148, 163, 184, 0.1);" title="Movement Speed">🏃 ${escapeRpHtml(ch.speed)}</span>` : "";
         const defensesBadge = (ch.defenses || ch.resistances) ? `<span class="char-guard-badge" style="color: var(--accent-cyan); border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.1);" title="Defenses & Resistances">🛡️ ${escapeRpHtml(ch.defenses || ch.resistances)}</span>` : "";
-        const sensesBadge = ch.senses ? `<span class="char-guard-badge" style="color: #a78bfa; border-color: rgba(167, 139, 250, 0.35); background: rgba(167, 139, 250, 0.1);" title="Senses & Vision">👁️ ${escapeRpHtml(ch.senses)}</span>` : "";
+        const sensesBadge = ch.senses ? `<span class="char-guard-badge" style="color: var(--accent-violet); border-color: rgba(167, 139, 250, 0.35); background: rgba(167, 139, 250, 0.1);" title="Senses & Vision">👁️ ${escapeRpHtml(ch.senses)}</span>` : "";
         const goldVal = ch.currency && typeof ch.currency === "object" ? ch.currency.gp : null;
         let coinBadge = "";
         if (!isCoc) {
@@ -1412,12 +1412,12 @@ function renderPartyRoster() {
                 const ebVal = ch.currency?.eb ?? 0;
                 coinBadge = `<span class="char-guard-badge" style="color: var(--accent-cyan); border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.1);" title="Eurodollars">💶 ${ebVal} eb</span>`;
             } else if (goldVal !== null && goldVal !== undefined) {
-                coinBadge = `<span class="char-guard-badge" style="color: #facc15; border-color: rgba(250, 204, 21, 0.35); background: rgba(250, 204, 21, 0.1);" title="Gold Pieces">🪙 ${goldVal} GP</span>`;
+                coinBadge = `<span class="char-guard-badge" style="color: var(--accent-amber); border-color: rgba(250, 204, 21, 0.35); background: rgba(250, 204, 21, 0.1);" title="Gold Pieces">🪙 ${goldVal} GP</span>`;
             }
         } else {
             const cashVal = ch.currency?.cash || (ch.credit_rating ? `CR ${ch.credit_rating}%` : "");
             if (cashVal) {
-                coinBadge = `<span class="char-guard-badge" style="color: #facc15; border-color: rgba(250, 204, 21, 0.35); background: rgba(250, 204, 21, 0.1);" title="Cash / Credit Rating">💵 ${escapeRpHtml(String(cashVal))}</span>`;
+                coinBadge = `<span class="char-guard-badge" style="color: var(--accent-amber); border-color: rgba(250, 204, 21, 0.35); background: rgba(250, 204, 21, 0.1);" title="Cash / Credit Rating">💵 ${escapeRpHtml(String(cashVal))}</span>`;
             }
         }
 
@@ -1430,9 +1430,9 @@ function renderPartyRoster() {
         if (!isCoc) {
             const nextLvlXp = getDndNextLevelXp(charLevel);
             if (charLevel >= 20) {
-                xpBadgeHtml = `<span class="rp-badge" style="background: rgba(250, 204, 21, 0.12); border: 1px solid rgba(250, 204, 21, 0.35); color: #facc15; font-size: 10px; padding: 1px 6px; white-space: nowrap;" title="Maximum Level (Level 20)">XP: ${Number(charXp).toLocaleString()} (Max)</span>`;
+                xpBadgeHtml = `<span class="rp-badge" style="background: rgba(250, 204, 21, 0.12); border: 1px solid rgba(250, 204, 21, 0.35); color: var(--accent-amber); font-size: 10px; padding: 1px 6px; white-space: nowrap;" title="Maximum Level (Level 20)">XP: ${Number(charXp).toLocaleString()} (Max)</span>`;
             } else if (charXp >= nextLvlXp) {
-                xpBadgeHtml = `<button type="button" class="rp-badge diff-easy" style="cursor: pointer; font-size: 10px; font-weight: bold; background: rgba(34, 197, 94, 0.22); border: 1px solid #22c55e; color: #4ade80; padding: 1px 7px; white-space: nowrap;" data-rp-action="open-level-up" data-char-name="${escapeRpHtml(ch.name)}" data-xp-reason="${escapeRpHtml(`Reached ${Number(charXp).toLocaleString()} XP milestone`)}" title="Level Up Ready! Click to open Guided Level-Up Wizard">⭐ LEVEL UP READY (${Number(charXp).toLocaleString()} / ${Number(nextLvlXp).toLocaleString()})</button>`;
+                xpBadgeHtml = `<button type="button" class="rp-badge diff-easy" style="cursor: pointer; font-size: 10px; font-weight: bold; background: rgba(34, 197, 94, 0.22); border: 1px solid #22c55e; color: var(--accent-emerald); padding: 1px 7px; white-space: nowrap;" data-rp-action="open-level-up" data-char-name="${escapeRpHtml(ch.name)}" data-xp-reason="${escapeRpHtml(`Reached ${Number(charXp).toLocaleString()} XP milestone`)}" title="Level Up Ready! Click to open Guided Level-Up Wizard">⭐ LEVEL UP READY (${Number(charXp).toLocaleString()} / ${Number(nextLvlXp).toLocaleString()})</button>`;
             } else {
                 xpBadgeHtml = `<span class="rp-badge" style="background: rgba(148, 163, 184, 0.12); border: 1px solid rgba(148, 163, 184, 0.3); color: var(--text-secondary); font-size: 10px; padding: 1px 6px; white-space: nowrap;" title="XP: Current / Next Level">XP: ${Number(charXp).toLocaleString()} / ${Number(nextLvlXp).toLocaleString()}</span>`;
             }
@@ -1440,7 +1440,7 @@ function renderPartyRoster() {
 
         const locBadge = ch.location ? `
             <span class="char-location-badge ${ch.is_separated ? 'is-separated' : ''}" style="background: ${ch.is_separated ? 'rgba(239, 68, 68, 0.15)' : 'rgba(56, 189, 248, 0.1)'}; border: 1px solid ${ch.is_separated ? 'rgba(239, 68, 68, 0.4)' : 'rgba(56, 189, 248, 0.3)'}; color: ${ch.is_separated ? '#fca5a5' : '#7dd3fc'}; font-size: 10px; padding: 1px 6px; border-radius: 4px; display: inline-flex; align-items: center; gap: 3px;" title="${ch.is_separated ? 'Separated from main party!' : 'Current Location'}">
-                📍 ${escapeRpHtml(ch.location)}${ch.is_separated ? ' <strong style="color: #ef4444;">⚠️ Separated</strong>' : ''}
+                📍 ${escapeRpHtml(ch.location)}${ch.is_separated ? ' <strong style="color: var(--accent-rose);">⚠️ Separated</strong>' : ''}
             </span>
         ` : "";
 
@@ -1457,7 +1457,7 @@ function renderPartyRoster() {
             } else if (dsStatus === "stable" || succCount >= 3) {
                 statusPill = `<span style="background: rgba(14, 165, 233, 0.25); color: var(--accent-cyan); border: 1px solid #0284c7; padding: 1px 6px; border-radius: 4px; font-weight: 700; font-size: 10px;">🩹 STABLE (0 HP)</span>`;
             } else {
-                statusPill = `<span style="background: rgba(239, 68, 68, 0.25); color: #f87171; border: 1px solid #ef4444; padding: 1px 6px; border-radius: 4px; font-weight: 700; font-size: 10px;">💀 DYING (0 HP)</span>`;
+                statusPill = `<span style="background: rgba(239, 68, 68, 0.25); color: var(--accent-rose); border: 1px solid #ef4444; padding: 1px 6px; border-radius: 4px; font-weight: 700; font-size: 10px;">💀 DYING (0 HP)</span>`;
             }
 
             const succPips = [1, 2, 3].map(i => `<span style="color: ${i <= succCount ? '#22c55e' : '#475569'}; font-size: 12px;">${i <= succCount ? '●' : '○'}</span>`).join(" ");
@@ -1471,9 +1471,9 @@ function renderPartyRoster() {
                     </div>
                     <div style="display: flex; justify-content: space-between; align-items: center; font-size: 10px;">
                         <div>
-                            <span style="color: #4ade80; font-weight: 600;">Succ:</span> ${succPips}
+                            <span style="color: var(--accent-emerald); font-weight: 600;">Succ:</span> ${succPips}
                             <span style="color: var(--text-dim); margin: 0 4px;">|</span>
-                            <span style="color: #f87171; font-weight: 600;">Fail:</span> ${failPips}
+                            <span style="color: var(--accent-rose); font-weight: 600;">Fail:</span> ${failPips}
                         </div>
                         ${(dsStatus === 'dying' && failCount < 3 && succCount < 3) ? `
                             <button type="button" class="cyber-btn-small" style="padding: 1px 6px; font-size: 9.5px; background: rgba(239, 68, 68, 0.2); border: 1px solid #ef4444; color: var(--accent-rose);" data-rp-action="roll-death-save" data-char-name="${escapeRpHtml(ch.name)}">🎲 Roll Save</button>
@@ -1937,7 +1937,7 @@ function renderStagedWeapons() {
                 ${isCurrentModalViewOnly ? "" : `
                 <div style="display: flex; align-items: center; gap: 4px;">
                     <button type="button" class="vital-step-btn" style="color: var(--accent-cyan); font-size: 0.75rem; padding: 1px 6px; border-color: rgba(56, 189, 248, 0.3);" title="Edit weapon" onclick="handleEditStagedWeapon(${idx})">✏️</button>
-                    <button type="button" class="vital-step-btn" style="color: #f87171; font-size: 0.75rem; padding: 1px 6px; border-color: rgba(248, 113, 113, 0.3);" title="Remove weapon" onclick="handleRemoveStagedWeapon(${idx})">✕</button>
+                    <button type="button" class="vital-step-btn" style="color: var(--accent-rose); font-size: 0.75rem; padding: 1px 6px; border-color: rgba(248, 113, 113, 0.3);" title="Remove weapon" onclick="handleRemoveStagedWeapon(${idx})">✕</button>
                 </div>
                 `}
             </div>
@@ -2012,7 +2012,7 @@ function renderStagedCustomMeters(isViewOnly = isCurrentModalViewOnly) {
                 <span class="meter-title">${escapeRpHtml(label)}</span>
                 <div style="display: flex; align-items: center; gap: 4px;">
                     <span class="meter-reset-tag">${escapeRpHtml(resetTag)}</span>
-                    ${isViewOnly ? "" : `<button type="button" class="del-meter-btn" style="background: none; border: none; color: #f87171; cursor: pointer; font-size: 11px; padding: 0 3px;" title="Remove Tracker" onclick="handleRemoveCustomMeter('${escapeRpJs(key)}')">✕</button>`}
+                    ${isViewOnly ? "" : `<button type="button" class="del-meter-btn" style="background: none; border: none; color: var(--accent-rose); cursor: pointer; font-size: 11px; padding: 0 3px;" title="Remove Tracker" onclick="handleRemoveCustomMeter('${escapeRpJs(key)}')">✕</button>`}
                 </div>
             </div>
             <div class="meter-stepper">
@@ -2073,10 +2073,10 @@ function updatePreparedSpellsTally() {
     const maxAllowed = (typeof activeMaxPreparedSpells === "number" && activeMaxPreparedSpells >= 0) ? activeMaxPreparedSpells : 3;
     if (prepCount > maxAllowed) {
         tallyEl.textContent = `${prepCount} / ${maxAllowed} (OVER LIMIT)`;
-        tallyEl.style.color = '#f87171';
+        tallyEl.style.color = 'var(--accent-rose)';
     } else {
         tallyEl.textContent = `${prepCount} / ${maxAllowed}`;
-        tallyEl.style.color = (prepCount === maxAllowed) ? '#2ecc71' : '#00F3FF';
+        tallyEl.style.color = (prepCount === maxAllowed) ? 'var(--accent-emerald)' : 'var(--accent-cyan)';
     }
 }
 
@@ -2191,20 +2191,20 @@ function renderStagedSpells() {
                 <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                     <span style="font-size: 0.85rem;">✨</span>
                     <strong style="color: var(--text-main); font-size: 0.8rem;">${escapeRpHtml(sName)}</strong>
-                    <span style="color: #c084fc; font-size: 0.68rem; background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.3); padding: 1px 5px; border-radius: 3px;">${escapeRpHtml(sLvl)}</span>
+                    <span style="color: var(--accent-violet); font-size: 0.68rem; background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.3); padding: 1px 5px; border-radius: 3px;">${escapeRpHtml(sLvl)}</span>
                     ${sAtk ? `<span style="color: var(--accent-cyan); font-size: 0.74rem; font-weight: 600;">${escapeRpHtml(sAtk)}</span>` : ""}
-                    ${sDmg ? `<span style="color: #f87171; font-size: 0.74rem; font-weight: 600;">(${escapeRpHtml(sDmg)})</span>` : ""}
+                    ${sDmg ? `<span style="color: var(--accent-rose); font-size: 0.74rem; font-weight: 600;">(${escapeRpHtml(sDmg)})</span>` : ""}
                     ${sRange ? `<span style="color: var(--text-muted); font-size: 0.7rem;">📍 ${escapeRpHtml(sRange)}</span>` : ""}
                     ${sNotes ? `<span style="color: var(--text-dim); font-size: 0.7rem; font-style: italic;">[${escapeRpHtml(sNotes)}]</span>` : ""}
-                    <label style="display: inline-flex; align-items: center; gap: 3px; font-size: 0.72rem; color: #a78bfa; cursor: pointer; margin-left: 4px;" title="Prepared Spell for Today">
+                    <label style="display: inline-flex; align-items: center; gap: 3px; font-size: 0.72rem; color: var(--accent-violet); cursor: pointer; margin-left: 4px;" title="Prepared Spell for Today">
                         <input type="checkbox" class="spell-prep-checkbox" data-idx="${idx}" ${(isCantrip || isAlwaysPrep) ? 'checked disabled' : (isPrep ? 'checked' : '')} ${isCurrentModalViewOnly ? 'disabled' : ''} onchange="handleToggleStagedSpellPrepared(${idx}, this.checked)" />
-                        <span style="font-size: 0.68rem; font-weight: 600; color: #c084fc;">${isCantrip ? 'At-Will' : (isAlwaysPrep ? 'Oath/Domain' : 'Prep')}</span>
+                        <span style="font-size: 0.68rem; font-weight: 600; color: var(--accent-violet);">${isCantrip ? 'At-Will' : (isAlwaysPrep ? 'Oath/Domain' : 'Prep')}</span>
                     </label>
                 </div>
                 ${isCurrentModalViewOnly ? "" : `
                 <div style="display: flex; align-items: center; gap: 4px;">
-                    <button type="button" class="vital-step-btn" style="color: #c084fc; font-size: 0.75rem; padding: 1px 6px; border-color: rgba(168, 85, 247, 0.3);" title="Edit spell" onclick="handleEditStagedSpell(${idx})">✏️</button>
-                    <button type="button" class="vital-step-btn" style="color: #f87171; font-size: 0.75rem; padding: 1px 6px; border-color: rgba(248, 113, 113, 0.3);" title="Remove spell" onclick="handleRemoveStagedSpell(${idx})">✕</button>
+                    <button type="button" class="vital-step-btn" style="color: var(--accent-violet); font-size: 0.75rem; padding: 1px 6px; border-color: rgba(168, 85, 247, 0.3);" title="Edit spell" onclick="handleEditStagedSpell(${idx})">✏️</button>
+                    <button type="button" class="vital-step-btn" style="color: var(--accent-rose); font-size: 0.75rem; padding: 1px 6px; border-color: rgba(248, 113, 113, 0.3);" title="Remove spell" onclick="handleRemoveStagedSpell(${idx})">✕</button>
                 </div>
                 `}
             </div>
@@ -2298,13 +2298,13 @@ function renderStagedCyberware() {
                     <span style="font-size: 0.85rem;">🦾</span>
                     <strong style="color: var(--text-main); font-size: 0.8rem;">${escapeRpHtml(name)}</strong>
                     ${cat ? `<span style="color: var(--accent-cyan); font-size: 0.68rem; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.3); padding: 1px 5px; border-radius: 3px;">${escapeRpHtml(cat)}</span>` : ""}
-                    ${slot ? `<span style="color: #a78bfa; font-size: 0.7rem; font-weight: 500;">[${escapeRpHtml(slot)}]</span>` : ""}
+                    ${slot ? `<span style="color: var(--accent-violet); font-size: 0.7rem; font-weight: 500;">[${escapeRpHtml(slot)}]</span>` : ""}
                     ${det ? `<span style="color: var(--text-muted); font-size: 0.7rem; font-style: italic;">${escapeRpHtml(det)}</span>` : ""}
                 </div>
                 ${isCurrentModalViewOnly ? "" : `
                 <div style="display: flex; align-items: center; gap: 4px;">
                     <button type="button" class="vital-step-btn" style="color: var(--accent-cyan); font-size: 0.75rem; padding: 1px 6px; border-color: rgba(56, 189, 248, 0.3);" title="Edit cyberware" onclick="handleEditStagedCyberware(${idx})">✏️</button>
-                    <button type="button" class="vital-step-btn" style="color: #f87171; font-size: 0.75rem; padding: 1px 6px; border-color: rgba(248, 113, 113, 0.3);" title="Remove cyberware" onclick="handleRemoveStagedCyberware(${idx})">✕</button>
+                    <button type="button" class="vital-step-btn" style="color: var(--accent-rose); font-size: 0.75rem; padding: 1px 6px; border-color: rgba(248, 113, 113, 0.3);" title="Remove cyberware" onclick="handleRemoveStagedCyberware(${idx})">✕</button>
                 </div>
                 `}
             </div>
@@ -2329,7 +2329,7 @@ function updateCyberwareLivePreview() {
     const details = (document.getElementById("input-cyberware-details")?.value || "").trim();
 
     let parts = [`<strong>${escapeRpHtml(name)}</strong> (${escapeRpHtml(cat)})`];
-    if (slot) parts.push(`<span style="color: #a78bfa;">[${escapeRpHtml(slot)}]</span>`);
+    if (slot) parts.push(`<span style="color: var(--accent-violet);">[${escapeRpHtml(slot)}]</span>`);
     if (details) parts.push(`<span style="color: var(--text-muted); font-style: italic;">${escapeRpHtml(details)}</span>`);
 
     previewEl.innerHTML = parts.join(" • ");
@@ -2631,7 +2631,7 @@ function renderStagedInventory() {
                     ${isCurrentModalViewOnly ? "" : `
                     <div class="staged-item-controls" style="display: flex; align-items: center; gap: 4px;">
                         <button type="button" class="vital-step-btn" style="color: var(--accent-cyan); font-size: 0.75rem; padding: 1px 6px; border-color: rgba(56, 189, 248, 0.3);" title="Edit item" onclick="handleEditStagedInventory(${idx})">✏️</button>
-                        <button type="button" class="vital-step-btn" style="color: #f87171; font-size: 0.75rem; padding: 1px 6px; border-color: rgba(248, 113, 113, 0.3);" title="Remove item" onclick="handleRemoveStagedInventory(${idx})">✕</button>
+                        <button type="button" class="vital-step-btn" style="color: var(--accent-rose); font-size: 0.75rem; padding: 1px 6px; border-color: rgba(248, 113, 113, 0.3);" title="Remove item" onclick="handleRemoveStagedInventory(${idx})">✕</button>
                     </div>
                     `}
                 </div>
@@ -2783,7 +2783,7 @@ function updateSpellLivePreview() {
     if (atk) parts.push(`<span style="color: var(--accent-cyan);">${escapeRpHtml(atk)}</span>`);
     if (dmg) {
         const fullDmg = dmgType && !dmg.toLowerCase().includes(dmgType.toLowerCase()) ? `${dmg} ${dmgType}` : dmg;
-        parts.push(`<span style="color: #f87171;">(${escapeRpHtml(fullDmg)})</span>`);
+        parts.push(`<span style="color: var(--accent-rose);">(${escapeRpHtml(fullDmg)})</span>`);
     }
     if (range) parts.push(`<span style="color: var(--text-muted);">${escapeRpHtml(range)}</span>`);
 
@@ -3391,7 +3391,7 @@ function updateDndCalculations() {
         const badge = document.getElementById(`badge-dnd-${stat}-mod`);
         if (badge) {
             badge.textContent = formatMod(mod);
-            badge.style.color = mod >= 0 ? "#38bdf8" : "#f87171";
+            badge.style.color = mod >= 0 ? "var(--accent-cyan)" : "var(--accent-rose)";
             badge.style.background = mod >= 0 ? "rgba(56, 189, 248, 0.15)" : "rgba(239, 68, 68, 0.15)";
         }
     }
@@ -3408,7 +3408,7 @@ function updateDndCalculations() {
             const isProf = Boolean(chk && chk.checked);
             const total = mod + (isProf ? profBonus : 0);
             valEl.textContent = formatMod(total);
-            valEl.style.color = isProf ? "#4ade80" : (total >= 0 ? "var(--text-muted)" : "#f87171");
+            valEl.style.color = isProf ? "var(--accent-emerald)" : (total >= 0 ? "var(--text-muted)" : "var(--accent-rose)");
         }
     }
 
@@ -3430,7 +3430,7 @@ function updateDndCalculations() {
                 const statMod = mods[s.stat] || 0;
                 const total = statMod + (isProf ? profBonus : 0);
                 valEl.textContent = formatMod(total);
-                valEl.style.color = isProf ? "#4ade80" : (total >= 0 ? "var(--text-muted)" : "#f87171");
+                valEl.style.color = isProf ? "var(--accent-emerald)" : (total >= 0 ? "var(--text-muted)" : "var(--accent-rose)");
             }
         });
     }
@@ -3570,7 +3570,7 @@ function renderCocSkillsGrid(skillsObj = {}) {
                 <span style="font-size: 0.72rem; color: ${isUpgraded ? 'var(--text-main)' : 'var(--text-muted)'}; font-weight: ${isUpgraded ? '600' : '400'};" title="${escapeRpHtml(s.name)} (Base: ${s.def}%)">${escapeRpHtml(s.name)}</span>
                 <div style="display: flex; align-items: center; gap: 4px;">
                     <input type="number" id="input-coc-skill-${cleanKey}" data-skill="${escapeRpHtml(s.name)}" class="modal-input coc-skill-input" value="${val}" min="0" max="99" style="width: 44px; padding: 2px 4px; font-size: 0.75rem; text-align: center; font-weight: 700; ${isUpgraded ? 'color: var(--accent-cyan);' : ''}" />
-                    <span style="font-size: 0.65rem; color: var(--text-dim);"><span id="half-coc-skill-${cleanKey}" style="color: var(--accent-cyan);">${half}</span>/<span id="fifth-coc-skill-${cleanKey}" style="color: #eab308;">${fifth}</span></span>
+                    <span style="font-size: 0.65rem; color: var(--text-dim);"><span id="half-coc-skill-${cleanKey}" style="color: var(--accent-cyan);">${half}</span>/<span id="fifth-coc-skill-${cleanKey}" style="color: var(--accent-amber);">${fifth}</span></span>
                 </div>
             </div>
         `;
@@ -3835,13 +3835,13 @@ async function handleOpenEditCharacterModal(charId, source = "campaign", isViewO
         const rpMax = document.getElementById("label-rp-char-xp-max");
         if (dndMax) {
             dndMax.textContent = maxText;
-            dndMax.style.color = isReady ? "#4ade80" : "var(--text-muted)";
+            dndMax.style.color = isReady ? "var(--accent-emerald)" : "var(--text-muted)";
             dndMax.style.fontWeight = isReady ? "700" : "600";
             dndMax.title = isReady ? `Level Up Ready for Level ${lvl + 1}!` : `Next Level at ${nextReq.toLocaleString()} XP`;
         }
         if (rpMax) {
             rpMax.textContent = maxText;
-            rpMax.style.color = isReady ? "#4ade80" : "var(--text-muted)";
+            rpMax.style.color = isReady ? "var(--accent-emerald)" : "var(--text-muted)";
             rpMax.style.fontWeight = isReady ? "700" : "600";
             rpMax.title = isReady ? `Level Up Ready for Level ${lvl + 1}!` : `Next Level at ${nextReq.toLocaleString()} XP`;
         }
@@ -6662,7 +6662,7 @@ document.addEventListener("DOMContentLoaded", () => {
             document.body.appendChild(container);
         }
         const toast = document.createElement("div");
-        toast.style.cssText = "background: rgba(15, 23, 42, 0.94); border: 1px solid rgba(56, 189, 248, 0.45); color: #e2e8f0; padding: 9px 14px; border-radius: 8px; font-size: 0.82rem; box-shadow: 0 8px 24px rgba(0,0,0,0.45); opacity: 0; transform: translateY(6px); transition: opacity 0.2s ease, transform 0.2s ease;";
+        toast.style.cssText = "background: var(--bg-panel); border: 1px solid rgba(56, 189, 248, 0.45); color: var(--text-main); padding: 9px 14px; border-radius: 8px; font-size: 0.82rem; box-shadow: 0 8px 24px rgba(0,0,0,0.45); opacity: 0; transform: translateY(6px); transition: opacity 0.2s ease, transform 0.2s ease;";
         toast.textContent = message;
         container.appendChild(toast);
         requestAnimationFrame(() => {
@@ -6750,7 +6750,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 ? ` <span style="color: var(--text-muted);">• ${escapeRpHtml(formatTtrpgPaceLabel(paceKey))}</span>`
                 : "";
             const autoBadge = (npc.auto_assigned && !npc.locked)
-                ? ` <span style="font-size: 0.66rem; padding: 1px 5px; border-radius: 4px; background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); margin-left: 4px;">Auto</span>`
+                ? ` <span style="font-size: 0.66rem; padding: 1px 5px; border-radius: 4px; background: rgba(56, 189, 248, 0.16); color: var(--accent-cyan); border: 1px solid rgba(56, 189, 248, 0.35); margin-left: 4px;">Auto</span>`
                 : "";
             const lockBadge = npc.locked
                 ? ` <span title="Voice assignment locked" style="font-size: 0.72rem; margin-left: 3px;">🔒</span>`
@@ -8132,11 +8132,11 @@ async function refreshVaultModalUI() {
                     </div>
                     <div style="font-size: 11px; color: var(--text-muted);">
                         Lv. ${c.level || 1} ${escapeRpHtml(c.archetype || "Hero")} • Ruleset: <span style="color: var(--accent-cyan); font-weight: 600;">${escapeRpHtml(rulesetLabel)}</span>
-                        ${!isRoot ? ` • Active Setting: <span style="color: #c084fc;">${escapeRpHtml(currentGenreLabel)}</span>` : ""}
+                        ${!isRoot ? ` • Active Setting: <span style="color: var(--accent-violet);">${escapeRpHtml(currentGenreLabel)}</span>` : ""}
                     </div>
                 </div>
                 <div style="display: flex; gap: 6px; align-items: center;">
-                    <button type="button" class="cyber-btn-small btn-vault-import" data-char-id="${escapeRpHtml(c.id)}" style="background: rgba(34, 197, 94, 0.15); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.4);" title="Import into active campaign">
+                    <button type="button" class="cyber-btn-small btn-vault-import" data-char-id="${escapeRpHtml(c.id)}" style="background: rgba(34, 197, 94, 0.15); color: var(--accent-emerald); border: 1px solid rgba(34, 197, 94, 0.4);" title="Import into active campaign">
                         📥 Import
                     </button>
                     <button type="button" class="cyber-btn-small btn-vault-view" data-char-id="${escapeRpHtml(c.id)}" style="background: rgba(148, 163, 184, 0.15); color: var(--text-secondary); border: 1px solid rgba(148, 163, 184, 0.4);" title="View character sheet">
@@ -8148,7 +8148,7 @@ async function refreshVaultModalUI() {
                     <button type="button" class="cyber-btn-small btn-vault-levelup" data-char-id="${escapeRpHtml(c.id)}" style="background: rgba(56, 189, 248, 0.15); color: var(--accent-cyan); border: 1px solid rgba(56, 189, 248, 0.4);" title="Level up hero">
                         ⬆️ Level
                     </button>
-                    <button type="button" class="cyber-btn-small btn-vault-delete" data-char-id="${escapeRpHtml(c.id)}" style="background: rgba(239, 68, 68, 0.12); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35);" title="Delete from vault">
+                    <button type="button" class="cyber-btn-small btn-vault-delete" data-char-id="${escapeRpHtml(c.id)}" style="background: rgba(239, 68, 68, 0.12); color: var(--accent-rose); border: 1px solid rgba(239, 68, 68, 0.35);" title="Delete from vault">
                         🗑️
                     </button>
                 </div>
@@ -8538,10 +8538,10 @@ function renderWbStagedLocations() {
                     <span style="font-weight: 600; font-size: 0.78rem; color: var(--text-main);">${escapeRpHtml(loc.name)}</span>
                     <span class="system-tag" style="font-size: 0.6rem; padding: 1px 4px;">${escapeRpHtml((loc.type || "node").toUpperCase())}</span>
                 </div>
-                <button type="button" class="action-btn" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.3);" onclick="window.removeWbStagedLocation(${idx})">✕</button>
+                <button type="button" class="action-btn" style="color: var(--accent-rose); border-color: rgba(239, 68, 68, 0.3);" onclick="window.removeWbStagedLocation(${idx})">✕</button>
             </div>
             ${loc.description ? `<div style="font-size: 0.7rem; color: var(--text-muted); line-height: 1.25; margin-top: 3px;">${escapeRpHtml(loc.description)}</div>` : ""}
-            ${loc.hazards && loc.hazards.length ? `<div style="font-size: 0.68rem; color: #f87171; margin-top: 2px;">⚠️ ${escapeRpHtml(Array.isArray(loc.hazards) ? loc.hazards.join(", ") : loc.hazards)}</div>` : ""}
+            ${loc.hazards && loc.hazards.length ? `<div style="font-size: 0.68rem; color: var(--accent-rose); margin-top: 2px;">⚠️ ${escapeRpHtml(Array.isArray(loc.hazards) ? loc.hazards.join(", ") : loc.hazards)}</div>` : ""}
         </div>
     `).join("");
 }
@@ -8571,7 +8571,7 @@ function renderWbStagedFactions() {
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px;">
                         <span style="font-size: 0.68rem; color: var(--accent-cyan); font-weight: 600;">${fac.influence_score}% Inf</span>
-                        <button type="button" class="action-btn" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.3);" onclick="window.removeWbStagedFaction(${idx})">✕</button>
+                        <button type="button" class="action-btn" style="color: var(--accent-rose); border-color: rgba(239, 68, 68, 0.3);" onclick="window.removeWbStagedFaction(${idx})">✕</button>
                     </div>
                 </div>
                 ${fac.agenda ? `<div style="font-size: 0.7rem; color: var(--text-muted); margin-top: 3px;"><strong>Agenda:</strong> ${escapeRpHtml(fac.agenda)}</div>` : ""}
@@ -8600,7 +8600,7 @@ function renderWbStagedQuests() {
             <div class="byoc-item-card" style="padding: 8px 10px;">
                 <div class="byoc-item-header">
                     <span style="font-weight: 600; font-size: 0.78rem; color: var(--text-main);">${escapeRpHtml(q.title)}</span>
-                    <button type="button" class="action-btn" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.3);" onclick="window.removeWbStagedQuest(${idx})">✕</button>
+                    <button type="button" class="action-btn" style="color: var(--accent-rose); border-color: rgba(239, 68, 68, 0.3);" onclick="window.removeWbStagedQuest(${idx})">✕</button>
                 </div>
                 ${q.giver_npc ? `<div style="font-size: 0.68rem; color: var(--text-dim);">Giver: ${escapeRpHtml(q.giver_npc)}</div>` : ""}
                 ${q.summary ? `<div style="font-size: 0.7rem; color: var(--text-muted); margin-top: 2px;">${escapeRpHtml(q.summary)}</div>` : ""}
@@ -8632,7 +8632,7 @@ function renderWbStagedClues() {
                 </span>
                 <div style="display: flex; align-items: center; gap: 6px;">
                     <span class="system-tag" style="font-size: 0.6rem;">${c.is_revealed ? 'REVEALED' : 'GM SECRET'}</span>
-                    <button type="button" class="action-btn" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.3);" onclick="window.removeWbStagedClue(${idx})">✕</button>
+                    <button type="button" class="action-btn" style="color: var(--accent-rose); border-color: rgba(239, 68, 68, 0.3);" onclick="window.removeWbStagedClue(${idx})">✕</button>
                 </div>
             </div>
             ${c.content ? `<div style="font-size: 0.7rem; color: var(--text-muted); margin-top: 2px;">${escapeRpHtml(c.content)}</div>` : ""}
@@ -9118,7 +9118,7 @@ function renderByocLocations(worldState) {
                     <span style="color: var(--accent-cyan); font-weight: 700; font-size: 0.95rem;">${escapeRpHtml(activeLoc.name)}</span>
                     <span class="system-tag" style="font-size: 0.62rem;">${escapeRpHtml((activeLoc.type || "region").toUpperCase())}</span>
                 </div>
-                <span style="font-size: 0.68rem; color: #4ade80; font-weight: 600;">📍 ACTIVE POSITION</span>
+                <span style="font-size: 0.68rem; color: var(--accent-emerald); font-weight: 600;">📍 ACTIVE POSITION</span>
             </div>
             <p style="margin: 2px 0 0 0; font-size: 0.74rem; color: var(--text-secondary); line-height: 1.35;">${escapeRpHtml(activeLoc.description || "No description provided.")}</p>
             ${hazardBadges ? `<div style="display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px;">${hazardBadges}</div>` : ""}
@@ -9146,7 +9146,7 @@ function renderByocLocations(worldState) {
                         `<button type="button" class="action-btn" data-rp-action="byoc-nav" data-id="${escapeRpHtml(loc.id)}">Travel Here</button>`}
                 </div>
                 ${loc.description ? `<div style="font-size: 0.7rem; color: var(--text-muted); line-height: 1.25;">${escapeRpHtml(loc.description)}</div>` : ""}
-                ${loc.hazards && loc.hazards.length ? `<div style="font-size: 0.68rem; color: #f87171;">⚠️ ${escapeRpHtml(loc.hazards.join(", "))}</div>` : ""}
+                ${loc.hazards && loc.hazards.length ? `<div style="font-size: 0.68rem; color: var(--accent-rose);">⚠️ ${escapeRpHtml(loc.hazards.join(", "))}</div>` : ""}
             </div>
         `;
     }).join("");
@@ -9214,7 +9214,7 @@ function renderByocQuests(worldState) {
 
         const objsHtml = (q.objectives || []).map(obj => `
             <label class="byoc-obj-item ${obj.is_completed ? 'completed' : ''}" style="cursor: pointer; user-select: none;">
-                <input type="checkbox" ${obj.is_completed ? 'checked' : ''} style="accent-color: #0ea5e9;"
+                <input type="checkbox" ${obj.is_completed ? 'checked' : ''} style="accent-color: var(--win-accent);"
                        onchange="window.handleByocCompleteObjective('${q.id}', '${obj.id}')">
                 <span>${escapeRpHtml(obj.description)}</span>
             </label>
@@ -9247,7 +9247,7 @@ function renderByocClues(worldState) {
     const secretBanner = `
         <div style="background: var(--bg-card); border: 1px dashed rgba(148, 163, 184, 0.25); border-radius: 6px; padding: 6px 10px; font-size: 0.72rem; color: var(--text-muted); display: flex; justify-content: space-between; align-items: center;">
             <span>🔒 Secret GM Partition: <strong>${hiddenClues.length}</strong> hidden</span>
-            <span style="font-size: 0.65rem; color: #f59e0b;">Kept secret from player prompt</span>
+            <span style="font-size: 0.65rem; color: var(--accent-amber);">Kept secret from player prompt</span>
         </div>
     `;
 
@@ -9264,7 +9264,7 @@ function renderByocClues(worldState) {
     const hiddenHtml = hiddenClues.map(c => `
         <div class="byoc-item-card" style="border-left: 3px solid #f59e0b; background: rgba(22, 19, 15, 0.7);">
             <div class="byoc-item-header">
-                <span style="font-weight: 600; font-size: 0.78rem; color: #f59e0b;">🔒 ${escapeRpHtml(c.title)}</span>
+                <span style="font-weight: 600; font-size: 0.78rem; color: var(--accent-amber);">🔒 ${escapeRpHtml(c.title)}</span>
                 <button type="button" class="action-btn" data-rp-action="byoc-reveal-clue" data-id="${escapeRpHtml(c.id)}">Reveal to Party</button>
             </div>
             <div style="font-size: 0.7rem; color: var(--text-muted); line-height: 1.25; font-style: italic;">${escapeRpHtml(c.content)}</div>
@@ -9592,7 +9592,7 @@ async function refreshCompendiumResults() {
     listEl.innerHTML = `<div style="padding: 18px; text-align: center; color: var(--text-dim); font-size: 0.8rem;">Loading ${escapeRpHtml(activeCompendiumTab)}...</div>`;
 
     if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.search_dnd_compendium) {
-        listEl.innerHTML = `<div style="padding: 18px; color: #f87171; font-size: 0.8rem;">Compendium backend unavailable.</div>`;
+        listEl.innerHTML = `<div style="padding: 18px; color: var(--accent-rose); font-size: 0.8rem;">Compendium backend unavailable.</div>`;
         return;
     }
 
@@ -9659,7 +9659,7 @@ async function refreshCompendiumResults() {
         });
     } catch (e) {
         console.error("[Compendium] Search error:", e);
-        listEl.innerHTML = `<div style="padding: 18px; color: #f87171; font-size: 0.8rem;">Search error: ${escapeRpHtml(e.message)}</div>`;
+        listEl.innerHTML = `<div style="padding: 18px; color: var(--accent-rose); font-size: 0.8rem;">Search error: ${escapeRpHtml(e.message)}</div>`;
     }
 }
 
@@ -9844,9 +9844,9 @@ function renderCompendiumDetail(item) {
                 <div style="display:flex; gap:6px;">
                     <button type="button" id="btn-comp-clone-hb" class="cyber-btn-small">🧬 Clone as Homebrew</button>
                     ${item.is_homebrew ? `<button type="button" id="btn-comp-edit-hb" class="cyber-btn-small">✏️ Edit</button>` : ""}
-                    ${item.is_homebrew ? `<button type="button" id="btn-comp-del-hb" class="cyber-btn-small" style="color:#f87171; border-color:rgba(239,68,68,0.4);">🗑️</button>` : ""}
+                    ${item.is_homebrew ? `<button type="button" id="btn-comp-del-hb" class="cyber-btn-small" style="color:var(--accent-rose); border-color:rgba(239,68,68,0.4);">🗑️</button>` : ""}
                 </div>
-                <span id="comp-grant-feedback" style="font-size:0.74rem; color:#4ade80;"></span>
+                <span id="comp-grant-feedback" style="font-size:0.74rem; color:var(--accent-emerald);"></span>
             </div>
         </div>
     `;
@@ -9897,14 +9897,14 @@ async function updateCompendiumSpellEligibilityUI(item) {
             let noteHtml = "";
             if (res && res.status === "success") {
                 if (res.can_learn) {
-                    noteHtml = `<span style="color:#4ade80;">✅ Eligible for ${escapeRpHtml(charName)}</span> <span style="color:var(--text-dim); font-size:0.72rem;">(${escapeRpHtml(res.matched_via || "Class Spell List")})</span>`;
+                    noteHtml = `<span style="color:var(--accent-emerald);">✅ Eligible for ${escapeRpHtml(charName)}</span> <span style="color:var(--text-dim); font-size:0.72rem;">(${escapeRpHtml(res.matched_via || "Class Spell List")})</span>`;
                     overrideWrap.style.display = "none";
                     if (chkOverride) chkOverride.checked = false;
                 } else {
                     const classesStr = (res.allowed_spell_classes && res.allowed_spell_classes.length > 0)
                         ? res.allowed_spell_classes.join(", ")
                         : "Specific class";
-                    noteHtml = `<span style="color:#f87171;">⚠️ Not on ${escapeRpHtml(charName)}'s list (${escapeRpHtml(classesStr)} spell)</span>`;
+                    noteHtml = `<span style="color:var(--accent-rose);">⚠️ Not on ${escapeRpHtml(charName)}'s list (${escapeRpHtml(classesStr)} spell)</span>`;
                     overrideWrap.style.display = "block";
                 }
             }
@@ -9965,7 +9965,7 @@ async function grantSelectedCompendiumItem() {
                 );
                 if (!proceed) {
                     if (feedback) {
-                        feedback.style.color = "#f87171";
+                        feedback.style.color = "var(--accent-rose)";
                         feedback.textContent = `Grant canceled: requires ${classReq}.`;
                     }
                     return;
@@ -9993,7 +9993,7 @@ async function grantSelectedCompendiumItem() {
         );
         if (res && res.status === "success") {
             if (feedback) {
-                feedback.style.color = "#4ade80";
+                feedback.style.color = "var(--accent-emerald)";
                 feedback.textContent = res.message || `Granted ${selectedCompendiumItem.name}!`;
             }
             await loadRolePlayUI(true);
@@ -10016,13 +10016,13 @@ async function grantSelectedCompendiumItem() {
                 );
             }
         } else if (feedback) {
-            feedback.style.color = "#f87171";
+            feedback.style.color = "var(--accent-rose)";
             feedback.textContent = res?.message || "Failed to grant entry.";
         }
     } catch (e) {
         console.error("[Compendium] Grant error:", e);
         if (feedback) {
-            feedback.style.color = "#f87171";
+            feedback.style.color = "var(--accent-rose)";
             feedback.textContent = e.message;
         }
     }
@@ -10187,7 +10187,7 @@ async function refreshHomebrewList() {
                     <span class="comp-list-name">${escapeRpHtml(e.name)}</span>
                     <div style="display:flex; gap:4px;">
                         <button type="button" class="cyber-btn-tiny btn-hb-edit" data-hb-idx="${i}" title="Edit">✏️</button>
-                        <button type="button" class="cyber-btn-tiny btn-hb-del" data-hb-idx="${i}" style="color:#f87171;" title="Delete">🗑️</button>
+                        <button type="button" class="cyber-btn-tiny btn-hb-del" data-hb-idx="${i}" style="color:var(--accent-rose);" title="Delete">🗑️</button>
                     </div>
                 </div>
                 <div class="comp-list-sub">${escapeRpHtml((e.compendium_type || "").toUpperCase())} ${e.is_magic ? `• ${escapeRpHtml(e.rarity || "Magic")}` : ""}</div>
@@ -10224,7 +10224,7 @@ async function saveHomebrewForm() {
     const name = (document.getElementById("hb-field-name")?.value || "").trim();
     const statusEl = document.getElementById("hb-save-status");
     if (!name) {
-        if (statusEl) { statusEl.style.color = "#f87171"; statusEl.textContent = "Please enter a name."; }
+        if (statusEl) { statusEl.style.color = "var(--accent-rose)"; statusEl.textContent = "Please enter a name."; }
         return;
     }
 
@@ -10301,18 +10301,18 @@ async function saveHomebrewForm() {
                 document.getElementById("hb-field-index").value = res.entry.index;
             }
             if (statusEl) {
-                statusEl.style.color = "#4ade80";
+                statusEl.style.color = "var(--accent-emerald)";
                 statusEl.textContent = `Saved custom ${cat.slice(0, -1)} '${name}'!`;
             }
             await refreshHomebrewList();
         } else if (statusEl) {
-            statusEl.style.color = "#f87171";
+            statusEl.style.color = "var(--accent-rose)";
             statusEl.textContent = res?.message || "Save failed.";
         }
     } catch (e) {
         console.error("[Homebrew] Save error:", e);
         if (statusEl) {
-            statusEl.style.color = "#f87171";
+            statusEl.style.color = "var(--accent-rose)";
             statusEl.textContent = e.message;
         }
     }
@@ -10440,10 +10440,10 @@ function updateShopMultiplierBadge() {
 
     let baseText = "";
     if (pctDiff === 0) {
-        lbl.style.color = "#38bdf8";
+        lbl.style.color = "var(--accent-cyan)";
         baseText = "1.00x (Standard)";
     } else if (pctDiff < 0) {
-        lbl.style.color = "#4ade80";
+        lbl.style.color = "var(--accent-emerald)";
         baseText = `${mult.toFixed(2)}x (${pctDiff}% Discount)`;
     } else {
         lbl.style.color = "#fb923c";
@@ -10635,7 +10635,7 @@ async function refreshShopList() {
 
     listEl.innerHTML = `<div style="padding:18px; text-align:center; color:var(--text-dim); font-size:0.8rem;">Stocking merchant shelves...</div>`;
     if (!window.pywebview?.api?.get_merchant_catalog) {
-        listEl.innerHTML = `<div style="padding:18px; color:#f87171;">Shop backend unavailable.</div>`;
+        listEl.innerHTML = `<div style="padding:18px; color:var(--accent-rose);">Shop backend unavailable.</div>`;
         return;
     }
     try {
@@ -10687,7 +10687,7 @@ async function refreshShopList() {
         }
     } catch (e) {
         console.error("[Shop] Catalog error:", e);
-        listEl.innerHTML = `<div style="padding:18px; color:#f87171;">Error loading catalog: ${escapeRpHtml(e.message)}</div>`;
+        listEl.innerHTML = `<div style="padding:18px; color:var(--accent-rose);">Error loading catalog: ${escapeRpHtml(e.message)}</div>`;
     }
 }
 
@@ -10733,7 +10733,7 @@ function renderShopDetail(item) {
                     </label>
                 </div>
                 <button type="button" id="btn-shop-execute-tx" class="btn-primary-sm" style="padding: 8px 16px;" ${!heroName ? "disabled" : ""}>🪙 Sell Selected Gear</button>
-                <span id="shop-tx-feedback" style="font-size:0.76rem; color:#4ade80;"></span>
+                <span id="shop-tx-feedback" style="font-size:0.76rem; color:var(--accent-emerald);"></span>
             </div>
         `;
         document.getElementById("btn-shop-execute-tx")?.addEventListener("click", () => executeShopSell(item));
@@ -10780,7 +10780,7 @@ function renderShopDetail(item) {
             <button type="button" id="btn-shop-execute-tx" class="btn-primary-sm" style="padding: 8px 16px;" ${!heroName ? "disabled" : ""}>
                 🛒 Purchase ${escapeRpHtml(item.name)} (${escapeRpHtml(item.adjusted_cost_display || "0 cp")})
             </button>
-            <span id="shop-tx-feedback" style="font-size:0.76rem; color:#4ade80;"></span>
+            <span id="shop-tx-feedback" style="font-size:0.76rem; color:var(--accent-emerald);"></span>
         </div>
     `;
     document.getElementById("btn-shop-execute-tx")?.addEventListener("click", () => executeShopPurchase(item));
@@ -10810,17 +10810,17 @@ async function executeShopPurchase(item) {
             Boolean(equip)
         );
         if (res && res.status === "success") {
-            if (fb) { fb.style.color = "#4ade80"; fb.textContent = res.message; }
-            if (globalFb) { globalFb.style.color = "#4ade80"; globalFb.textContent = res.message; }
+            if (fb) { fb.style.color = "var(--accent-emerald)"; fb.textContent = res.message; }
+            if (globalFb) { globalFb.style.color = "var(--accent-emerald)"; globalFb.textContent = res.message; }
             await loadRolePlayUI(true);
             refreshShopHeroDropdown(heroName);
         } else {
             const msg = res?.message || "Purchase failed.";
-            if (fb) { fb.style.color = "#f87171"; fb.textContent = msg; }
-            if (globalFb) { globalFb.style.color = "#f87171"; globalFb.textContent = msg; }
+            if (fb) { fb.style.color = "var(--accent-rose)"; fb.textContent = msg; }
+            if (globalFb) { globalFb.style.color = "var(--accent-rose)"; globalFb.textContent = msg; }
         }
     } catch (e) {
-        if (fb) { fb.style.color = "#f87171"; fb.textContent = e.message; }
+        if (fb) { fb.style.color = "var(--accent-rose)"; fb.textContent = e.message; }
     }
 }
 
@@ -10843,19 +10843,19 @@ async function executeShopSell(item) {
             null
         );
         if (res && res.status === "success") {
-            if (fb) { fb.style.color = "#4ade80"; fb.textContent = res.message; }
-            if (globalFb) { globalFb.style.color = "#4ade80"; globalFb.textContent = res.message; }
+            if (fb) { fb.style.color = "var(--accent-emerald)"; fb.textContent = res.message; }
+            if (globalFb) { globalFb.style.color = "var(--accent-emerald)"; globalFb.textContent = res.message; }
             await loadRolePlayUI(true);
             refreshShopHeroDropdown(heroName);
             selectedShopEntry = null;
             refreshShopList();
         } else {
             const msg = res?.message || "Sale failed.";
-            if (fb) { fb.style.color = "#f87171"; fb.textContent = msg; }
-            if (globalFb) { globalFb.style.color = "#f87171"; globalFb.textContent = msg; }
+            if (fb) { fb.style.color = "var(--accent-rose)"; fb.textContent = msg; }
+            if (globalFb) { globalFb.style.color = "var(--accent-rose)"; globalFb.textContent = msg; }
         }
     } catch (e) {
-        if (fb) { fb.style.color = "#f87171"; fb.textContent = e.message; }
+        if (fb) { fb.style.color = "var(--accent-rose)"; fb.textContent = e.message; }
     }
 }
 
@@ -10967,13 +10967,13 @@ async function reloadRestModalState() {
     const bodyEl = document.getElementById("rest-hero-body");
     const ed = document.getElementById("select-rest-edition")?.value || "2024";
     if (!window.pywebview?.api?.get_rest_modal_state) {
-        if (bodyEl) bodyEl.innerHTML = `<div style="padding:20px; color:#f87171;">Rest backend unavailable.</div>`;
+        if (bodyEl) bodyEl.innerHTML = `<div style="padding:20px; color:var(--accent-rose);">Rest backend unavailable.</div>`;
         return;
     }
     try {
         const res = await window.pywebview.api.get_rest_modal_state(activeRestType, ed);
         if (!res || res.status !== "success") {
-            if (bodyEl) bodyEl.innerHTML = `<div style="padding:20px; color:#f87171;">${escapeRpHtml(res?.message || "Failed loading rest state.")}</div>`;
+            if (bodyEl) bodyEl.innerHTML = `<div style="padding:20px; color:var(--accent-rose);">${escapeRpHtml(res?.message || "Failed loading rest state.")}</div>`;
             return;
         }
         restModalData = res;
@@ -10986,7 +10986,7 @@ async function reloadRestModalState() {
         renderRestHeroTabs();
         renderRestHeroWorkspace();
     } catch (e) {
-        if (bodyEl) bodyEl.innerHTML = `<div style="padding:20px; color:#f87171;">${escapeRpHtml(e.message)}</div>`;
+        if (bodyEl) bodyEl.innerHTML = `<div style="padding:20px; color:var(--accent-rose);">${escapeRpHtml(e.message)}</div>`;
     }
 }
 
@@ -11250,7 +11250,7 @@ function renderRestHeroWorkspace() {
                 if (cur.length >= 3) {
                     chk.checked = false;
                     const fb = document.getElementById("rest-feedback");
-                    if (fb) { fb.style.color = "#f87171"; fb.textContent = `${ch.name} can only attune to 3 magic items! Uncheck one first.`; }
+                    if (fb) { fb.style.color = "var(--accent-rose)"; fb.textContent = `${ch.name} can only attune to 3 magic items! Uncheck one first.`; }
                     return;
                 }
                 if (!cur.some(n => n.toLowerCase() === attItem.name.toLowerCase())) {
@@ -11330,12 +11330,12 @@ async function commitInteractiveRestFromModal() {
                 renderRolePlayStoryBubble({ type: "system", content: `⛺ ${res.summary}` });
             }
         } else if (fb) {
-            fb.style.color = "#f87171";
+            fb.style.color = "var(--accent-rose)";
             fb.textContent = res?.message || "Failed applying rest.";
         }
     } catch (e) {
         if (fb) {
-            fb.style.color = "#f87171";
+            fb.style.color = "var(--accent-rose)";
             fb.textContent = e.message;
         }
     }
@@ -11529,7 +11529,7 @@ async function loadLevelUpWizardOptions() {
         );
         if (!res || res.status !== "success") {
             if (fb) {
-                fb.style.color = "#f87171";
+                fb.style.color = "var(--accent-rose)";
                 fb.textContent = res?.message || "Failed loading level-up options.";
             }
             return;
@@ -11559,7 +11559,7 @@ async function loadLevelUpWizardOptions() {
     } catch (e) {
         console.error("[LevelUpWizard] Error loading options:", e);
         if (fb) {
-            fb.style.color = "#f87171";
+            fb.style.color = "var(--accent-rose)";
             fb.textContent = e.message || "Error loading advancement options.";
         }
     }
@@ -11627,7 +11627,7 @@ function renderLevelUpWizard() {
             ? `XP: ${Number(p.experience_points || 0).toLocaleString()} / ${Number(p.next_level_xp || 0).toLocaleString()}${xpReady}`
             : `XP: ${Number(p.experience_points || 0).toLocaleString()} (MAX)`;
         xpBadge.style.borderColor = p.xp_ready ? "rgba(74, 222, 128, 0.6)" : "rgba(56, 189, 248, 0.35)";
-        xpBadge.style.color = p.xp_ready ? "#4ade80" : "#38bdf8";
+        xpBadge.style.color = p.xp_ready ? "var(--accent-emerald)" : "var(--accent-cyan)";
     }
 
     // Render Class Choice List (Left Pane)
@@ -11644,8 +11644,8 @@ function renderLevelUpWizard() {
                 ? `Lv. ${opt.current_class_level} → Lv. ${opt.next_class_level}`
                 : `Multiclass → Lv. 1`;
             const prereqHtml = opt.eligible
-                ? (opt.bypassed ? `<span style="color: var(--accent-amber); font-size:0.68rem;">🔓 Prereq Overridden</span>` : `<span style="color:#4ade80; font-size:0.68rem;">✅ Eligible • d${opt.hit_die} (+${opt.fixed_hp_gain} HP)</span>`)
-                : `<span style="color:#f87171; font-size:0.68rem;">🔒 ${escapeRpHtml((opt.missing_prereqs || []).join("; "))}</span>`;
+                ? (opt.bypassed ? `<span style="color: var(--accent-amber); font-size:0.68rem;">🔓 Prereq Overridden</span>` : `<span style="color:var(--accent-emerald); font-size:0.68rem;">✅ Eligible • d${opt.hit_die} (+${opt.fixed_hp_gain} HP)</span>`)
+                : `<span style="color:var(--accent-rose); font-size:0.68rem;">🔒 ${escapeRpHtml((opt.missing_prereqs || []).join("; "))}</span>`;
             const tags = [];
             if (opt.needs_subclass) tags.push(`<span class="comp-pill" style="font-size:0.62rem;">Subclass</span>`);
             if (opt.is_epic_boon_level) tags.push(`<span class="comp-pill comp-pill-ed" style="font-size:0.62rem;">Epic Boon</span>`);
@@ -11653,7 +11653,7 @@ function renderLevelUpWizard() {
             return `
                 <button type="button" class="levelup-class-card ${isSelected ? "selected" : ""} ${locked ? "locked" : ""}" data-lu-class="${escapeRpHtml(opt.name)}">
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; width:100%;">
-                        <strong style="font-size:0.84rem; color:#f8fafc;">${escapeRpHtml(opt.name)}</strong>
+                        <strong style="font-size:0.84rem; color:var(--text-main);">${escapeRpHtml(opt.name)}</strong>
                         <span style="font-size:0.72rem; color: var(--accent-cyan); font-weight:600;">${statusText}</span>
                     </div>
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:4px; flex-wrap:wrap;">
@@ -11716,7 +11716,7 @@ function renderLevelUpWizard() {
         hpExtraHtml = `
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:4px;">
                 <button type="button" id="btn-lu-roll-hp" class="btn-secondary-sm" style="padding:5px 12px;">🎲 Roll d${proj.hitDie}</button>
-                <span style="font-size:0.8rem; color:var(--text-main);">Rolled Die: <strong style="color: var(--accent-cyan);">${proj.dieResult}</strong> + CON (${proj.newConMod >= 0 ? "+" : ""}${proj.newConMod}) = <strong style="color:#4ade80;">+${proj.levelHpGain} HP</strong></span>
+                <span style="font-size:0.8rem; color:var(--text-main);">Rolled Die: <strong style="color: var(--accent-cyan);">${proj.dieResult}</strong> + CON (${proj.newConMod >= 0 ? "+" : ""}${proj.newConMod}) = <strong style="color:var(--accent-emerald);">+${proj.levelHpGain} HP</strong></span>
             </div>
         `;
     } else if (st.hpMode === "manual") {
@@ -11724,21 +11724,21 @@ function renderLevelUpWizard() {
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:4px;">
                 <label class="modal-label" for="input-lu-manual-roll" style="margin:0;">Physical Die Roll (1–${proj.hitDie}):</label>
                 <input type="number" id="input-lu-manual-roll" class="modal-input" min="1" max="${proj.hitDie}" value="${proj.dieResult}" style="width:78px; padding:4px 8px;" />
-                <span style="font-size:0.78rem; color:var(--text-muted);">+ CON (${proj.newConMod >= 0 ? "+" : ""}${proj.newConMod}) = <strong id="lu-hp-manual-gain" style="color:#4ade80;">+${proj.levelHpGain} HP</strong></span>
+                <span style="font-size:0.78rem; color:var(--text-muted);">+ CON (${proj.newConMod >= 0 ? "+" : ""}${proj.newConMod}) = <strong id="lu-hp-manual-gain" style="color:var(--accent-emerald);">+${proj.levelHpGain} HP</strong></span>
             </div>
         `;
     } else {
         hpExtraHtml = `
             <div style="font-size:0.78rem; color:var(--text-muted); margin-top:4px;">
-                Fixed Average (${fixedAvg} on d${proj.hitDie}) + CON (${proj.newConMod >= 0 ? "+" : ""}${proj.newConMod}) = <strong style="color:#4ade80;">+${proj.levelHpGain} HP</strong>
+                Fixed Average (${fixedAvg} on d${proj.hitDie}) + CON (${proj.newConMod >= 0 ? "+" : ""}${proj.newConMod}) = <strong style="color:var(--accent-emerald);">+${proj.levelHpGain} HP</strong>
             </div>
         `;
     }
     const retroNotice = proj.retroConHp > 0
-        ? `<div style="font-size:0.74rem; color:#4ade80;">+${proj.retroConHp} Retroactive CON HP (+${proj.newConMod - proj.oldConMod} CON mod × ${p.current_total_level} prior levels)</div>`
+        ? `<div style="font-size:0.74rem; color:var(--accent-emerald);">+${proj.retroConHp} Retroactive CON HP (+${proj.newConMod - proj.oldConMod} CON mod × ${p.current_total_level} prior levels)</div>`
         : "";
     const featHpNotice = proj.featHp > 0
-        ? `<div style="font-size:0.74rem; color:#4ade80;">+${proj.featHp} Bonus HP from Feat (${escapeRpHtml(proj.featObj?.name || "")})</div>`
+        ? `<div style="font-size:0.74rem; color:var(--accent-emerald);">+${proj.featHp} Bonus HP from Feat (${escapeRpHtml(proj.featObj?.name || "")})</div>`
         : "";
 
     // Subclass Section
@@ -11970,7 +11970,7 @@ function renderLevelUpWizard() {
     detailEl.innerHTML = `
         <div class="levelup-summary-banner">
             <div>
-                <div style="font-size:0.95rem; font-weight:700; color:#f8fafc;">${escapeRpHtml(p.current_class_summary)} → <span style="color: var(--accent-cyan);">${escapeRpHtml(p.next_class_summary)}</span></div>
+                <div style="font-size:0.95rem; font-weight:700; color:var(--text-main);">${escapeRpHtml(p.current_class_summary)} → <span style="color: var(--accent-cyan);">${escapeRpHtml(p.next_class_summary)}</span></div>
                 <div style="font-size:0.74rem; color:var(--text-secondary);">Total Level ${p.current_total_level} → Level ${p.next_total_level} • Hit Die d${proj.hitDie} • Proficiency +${p.old_proficiency_bonus} → +${p.new_proficiency_bonus}</div>
             </div>
             <span id="lu-banner-hp-badge" class="comp-pill comp-pill-ed" style="font-size:0.8rem;">Total HP Gain: +${proj.totalHpGain}</span>
@@ -11981,7 +11981,7 @@ function renderLevelUpWizard() {
         <div class="rest-section-card">
             <div class="rest-section-title">
                 <span>❤️ Hit Points Increase (d${proj.hitDie})</span>
-                <span id="lu-hp-total-badge" style="color:#4ade80;">+${proj.totalHpGain} Max HP</span>
+                <span id="lu-hp-total-badge" style="color:var(--accent-emerald);">+${proj.totalHpGain} Max HP</span>
             </div>
             <div class="shop-mode-toggle" style="width:fit-content;">
                 <button type="button" class="shop-mode-btn lu-hp-mode-btn ${st.hpMode === "fixed" ? "active" : ""}" data-hp-mode="fixed">📊 Fixed Avg (${fixedAvg})</button>
@@ -12139,7 +12139,7 @@ async function awardXpFromWizard() {
 
     const amt = parseInt(document.getElementById("input-levelup-award-xp")?.value || "0", 10);
     if (isNaN(amt) || amt <= 0) {
-        if (fb) { fb.style.color = "#f87171"; fb.textContent = "Enter a positive XP amount."; }
+        if (fb) { fb.style.color = "var(--accent-rose)"; fb.textContent = "Enter a positive XP amount."; }
         return;
     }
 
@@ -12147,17 +12147,17 @@ async function awardXpFromWizard() {
         const res = await window.pywebview.api.manage_ttrpg_progression(p.character_name, "award_xp", amt, null);
         if (res && res.status === "success") {
             if (fb) {
-                fb.style.color = "#4ade80";
+                fb.style.color = "var(--accent-emerald)";
                 fb.textContent = res.message || `Awarded ${amt} XP.`;
             }
             await loadLevelUpWizardOptions();
             await loadRolePlayUI(true);
         } else if (fb) {
-            fb.style.color = "#f87171";
+            fb.style.color = "var(--accent-rose)";
             fb.textContent = res?.message || "Failed awarding XP.";
         }
     } catch (e) {
-        if (fb) { fb.style.color = "#f87171"; fb.textContent = e.message; }
+        if (fb) { fb.style.color = "var(--accent-rose)"; fb.textContent = e.message; }
     }
 }
 
@@ -12191,11 +12191,11 @@ async function commitLevelUpWizard() {
                     renderRolePlayStoryBubble({ type: "system", content: `⭐ ${res.message}` });
                 }
             } else if (fb) {
-                fb.style.color = "#f87171";
+                fb.style.color = "var(--accent-rose)";
                 fb.textContent = res?.message || "Failed advancing character.";
             }
         } catch (e) {
-            if (fb) { fb.style.color = "#f87171"; fb.textContent = e.message; }
+            if (fb) { fb.style.color = "var(--accent-rose)"; fb.textContent = e.message; }
         }
         return;
     }
@@ -12219,14 +12219,14 @@ async function commitLevelUpWizard() {
 
     if (selCantripsCount > maxCantrips) {
         if (fb) {
-            fb.style.color = "#f87171";
+            fb.style.color = "var(--accent-rose)";
             fb.textContent = `Too many cantrips selected (${selCantripsCount}/${maxCantrips} allowed).`;
         }
         return;
     }
     if (selLeveledCount > maxLeveled) {
         if (fb) {
-            fb.style.color = "#f87171";
+            fb.style.color = "var(--accent-rose)";
             fb.textContent = `Too many spells selected (${selLeveledCount}/${maxLeveled} allowed).`;
         }
         return;
@@ -12278,11 +12278,11 @@ async function commitLevelUpWizard() {
                 renderRolePlayStoryBubble({ type: "system", content: `⭐ ${res.message}` });
             }
         } else if (fb) {
-            fb.style.color = "#f87171";
+            fb.style.color = "var(--accent-rose)";
             fb.textContent = res?.message || "Failed applying level-up.";
         }
     } catch (e) {
-        if (fb) { fb.style.color = "#f87171"; fb.textContent = e.message; }
+        if (fb) { fb.style.color = "var(--accent-rose)"; fb.textContent = e.message; }
     }
 }
 

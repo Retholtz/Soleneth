@@ -1094,7 +1094,7 @@ function showOAuthFeedback(msg, isError = false) {
   const banner = document.getElementById('oauthFeedbackBanner');
   if (!banner) return;
   banner.style.display = msg ? 'block' : 'none';
-  banner.style.color = isError ? '#f87171' : '#38bdf8';
+  banner.style.color = isError ? 'var(--accent-rose)' : 'var(--accent-cyan)';
   banner.textContent = msg || '';
 }
 
@@ -1117,10 +1117,10 @@ function renderOAuthStatus(statusMap) {
       if (connected) {
         const acct = info.account_email || info.account_name || 'Connected Account';
         label.textContent = `Connected as ${acct}`;
-        label.style.color = '#34d399';
+        label.style.color = 'var(--accent-emerald)';
       } else {
         label.textContent = 'Not connected';
-        label.style.color = '#94a3b8';
+        label.style.color = 'var(--text-muted)';
       }
     }
     if (disBtn) {
@@ -1183,10 +1183,10 @@ function renderOAuthStatus(statusMap) {
           ? `${steamInfo.persona_name} (SteamID: ${steamInfo.steam_id64 || ''})`
           : (steamInfo.steam_id64 ? `SteamID: ${steamInfo.steam_id64}` : 'Connected Account');
         steamLabel.textContent = `Connected as ${name}`;
-        steamLabel.style.color = '#34d399';
+        steamLabel.style.color = 'var(--accent-emerald)';
       } else {
         steamLabel.textContent = 'Not connected';
-        steamLabel.style.color = '#94a3b8';
+        steamLabel.style.color = 'var(--text-muted)';
       }
     }
     if (steamConnectBtn) {
@@ -1270,7 +1270,7 @@ function renderOAuthStatus(statusMap) {
     }
     if (notifLabel && notifInfo.status_label) {
       notifLabel.textContent = notifInfo.status_label;
-      notifLabel.style.color = (notifInfo.enabled && notifInfo.supported) ? '#38bdf8' : '#94a3b8';
+      notifLabel.style.color = (notifInfo.enabled && notifInfo.supported) ? 'var(--accent-cyan)' : 'var(--text-muted)';
     }
     if (notifEnabledChk && notifInfo.enabled !== undefined) {
       notifEnabledChk.checked = Boolean(notifInfo.enabled);
@@ -1296,10 +1296,10 @@ function renderOAuthStatus(statusMap) {
     if (wlBadgeList && Array.isArray(notifInfo.whitelist_apps)) {
       const apps = notifInfo.whitelist_apps;
       if (!apps.length) {
-        wlBadgeList.innerHTML = '<span style="color: #64748b; font-size: 0.75rem; font-style: italic;">No programs added to whitelist yet.</span>';
+        wlBadgeList.innerHTML = '<span style="color: var(--text-muted); font-size: 0.75rem; font-style: italic;">No programs added to whitelist yet.</span>';
       } else {
         wlBadgeList.innerHTML = apps.map(app => `
-          <span style="display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 4px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.25); color: #38bdf8; font-size: 0.74rem;">
+          <span style="display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 4px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.25); color: var(--accent-cyan); font-size: 0.74rem;">
             🛡️ ${escapeSettingsHtml(app)}
           </span>
         `).join('');
@@ -1365,7 +1365,7 @@ function renderOAuthStatus(statusMap) {
       if (streamInfo.youtube_connected) parts.push('YouTube (Connected)');
       else parts.push('YouTube');
       streamLabel.textContent = `Monitoring ${totalChannels} creators across ${parts.join(' & ')}`;
-      streamLabel.style.color = streamInfo.enabled ? '#38bdf8' : '#94a3b8';
+      streamLabel.style.color = streamInfo.enabled ? 'var(--accent-cyan)' : 'var(--text-muted)';
     }
 
     if (countBadge) {
@@ -1426,10 +1426,10 @@ function renderOAuthStatus(statusMap) {
       };
 
       if (!totalChannels) {
-        chipsList.innerHTML = '<span style="color: #64748b; font-size: 0.8rem; font-style: italic;">No creators monitored yet. Add a username above or ask Soleneth via voice.</span>';
+        chipsList.innerHTML = '<span style="color: var(--text-muted); font-size: 0.8rem; font-style: italic;">No creators monitored yet. Add a username above or ask Soleneth via voice.</span>';
       } else {
         const twHtml = twChannels.map(ch => `
-          <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.35); color: #c084fc; font-size: 0.8rem;">
+          <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.35); color: var(--accent-violet); font-size: 0.8rem;">
             <span style="font-weight: 700; font-size: 0.68rem; background: #9333ea; color: #fff; padding: 1px 5px; border-radius: 3px;">TWITCH</span>
             <strong>${esc(ch)}</strong>
             <span class="remove-stream-chip" data-platform="twitch" data-channel="${esc(ch)}" style="cursor: pointer; opacity: 0.7; font-weight: bold; margin-left: 4px; font-size: 0.85rem;" title="Remove ${esc(ch)}">✕</span>
@@ -1440,7 +1440,7 @@ function renderOAuthStatus(statusMap) {
           const name = typeof entry === 'object' ? (entry.name || entry.channel_id) : entry;
           const cid = typeof entry === 'object' ? entry.channel_id : entry;
           return `
-            <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.35); color: #f87171; font-size: 0.8rem;">
+            <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.35); color: var(--accent-rose); font-size: 0.8rem;">
               <span style="font-weight: 700; font-size: 0.68rem; background: #dc2626; color: #fff; padding: 1px 5px; border-radius: 3px;">YOUTUBE</span>
               <strong>${esc(name)}</strong>
               <span class="remove-stream-chip" data-platform="youtube" data-channel="${esc(cid)}" style="cursor: pointer; opacity: 0.7; font-weight: bold; margin-left: 4px; font-size: 0.85rem;" title="Remove ${esc(name)}">✕</span>
@@ -1463,7 +1463,7 @@ function renderOAuthStatus(statusMap) {
                 const banner = document.getElementById('streamingFeedbackBanner');
                 if (banner) {
                   banner.style.display = 'block';
-                  banner.style.color = '#38bdf8';
+                  banner.style.color = 'var(--accent-cyan)';
                   banner.textContent = `Removed ${chan} from ${plat} watchlist.`;
                   setTimeout(() => { banner.style.display = 'none'; }, 3500);
                 }
@@ -1650,7 +1650,7 @@ function wireOAuthAccountButtons() {
     const el = document.getElementById('steamFeedbackBanner');
     if (!el) return;
     el.style.display = 'block';
-    el.style.color = isErr ? '#f87171' : '#38bdf8';
+    el.style.color = isErr ? 'var(--accent-rose)' : 'var(--accent-cyan)';
     el.textContent = msg;
     setTimeout(() => { if (el) el.style.display = 'none'; }, 6000);
   };
@@ -1757,7 +1757,7 @@ function wireOAuthAccountButtons() {
     const el = document.getElementById('discordNotifFeedbackBanner');
     if (!el) return;
     el.textContent = msg;
-    el.style.color = isErr ? '#f87171' : '#38bdf8';
+    el.style.color = isErr ? 'var(--accent-rose)' : 'var(--accent-cyan)';
     el.style.display = 'block';
     setTimeout(() => { if (el) el.style.display = 'none'; }, 4000);
   };
@@ -1861,15 +1861,15 @@ function wireOAuthAccountButtons() {
       container.style.display = 'block';
       const items = res.notifications || [];
       if (!items.length) {
-        listEl.innerHTML = '<div style="color: #94a3b8; font-size: 0.8rem; font-style: italic;">No recent notifications recorded.</div>';
+        listEl.innerHTML = '<div style="color: var(--text-muted); font-size: 0.8rem; font-style: italic;">No recent notifications recorded.</div>';
       } else {
         listEl.innerHTML = items.map(n => `
-          <div style="background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(56, 189, 248, 0.15); border-radius: 6px; padding: 8px 10px;">
+          <div style="background: var(--bg-panel); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 8px 10px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
-              <span style="color: #38bdf8; font-weight: 600; font-size: 0.8rem;">[${escapeSettingsHtml(n.app_name)}] ${escapeSettingsHtml(n.title || '')}</span>
-              <span style="color: #64748b; font-size: 0.72rem;">${escapeSettingsHtml(n.timestamp ? new Date(n.timestamp).toLocaleTimeString() : '')}</span>
+              <span style="color: var(--accent-cyan); font-weight: 600; font-size: 0.8rem;">[${escapeSettingsHtml(n.app_name)}] ${escapeSettingsHtml(n.title || '')}</span>
+              <span style="color: var(--text-muted); font-size: 0.72rem;">${escapeSettingsHtml(n.timestamp ? new Date(n.timestamp).toLocaleTimeString() : '')}</span>
             </div>
-            <div style="color: #cbd5e1; font-size: 0.78rem; word-break: break-word;">${escapeSettingsHtml(n.body || '')}</div>
+            <div style="color: var(--text-secondary); font-size: 0.78rem; word-break: break-word;">${escapeSettingsHtml(n.body || '')}</div>
           </div>
         `).join('');
       }
@@ -1884,7 +1884,7 @@ function wireOAuthAccountButtons() {
       await window.pywebview.api.clear_desktop_notifications();
       const listEl = document.getElementById('discordRecentNotifsList');
       if (listEl) {
-        listEl.innerHTML = '<div style="color: #94a3b8; font-size: 0.8rem; font-style: italic;">Notification log cleared.</div>';
+        listEl.innerHTML = '<div style="color: var(--text-muted); font-size: 0.8rem; font-style: italic;">Notification log cleared.</div>';
       }
       showDiscordNotifFeedback('Cleared recent notification history.');
     } catch (e) {
@@ -1897,7 +1897,7 @@ function wireOAuthAccountButtons() {
     const banner = document.getElementById('streamingFeedbackBanner');
     if (!banner) return;
     banner.style.display = msg ? 'block' : 'none';
-    banner.style.color = isErr ? '#f87171' : '#38bdf8';
+    banner.style.color = isErr ? 'var(--accent-rose)' : 'var(--accent-cyan)';
     banner.textContent = msg || '';
     if (msg && !isErr) {
       setTimeout(() => {
@@ -2004,14 +2004,14 @@ function wireOAuthAccountButtons() {
     const listEl = document.getElementById('streamingLiveResultsList');
     if (!container || !listEl) return;
 
-    listEl.innerHTML = '<div style="color: #38bdf8; font-size: 0.8rem; font-style: italic;">Checking live broadcasts across Twitch &amp; YouTube...</div>';
+    listEl.innerHTML = '<div style="color: var(--accent-cyan); font-size: 0.8rem; font-style: italic;">Checking live broadcasts across Twitch &amp; YouTube...</div>';
     container.style.display = 'block';
 
     try {
       const res = await window.pywebview.api.check_live_streams_now();
       const streams = res.streams || [];
       if (!streams.length) {
-        listEl.innerHTML = '<div style="color: #94a3b8; font-size: 0.8rem; font-style: italic;">No watchlist channels returned broadcast data.</div>';
+        listEl.innerHTML = '<div style="color: var(--text-muted); font-size: 0.8rem; font-style: italic;">No watchlist channels returned broadcast data.</div>';
       } else {
         listEl.innerHTML = streams.map(s => {
           const isLive = Boolean(s.is_live);
@@ -2019,22 +2019,22 @@ function wireOAuthAccountButtons() {
             ? '<span style="background: #9333ea; color: #fff; font-size: 0.68rem; font-weight: 700; padding: 1px 5px; border-radius: 3px;">TWITCH</span>'
             : '<span style="background: #dc2626; color: #fff; font-size: 0.68rem; font-weight: 700; padding: 1px 5px; border-radius: 3px;">YOUTUBE</span>';
           const livePill = isLive
-            ? '<span style="color: #34d399; font-weight: 700; font-size: 0.75rem; display: inline-flex; align-items: center; gap: 4px;">● LIVE</span>'
-            : '<span style="color: #64748b; font-size: 0.75rem;">OFFLINE</span>';
+            ? '<span style="color: var(--accent-emerald); font-weight: 700; font-size: 0.75rem; display: inline-flex; align-items: center; gap: 4px;">● LIVE</span>'
+            : '<span style="color: var(--text-muted); font-size: 0.75rem;">OFFLINE</span>';
 
           const viewers = isLive && s.viewer_count ? ` • ${Number(s.viewer_count).toLocaleString()} viewers` : '';
           const category = s.game_or_category ? ` • ${escapeSettingsHtml(s.game_or_category)}` : '';
-          const title = s.title ? `<div style="color: #cbd5e1; font-size: 0.78rem; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeSettingsHtml(s.title)}</div>` : '';
+          const title = s.title ? `<div style="color: var(--text-secondary); font-size: 0.78rem; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeSettingsHtml(s.title)}</div>` : '';
           const safeUrl = safeSettingsHttpUrl(s.url);
-          const link = safeUrl ? `<a href="${escapeSettingsHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; font-size: 0.74rem; text-decoration: none; margin-left: auto;">Open Stream ↗</a>` : '';
+          const link = safeUrl ? `<a href="${escapeSettingsHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="color: var(--accent-cyan); font-size: 0.74rem; text-decoration: none; margin-left: auto;">Open Stream ↗</a>` : '';
 
           return `
-            <div style="background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(56, 189, 248, 0.15); border-radius: 6px; padding: 8px 10px;">
+            <div style="background: var(--bg-panel); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 8px 10px;">
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                 ${platBadge}
-                <strong style="color: #e2e8f0; font-size: 0.84rem;">${escapeSettingsHtml(s.channel_name)}</strong>
+                <strong style="color: var(--text-main); font-size: 0.84rem;">${escapeSettingsHtml(s.channel_name)}</strong>
                 ${livePill}
-                <span style="color: #94a3b8; font-size: 0.75rem;">${category}${viewers}</span>
+                <span style="color: var(--text-muted); font-size: 0.75rem;">${category}${viewers}</span>
                 ${link}
               </div>
               ${title}
@@ -2043,7 +2043,7 @@ function wireOAuthAccountButtons() {
         }).join('');
       }
     } catch (e) {
-      listEl.innerHTML = `<div style="color: #f87171; font-size: 0.8rem;">Could not query live streams: ${escapeSettingsHtml(e.message || e)}</div>`;
+      listEl.innerHTML = `<div style="color: var(--accent-rose); font-size: 0.8rem;">Could not query live streams: ${escapeSettingsHtml(e.message || e)}</div>`;
     }
   });
 
@@ -2145,7 +2145,7 @@ function wireOAuthAccountButtons() {
     const banner = document.getElementById('replayFeedbackBanner');
     if (!banner) return;
     banner.style.display = 'block';
-    banner.style.color = isErr ? '#f87171' : '#38bdf8';
+    banner.style.color = isErr ? 'var(--accent-rose)' : 'var(--accent-cyan)';
     banner.textContent = msg;
     setTimeout(() => { banner.style.display = 'none'; }, 4000);
   };
@@ -2362,7 +2362,7 @@ function renderCompanionDeckStatus(status) {
     } else if (isTunnelMode && status.enabled) {
       qrEl.innerHTML = `<span style="color:#0b0f19;font-size:0.78rem;font-weight:600;padding:8px;">${escapeSettingsHtml(tun.message || 'Starting HTTPS tunnel...')}</span>`;
     } else {
-      qrEl.innerHTML = '<span style="color:#64748b;font-size:0.75rem;">QR unavailable</span>';
+      qrEl.innerHTML = '<span style="color:var(--text-muted);font-size:0.75rem;">QR unavailable</span>';
     }
   }
   setCompanionQrVisible(_companionQrVisible);
@@ -2387,17 +2387,17 @@ function renderCompanionDeckStatus(status) {
     } else if (isTunnelMode) {
       if (tun.status === 'running') {
         stateEl.textContent = mode === 'cloudflare_named' ? 'Named Tunnel Connected' : 'HTTPS Tunnel Connected';
-        stateEl.style.color = '#34d399';
+        stateEl.style.color = 'var(--accent-emerald)';
       } else if (tun.status === 'error') {
         stateEl.textContent = 'Tunnel Error';
-        stateEl.style.color = '#f87171';
+        stateEl.style.color = 'var(--accent-rose)';
       } else {
         stateEl.textContent = tun.message || 'Connecting HTTPS tunnel...';
-        stateEl.style.color = '#fbbf24';
+        stateEl.style.color = 'var(--accent-amber)';
       }
     } else {
       stateEl.textContent = `Listening on ${status.lan_ip || 'LAN'}:${status.port}`;
-      stateEl.style.color = '#34d399';
+      stateEl.style.color = 'var(--accent-emerald)';
     }
   }
   if (errEl) {
@@ -2417,7 +2417,7 @@ function renderCompanionDeckStatus(status) {
   if (fwStatusEl && status.firewall) {
     const fw = status.firewall;
     fwStatusEl.textContent = fw.message || '';
-    fwStatusEl.style.color = fw.blocked ? '#f87171' : (fw.allowed ? '#34d399' : '#fbbf24');
+    fwStatusEl.style.color = fw.blocked ? 'var(--accent-rose)' : (fw.allowed ? 'var(--accent-emerald)' : '#fbbf24');
     if (fwBtn) {
       fwBtn.textContent = fw.blocked ? 'Fix Blocked Firewall Rule' : (fw.allowed ? 'Re-apply Firewall Rule' : 'Allow in Windows Firewall');
     }

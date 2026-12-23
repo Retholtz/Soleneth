@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Soleneth</title>
-  <link rel="stylesheet" href="style.css?v=13">
-  <link rel="stylesheet" href="roleplay.css?v=1">
+  <link rel="stylesheet" href="style.css?v=16">
+  <link rel="stylesheet" href="roleplay.css?v=2">
 </head>
 <body>
   <div class="hud-window">
@@ -140,7 +140,7 @@
               <div id="local-stt-progress-wrap" style="display: none; width: 100%; height: 4px; background: rgba(255,255,255,0.10); border-radius: 3px; overflow: hidden;">
                 <div id="local-stt-progress-bar" style="width: 0%; height: 100%; background: #3b82f6; transition: width 0.25s ease;"></div>
               </div>
-              <div id="local-stt-status-badge" style="font-size: 11px; text-align: center; color: #94a3b8; letter-spacing: 0.2px;">
+              <div id="local-stt-status-badge" style="font-size: 11px; text-align: center; color: var(--text-muted); letter-spacing: 0.2px;">
                 Checking local STT...
               </div>
             </div>
@@ -215,7 +215,7 @@
                   </button>
                 </div>
               </div>
-              <div id="game-uipi-warning-banner" class="hidden" style="margin-top: 8px; padding: 6px 10px; border-radius: 6px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.4); color: #fbbf24; font-size: 0.78rem;"></div>
+              <div id="game-uipi-warning-banner" class="hidden" style="margin-top: 8px; padding: 6px 10px; border-radius: 6px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.4); color: var(--accent-amber); font-size: 0.78rem;"></div>
             </div>
 
             <!-- Sandboxed Per-Game Custom Panel View (<Module Label> mode) -->
@@ -226,7 +226,7 @@
             <!-- Empty State View when no games are configured -->
             <div id="games-empty-view" class="games-empty-state hidden" style="text-align: center; padding: 60px 20px;">
               <div style="font-size: 3rem; margin-bottom: 16px;">🎮</div>
-              <h3 style="margin-bottom: 8px; color: #93c5fd;">No Games Linked</h3>
+              <h3 style="margin-bottom: 8px; color: var(--accent-cyan);">No Games Linked</h3>
               <p style="color: var(--text-muted); max-width: 420px; margin: 0 auto 20px auto; font-size: 0.9rem;">
                 Add a game to manage voice macros, DirectInput hardware key injection, and game objectives.
               </p>
@@ -296,7 +296,7 @@
                       <label for="input-game-callsign" title="Optional in-game callsign(s) separated by ';' (e.g. Michael; Captain; Ace). Leave blank for no callsign.">Callsign:</label>
                       <input type="text" id="input-game-callsign" class="hud-select game-callsign-input" placeholder="Blank (none) or e.g. Michael; Captain" title="Optional in-game callsign(s) separated by ';' (e.g. Michael; Captain; Ace). Leave blank for no callsign." />
                     </div>
-                    <span id="game-local-stt-notice" class="field-hint" style="font-size: 0.74rem; color: #f59e0b; display: none; width: 100%; margin-top: 4px;"></span>
+                    <span id="game-local-stt-notice" class="field-hint" style="font-size: 0.74rem; color: var(--accent-amber); display: none; width: 100%; margin-top: 4px;"></span>
                   </div>
 
                   <!-- Row B: Game Module & Calibration Tools -->
@@ -857,11 +857,11 @@
                     </div>
                     <div class="plotter-toolbar" id="settings-toolbar-neutron">
                       <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-                        <input type="text" id="inp-settings-neutron-src" placeholder="Source (current)" style="width:145px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
-                        <input type="text" id="inp-settings-neutron-dest" list="settingsEdPoiDatalist" placeholder="Destination (e.g. Colonia or POI)" style="width:165px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
-                        <input type="number" step="0.1" min="5" id="inp-settings-neutron-jr" placeholder="Jump LY" style="width:82px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-neutron-src" placeholder="Source (current)" style="width:145px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-neutron-dest" list="settingsEdPoiDatalist" placeholder="Destination (e.g. Colonia or POI)" style="width:165px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="number" step="0.1" min="5" id="inp-settings-neutron-jr" placeholder="Jump LY" style="width:82px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                         <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Eff %
-                          <input type="number" step="1" min="10" max="100" id="inp-settings-neutron-eff" value="60" style="width:58px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <input type="number" step="1" min="10" max="100" id="inp-settings-neutron-eff" value="60" style="width:58px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                         </label>
                       </div>
                       <div style="display:flex;align-items:center;gap:8px;">
@@ -917,7 +917,7 @@
                         </div>
                         <div id="settings-cargo-hops-wrap" style="display:inline-flex;align-items:center;gap:4px;">
                           <span style="font-size:0.75rem;color:var(--text-muted);">Hops</span>
-                          <input type="number" step="1" min="1" max="20" id="inp-settings-cargo-hops" value="10" style="width:54px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <input type="number" step="1" min="1" max="20" id="inp-settings-cargo-hops" value="10" style="width:54px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                           <div class="plotter-segmented-group" id="cargo-hops-presets-group">
                             <button type="button" class="plotter-seg-btn" data-settings-cargo-hops="5">5</button>
                             <button type="button" class="plotter-seg-btn active" data-settings-cargo-hops="10">10</button>
@@ -932,9 +932,9 @@
                         </div>
                       </div>
                       <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-                        <input type="text" id="inp-settings-cargo-src" placeholder="Source (current)" style="width:135px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
-                        <input type="number" step="1" min="1" id="inp-settings-cargo-cap" placeholder="Cargo t" style="width:78px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
-                        <input type="number" step="0.1" min="5" id="inp-settings-cargo-jr" placeholder="Jump LY" style="width:78px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-cargo-src" placeholder="Source (current)" style="width:135px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="number" step="1" min="1" id="inp-settings-cargo-cap" placeholder="Cargo t" style="width:78px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="number" step="0.1" min="5" id="inp-settings-cargo-jr" placeholder="Jump LY" style="width:78px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                         <span id="status-settings-plot-cargo" style="font-size:0.74rem;color:var(--text-muted);"></span>
                         <button type="button" class="btn-primary-sm" id="btn-settings-plot-cargo">Plan Route</button>
                       </div>
@@ -985,12 +985,12 @@
                           <input type="checkbox" id="chk-xeno-high-payout" checked />
                           <span>High Payout Only (&ge; 7M Cr)</span>
                         </label>
-                        <input type="text" id="inp-settings-xeno-src" placeholder="Source (current)" style="width:135px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
-                        <input type="text" id="inp-settings-xeno-dest" placeholder="Dest (optional)" style="width:135px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-xeno-src" placeholder="Source (current)" style="width:135px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-xeno-dest" placeholder="Dest (optional)" style="width:135px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                         <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Radius LY
-                          <input type="number" step="1" min="5" max="250" id="inp-settings-xeno-radius" value="50" style="width:62px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <input type="number" step="1" min="5" max="250" id="inp-settings-xeno-radius" value="50" style="width:62px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                         </label>
-                        <input type="number" step="0.1" min="5" id="inp-settings-xeno-jr" placeholder="Jump LY" style="width:78px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="number" step="0.1" min="5" id="inp-settings-xeno-jr" placeholder="Jump LY" style="width:78px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                       </div>
                       <div style="display:flex;align-items:center;gap:8px;">
                         <span id="status-settings-plot-xeno" style="font-size:0.74rem;color:var(--text-muted);"></span>
@@ -1077,13 +1077,13 @@
                   <div class="plotter-accordion-body" id="plotter-body-carrier">
                     <div class="plotter-toolbar" id="settings-toolbar-carrier">
                       <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-                        <input type="text" id="inp-settings-carrier-src" placeholder="Carrier POI / Source" style="width:155px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
-                        <input type="text" id="inp-settings-carrier-dest" list="settingsEdPoiDatalist" placeholder="Destination or POI (e.g. Colonia)" style="width:185px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-carrier-src" placeholder="Carrier POI / Source" style="width:155px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-carrier-dest" list="settingsEdPoiDatalist" placeholder="Destination or POI (e.g. Colonia)" style="width:185px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                         <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Tritium t
-                          <input type="number" step="1" min="0" id="inp-settings-carrier-fuel" value="1000" style="width:72px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <input type="number" step="1" min="0" id="inp-settings-carrier-fuel" value="1000" style="width:72px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                         </label>
                         <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Used Cap t
-                          <input type="number" step="1" min="0" id="inp-settings-carrier-used" value="1000" style="width:72px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <input type="number" step="1" min="0" id="inp-settings-carrier-used" value="1000" style="width:72px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                         </label>
                       </div>
                       <div style="display:flex;align-items:center;gap:8px;">
@@ -1133,14 +1133,14 @@
                   <div class="plotter-accordion-body" id="plotter-body-riches">
                     <div class="plotter-toolbar" id="settings-toolbar-riches">
                       <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-                        <input type="text" id="inp-settings-riches-src" placeholder="Source (current)" style="width:130px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
-                        <input type="text" id="inp-settings-riches-dest" placeholder="Dest (optional)" style="width:130px;padding:4px 8px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-riches-src" placeholder="Source (current)" style="width:130px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        <input type="text" id="inp-settings-riches-dest" placeholder="Dest (optional)" style="width:130px;padding:4px 8px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                         <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Radius LY
-                          <input type="number" step="1" min="5" max="250" id="inp-settings-riches-radius" value="25" style="width:58px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <input type="number" step="1" min="5" max="250" id="inp-settings-riches-radius" value="25" style="width:58px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                         </label>
                         <div style="display:inline-flex;align-items:center;gap:4px;">
                           <span style="font-size:0.75rem;color:var(--text-muted);">Stops</span>
-                          <input type="number" step="1" min="1" max="100" id="inp-settings-riches-stops" value="25" style="width:56px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <input type="number" step="1" min="1" max="100" id="inp-settings-riches-stops" value="25" style="width:56px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                           <div class="plotter-segmented-group" id="riches-stops-presets-group">
                             <button type="button" class="plotter-seg-btn" data-settings-riches-stops="10">10</button>
                             <button type="button" class="plotter-seg-btn active" data-settings-riches-stops="25">25</button>
@@ -1149,7 +1149,7 @@
                           </div>
                         </div>
                         <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Min Cr
-                          <input type="number" step="50000" min="0" id="inp-settings-riches-minval" value="500000" style="width:82px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <input type="number" step="50000" min="0" id="inp-settings-riches-minval" value="500000" style="width:82px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                         </label>
                       </div>
                       <div style="display:flex;align-items:center;gap:8px;">
@@ -1201,7 +1201,7 @@
                       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
                         <div style="display:inline-flex;align-items:center;gap:4px;">
                           <span style="font-size:0.75rem;color:var(--text-muted);">Hops</span>
-                          <input type="number" step="1" min="2" max="20" id="inp-settings-shadow-hops" value="5" style="width:54px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <input type="number" step="1" min="2" max="20" id="inp-settings-shadow-hops" value="5" style="width:54px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                           <div class="plotter-segmented-group" id="shadow-hops-presets-group">
                             <button type="button" class="plotter-seg-btn" data-settings-shadow-hops="3">3</button>
                             <button type="button" class="plotter-seg-btn active" data-settings-shadow-hops="5">5</button>
@@ -1210,7 +1210,7 @@
                           </div>
                         </div>
                         <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Max Leg LY
-                          <input type="number" step="1" min="15" max="120" id="inp-settings-shadow-leg" value="45" style="width:62px;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.7);color:var(--text-main);font-size:0.78rem;" />
+                          <input type="number" step="1" min="15" max="120" id="inp-settings-shadow-leg" value="45" style="width:62px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background: var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
                         </label>
                       </div>
                       <div style="display:flex;align-items:center;gap:8px;">
@@ -1432,7 +1432,7 @@
                     <input type="text" id="input-stt-lexicon-corrected" class="hud-select" style="flex: 1; min-width: 180px;" placeholder="Corrected phrase (e.g. frame shift drive)" autocomplete="off" />
                     <button type="button" id="btn-add-stt-lexicon" class="btn-primary-sm" style="padding: 6px 14px;">+ Add Entry</button>
                   </div>
-                  <span id="stt-lexicon-error" class="field-hint" style="color: #f87171; display: none; margin-bottom: 8px;"></span>
+                  <span id="stt-lexicon-error" class="field-hint" style="color: var(--accent-rose); display: none; margin-bottom: 8px;"></span>
                   <div class="table-container" style="max-height: 480px; overflow-y: auto;">
                     <table class="game-table" id="table-stt-lexicon" style="width: 100%;">
                       <thead>
@@ -1485,7 +1485,7 @@
                         <select id="gameVrPresetSelect" class="hud-select" style="min-width: 150px; flex: 1 1 150px;"></select>
                         <input type="text" id="gameVrPresetNameInput" class="hud-input" placeholder="New preset name..." style="max-width: 170px; padding: 5px 8px; font-size: 0.8rem;">
                         <button type="button" id="btnGameSaveVrPreset" class="hud-btn-secondary sm">SAVE AS PRESET</button>
-                        <button type="button" id="btnGameDeleteVrPreset" class="hud-btn-ghost sm" style="color: #f87171;">DELETE PRESET</button>
+                        <button type="button" id="btnGameDeleteVrPreset" class="hud-btn-ghost sm" style="color: var(--accent-rose);">DELETE PRESET</button>
                       </div>
                       <div id="gameVrAutoSwitchWrap" style="display: none;">
                         <label for="chkGameVrAutoSwitch" style="margin: 0; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.82rem;">
@@ -2246,10 +2246,10 @@
                     <button type="button" id="btn-create-vault-char" class="cyber-btn-small" style="background: rgba(56, 189, 248, 0.15); color: var(--accent-cyan); border: 1px solid rgba(56, 189, 248, 0.4);" title="Create a new character directly in the Character Vault">
                       ➕ New Hero
                     </button>
-                    <button type="button" id="btn-upload-vault-char" class="cyber-btn-small" style="background: rgba(34, 197, 94, 0.15); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.4);" title="Upload fillable or scanned character sheet (PDF, JSON, or images)">
+                    <button type="button" id="btn-upload-vault-char" class="cyber-btn-small" style="background: rgba(34, 197, 94, 0.15); color: var(--accent-emerald); border: 1px solid rgba(34, 197, 94, 0.4);" title="Upload fillable or scanned character sheet (PDF, JSON, or images)">
                       📄 Upload Sheet
                     </button>
-                    <button type="button" id="btn-import-campaign-to-vault" class="cyber-btn-small" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.4);" title="Save a character from active campaign roster into the vault">
+                    <button type="button" id="btn-import-campaign-to-vault" class="cyber-btn-small" style="background: rgba(168, 85, 247, 0.15); color: var(--accent-violet); border: 1px solid rgba(168, 85, 247, 0.4);" title="Save a character from active campaign roster into the vault">
                       🏰 From Campaign
                     </button>
                   </div>
@@ -2414,7 +2414,7 @@
             <!-- Empty State View when no programs are configured -->
             <div id="programs-empty-view" class="programs-empty-state hidden" style="text-align: center; padding: 60px 20px;">
               <div style="font-size: 3rem; margin-bottom: 16px;">💻</div>
-              <h3 style="margin-bottom: 8px; color: #93c5fd;">No Whitelisted Programs</h3>
+              <h3 style="margin-bottom: 8px; color: var(--accent-cyan);">No Whitelisted Programs</h3>
               <p style="color: var(--text-muted); max-width: 440px; margin: 0 auto 20px auto; font-size: 0.9rem;">
                 Add applications you want Soleneth to be able to open, launch with custom extensions, or control.
               </p>
@@ -2900,10 +2900,10 @@
 
                 <!-- Controller / HOTAS PTT Button Capture Modal -->
                 <div id="pttControllerCaptureModal" style="display: none; position: fixed; inset: 0; z-index: 9999; background: rgba(6, 10, 18, 0.78); backdrop-filter: blur(4px); align-items: center; justify-content: center;">
-                  <div style="background: #131b2e; border: 1px solid rgba(56, 189, 248, 0.45); border-radius: 12px; padding: 24px 28px; max-width: 380px; width: 90%; text-align: center; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);">
+                  <div style="background: var(--bg-card); border: 1px solid rgba(56, 189, 248, 0.45); border-radius: 12px; padding: 24px 28px; max-width: 380px; width: 90%; text-align: center; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);">
                     <div style="font-size: 2rem; margin-bottom: 8px;">🎮</div>
-                    <h3 style="margin: 0 0 8px 0; font-size: 1.05rem; color: #f1f5f9;">Press Controller Button Now</h3>
-                    <p id="pttControllerCaptureStatus" style="margin: 0 0 18px 0; font-size: 0.84rem; color: #94a3b8; line-height: 1.45;">
+                    <h3 style="margin: 0 0 8px 0; font-size: 1.05rem; color: var(--text-main);">Press Controller Button Now</h3>
+                    <p id="pttControllerCaptureStatus" style="margin: 0 0 18px 0; font-size: 0.84rem; color: var(--text-muted); line-height: 1.45;">
                       Press any button on your Gamepad or HOTAS stick/throttle to bind it to Push-to-Talk...
                     </p>
                     <button type="button" id="pttControllerCaptureCancelBtn" class="hud-btn-ghost sm">Cancel</button>
@@ -3536,6 +3536,43 @@
             </div>
           </div>
 
+          <!-- APPEARANCE & COLOR THEME -->
+          <div class="settings-card hud-card settings-accordion collapsed" id="appearanceSettingsCard" data-settings-section="appearance">
+            <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <h3 class="card-title">APPEARANCE & COLOR THEME</h3>
+              </div>
+              <span class="card-tag">THEME</span>
+            </div>
+
+            <div class="card-body">
+              <div class="settings-grid form-grid">
+                <div class="grid-row row-double" style="align-items: end;">
+                  <div class="form-group">
+                    <label for="select-ui-theme">Color Theme</label>
+                    <select id="select-ui-theme" class="hud-select">
+                      <option value="system">System (Follow Windows)</option>
+                      <option value="dark">Dark Theme</option>
+                      <option value="light">Light Theme</option>
+                    </select>
+                    <span class="field-hint input-hint">Switch between System, Dark, Light, built-in palettes, saved presets, or your Custom Theme.</span>
+                  </div>
+
+                  <div class="form-group theme-appearance-actions">
+                    <div class="theme-active-meta">
+                      <div id="themeActiveSwatches" class="theme-swatch-strip" aria-label="Active theme palette preview"></div>
+                      <span id="themeActiveSummaryBadge" class="theme-summary-badge">System · Dark Base</span>
+                    </div>
+                    <button type="button" id="btn-open-theme-customizer" class="hud-btn-secondary" title="Open the live Custom Theme & Presets editor">
+                      🎨 Customize Theme…
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- APPLICATION & STARTUP BEHAVIOR -->
           <div class="settings-card hud-card settings-accordion collapsed" data-settings-section="startup">
             <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="false">
@@ -3570,18 +3607,8 @@
                   </div>
                 </div>
 
-                <!-- Row 2 (Option A): Color Theme (left) + Minimize Main Program to System Tray (right, below Start Minimized) -->
+                <!-- Row 2: Minimize Main Program to System Tray -->
                 <div class="grid-row row-double" style="margin-top: 12px; align-items: start;">
-                  <div class="form-group">
-                    <label for="select-ui-theme">Color Theme</label>
-                    <select id="select-ui-theme" class="hud-select">
-                      <option value="system">System (Follow Windows)</option>
-                      <option value="dark">Dark Theme</option>
-                      <option value="light">Light Theme</option>
-                    </select>
-                    <span class="field-hint input-hint">Switch between Dark, Light, or automatically match your Windows theme.</span>
-                  </div>
-
                   <div class="form-group toggle-group">
                     <div style="display: flex; align-items: center; gap: 6px;">
                       <label class="toggle-container" style="margin: 0;">
@@ -3672,7 +3699,7 @@
 
                 <!-- Conflict Resolution Banner (hidden unless state === 'conflict') -->
                 <div id="driveSyncConflictBanner" style="display: none; margin-top: 10px; padding: 12px 14px; border-radius: 8px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45);">
-                  <div style="font-weight: 600; color: #fbbf24; margin-bottom: 4px;">⚠️ Sync Conflict Detected</div>
+                  <div style="font-weight: 600; color: var(--accent-amber); margin-bottom: 4px;">⚠️ Sync Conflict Detected</div>
                   <div id="driveSyncConflictMessage" style="font-size: 0.82rem; color: var(--text-secondary); margin-bottom: 10px;">
                     Both this device and another device modified portable data since the last sync. Choose which copy to keep:
                   </div>
@@ -4049,11 +4076,11 @@
                 </div>
                 <div style="margin-top: 8px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;">
                   <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-secondary); font-size: 0.82rem; user-select: none;">
-                    <input type="checkbox" id="chkEmailMonitorEnabled" checked style="accent-color: #38bdf8; width: 16px; height: 16px; cursor: pointer;" />
+                    <input type="checkbox" id="chkEmailMonitorEnabled" checked style="accent-color: var(--win-accent); width: 16px; height: 16px; cursor: pointer;" />
                     <span>Monitor Connected Inboxes</span>
                   </label>
                   <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-secondary); font-size: 0.82rem; user-select: none;">
-                    <input type="checkbox" id="chkEmailMonitorVerbal" checked style="accent-color: #38bdf8; width: 16px; height: 16px; cursor: pointer;" />
+                    <input type="checkbox" id="chkEmailMonitorVerbal" checked style="accent-color: var(--win-accent); width: 16px; height: 16px; cursor: pointer;" />
                     <span>Speak New Email Alerts</span>
                   </label>
                   <div style="display: inline-flex; align-items: center; gap: 6px;">
@@ -4079,7 +4106,7 @@
                 </div>
                 <div style="display: flex; gap: 8px; align-items: center;">
                   <button type="button" id="btnConnectGoogleOAuth" class="btn-primary-sm" style="padding: 8px 16px; font-weight: 600;">Sign in with Google</button>
-                  <button type="button" id="btnDisconnectGoogleOAuth" class="hud-btn-ghost sm" style="display: none; color: #f87171;">Disconnect</button>
+                  <button type="button" id="btnDisconnectGoogleOAuth" class="hud-btn-ghost sm" style="display: none; color: var(--accent-rose);">Disconnect</button>
                 </div>
               </div>
 
@@ -4094,7 +4121,7 @@
                 </div>
                 <div style="display: flex; gap: 8px; align-items: center;">
                   <button type="button" id="btnConnectMicrosoftOAuth" class="btn-primary-sm" style="padding: 8px 16px; font-weight: 600;">Sign in with Microsoft (Outlook / Hotmail)</button>
-                  <button type="button" id="btnDisconnectMicrosoftOAuth" class="hud-btn-ghost sm" style="display: none; color: #f87171;">Disconnect</button>
+                  <button type="button" id="btnDisconnectMicrosoftOAuth" class="hud-btn-ghost sm" style="display: none; color: var(--accent-rose);">Disconnect</button>
                 </div>
               </div>
 
@@ -4169,7 +4196,7 @@
                     </div>
                     <div style="display: flex; gap: 8px;">
                       <button type="button" id="btnConnectImap" class="hud-btn-secondary sm">VERIFY &amp; CONNECT IMAP</button>
-                      <button type="button" id="btnDisconnectImap" class="hud-btn-ghost sm" style="display: none; color: #f87171;">DISCONNECT IMAP</button>
+                      <button type="button" id="btnDisconnectImap" class="hud-btn-ghost sm" style="display: none; color: var(--accent-rose);">DISCONNECT IMAP</button>
                     </div>
                   </div>
                 </div>
@@ -4199,7 +4226,7 @@
                   <!-- Periodic Friend Online Status Polling -->
                   <div id="steamFriendPollContainer" style="margin-top: 10px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
                     <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-secondary); font-size: 0.82rem; user-select: none;">
-                      <input type="checkbox" id="steamFriendPollRadio" style="accent-color: #38bdf8; width: 16px; height: 16px; cursor: pointer;" />
+                      <input type="checkbox" id="steamFriendPollRadio" style="accent-color: var(--win-accent); width: 16px; height: 16px; cursor: pointer;" />
                       <span>Check Friend's Online status:</span>
                     </label>
                     <div style="display: inline-flex; align-items: center; gap: 6px;">
@@ -4217,7 +4244,7 @@
                 </div>
                 <div style="display: flex; gap: 8px; align-items: center;">
                   <button type="button" id="btnConnectSteam" class="btn-primary-sm" style="padding: 8px 16px; font-weight: 600;">Sign into Steam</button>
-                  <button type="button" id="btnDisconnectSteam" class="hud-btn-ghost sm" style="display: none; color: #f87171;">Disconnect</button>
+                  <button type="button" id="btnDisconnectSteam" class="hud-btn-ghost sm" style="display: none; color: var(--accent-rose);">Disconnect</button>
                 </div>
               </div>
 
@@ -4277,17 +4304,17 @@
                   <!-- Options / Toggles -->
                   <div style="margin-top: 10px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;">
                     <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-secondary); font-size: 0.82rem; user-select: none;">
-                      <input type="checkbox" id="chkDiscordNotifEnabled" checked style="accent-color: #38bdf8; width: 16px; height: 16px; cursor: pointer;" />
+                      <input type="checkbox" id="chkDiscordNotifEnabled" checked style="accent-color: var(--win-accent); width: 16px; height: 16px; cursor: pointer;" />
                       <span>Enable Notification Listener</span>
                     </label>
 
                     <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-secondary); font-size: 0.82rem; user-select: none;">
-                      <input type="checkbox" id="chkDiscordNotifVerbal" style="accent-color: #38bdf8; width: 16px; height: 16px; cursor: pointer;" />
+                      <input type="checkbox" id="chkDiscordNotifVerbal" style="accent-color: var(--win-accent); width: 16px; height: 16px; cursor: pointer;" />
                       <span>Verbal Announcement (Whisper on message)</span>
                     </label>
 
                     <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-secondary); font-size: 0.82rem; user-select: none;">
-                      <input type="checkbox" id="chkDiscordIncludeWhitelist" checked style="accent-color: #38bdf8; width: 16px; height: 16px; cursor: pointer;" />
+                      <input type="checkbox" id="chkDiscordIncludeWhitelist" checked style="accent-color: var(--win-accent); width: 16px; height: 16px; cursor: pointer;" />
                       <span>Include Whitelist Programs</span>
                     </label>
 
@@ -4324,7 +4351,7 @@
                   </div>
                   <div class="form-group" style="grid-column: span 2; margin-top: 6px;">
                     <label style="display: flex; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--accent-cyan); cursor: pointer; font-weight: 600;">
-                      <input type="checkbox" id="chkDiscordIncludeWhitelistDrawer" checked style="accent-color: #38bdf8; width: 16px; height: 16px; cursor: pointer;" />
+                      <input type="checkbox" id="chkDiscordIncludeWhitelistDrawer" checked style="accent-color: var(--win-accent); width: 16px; height: 16px; cursor: pointer;" />
                       <span>Automatically monitor all programs in Allowed Whitelist</span>
                     </label>
                     <span class="input-hint" style="font-size: 0.75rem; margin-top: 4px;">
@@ -4379,12 +4406,12 @@
                   <!-- Options / Toggles -->
                   <div style="margin-top: 10px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;">
                     <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-secondary); font-size: 0.82rem; user-select: none;">
-                      <input type="checkbox" id="chkStreamingEnabled" checked style="accent-color: #38bdf8; width: 16px; height: 16px; cursor: pointer;" />
+                      <input type="checkbox" id="chkStreamingEnabled" checked style="accent-color: var(--win-accent); width: 16px; height: 16px; cursor: pointer;" />
                       <span>Enable Stream Watcher</span>
                     </label>
 
                     <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-secondary); font-size: 0.82rem; user-select: none;">
-                      <input type="checkbox" id="chkStreamingVerbal" style="accent-color: #38bdf8; width: 16px; height: 16px; cursor: pointer;" />
+                      <input type="checkbox" id="chkStreamingVerbal" style="accent-color: var(--win-accent); width: 16px; height: 16px; cursor: pointer;" />
                       <span>Verbal Announcement (Whisper on stream live)</span>
                     </label>
 
@@ -4403,18 +4430,18 @@
                   <div style="margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(56, 189, 248, 0.12); display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
                     <!-- Twitch OAuth -->
                     <div style="background: var(--bg-deep); border: 1px solid rgba(168, 85, 247, 0.35); border-radius: 6px; padding: 5px 10px; display: inline-flex; align-items: center; gap: 8px;">
-                      <span style="font-size: 0.78rem; font-weight: 700; color: #c084fc;">Twitch</span>
+                      <span style="font-size: 0.78rem; font-weight: 700; color: var(--accent-violet);">Twitch</span>
                       <span id="twitchOAuthStatusPill" class="step-status-pill pending" style="font-size: 0.68rem; padding: 2px 6px;">DISCONNECTED</span>
                       <button type="button" id="btnConnectTwitchOAuth" class="btn-primary-sm" style="padding: 3px 9px; font-size: 0.74rem; background: #9333ea; border-color: #a855f7;">Sign in with Twitch</button>
-                      <button type="button" id="btnDisconnectTwitchOAuth" class="hud-btn-ghost sm" style="padding: 2px 6px; font-size: 0.72rem; display: none; color: #f87171;">✕</button>
+                      <button type="button" id="btnDisconnectTwitchOAuth" class="hud-btn-ghost sm" style="padding: 2px 6px; font-size: 0.72rem; display: none; color: var(--accent-rose);">✕</button>
                     </div>
 
                     <!-- YouTube OAuth -->
                     <div style="background: var(--bg-deep); border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 6px; padding: 5px 10px; display: inline-flex; align-items: center; gap: 8px;">
-                      <span style="font-size: 0.78rem; font-weight: 700; color: #f87171;">YouTube</span>
+                      <span style="font-size: 0.78rem; font-weight: 700; color: var(--accent-rose);">YouTube</span>
                       <span id="youtubeOAuthStatusPill" class="step-status-pill pending" style="font-size: 0.68rem; padding: 2px 6px;">DISCONNECTED</span>
                       <button type="button" id="btnConnectYouTubeOAuth" class="btn-primary-sm" style="padding: 3px 9px; font-size: 0.74rem; background: #dc2626; border-color: #ef4444;">Sign in with Google</button>
-                      <button type="button" id="btnDisconnectYouTubeOAuth" class="hud-btn-ghost sm" style="padding: 2px 6px; font-size: 0.72rem; display: none; color: #f87171;">✕</button>
+                      <button type="button" id="btnDisconnectYouTubeOAuth" class="hud-btn-ghost sm" style="padding: 2px 6px; font-size: 0.72rem; display: none; color: var(--accent-rose);">✕</button>
                     </div>
                   </div>
                 </div>
@@ -4516,14 +4543,14 @@
                 <div style="display: flex; align-items: center; gap: 10px;">
                   <span id="replayCaptureStatusBadge" class="step-status-pill done">ENABLED</span>
                   <div style="display: flex; flex-direction: column;">
-                    <span style="font-weight: 600; font-size: 0.9rem; color: #f8fafc;">Capture Backend</span>
+                    <span style="font-weight: 600; font-size: 0.9rem; color: var(--text-main);">Capture Backend</span>
                     <span id="replayCaptureBackendLabel" style="color: var(--text-muted); font-size: 0.82rem; margin-top: 2px;">NVIDIA ShadowPlay (Alt + F10)</span>
                   </div>
                 </div>
 
                 <div style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap;">
                   <label style="display: flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--text-secondary); cursor: pointer;">
-                    <input type="checkbox" id="chkReplayCaptureEnabled" checked style="accent-color: #38bdf8; width: 16px; height: 16px; cursor: pointer;" />
+                    <input type="checkbox" id="chkReplayCaptureEnabled" checked style="accent-color: var(--win-accent); width: 16px; height: 16px; cursor: pointer;" />
                     <span>Enabled</span>
                   </label>
 
@@ -4609,7 +4636,7 @@
                 </div>
 
                 <!-- Cloudflare Named Tunnel Config (visible when mode == cloudflare_named) -->
-                <div id="companion-named-tunnel-panel" style="display: none; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: rgba(15, 23, 42, 0.35); margin-bottom: 6px;">
+                <div id="companion-named-tunnel-panel" style="display: none; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-panel); margin-bottom: 6px;">
                   <div class="form-group" style="margin-bottom: 10px;">
                     <label for="input-companion-named-url">Static Public URL</label>
                     <div style="display: flex; gap: 8px; align-items: center;">
@@ -4625,7 +4652,7 @@
                     <div style="display: flex; gap: 8px; align-items: center;">
                       <input type="password" id="input-companion-tunnel-token" class="hud-input" placeholder="Paste eyJhIjoi... tunnel token" autocomplete="off" style="flex: 1; font-family: var(--font-mono); font-size: 0.8rem;" />
                       <button type="button" id="btn-companion-save-tunnel-token" class="hud-btn-ghost sm">Save Token</button>
-                      <button type="button" id="btn-companion-clear-tunnel-token" class="hud-btn-ghost sm" style="display: none; color: #f87171;">Clear</button>
+                      <button type="button" id="btn-companion-clear-tunnel-token" class="hud-btn-ghost sm" style="display: none; color: var(--accent-rose);">Clear</button>
                     </div>
                   </div>
                   <div class="input-hint" style="margin: 0;">
@@ -4666,7 +4693,7 @@
                 <div id="companion-details-panel" style="display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin-top: 8px;">
                   <div style="display: flex; flex-direction: column; align-items: center; gap: 8px; flex-shrink: 0;">
                     <div id="companion-qr-container" style="display: none; width: 196px; height: 196px; background: #ffffff; border-radius: 10px; padding: 10px; align-items: center; justify-content: center; flex-shrink: 0; text-align: center;"></div>
-                    <div id="companion-qr-hidden-placeholder" style="width: 196px; height: 196px; background: var(--bg-input); border: 1px dashed var(--border-subtle); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--text-dim); font-size: 0.78rem; gap: 6px;">
+                    <div id="companion-qr-hidden-placeholder" style="width: 196px; height: 196px; background: var(--bg-panel); border: 1px dashed var(--border-subtle); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--text-dim); font-size: 0.78rem; gap: 6px;">
                       <span style="font-size: 1.4rem;">🔒</span>
                       <span>QR Code Hidden</span>
                       <span style="font-size: 0.7rem; opacity: 0.8;">Prevents accidental exposure on stream</span>
@@ -4687,7 +4714,7 @@
                     <div class="form-group" style="margin: 0;">
                       <label>6-Digit PIN (Manual Entry)</label>
                       <div style="display: flex; align-items: center; gap: 10px;">
-                        <code id="companion-pin-display" style="font-family: var(--font-mono); font-size: 1.15rem; font-weight: 700; letter-spacing: 0.22em; padding: 4px 10px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 6px;">------</code>
+                        <code id="companion-pin-display" style="font-family: var(--font-mono); font-size: 1.15rem; font-weight: 700; letter-spacing: 0.22em; padding: 4px 10px; background: var(--bg-panel); border: 1px solid var(--border-subtle); border-radius: 6px;">------</code>
                         <span id="companion-server-state" class="input-hint" style="margin: 0;">Stopped</span>
                       </div>
                       <div style="display: flex; align-items: center; gap: 6px; margin-top: 8px;">
@@ -4699,7 +4726,7 @@
                 </div>
 
                 <!-- Google Authenticator (TOTP 2FA) Section -->
-                <div id="companion-totp-section" style="margin-top: 10px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: rgba(15, 23, 42, 0.35);">
+                <div id="companion-totp-section" style="margin-top: 10px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-panel);">
                   <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
                     <div style="display: flex; align-items: center; gap: 8px;">
                       <strong style="font-size: 0.86rem;">Google Authenticator (2FA)</strong>
@@ -4707,7 +4734,7 @@
                     </div>
                     <div style="display: flex; gap: 8px;">
                       <button type="button" id="btn-companion-totp-enable" class="hud-btn-ghost sm">Enable 2FA</button>
-                      <button type="button" id="btn-companion-totp-disable" class="hud-btn-ghost sm" style="display: none; color: #f87171;">Disable 2FA</button>
+                      <button type="button" id="btn-companion-totp-disable" class="hud-btn-ghost sm" style="display: none; color: var(--accent-rose);">Disable 2FA</button>
                     </div>
                   </div>
 
@@ -4722,13 +4749,13 @@
                           <button type="button" id="btn-companion-totp-confirm" class="hud-btn-ghost sm">Verify &amp; Enable</button>
                           <button type="button" id="btn-companion-totp-cancel" class="hud-btn-ghost sm">Cancel</button>
                         </div>
-                        <div id="companion-totp-error" style="display: none; color: #f87171; font-size: 0.8rem;"></div>
+                        <div id="companion-totp-error" style="display: none; color: var(--accent-rose); font-size: 0.8rem;"></div>
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <div id="companion-error-banner" style="display: none; color: #f87171; font-size: 0.83rem; margin-top: 6px;"></div>
+                <div id="companion-error-banner" style="display: none; color: var(--accent-rose); font-size: 0.83rem; margin-top: 6px;"></div>
 
                 <div id="companion-firewall-row" style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px;">
                   <button type="button" id="btn-companion-firewall" class="hud-btn-ghost sm">Allow in Windows Firewall</button>
@@ -5064,7 +5091,7 @@
       <div class="modal-header" style="border-bottom: 1px solid rgba(245, 158, 11, 0.25);">
         <div style="display: flex; align-items: center; gap: 8px;">
           <span style="font-size: 1.2rem;">⚠️</span>
-          <h3 id="liveVideoCostWarnTitle" style="margin: 0; font-size: 1rem; color: #fbbf24;">High API Cost Warning (10&times; Token Usage)</h3>
+          <h3 id="liveVideoCostWarnTitle" style="margin: 0; font-size: 1rem; color: var(--accent-amber);">High API Cost Warning (10&times; Token Usage)</h3>
         </div>
         <button type="button" class="modal-close-btn" id="btn-close-live-video-cost-modal" title="Cancel">✕</button>
       </div>
@@ -5072,7 +5099,7 @@
         <p style="margin: 0 0 10px 0;">
           Enabling <strong>Continuous Live Video Stream</strong> continuously sends desktop frames (up to 60 screenshots/minute) to Gemini Live whenever a session is active.
         </p>
-        <p style="margin: 0 0 10px 0; color: #fca5a5;">
+        <p style="margin: 0 0 10px 0; color: var(--accent-rose);">
           <strong>This will increase your Gemini API cost by ~10-fold or more</strong>, even during brief casual conversations.
         </p>
         <p style="margin: 0; color: var(--text-muted); font-size: 0.84rem;">
@@ -5083,7 +5110,7 @@
         <button type="button" id="btn-cancel-live-video-cost" class="btn-primary-sm" style="padding: 8px 14px; font-weight: 600;">
           Keep OFF (Recommended)
         </button>
-        <button type="button" id="btn-confirm-live-video-cost" class="hud-btn-ghost sm" style="padding: 8px 14px; color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.55); font-weight: 600;">
+        <button type="button" id="btn-confirm-live-video-cost" class="hud-btn-ghost sm" style="padding: 8px 14px; color: var(--accent-amber); border: 1px solid rgba(245, 158, 11, 0.55); font-weight: 600;">
           I Understand &mdash; Enable Live Video
         </button>
       </div>
@@ -5102,7 +5129,7 @@
       </div>
       <div class="modal-body">
         <div class="modal-field">
-          <label for="input-add-game-name" class="modal-label">Game Display Name <span style="color: #ef4444;">*</span></label>
+          <label for="input-add-game-name" class="modal-label">Game Display Name <span style="color: var(--accent-rose);">*</span></label>
           <input type="text" id="input-add-game-name" class="modal-input" placeholder="e.g. My Favorite Game" autocomplete="off" />
           <span class="modal-hint">The title shown in your companion sidebar and voice commands.</span>
         </div>
@@ -5263,13 +5290,13 @@
       </div>
       <div class="modal-body">
         <div class="modal-field">
-          <label for="input-companion-app-name" class="modal-label">Program Display Name <span style="color: #ef4444;">*</span></label>
+          <label for="input-companion-app-name" class="modal-label">Program Display Name <span style="color: var(--accent-rose);">*</span></label>
           <input type="text" id="input-companion-app-name" class="modal-input" placeholder="e.g. Companion Map, Telemetry Logger, Overlay Helper" autocomplete="off" />
           <span class="modal-hint">The name Soleneth uses when referencing or offering to launch this helper app.</span>
         </div>
 
         <div class="modal-field">
-          <label for="input-companion-app-proc" class="modal-label">Executable / Path <span style="color: #ef4444;">*</span></label>
+          <label for="input-companion-app-proc" class="modal-label">Executable / Path <span style="color: var(--accent-rose);">*</span></label>
           <div style="display: flex; gap: 8px; align-items: center;">
             <input type="text" id="input-companion-app-proc" class="modal-input" style="flex: 1;" placeholder="e.g. C:\Path\To\HelperApp.exe" autocomplete="off" />
             <button type="button" id="btn-browse-companion-exe" class="btn-secondary-sm" title="Browse File Explorer to locate helper executable">
@@ -5364,7 +5391,7 @@
       </div>
       <div class="modal-body">
         <div class="modal-field">
-          <label for="input-bind-phrase" class="modal-label">Voice Trigger Phrase <span style="color: #ef4444;">*</span></label>
+          <label for="input-bind-phrase" class="modal-label">Voice Trigger Phrase <span style="color: var(--accent-rose);">*</span></label>
           <input type="text" id="input-bind-phrase" class="modal-input" placeholder="e.g. deploy heat sink, open map, balance power" autocomplete="off" />
           <span class="modal-hint">What you say to Soleneth to trigger this command.</span>
         </div>
@@ -5378,7 +5405,7 @@
         </div>
 
         <div class="modal-field">
-          <label for="input-bind-key" class="modal-label">Primary Key <span style="color: #ef4444;">*</span></label>
+          <label for="input-bind-key" class="modal-label">Primary Key <span style="color: var(--accent-rose);">*</span></label>
           <input type="text" id="input-bind-key" class="modal-input" placeholder="e.g. v, i, space, delete, f1" autocomplete="off" />
           <span class="modal-hint">Key name according to DirectInput hardware mapping.</span>
         </div>
@@ -5492,11 +5519,11 @@
         <input type="hidden" id="input-roster-char-id" />
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
           <div class="modal-field">
-            <label for="input-roster-char-name" class="modal-label">Name <span style="color: #ef4444;">*</span></label>
+            <label for="input-roster-char-name" class="modal-label">Name <span style="color: var(--accent-rose);">*</span></label>
             <input type="text" id="input-roster-char-name" class="modal-input" placeholder="e.g., Seraphina" autocomplete="off" />
           </div>
           <div class="modal-field">
-            <label for="input-roster-char-position" class="modal-label">Position / Role <span style="color: #ef4444;">*</span></label>
+            <label for="input-roster-char-position" class="modal-label">Position / Role <span style="color: var(--accent-rose);">*</span></label>
             <input type="text" id="input-roster-char-position" class="modal-input" list="datalist-roster-positions" placeholder="e.g., First Officer" autocomplete="off" />
             <datalist id="datalist-roster-positions">
               <option value="Companion"></option>
@@ -5589,7 +5616,7 @@
 
         <!-- Plain-English AI Step Generator -->
         <div class="modal-field" style="background: rgba(59,130,246,0.08); border: 1px solid rgba(59,130,246,0.25); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px;">
-          <label for="input-macro-ai-prompt" class="modal-label" style="color: #60a5fa;">✨ Generate Macro from Plain English (Optional)</label>
+          <label for="input-macro-ai-prompt" class="modal-label" style="color: var(--accent-cyan);">✨ Generate Macro from Plain English (Optional)</label>
           <div style="display: flex; gap: 8px; margin-top: 4px;">
             <input type="text" id="input-macro-ai-prompt" class="modal-input" style="flex: 1;" placeholder="Describe the steps in plain English (e.g. open menu, click confirm, or press X 3 times)" autocomplete="off" />
             <button type="button" id="btn-generate-macro-steps" class="btn-secondary-sm" style="white-space: nowrap;">✨ Generate</button>
@@ -5602,7 +5629,7 @@
         </div>
 
         <div class="modal-field">
-          <label for="input-macro-name" class="modal-label">Macro Name / Primary Phrase <span style="color: #ef4444;">*</span></label>
+          <label for="input-macro-name" class="modal-label">Macro Name / Primary Phrase <span style="color: var(--accent-rose);">*</span></label>
           <input type="text" id="input-macro-name" class="modal-input" placeholder="e.g. quick heal, open map, equip loadout" autocomplete="off" />
         </div>
 
@@ -5630,7 +5657,7 @@
 
         <div class="modal-field">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
-            <label for="textarea-macro-steps" class="modal-label" style="margin: 0;">Macro Steps (Editable JSON) <span style="color: #ef4444;">*</span></label>
+            <label for="textarea-macro-steps" class="modal-label" style="margin: 0;">Macro Steps (Editable JSON) <span style="color: var(--accent-rose);">*</span></label>
             <div style="display: flex; gap: 4px; flex-wrap: wrap;">
               <button type="button" class="btn-secondary-sm btn-macro-snippet" data-snippet="vision_click" style="padding: 2px 7px; font-size: 0.72rem;">+ Vision Click</button>
               <button type="button" class="btn-secondary-sm btn-macro-snippet" data-snippet="press" style="padding: 2px 7px; font-size: 0.72rem;">+ Press Key</button>
@@ -5640,7 +5667,7 @@
             </div>
           </div>
           <textarea id="textarea-macro-steps" class="modal-input" rows="8" style="font-family: Consolas, monospace; font-size: 0.8rem; line-height: 1.4; resize: vertical;" placeholder='[{"action": "vision_click", "target": "Confirm button", "button": "left", "hold_ms": 100, "abort_if_not_found": true}]'></textarea>
-          <span id="macro-steps-error" class="modal-hint" style="color: #f87171; display: none;"></span>
+          <span id="macro-steps-error" class="modal-hint" style="color: var(--accent-rose); display: none;"></span>
         </div>
       </div>
       <div class="modal-footer">
@@ -5663,7 +5690,7 @@
       <div class="modal-body">
         <input type="hidden" id="input-poi-id" value="" />
         <div class="modal-field">
-          <label for="input-poi-name" class="modal-label">POI / Asset Name <span style="color: #ef4444;">*</span></label>
+          <label for="input-poi-name" class="modal-label">POI / Asset Name <span style="color: var(--accent-rose);">*</span></label>
           <input type="text" id="input-poi-name" class="modal-input" placeholder="e.g. Home Base, Main Camp, Outpost Alpha" autocomplete="off" />
         </div>
         <div class="modal-field">
@@ -5671,7 +5698,7 @@
           <input type="text" id="input-poi-callsign" class="modal-input" placeholder="Optional ID or tag" autocomplete="off" />
         </div>
         <div class="modal-field">
-          <label for="input-poi-location" class="modal-label">Routable Map System / Region <span style="color: #ef4444;">*</span></label>
+          <label for="input-poi-location" class="modal-label">Routable Map System / Region <span style="color: var(--accent-rose);">*</span></label>
           <input type="text" id="input-poi-location" class="modal-input" placeholder="e.g. Northern Valley, Sector 7" autocomplete="off" />
           <span class="modal-hint">This is the top-level map system or region Soleneth will plot when you ask to navigate to this POI.</span>
         </div>
@@ -5683,7 +5710,7 @@
           <label for="input-poi-notes" class="modal-label">Notes (Optional)</label>
           <input type="text" id="input-poi-notes" class="modal-input" placeholder="e.g. Frequent supply stop, rare materials, trade hub" autocomplete="off" />
         </div>
-        <span id="poi-modal-error" class="modal-hint" style="color: #f87171; display: none;"></span>
+        <span id="poi-modal-error" class="modal-hint" style="color: var(--accent-rose); display: none;"></span>
       </div>
       <div class="modal-footer">
         <button type="button" id="btn-cancel-edit-poi" class="btn-secondary-sm" style="padding: 7px 16px;">Cancel</button>
@@ -5707,7 +5734,7 @@
 
         <!-- Plain-English AI Trigger Generator -->
         <div class="modal-field" style="background: rgba(59,130,246,0.08); border: 1px solid rgba(59,130,246,0.25); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px;">
-          <label for="input-trigger-ai-prompt" class="modal-label" style="color: #60a5fa;">✨ Generate Trigger from Plain English (Optional)</label>
+          <label for="input-trigger-ai-prompt" class="modal-label" style="color: var(--accent-cyan);">✨ Generate Trigger from Plain English (Optional)</label>
           <div style="display: flex; gap: 8px; margin-top: 4px;">
             <input type="text" id="input-trigger-ai-prompt" class="modal-input" style="flex: 1;" placeholder="Describe the event and action in plain English..." autocomplete="off" />
             <button type="button" id="btn-generate-trigger" class="btn-secondary-sm" style="white-space: nowrap;">✨ Generate</button>
@@ -5716,13 +5743,13 @@
         </div>
 
         <div class="modal-field">
-          <label for="input-trigger-name" class="modal-label">Rule Name <span style="color: #ef4444;">*</span></label>
+          <label for="input-trigger-name" class="modal-label">Rule Name <span style="color: var(--accent-rose);">*</span></label>
           <input type="text" id="input-trigger-name" class="modal-input" placeholder="Enter a short name for this rule" autocomplete="off" />
         </div>
 
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
           <div class="modal-field">
-            <label for="select-trigger-event" class="modal-label">WHEN (Game Event) <span style="color: #ef4444;">*</span></label>
+            <label for="select-trigger-event" class="modal-label">WHEN (Game Event) <span style="color: var(--accent-rose);">*</span></label>
             <select id="select-trigger-event" class="modal-input"></select>
             <input type="text" id="input-trigger-custom-event" class="modal-input hidden" style="margin-top: 6px;" placeholder="Exact telemetry event name" autocomplete="off" />
           </div>
@@ -5797,7 +5824,7 @@
           <span>Rule Enabled</span>
         </label>
 
-        <span id="trigger-modal-error" class="modal-hint" style="color: #f87171; display: none; margin-top: 6px;"></span>
+        <span id="trigger-modal-error" class="modal-hint" style="color: var(--accent-rose); display: none; margin-top: 6px;"></span>
       </div>
       <div class="modal-footer">
         <button type="button" id="btn-cancel-edit-trigger" class="btn-secondary-sm" style="padding: 7px 16px;">Cancel</button>
@@ -5818,13 +5845,13 @@
       </div>
       <div class="modal-body">
         <div class="modal-field">
-          <label for="input-add-prog-name" class="modal-label">Program Display Name <span style="color: #ef4444;">*</span></label>
+          <label for="input-add-prog-name" class="modal-label">Program Display Name <span style="color: var(--accent-rose);">*</span></label>
           <input type="text" id="input-add-prog-name" class="modal-input" placeholder="e.g. Crimson Desert, Google Chrome, VS Code" autocomplete="off" />
           <span class="modal-hint">The title shown in your whitelist and recognized by voice commands.</span>
         </div>
 
         <div class="modal-field">
-          <label for="input-add-prog-path" class="modal-label">Executable / Application Path <span style="color: #ef4444;">*</span></label>
+          <label for="input-add-prog-path" class="modal-label">Executable / Application Path <span style="color: var(--accent-rose);">*</span></label>
           <div style="display: flex; gap: 8px;">
             <input type="text" id="input-add-prog-path" class="modal-input" placeholder="e.g. C:\Games\Crimson Desert\bin64\CrimsonDesert.exe or chrome.exe" autocomplete="off" style="flex: 1;" />
             <button type="button" id="btn-add-prog-browse" class="btn-secondary-sm">📁 Browse...</button>
@@ -5832,9 +5859,9 @@
           </div>
           <span class="modal-hint">Full file path to the executable, or filename if registered in Windows.</span>
           <div id="add-prog-browse-banner" class="hidden" style="margin-top: 8px; padding: 8px 12px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.4); border-radius: 6px; font-size: 0.78rem; color: var(--accent-emerald); display: none; align-items: center; gap: 8px;">
-            <span style="font-size: 1rem; color: #10b981;">✓</span>
+            <span style="font-size: 1rem; color: var(--accent-emerald);">✓</span>
             <div style="display: flex; flex-direction: column; overflow: hidden; min-width: 0;">
-              <span id="add-prog-browse-text" style="font-weight: 700; color: #a7f3d0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">Executable grabbed</span>
+              <span id="add-prog-browse-text" style="font-weight: 700; color: var(--accent-emerald); text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">Executable grabbed</span>
               <span id="add-prog-browse-subtext" style="font-size: 0.72rem; color: #6ee7b7; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;"></span>
             </div>
           </div>
@@ -5903,7 +5930,7 @@
 
         <div style="display: flex; justify-content: space-between; align-items: center; padding: 4px 2px; font-size: 0.76rem; color: var(--text-muted);">
           <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;">
-            <input type="checkbox" id="chk-sync-hide-whitelisted" checked style="accent-color: #38bdf8; width: 14px; height: 14px; cursor: pointer;" />
+            <input type="checkbox" id="chk-sync-hide-whitelisted" checked style="accent-color: var(--win-accent); width: 14px; height: 14px; cursor: pointer;" />
             <span id="lbl-sync-hide-whitelisted">Hide already whitelisted programs</span>
           </label>
           <span id="sync-prog-counter" style="font-weight: 600; color: var(--accent-cyan);">0 selected</span>
@@ -5937,7 +5964,7 @@
       </div>
       <div class="modal-body">
         <div class="modal-field">
-          <label for="input-add-project-name" class="modal-label">Project Name <span style="color: #ef4444;">*</span></label>
+          <label for="input-add-project-name" class="modal-label">Project Name <span style="color: var(--accent-rose);">*</span></label>
           <input type="text" id="input-add-project-name" class="modal-input" placeholder="e.g. Soleneth Engine, Tax 2026, Quantum Research" autocomplete="off" />
         </div>
         <div class="modal-field">
@@ -5968,7 +5995,7 @@
       </div>
       <div class="modal-body" style="overflow-y: auto; flex: 1; padding: 16px;">
         <div class="modal-field">
-          <label for="input-rp-camp-title" class="modal-label">Campaign Title <span style="color: #ef4444;">*</span></label>
+          <label for="input-rp-camp-title" class="modal-label">Campaign Title <span style="color: var(--accent-rose);">*</span></label>
           <input type="text" id="input-rp-camp-title" class="modal-input" placeholder="e.g. The Iron Reach, Neon Eclipse, Starfall" autocomplete="off" />
         </div>
         <div class="modal-field">
@@ -5993,7 +6020,7 @@
         </div>
 
         <!-- Universal Tone Configuration (Compact 3-Slider Grid) -->
-        <div class="tone-sliders-container" style="background: rgba(13, 21, 30, 0.7); border: 1px solid var(--bg-elevated); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px;">
+        <div class="tone-sliders-container" style="background: var(--bg-panel); border: 1px solid var(--bg-elevated); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px;">
           <div style="font-size: 0.76rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between;">
             <span style="display: flex; align-items: center; gap: 6px;">
               <span>🎛️</span>
@@ -6008,7 +6035,7 @@
                 <span>🩸 Grittiness</span>
                 <span id="val-tone-grittiness" style="color: var(--accent-cyan); font-weight: 600;">5/10</span>
               </div>
-              <input type="range" id="campaign-tone-grittiness" min="1" max="10" value="5" class="byoc-slider" style="width: 100%; accent-color: #0ea5e9;">
+              <input type="range" id="campaign-tone-grittiness" min="1" max="10" value="5" class="byoc-slider" style="width: 100%; accent-color: var(--win-accent);">
               <div style="display: flex; justify-content: space-between; font-size: 0.62rem; color: #475569; margin-top: 2px;">
                 <span>Heroic</span>
                 <span>Lethal</span>
@@ -6020,7 +6047,7 @@
                 <span>⚡ Magic / Tech</span>
                 <span id="val-tone-magic" style="color: var(--accent-cyan); font-weight: 600;">7/10</span>
               </div>
-              <input type="range" id="campaign-tone-magic" min="1" max="10" value="7" class="byoc-slider" style="width: 100%; accent-color: #0ea5e9;">
+              <input type="range" id="campaign-tone-magic" min="1" max="10" value="7" class="byoc-slider" style="width: 100%; accent-color: var(--win-accent);">
               <div style="display: flex; justify-content: space-between; font-size: 0.62rem; color: #475569; margin-top: 2px;">
                 <span>Low</span>
                 <span>High</span>
@@ -6032,7 +6059,7 @@
                 <span>🎭 Intrigue</span>
                 <span id="val-tone-intrigue" style="color: var(--accent-cyan); font-weight: 600;">5/10</span>
               </div>
-              <input type="range" id="campaign-tone-intrigue" min="1" max="10" value="5" class="byoc-slider" style="width: 100%; accent-color: #0ea5e9;">
+              <input type="range" id="campaign-tone-intrigue" min="1" max="10" value="5" class="byoc-slider" style="width: 100%; accent-color: var(--win-accent);">
               <div style="display: flex; justify-content: space-between; font-size: 0.62rem; color: #475569; margin-top: 2px;">
                 <span>Direct</span>
                 <span>Schemes</span>
@@ -6125,7 +6152,7 @@
             </div>
             <input type="file" id="input-modal-camp-files" multiple accept=".pdf,.docx,.doc,.txt,.md,.json,.rtf" style="display: none;">
             <div id="modal-camp-staged-list" class="rp-documents-list" style="max-height: 110px; gap: 4px; display: none;"></div>
-            <div style="font-size: 0.72rem; color: var(--text-muted); line-height: 1.35; margin-top: 4px; background: rgba(13, 21, 30, 0.6); padding: 6px 8px; border-radius: 4px; border: 1px solid var(--bg-elevated);">
+            <div style="font-size: 0.72rem; color: var(--text-muted); line-height: 1.35; margin-top: 4px; background: var(--bg-panel); padding: 6px 8px; border-radius: 4px; border: 1px solid var(--bg-elevated);">
               💡 <em>Soleneth already knows standard rules (D&amp;D 5e, Cyberpunk, etc.). Only upload <strong>custom supplements or house rules</strong> if you have rule changes. Focus your uploads on the <strong>adventure module</strong> and <strong>character sheets</strong>!</em>
             </div>
           </div>
@@ -6140,7 +6167,7 @@
                 Strict Module (By the Book)
               </span>
             </div>
-            <input type="range" id="campaign-module-adherence" min="1" max="3" step="1" value="3" class="byoc-slider" style="width: 100%; accent-color: #0ea5e9;">
+            <input type="range" id="campaign-module-adherence" min="1" max="3" step="1" value="3" class="byoc-slider" style="width: 100%; accent-color: var(--win-accent);">
             <div style="display: flex; justify-content: space-between; font-size: 0.68rem; color: var(--text-muted); margin-top: 4px;">
               <span style="text-align: left; max-width: 30%;">1: Creative Sandbox</span>
               <span style="text-align: center; max-width: 30%;">2: Guided / Balanced</span>
@@ -6221,7 +6248,7 @@
         
         <!-- Tab 1: Locations & Hazards -->
         <div id="wb-pane-location" class="wb-tab-pane">
-          <div style="background: rgba(13, 21, 30, 0.7); border: 1px solid var(--bg-elevated); border-radius: 6px; padding: 12px; margin-bottom: 12px;">
+          <div style="background: var(--bg-panel); border: 1px solid var(--bg-elevated); border-radius: 6px; padding: 12px; margin-bottom: 12px;">
             <div style="font-size: 0.76rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px;">Create / Configure Starting Location Node</div>
             <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-bottom: 8px;">
               <div class="modal-field" style="margin-bottom: 0;">
@@ -6265,7 +6292,7 @@
 
         <!-- Tab 2: Factions -->
         <div id="wb-pane-factions" class="wb-tab-pane hidden">
-          <div style="background: rgba(13, 21, 30, 0.7); border: 1px solid var(--bg-elevated); border-radius: 6px; padding: 12px; margin-bottom: 12px;">
+          <div style="background: var(--bg-panel); border: 1px solid var(--bg-elevated); border-radius: 6px; padding: 12px; margin-bottom: 12px;">
             <div style="font-size: 0.76rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px;">Create Regional Faction</div>
             <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-bottom: 8px;">
               <div class="modal-field" style="margin-bottom: 0;">
@@ -6288,7 +6315,7 @@
                 <span>Influence Score</span>
                 <span id="val-wb-fac-influence" style="color: var(--accent-cyan); font-weight: 600;">50%</span>
               </div>
-              <input type="range" id="wb-fac-influence" min="0" max="100" value="50" class="byoc-slider" style="width: 100%; accent-color: #0ea5e9;">
+              <input type="range" id="wb-fac-influence" min="0" max="100" value="50" class="byoc-slider" style="width: 100%; accent-color: var(--win-accent);">
             </div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 8px;">
               <div class="modal-field" style="margin-bottom: 0;">
@@ -6313,7 +6340,7 @@
 
         <!-- Tab 3: Opening Quests -->
         <div id="wb-pane-quests" class="wb-tab-pane hidden">
-          <div style="background: rgba(13, 21, 30, 0.7); border: 1px solid var(--bg-elevated); border-radius: 6px; padding: 12px; margin-bottom: 12px;">
+          <div style="background: var(--bg-panel); border: 1px solid var(--bg-elevated); border-radius: 6px; padding: 12px; margin-bottom: 12px;">
             <div style="font-size: 0.76rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px;">Create Opening Quest Hook</div>
             <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-bottom: 8px;">
               <div class="modal-field" style="margin-bottom: 0;">
@@ -6350,7 +6377,7 @@
 
         <!-- Tab 4: Clues & Secrets -->
         <div id="wb-pane-clues" class="wb-tab-pane hidden">
-          <div style="background: rgba(13, 21, 30, 0.7); border: 1px solid var(--bg-elevated); border-radius: 6px; padding: 12px; margin-bottom: 12px;">
+          <div style="background: var(--bg-panel); border: 1px solid var(--bg-elevated); border-radius: 6px; padding: 12px; margin-bottom: 12px;">
             <div style="font-size: 0.76rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px;">Create Investigation Clue / Secret</div>
             <div class="modal-field" style="margin-bottom: 8px;">
               <label class="modal-label">Clue Title</label>
@@ -6361,7 +6388,7 @@
               <textarea id="wb-clue-content" class="modal-input" rows="2" placeholder="What does this clue reveal?"></textarea>
             </div>
             <div class="modal-field" style="flex-direction: row; align-items: center; gap: 8px; margin-bottom: 8px;">
-              <input type="checkbox" id="wb-clue-revealed" style="accent-color: #0ea5e9;" />
+              <input type="checkbox" id="wb-clue-revealed" style="accent-color: var(--win-accent);" />
               <label for="wb-clue-revealed" class="modal-label" style="cursor: pointer; user-select: none;">Reveal immediately to party (Unchecked = Hidden GM Secret)</label>
             </div>
             <div style="display: flex; justify-content: flex-end;">
@@ -6379,7 +6406,7 @@
 
       <!-- Studio Footer -->
       <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-top: 1px solid var(--bg-elevated);">
-        <button type="button" id="btn-wb-revert" class="btn-secondary-sm" style="color: #f59e0b; border-color: rgba(245, 158, 11, 0.4); padding: 7px 14px;">
+        <button type="button" id="btn-wb-revert" class="btn-secondary-sm" style="color: var(--accent-amber); border-color: rgba(245, 158, 11, 0.4); padding: 7px 14px;">
           🔄 Revert to Defaults
         </button>
         <div style="display: flex; gap: 8px;">
@@ -6399,7 +6426,7 @@
           <h3 id="modal-char-heading" style="margin: 0; font-size: 1.05rem; color: var(--text-main);">Edit Character Sheet</h3>
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
-          <button type="button" id="btn-modal-load-char-file" class="cyber-btn-small" style="background: rgba(34, 197, 94, 0.18); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.45); font-weight: 600; padding: 4px 10px;" title="Upload PDF (fillable AcroForm / scanned), JSON, or text character sheet">
+          <button type="button" id="btn-modal-load-char-file" class="cyber-btn-small" style="background: rgba(34, 197, 94, 0.18); color: var(--accent-emerald); border: 1px solid rgba(34, 197, 94, 0.45); font-weight: 600; padding: 4px 10px;" title="Upload PDF (fillable AcroForm / scanned), JSON, or text character sheet">
             📄 Load File
           </button>
           <input type="file" id="input-modal-char-file" accept=".pdf,.json,.docx,.txt,.png,.jpg,.jpeg" style="display: none;" />
@@ -6413,7 +6440,7 @@
             <strong style="color: var(--accent-cyan);">Have a character sheet file?</strong>
             <span style="font-size: 0.72rem; color: var(--text-muted); margin-left: 4px;">Upload character sheet PDF, JSON, or scans to auto-load stats.</span>
           </div>
-          <button type="button" id="btn-modal-load-char-file-body" class="cyber-btn-small" style="background: rgba(34, 197, 94, 0.2); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.45); white-space: nowrap; font-weight: 600; padding: 5px 10px; font-size: 0.75rem;">
+          <button type="button" id="btn-modal-load-char-file-body" class="cyber-btn-small" style="background: rgba(34, 197, 94, 0.2); color: var(--accent-emerald); border: 1px solid rgba(34, 197, 94, 0.45); white-space: nowrap; font-weight: 600; padding: 5px 10px; font-size: 0.75rem;">
             📄 Load File
           </button>
         </div>
@@ -6427,7 +6454,7 @@
               <div style="font-size: 0.7rem; color: var(--text-muted);">Select game system to dynamically format sheet layout, ability scores, saves, and skills to canon.</div>
             </div>
           </div>
-          <select id="select-rp-char-ruleset" class="cyber-dropdown" style="min-width: 220px; font-weight: 700; padding: 6px 12px; border-color: rgba(56, 189, 248, 0.5); background: #0b1118; color: var(--accent-cyan);">
+          <select id="select-rp-char-ruleset" class="cyber-dropdown" style="min-width: 220px; font-weight: 700; padding: 6px 12px; border-color: rgba(56, 189, 248, 0.5); background: var(--bg-deep); color: var(--accent-cyan);">
             <option value="dnd_5e">⚔️ D&amp;D 5E (Fifth Edition)</option>
             <option value="pathfinder_2e">🛡️ Pathfinder 2E</option>
             <option value="cyberpunk">🦾 Cyberpunk RED / 2020</option>
@@ -6439,7 +6466,7 @@
         <!-- Identity Header (Common Across All Rulesets) -->
         <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-bottom: 10px;">
           <div class="modal-field">
-            <label for="input-rp-char-name" class="modal-label">Character Name <span style="color: #ef4444;">*</span></label>
+            <label for="input-rp-char-name" class="modal-label">Character Name <span style="color: var(--accent-rose);">*</span></label>
             <input type="text" id="input-rp-char-name" class="modal-input" placeholder="e.g. Eric, Kaelen, Vespera" autocomplete="off" />
           </div>
           <div class="modal-field">
@@ -6516,7 +6543,7 @@
               <div class="dnd-stat-box" style="background: var(--bg-card); border: 1px solid rgba(100, 116, 139, 0.35); border-radius: 6px; padding: 6px 4px; text-align: center;">
                 <div style="font-size: 0.72rem; font-weight: 700; color: var(--text-muted);">CHA</div>
                 <input type="number" id="input-dnd-cha" class="modal-input dnd-stat-input" data-stat="cha" style="text-align: center; font-size: 1.15rem; font-weight: 700; padding: 3px 2px; margin: 3px 0;" value="8" min="1" max="30" />
-                <div id="badge-dnd-cha-mod" class="dnd-mod-badge" style="font-size: 0.76rem; font-weight: 700; color: #f87171; background: rgba(239, 68, 68, 0.15); border-radius: 4px; padding: 1px 6px; display: inline-block;">-1</div>
+                <div id="badge-dnd-cha-mod" class="dnd-mod-badge" style="font-size: 0.76rem; font-weight: 700; color: var(--accent-rose); background: rgba(239, 68, 68, 0.15); border-radius: 4px; padding: 1px 6px; display: inline-block;">-1</div>
               </div>
             </div>
           </div>
@@ -6593,7 +6620,7 @@
               <label class="dnd-save-label" style="display: flex; align-items: center; gap: 5px; background: var(--bg-card); border: 1px solid rgba(100, 116, 139, 0.3); border-radius: 4px; padding: 4px 6px; cursor: pointer;">
                 <input type="checkbox" id="chk-dnd-save-str" class="dnd-save-chk" data-stat="str" checked />
                 <span style="font-size: 0.72rem; font-weight: 600; color: var(--text-main);">STR</span>
-                <span id="val-dnd-save-str" style="margin-left: auto; font-size: 0.75rem; font-weight: 700; color: #4ade80;">+4</span>
+                <span id="val-dnd-save-str" style="margin-left: auto; font-size: 0.75rem; font-weight: 700; color: var(--accent-emerald);">+4</span>
               </label>
               <label class="dnd-save-label" style="display: flex; align-items: center; gap: 5px; background: var(--bg-card); border: 1px solid rgba(100, 116, 139, 0.3); border-radius: 4px; padding: 4px 6px; cursor: pointer;">
                 <input type="checkbox" id="chk-dnd-save-dex" class="dnd-save-chk" data-stat="dex" />
@@ -6603,7 +6630,7 @@
               <label class="dnd-save-label" style="display: flex; align-items: center; gap: 5px; background: var(--bg-card); border: 1px solid rgba(100, 116, 139, 0.3); border-radius: 4px; padding: 4px 6px; cursor: pointer;">
                 <input type="checkbox" id="chk-dnd-save-con" class="dnd-save-chk" data-stat="con" checked />
                 <span style="font-size: 0.72rem; font-weight: 600; color: var(--text-main);">CON</span>
-                <span id="val-dnd-save-con" style="margin-left: auto; font-size: 0.75rem; font-weight: 700; color: #4ade80;">+4</span>
+                <span id="val-dnd-save-con" style="margin-left: auto; font-size: 0.75rem; font-weight: 700; color: var(--accent-emerald);">+4</span>
               </label>
               <label class="dnd-save-label" style="display: flex; align-items: center; gap: 5px; background: var(--bg-card); border: 1px solid rgba(100, 116, 139, 0.3); border-radius: 4px; padding: 4px 6px; cursor: pointer;">
                 <input type="checkbox" id="chk-dnd-save-int" class="dnd-save-chk" data-stat="int" />
@@ -6618,7 +6645,7 @@
               <label class="dnd-save-label" style="display: flex; align-items: center; gap: 5px; background: var(--bg-card); border: 1px solid rgba(100, 116, 139, 0.3); border-radius: 4px; padding: 4px 6px; cursor: pointer;">
                 <input type="checkbox" id="chk-dnd-save-cha" class="dnd-save-chk" data-stat="cha" />
                 <span style="font-size: 0.72rem; font-weight: 600; color: var(--text-main);">CHA</span>
-                <span id="val-dnd-save-cha" style="margin-left: auto; font-size: 0.75rem; font-weight: 700; color: #f87171;">-1</span>
+                <span id="val-dnd-save-cha" style="margin-left: auto; font-size: 0.75rem; font-weight: 700; color: var(--accent-rose);">-1</span>
               </label>
             </div>
           </div>
@@ -6709,7 +6736,7 @@
                 <input type="number" id="input-dnd-coin-pp" class="modal-input" style="text-align: center; font-size: 0.85rem;" value="0" min="0" />
               </div>
               <div style="text-align: center;">
-                <label class="modal-label" style="font-size: 0.68rem; color: #facc15; font-weight: 700;">GP</label>
+                <label class="modal-label" style="font-size: 0.68rem; color: var(--accent-amber); font-weight: 700;">GP</label>
                 <input type="number" id="input-dnd-coin-gp" class="modal-input" style="text-align: center; font-size: 0.85rem; border-color: rgba(250, 204, 21, 0.4);" value="13" min="0" />
               </div>
               <div style="text-align: center;">
@@ -6745,7 +6772,7 @@
                 </div>
                 <div style="display: flex; align-items: center; gap: 4px;">
                   <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600; letter-spacing: 0.04em;">🏋️ Push / Drag / Lift:</span>
-                  <input type="text" id="input-dnd-push-drag-lift" class="modal-input" style="width: 85px; padding: 2px 6px; font-size: 0.75rem; text-align: center; font-weight: 600; color: #a78bfa;" placeholder="240 lb." />
+                  <input type="text" id="input-dnd-push-drag-lift" class="modal-input" style="width: 85px; padding: 2px 6px; font-size: 0.75rem; text-align: center; font-weight: 600; color: var(--accent-violet);" placeholder="240 lb." />
                 </div>
               </div>
               <textarea id="input-dnd-inventory" class="modal-input hidden" style="display: none;"></textarea>
@@ -6755,8 +6782,8 @@
           <!-- Module B: Discrete Limited-Use Class & Racial Meters -->
           <div style="margin-bottom: 12px; background: var(--bg-elevated); border: 1px solid rgba(250, 204, 21, 0.25); border-radius: 8px; padding: 10px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <span style="font-size: 0.78rem; font-weight: 700; color: #facc15; text-transform: uppercase; letter-spacing: 0.05em;">⏳ Limited-Use Feature Counters (Rest Meters)</span>
-              <button type="button" id="add-custom-meter-btn" class="cyber-btn-small" style="padding: 2px 9px; font-size: 0.72rem; color: #facc15; background: rgba(250, 204, 21, 0.15); border: 1px solid rgba(250, 204, 21, 0.35);">+ Add Tracker</button>
+              <span style="font-size: 0.78rem; font-weight: 700; color: var(--accent-amber); text-transform: uppercase; letter-spacing: 0.05em;">⏳ Limited-Use Feature Counters (Rest Meters)</span>
+              <button type="button" id="add-custom-meter-btn" class="cyber-btn-small" style="padding: 2px 9px; font-size: 0.72rem; color: var(--accent-amber); background: rgba(250, 204, 21, 0.15); border: 1px solid rgba(250, 204, 21, 0.35);">+ Add Tracker</button>
             </div>
             <div id="custom-meters-container" class="meters-grid-container"></div>
           </div>
@@ -6770,10 +6797,10 @@
           <!-- D&D Spells & Cantrips (Optional) -->
           <div style="margin-bottom: 12px; background: var(--bg-elevated); border: 1px solid rgba(168, 85, 247, 0.25); border-radius: 8px; padding: 10px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <div style="font-size: 0.78rem; font-weight: 700; color: #c084fc; text-transform: uppercase; letter-spacing: 0.05em;">
+              <div style="font-size: 0.78rem; font-weight: 700; color: var(--accent-violet); text-transform: uppercase; letter-spacing: 0.05em;">
                 ✨ Spells &amp; Cantrips <span style="font-size: 0.7rem; color: var(--text-muted); font-weight: normal;">(Optional for spellcasters)</span>
               </div>
-              <button type="button" class="cyber-btn-small" id="btn-modal-add-spell-dnd" style="padding: 2px 9px; font-size: 0.72rem; color: #c084fc; background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.35);" title="Open popup to add a spell with Level, Damage, DC, and Range fields">+ Add Spell</button>
+              <button type="button" class="cyber-btn-small" id="btn-modal-add-spell-dnd" style="padding: 2px 9px; font-size: 0.72rem; color: var(--accent-violet); background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.35);" title="Open popup to add a spell with Level, Damage, DC, and Range fields">+ Add Spell</button>
             </div>
 
             <!-- Module C: Spell Slots Allocation Bar (Levels 1–9 Dynamic) -->
@@ -6935,10 +6962,10 @@
           <!-- Pathfinder Spells & Focus Spells -->
           <div style="margin-bottom: 12px; background: var(--bg-elevated); border: 1px solid rgba(168, 85, 247, 0.25); border-radius: 8px; padding: 10px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <div style="font-size: 0.78rem; font-weight: 700; color: #c084fc; text-transform: uppercase; letter-spacing: 0.05em;">
+              <div style="font-size: 0.78rem; font-weight: 700; color: var(--accent-violet); text-transform: uppercase; letter-spacing: 0.05em;">
                 ✨ Spells &amp; Focus Spells <span style="font-size: 0.7rem; color: var(--text-muted); font-weight: normal;">(Optional for spellcasters)</span>
               </div>
-              <button type="button" class="cyber-btn-small" id="btn-modal-add-spell-pf" style="padding: 2px 9px; font-size: 0.72rem; color: #c084fc; background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.35);" title="Open popup to add a spell with Level, Damage, DC, and Range fields">+ Add Spell</button>
+              <button type="button" class="cyber-btn-small" id="btn-modal-add-spell-pf" style="padding: 2px 9px; font-size: 0.72rem; color: var(--accent-violet); background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.35);" title="Open popup to add a spell with Level, Damage, DC, and Range fields">+ Add Spell</button>
             </div>
             <div id="pf-spells-chips-container" style="display: flex; flex-direction: column; gap: 4px; min-height: 24px; margin-bottom: 4px;"></div>
             <input type="hidden" id="input-pf-spells" />
@@ -7101,7 +7128,7 @@
           <!-- Characteristics Section (d100 Percentile with Regular / Half / Fifth) -->
           <div class="modal-section-title" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
             <span style="color: var(--accent-cyan); font-weight: 700; font-size: 0.85rem;">🧠 CHARACTERISTICS (1-100 PERCENTILE)</span>
-            <span style="font-size: 0.7rem; color: var(--text-muted);">Regular | <strong style="color: var(--accent-cyan);">½ Hard</strong> | <strong style="color: #eab308;">⅕ Extreme</strong> auto-calculated</span>
+            <span style="font-size: 0.7rem; color: var(--text-muted);">Regular | <strong style="color: var(--accent-cyan);">½ Hard</strong> | <strong style="color: var(--accent-amber);">⅕ Extreme</strong> auto-calculated</span>
           </div>
 
           <div style="display: grid; grid-template-columns: repeat(9, 1fr); gap: 6px; margin-bottom: 14px;">
@@ -7109,49 +7136,49 @@
             <div class="coc-stat-box" style="background: var(--bg-deep); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 6px 4px; text-align: center;">
               <div style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted);">STR</div>
               <input type="number" id="input-coc-str" class="modal-input coc-stat-input" data-stat="str" value="70" min="1" max="100" style="padding: 4px; text-align: center; font-weight: 700; font-size: 0.95rem;" />
-              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-str" style="color: var(--accent-cyan); font-weight: 600;">35</span> / <span id="coc-fifth-str" style="color: #eab308; font-weight: 600;">14</span></div>
+              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-str" style="color: var(--accent-cyan); font-weight: 600;">35</span> / <span id="coc-fifth-str" style="color: var(--accent-amber); font-weight: 600;">14</span></div>
             </div>
             <!-- CON -->
             <div class="coc-stat-box" style="background: var(--bg-deep); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 6px 4px; text-align: center;">
               <div style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted);">CON</div>
               <input type="number" id="input-coc-con" class="modal-input coc-stat-input" data-stat="con" value="80" min="1" max="100" style="padding: 4px; text-align: center; font-weight: 700; font-size: 0.95rem;" />
-              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-con" style="color: var(--accent-cyan); font-weight: 600;">40</span> / <span id="coc-fifth-con" style="color: #eab308; font-weight: 600;">16</span></div>
+              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-con" style="color: var(--accent-cyan); font-weight: 600;">40</span> / <span id="coc-fifth-con" style="color: var(--accent-amber); font-weight: 600;">16</span></div>
             </div>
             <!-- SIZ -->
             <div class="coc-stat-box" style="background: var(--bg-deep); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 6px 4px; text-align: center;">
               <div style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted);">SIZ</div>
               <input type="number" id="input-coc-siz" class="modal-input coc-stat-input" data-stat="siz" value="50" min="1" max="100" style="padding: 4px; text-align: center; font-weight: 700; font-size: 0.95rem;" />
-              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-siz" style="color: var(--accent-cyan); font-weight: 600;">25</span> / <span id="coc-fifth-siz" style="color: #eab308; font-weight: 600;">10</span></div>
+              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-siz" style="color: var(--accent-cyan); font-weight: 600;">25</span> / <span id="coc-fifth-siz" style="color: var(--accent-amber); font-weight: 600;">10</span></div>
             </div>
             <!-- DEX -->
             <div class="coc-stat-box" style="background: var(--bg-deep); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 6px 4px; text-align: center;">
               <div style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted);">DEX</div>
               <input type="number" id="input-coc-dex" class="modal-input coc-stat-input" data-stat="dex" value="40" min="1" max="100" style="padding: 4px; text-align: center; font-weight: 700; font-size: 0.95rem;" />
-              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-dex" style="color: var(--accent-cyan); font-weight: 600;">20</span> / <span id="coc-fifth-dex" style="color: #eab308; font-weight: 600;">8</span></div>
+              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-dex" style="color: var(--accent-cyan); font-weight: 600;">20</span> / <span id="coc-fifth-dex" style="color: var(--accent-amber); font-weight: 600;">8</span></div>
             </div>
             <!-- APP -->
             <div class="coc-stat-box" style="background: var(--bg-deep); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 6px 4px; text-align: center;">
               <div style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted);">APP</div>
               <input type="number" id="input-coc-app" class="modal-input coc-stat-input" data-stat="app" value="50" min="1" max="100" style="padding: 4px; text-align: center; font-weight: 700; font-size: 0.95rem;" />
-              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-app" style="color: var(--accent-cyan); font-weight: 600;">25</span> / <span id="coc-fifth-app" style="color: #eab308; font-weight: 600;">10</span></div>
+              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-app" style="color: var(--accent-cyan); font-weight: 600;">25</span> / <span id="coc-fifth-app" style="color: var(--accent-amber); font-weight: 600;">10</span></div>
             </div>
             <!-- INT -->
             <div class="coc-stat-box" style="background: var(--bg-deep); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 6px 4px; text-align: center;">
               <div style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted);" title="Intelligence / Idea">INT</div>
               <input type="number" id="input-coc-int" class="modal-input coc-stat-input" data-stat="int" value="60" min="1" max="100" style="padding: 4px; text-align: center; font-weight: 700; font-size: 0.95rem;" />
-              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-int" style="color: var(--accent-cyan); font-weight: 600;">30</span> / <span id="coc-fifth-int" style="color: #eab308; font-weight: 600;">12</span></div>
+              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-int" style="color: var(--accent-cyan); font-weight: 600;">30</span> / <span id="coc-fifth-int" style="color: var(--accent-amber); font-weight: 600;">12</span></div>
             </div>
             <!-- POW -->
             <div class="coc-stat-box" style="background: var(--bg-deep); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 6px 4px; text-align: center;">
               <div style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted);">POW</div>
               <input type="number" id="input-coc-pow" class="modal-input coc-stat-input" data-stat="pow" value="50" min="1" max="100" style="padding: 4px; text-align: center; font-weight: 700; font-size: 0.95rem;" />
-              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-pow" style="color: var(--accent-cyan); font-weight: 600;">25</span> / <span id="coc-fifth-pow" style="color: #eab308; font-weight: 600;">10</span></div>
+              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-pow" style="color: var(--accent-cyan); font-weight: 600;">25</span> / <span id="coc-fifth-pow" style="color: var(--accent-amber); font-weight: 600;">10</span></div>
             </div>
             <!-- EDU -->
             <div class="coc-stat-box" style="background: var(--bg-deep); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 6px 4px; text-align: center;">
               <div style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted);" title="Education / Know">EDU</div>
               <input type="number" id="input-coc-edu" class="modal-input coc-stat-input" data-stat="edu" value="60" min="1" max="100" style="padding: 4px; text-align: center; font-weight: 700; font-size: 0.95rem;" />
-              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-edu" style="color: var(--accent-cyan); font-weight: 600;">30</span> / <span id="coc-fifth-edu" style="color: #eab308; font-weight: 600;">12</span></div>
+              <div style="font-size: 0.65rem; color: var(--text-dim); margin-top: 3px;"><span id="coc-half-edu" style="color: var(--accent-cyan); font-weight: 600;">30</span> / <span id="coc-fifth-edu" style="color: var(--accent-amber); font-weight: 600;">12</span></div>
             </div>
             <!-- Move Rate -->
             <div class="coc-stat-box" style="background: var(--bg-deep); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 6px 4px; text-align: center;">
@@ -7165,7 +7192,7 @@
           <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px;">
             <!-- Hit Points -->
             <div style="background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 6px; padding: 8px;">
-              <div style="font-size: 0.75rem; font-weight: 700; color: #f87171; margin-bottom: 4px;">❤️ HIT POINTS</div>
+              <div style="font-size: 0.75rem; font-weight: 700; color: var(--accent-rose); margin-bottom: 4px;">❤️ HIT POINTS</div>
               <div style="display: flex; gap: 4px; align-items: center;">
                 <input type="number" id="input-coc-cur-hp" class="modal-input" value="13" style="text-align: center;" />
                 <span style="color: var(--text-dim);">/</span>
@@ -7177,7 +7204,7 @@
             </div>
             <!-- Sanity -->
             <div style="background: rgba(168, 85, 247, 0.08); border: 1px solid rgba(168, 85, 247, 0.3); border-radius: 6px; padding: 8px;">
-              <div style="font-size: 0.75rem; font-weight: 700; color: #c084fc; margin-bottom: 4px;">🌀 SANITY (SAN)</div>
+              <div style="font-size: 0.75rem; font-weight: 700; color: var(--accent-violet); margin-bottom: 4px;">🌀 SANITY (SAN)</div>
               <div style="display: flex; gap: 4px; align-items: center;">
                 <input type="number" id="input-coc-cur-san" class="modal-input" value="50" style="text-align: center;" min="0" max="99" />
                 <span style="color: var(--text-dim);">/</span>
@@ -7190,7 +7217,7 @@
             </div>
             <!-- Luck -->
             <div style="background: rgba(234, 179, 8, 0.08); border: 1px solid rgba(234, 179, 8, 0.3); border-radius: 6px; padding: 8px;">
-              <div style="font-size: 0.75rem; font-weight: 700; color: #facc15; margin-bottom: 4px;">🍀 LUCK</div>
+              <div style="font-size: 0.75rem; font-weight: 700; color: var(--accent-amber); margin-bottom: 4px;">🍀 LUCK</div>
               <input type="number" id="input-coc-luck" class="modal-input" value="55" min="0" max="99" style="text-align: center; font-size: 1rem; font-weight: 700;" />
               <div style="font-size: 0.65rem; color: var(--text-muted); margin-top: 4px; text-align: center;">Spent Luck Tracker</div>
             </div>
@@ -7220,7 +7247,7 @@
               <label for="input-coc-dodge" class="modal-label">Dodge (DEX / 2)</label>
               <div style="display: flex; align-items: center; gap: 6px;">
                 <input type="number" id="input-coc-dodge" class="modal-input coc-dodge-input" value="40" min="0" max="100" style="width: 80px;" />
-                <span style="font-size: 0.75rem; color: var(--text-muted);">½: <strong id="coc-half-dodge" style="color: var(--accent-cyan);">20</strong> | ⅕: <strong id="coc-fifth-dodge" style="color: #eab308;">8</strong></span>
+                <span style="font-size: 0.75rem; color: var(--text-muted);">½: <strong id="coc-half-dodge" style="color: var(--accent-cyan);">20</strong> | ⅕: <strong id="coc-fifth-dodge" style="color: var(--accent-amber);">8</strong></span>
               </div>
             </div>
           </div>
@@ -7291,7 +7318,7 @@
               <textarea id="input-coc-inventory" class="modal-input hidden" style="display: none;"></textarea>
             </div>
             <div style="background: var(--bg-elevated); border: 1px solid rgba(100, 116, 139, 0.25); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; justify-content: space-between;">
-              <div style="font-size: 0.72rem; font-weight: 700; color: #facc15; text-transform: uppercase;">💵 Cash &amp; Assets</div>
+              <div style="font-size: 0.72rem; font-weight: 700; color: var(--accent-amber); text-transform: uppercase;">💵 Cash &amp; Assets</div>
               <div class="modal-field" style="margin-bottom: 4px;">
                 <label for="input-coc-credit-rating" class="modal-label" style="font-size: 0.65rem;">Credit Rating %</label>
                 <input type="number" id="input-coc-credit-rating" class="modal-input" value="40" min="0" max="99" style="padding: 3px 6px;" />
@@ -7383,8 +7410,8 @@
 
           <div style="margin-bottom: 10px; background: var(--bg-elevated); border: 1px solid rgba(168, 85, 247, 0.25); border-radius: 8px; padding: 10px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <span style="font-size: 0.78rem; font-weight: 700; color: #c084fc; text-transform: uppercase; letter-spacing: 0.05em;">✨ Spells &amp; Cantrips</span>
-              <button type="button" class="cyber-btn-small" id="btn-modal-add-spell-agnostic" style="padding: 2px 9px; font-size: 0.72rem; color: #c084fc; background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.35);" title="Open popup to add a spell with Level, Damage, DC, and Range fields">+ Add Spell</button>
+              <span style="font-size: 0.78rem; font-weight: 700; color: var(--accent-violet); text-transform: uppercase; letter-spacing: 0.05em;">✨ Spells &amp; Cantrips</span>
+              <button type="button" class="cyber-btn-small" id="btn-modal-add-spell-agnostic" style="padding: 2px 9px; font-size: 0.72rem; color: var(--accent-violet); background: rgba(168, 85, 247, 0.15); border: 1px solid rgba(168, 85, 247, 0.35);" title="Open popup to add a spell with Level, Damage, DC, and Range fields">+ Add Spell</button>
             </div>
             <div id="agnostic-spells-chips-container" style="display: flex; flex-direction: column; gap: 4px; min-height: 24px; margin-bottom: 4px;"></div>
             <input type="hidden" id="input-rp-char-spells" />
@@ -7549,7 +7576,7 @@
 
         <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 10px; margin-bottom: 10px;">
           <div class="modal-field">
-            <label for="input-weapon-name" class="modal-label">Weapon / Attack Name <span style="color: #ef4444;">*</span></label>
+            <label for="input-weapon-name" class="modal-label">Weapon / Attack Name <span style="color: var(--accent-rose);">*</span></label>
             <input type="text" id="input-weapon-name" class="modal-input" placeholder="e.g. Dual Daggers, Longsword" autocomplete="off" />
           </div>
           <div class="modal-field">
@@ -7635,18 +7662,18 @@
         <!-- ⚡ Soleneth Smart Reformat Bar for Spells -->
         <div style="margin-bottom: 12px; background: var(--bg-card); border: 1px dashed rgba(168, 85, 247, 0.45); border-radius: 6px; padding: 8px 10px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-            <span style="font-size: 0.72rem; font-weight: 700; color: #c084fc;">⚡ SOLENETH SMART REFORMAT &amp; PARSE</span>
+            <span style="font-size: 0.72rem; font-weight: 700; color: var(--accent-violet);">⚡ SOLENETH SMART REFORMAT &amp; PARSE</span>
             <span style="font-size: 0.68rem; color: var(--text-muted);">Paste unformatted spell text</span>
           </div>
           <div style="display: flex; gap: 6px;">
             <input type="text" id="input-spell-smart-raw" class="modal-input" style="font-size: 0.78rem; padding: 5px 8px;" placeholder="Paste e.g. Fireball (3rd level, 8d6 fire, DEX DC 14, 150 ft) or Cure Wounds (1d8+3 healing, touch)" />
-            <button type="button" id="btn-spell-smart-reformat" class="cyber-btn-small" style="padding: 5px 10px; font-size: 0.72rem; white-space: nowrap; color: #c084fc; background: rgba(168, 85, 247, 0.2); border: 1px solid rgba(168, 85, 247, 0.4);">⚡ Reformat</button>
+            <button type="button" id="btn-spell-smart-reformat" class="cyber-btn-small" style="padding: 5px 10px; font-size: 0.72rem; white-space: nowrap; color: var(--accent-violet); background: rgba(168, 85, 247, 0.2); border: 1px solid rgba(168, 85, 247, 0.4);">⚡ Reformat</button>
           </div>
         </div>
 
         <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 10px; margin-bottom: 10px;">
           <div class="modal-field">
-            <label for="input-spell-name" class="modal-label">Spell Name <span style="color: #ef4444;">*</span></label>
+            <label for="input-spell-name" class="modal-label">Spell Name <span style="color: var(--accent-rose);">*</span></label>
             <input type="text" id="input-spell-name" class="modal-input" placeholder="e.g. Fire Bolt, Fireball, Cure Wounds" autocomplete="off" />
           </div>
           <div class="modal-field">
@@ -7708,7 +7735,7 @@
 
         <!-- Live Spell Preview -->
         <div style="background: var(--bg-deep); border: 1px solid rgba(168, 85, 247, 0.35); border-radius: 6px; padding: 7px 10px; margin-bottom: 4px;">
-          <div style="font-size: 0.68rem; color: #c084fc; font-weight: 700; margin-bottom: 2px;">LIVE SPELL PREVIEW</div>
+          <div style="font-size: 0.68rem; color: var(--accent-violet); font-weight: 700; margin-bottom: 2px;">LIVE SPELL PREVIEW</div>
           <div id="preview-spell-formatted" style="font-size: 0.8rem; color: var(--text-secondary);">Spell (Cantrip, 60 ft.)</div>
         </div>
       </div>
@@ -7746,7 +7773,7 @@
 
         <div style="display: grid; grid-template-columns: 2fr 0.9fr 1.1fr; gap: 10px; margin-bottom: 10px;">
           <div class="modal-field">
-            <label for="input-item-name" class="modal-label">Item Name <span style="color: #ef4444;">*</span></label>
+            <label for="input-item-name" class="modal-label">Item Name <span style="color: var(--accent-rose);">*</span></label>
             <input type="text" id="input-item-name" class="modal-input" placeholder="e.g. Potion of Healing, Silk Rope, Agent" autocomplete="off" />
           </div>
           <div class="modal-field">
@@ -7827,7 +7854,7 @@
 
         <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 10px; margin-bottom: 10px;">
           <div class="modal-field">
-            <label for="input-cyberware-name" class="modal-label">Cyberware Name <span style="color: #ef4444;">*</span></label>
+            <label for="input-cyberware-name" class="modal-label">Cyberware Name <span style="color: var(--accent-rose);">*</span></label>
             <input type="text" id="input-cyberware-name" class="modal-input" placeholder="e.g. Cybereye, Neural Link, Subdermal Armor" autocomplete="off" />
           </div>
           <div class="modal-field">
@@ -7927,7 +7954,7 @@
         <button type="button" class="modal-close-btn" id="btn-close-rp-doc-modal" title="Close">✕</button>
       </div>
       <div class="modal-body">
-        <pre id="modal-rp-doc-content" style="max-height: 420px; overflow-y: auto; background: #0b1118; border: 1px solid var(--bg-elevated); border-radius: 6px; padding: 12px; color: var(--text-secondary); font-size: 12px; white-space: pre-wrap; word-break: break-word; margin: 0;"></pre>
+        <pre id="modal-rp-doc-content" style="max-height: 420px; overflow-y: auto; background: var(--bg-deep); border: 1px solid var(--bg-elevated); border-radius: 6px; padding: 12px; color: var(--text-secondary); font-size: 12px; white-space: pre-wrap; word-break: break-word; margin: 0;"></pre>
       </div>
       <div class="modal-footer">
         <button type="button" id="btn-ask-dm-this-doc" class="btn-primary-sm" style="padding: 7px 16px;">🧙‍♂️ Ask Soleneth DM to Review This</button>
@@ -7947,7 +7974,7 @@
         <button type="button" class="modal-close-btn" id="btn-close-rp-note-modal" title="Close">✕</button>
       </div>
       <div class="modal-body">
-        <label for="input-rp-note-summary" class="modal-label">Session Summary / Beat <span style="color: #ef4444;">*</span></label>
+        <label for="input-rp-note-summary" class="modal-label">Session Summary / Beat <span style="color: var(--accent-rose);">*</span></label>
         <textarea id="input-rp-note-summary" class="modal-input" rows="3" placeholder="What did the party accomplish, discover, or decide?"></textarea>
 
         <label for="input-rp-note-location" class="modal-label">Current Location</label>
@@ -8362,7 +8389,7 @@
           </div>
 
           <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 12px; gap: 10px;">
-            <span id="hb-save-status" style="font-size: 0.76rem; color: #4ade80;"></span>
+            <span id="hb-save-status" style="font-size: 0.76rem; color: var(--accent-emerald);"></span>
             <div style="display: flex; gap: 8px;">
               <button type="button" id="btn-hb-reset" class="btn-secondary-sm" style="padding: 7px 14px;">Clear / New</button>
               <button type="button" id="btn-hb-save" class="btn-primary-sm" style="padding: 7px 18px;">💾 Save Homebrew</button>
@@ -8384,7 +8411,7 @@
         <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
           <span style="font-size: 1.3rem;">🏪</span>
           <div style="min-width: 0;">
-            <h3 id="shop-modal-title" style="margin: 0; font-size: 1.05rem; color: #f8fafc;">Merchant Shop &amp; Quartermaster</h3>
+            <h3 id="shop-modal-title" style="margin: 0; font-size: 1.05rem; color: var(--text-main);">Merchant Shop &amp; Quartermaster</h3>
             <span id="shop-modal-subtitle" style="font-size: 0.72rem; color: var(--text-muted);">Regional Pricing (50%–200%) • Multi-Coin Settlement • Automatic Change</span>
           </div>
         </div>
@@ -8410,7 +8437,7 @@
             <span>Price Rate:</span>
             <strong id="shop-multiplier-label" style="color: var(--accent-cyan);">1.00x (Standard)</strong>
           </div>
-          <input type="range" id="input-shop-multiplier" min="0.5" max="2.0" step="0.05" value="1.0" style="width:100%; accent-color:#38bdf8; cursor:pointer;" />
+          <input type="range" id="input-shop-multiplier" min="0.5" max="2.0" step="0.05" value="1.0" style="width:100%; accent-color:var(--win-accent); cursor:pointer;" />
         </div>
 
         <div class="shop-control-group">
@@ -8464,7 +8491,7 @@
       </div>
 
       <div class="modal-footer" style="border-top: 1px solid var(--border-subtle); padding: 10px 16px; display:flex; justify-content:space-between; align-items:center;">
-        <span id="shop-global-feedback" style="font-size: 0.78rem; color: #4ade80;"></span>
+        <span id="shop-global-feedback" style="font-size: 0.78rem; color: var(--accent-emerald);"></span>
         <button type="button" id="btn-close-shop-footer" class="btn-secondary-sm" style="padding: 7px 16px;">Leave Shop</button>
       </div>
     </div>
@@ -8477,7 +8504,7 @@
         <div style="display: flex; align-items: center; gap: 10px;">
           <span style="font-size: 1.3rem;">⛺</span>
           <div>
-            <h3 style="margin: 0; font-size: 1.05rem; color: #f8fafc;">Party Rest &amp; Camp Preparation</h3>
+            <h3 style="margin: 0; font-size: 1.05rem; color: var(--text-main);">Party Rest &amp; Camp Preparation</h3>
             <span id="rest-modal-subtitle" style="font-size: 0.72rem; color: var(--text-muted);">Spend Hit Dice, use potions/rations, swap armor &amp; attunement (max 3), and prepare spells</span>
           </div>
         </div>
@@ -8509,7 +8536,7 @@
       </div>
 
       <div class="modal-footer" style="border-top: 1px solid var(--border-subtle); padding: 10px 16px; display:flex; justify-content:space-between; align-items:center; gap:10px;">
-        <span id="rest-feedback" style="font-size: 0.78rem; color: #f87171;"></span>
+        <span id="rest-feedback" style="font-size: 0.78rem; color: var(--accent-rose);"></span>
         <div style="display:flex; gap:8px;">
           <button type="button" id="btn-cancel-rest" class="btn-secondary-sm" style="padding: 7px 14px;">Cancel</button>
           <button type="button" id="btn-commit-rest" class="btn-primary-sm" style="padding: 7px 18px;">⛺ Complete Short Rest</button>
@@ -8525,7 +8552,7 @@
         <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
           <span style="font-size: 1.3rem;">⭐</span>
           <div style="min-width: 0;">
-            <h3 id="levelup-modal-title" style="margin: 0; font-size: 1.05rem; color: #f8fafc;">Guided Level-Up &amp; Multiclass Wizard</h3>
+            <h3 id="levelup-modal-title" style="margin: 0; font-size: 1.05rem; color: var(--text-main);">Guided Level-Up &amp; Multiclass Wizard</h3>
             <span id="levelup-modal-subtitle" style="font-size: 0.74rem; color: var(--text-muted);">Choose class advancement, multiclassing, HP roll, Subclass, ASI / Feat, and new spells</span>
           </div>
         </div>
@@ -8597,7 +8624,7 @@
       </div>
 
       <div class="modal-footer" style="border-top: 1px solid var(--border-subtle); padding: 10px 16px; display:flex; justify-content:space-between; align-items:center; gap:10px;">
-        <span id="levelup-feedback" style="font-size: 0.78rem; color: #4ade80;"></span>
+        <span id="levelup-feedback" style="font-size: 0.78rem; color: var(--accent-emerald);"></span>
         <div style="display:flex; gap:8px;">
           <button type="button" id="btn-cancel-levelup" class="btn-secondary-sm" style="padding: 7px 14px;">Cancel</button>
           <button type="button" id="btn-commit-levelup" class="btn-primary-sm" style="padding: 7px 18px;">✨ Confirm Level Up</button>
@@ -8654,8 +8681,8 @@
 
           <button type="button" id="btn-vault-choice-branch" class="vault-choice-card" style="display: flex; flex-direction: column; text-align: left; background: var(--bg-card); border: 1px solid rgba(168, 85, 247, 0.4); border-radius: 8px; padding: 12px 14px; cursor: pointer; transition: all 0.2s ease;">
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
-              <span style="font-weight: 700; color: #c084fc; font-size: 0.95rem;">🌿 Create a Branch Variant</span>
-              <span class="rp-badge" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; font-size: 10px;">New Lineage Branch</span>
+              <span style="font-weight: 700; color: var(--accent-violet); font-size: 0.95rem;">🌿 Create a Branch Variant</span>
+              <span class="rp-badge" style="background: rgba(168, 85, 247, 0.15); color: var(--accent-violet); font-size: 10px;">New Lineage Branch</span>
             </div>
             <span style="color: var(--text-muted); font-size: 0.82rem; line-height: 1.4;">
               Preserves the original Canonical Root intact and creates an alternate veteran branch (<em id="vault-export-branch-preview">Veteran</em>) linked to the hero.
@@ -8786,7 +8813,7 @@
 
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
           <div class="modal-field">
-            <label for="input-ttrpg-npc-name" class="modal-label">Name <span style="color: #ef4444;">*</span></label>
+            <label for="input-ttrpg-npc-name" class="modal-label">Name <span style="color: var(--accent-rose);">*</span></label>
             <input type="text" id="input-ttrpg-npc-name" class="modal-input" placeholder="e.g., Johan Petry" autocomplete="off" />
           </div>
           <div class="modal-field">
@@ -9110,17 +9137,115 @@
     </div>
   </div>
 
+  <!-- MODAL: Custom Theme & Presets Editor -->
+  <div id="modal-theme-customizer" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="themeCustomizerTitle">
+    <div class="modal-card theme-customizer-card">
+      <div class="modal-header">
+        <div class="theme-modal-title-row">
+          <h3 id="themeCustomizerTitle" style="margin: 0; font-size: 1rem; color: var(--text-bright);">🎨 Customize Color Theme</h3>
+          <span id="themeContrastBadge" class="theme-contrast-badge pass">Contrast — ✓</span>
+        </div>
+        <button type="button" class="modal-close-btn" id="btnCloseThemeCustomizer" title="Close without saving">✕</button>
+      </div>
+
+      <div class="modal-body theme-customizer-body">
+        <!-- Presets Section -->
+        <section class="theme-section">
+          <div class="theme-section-header">
+            <span class="theme-section-title">Built-in Starter Palettes</span>
+          </div>
+          <div id="themeBuiltinPresetList" class="theme-presets-row"></div>
+        </section>
+
+        <section class="theme-section">
+          <div class="theme-section-header">
+            <span class="theme-section-title">Saved Presets</span>
+          </div>
+          <div id="themeSavedPresetList" class="theme-presets-row"></div>
+          <div class="theme-preset-save-row">
+            <input type="text" id="themePresetNameInput" class="modal-input" maxlength="40" placeholder="Preset name (e.g. Late Night Amber)" aria-label="Theme preset name">
+            <button type="button" id="btnSaveThemePreset" class="hud-btn-secondary sm">💾 Save as Preset</button>
+          </div>
+        </section>
+
+        <!-- Base Mode & Live Preview -->
+        <section class="theme-section theme-base-preview-row">
+          <div class="form-group" style="min-width: 190px; margin: 0;">
+            <label for="selectThemeBaseMode" class="modal-label">Base Mode</label>
+            <select id="selectThemeBaseMode" class="hud-select">
+              <option value="auto">Auto-detect from Background</option>
+              <option value="dark">Dark Base</option>
+              <option value="light">Light Base</option>
+            </select>
+            <span class="modal-hint">Guides native scrollbars, dropdowns &amp; fallback surfaces.</span>
+          </div>
+
+          <div id="themeLivePreviewBox" class="theme-preview-card" aria-label="Live theme preview card">
+            <div class="theme-preview-header">
+              <span class="theme-preview-title">Live Preview Card</span>
+              <span class="theme-preview-chip">Accent</span>
+            </div>
+            <div class="theme-preview-body">
+              <span class="theme-preview-text-main">Primary readable text sample</span>
+              <span class="theme-preview-text-dim">Secondary hint &amp; muted metadata</span>
+              <div class="theme-preview-controls">
+                <span class="theme-preview-input">Input field</span>
+                <span class="theme-preview-dots">
+                  <i style="background: var(--accent-cyan);" title="Cyan"></i>
+                  <i style="background: var(--accent-emerald);" title="Emerald"></i>
+                  <i style="background: var(--accent-amber);" title="Amber"></i>
+                  <i style="background: var(--accent-rose);" title="Rose"></i>
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Core Color Pickers (populated by theme_manager.js) -->
+        <section class="theme-section">
+          <div class="theme-section-header">
+            <span class="theme-section-title">Core Colors</span>
+            <span id="themeCustomizerStatus" class="theme-customizer-status">Live preview enabled.</span>
+          </div>
+          <div id="themeCorePickersGrid" class="theme-picker-grid"></div>
+        </section>
+
+        <!-- Advanced Optional Overrides -->
+        <details id="themeAdvancedDetails" class="theme-advanced-details">
+          <summary>Advanced Surface &amp; Hover Overrides (Optional)</summary>
+          <p class="modal-hint" style="margin: 6px 0 10px 0;">These are auto-derived from your core colors unless you override them manually. Click <strong>↺ Auto</strong> to clear an override.</p>
+          <div id="themeAdvancedPickersGrid" class="theme-picker-grid"></div>
+        </details>
+      </div>
+
+      <div class="modal-footer theme-customizer-footer">
+        <div class="theme-footer-left">
+          <button type="button" id="btnThemeResetDark" class="hud-btn-ghost sm">Reset Dark</button>
+          <button type="button" id="btnThemeResetLight" class="hud-btn-ghost sm">Reset Light</button>
+          <button type="button" id="btnThemeExportJson" class="hud-btn-ghost sm">Export JSON</button>
+          <button type="button" id="btnThemeImportJson" class="hud-btn-ghost sm">Import JSON</button>
+          <input type="file" id="themeImportFileInput" accept=".json,application/json" style="display: none;">
+        </div>
+        <div class="theme-footer-right">
+          <button type="button" id="btnCancelCustomTheme" class="hud-btn-secondary sm">Cancel</button>
+          <button type="button" id="btnApplyCustomTheme" class="hud-btn-primary sm">Apply &amp; Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="dossierPrintMount" class="dossier-print-mount" aria-hidden="true"></div>
 
   <script src="voice_library_modal.js?v=p3"></script>
-  <script src="settings.js?v=p16"></script>
-  <script src="games_tab.js?v=p17"></script>
-  <script src="programs_tab.js?v=p11"></script>
+  <script src="settings.js?v=p17"></script>
+  <script src="games_tab.js?v=p19"></script>
+  <script src="programs_tab.js?v=p12"></script>
   <script src="spellcheck_menu.js?v=1"></script>
   <script src="projects.js?v=p16"></script>
-  <script src="edit_character_modal.js?v=p11"></script>
-  <script src="roleplay.js?v=p15"></script>
+  <script src="edit_character_modal.js?v=p12"></script>
+  <script src="roleplay.js?v=p16"></script>
   <script src="main.js?v=p11"></script>
-  <script src="app.js?v=p19"></script>
+  <script src="theme_manager.js?v=6"></script>
+  <script src="app.js?v=p22"></script>
 </body>
 </html>

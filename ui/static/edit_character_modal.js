@@ -139,23 +139,23 @@ function updatePreparedBadge() {
       if (maxAllowed > 0) {
         if (count > maxAllowed) {
           badge.innerText = `${count} / ${maxAllowed} (OVER LIMIT)`;
-          badge.style.color = '#f87171';
+          badge.style.color = 'var(--accent-rose)';
         } else {
           badge.innerText = `${count} / ${maxAllowed}`;
-          badge.style.color = (count === maxAllowed) ? '#2ecc71' : '#00F3FF';
+          badge.style.color = (count === maxAllowed) ? 'var(--accent-emerald)' : 'var(--accent-cyan)';
         }
       } else {
         badge.innerText = `${count}`;
-        badge.style.color = '#2ecc71';
+        badge.style.color = 'var(--accent-emerald)';
       }
     } else {
       if (labelSpan) labelSpan.innerText = 'Prepared Leveled Spells: ';
       if (count > maxAllowed) {
         badge.innerText = `${count} / ${maxAllowed} (OVER LIMIT)`;
-        badge.style.color = '#f87171';
+        badge.style.color = 'var(--accent-rose)';
       } else {
         badge.innerText = `${count} / ${maxAllowed}`;
-        badge.style.color = (count === maxAllowed) ? '#2ecc71' : '#00F3FF';
+        badge.style.color = (count === maxAllowed) ? 'var(--accent-emerald)' : 'var(--accent-cyan)';
       }
     }
   }
@@ -208,7 +208,7 @@ function renderSpellSlotInputs(spellSlots = {}) {
   }
 
   if (!hasAnySlots) {
-    container.innerHTML = `<span style="font-size: 12px; color: #5f748a;">No spell slots unlocked for current level.</span>`;
+    container.innerHTML = `<span style="font-size: 12px; color: var(--text-muted);">No spell slots unlocked for current level.</span>`;
   }
 }
 

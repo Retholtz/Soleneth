@@ -841,7 +841,7 @@
       gap: 8px;
       padding: 6px 8px;
       border-radius: 6px;
-      background: rgba(15, 23, 42, 0.55);
+      background: var(--inset);
       border: 1px solid rgba(148, 163, 184, 0.14);
       font-size: 0.77rem;
     }
@@ -2746,7 +2746,7 @@
             ? `<div style="display:flex;gap:6px;margin-top:6px;"><button type="button" class="btn-sm" data-mission-plot="${esc(m.destination_system)}">Plot</button><button type="button" class="btn-sm" data-mission-copy="${esc(m.destination_system)}">Copy</button></div>`
             : '';
           return `
-            <div style="border:1px solid rgba(148,163,184,0.2);border-radius:8px;padding:8px 10px;background:rgba(15,23,42,0.45);">
+            <div style="border:1px solid rgba(148,163,184,0.2);border-radius:8px;padding:8px 10px;background:var(--inset);">
               <div style="font-weight:600;font-size:0.82rem;">${esc(m.title || 'Mission')}</div>
               <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">${chips.join('')}</div>
               <div style="font-size:0.72rem;color:var(--dim);margin-top:4px;">${esc(m.issuing_faction || 'Unknown Faction')}${destText ? ` → <strong style="color:var(--text,#e2e8f0);">${esc(destText)}</strong>` : ''}</div>
@@ -5352,10 +5352,54 @@
         }, { passive: true });
       }
 
-      function applyDeckTheme(rawTheme) {
+      const DECK_CUSTOM_VARS = [
+        '--bg', '--surface', '--surface-2', '--inset', '--deck-header-bg',
+        '--border', '--border-amber', '--text', '--dim',
+        '--cyan', '--amber', '--amber-bright', '--emerald', '--crimson',
+        '--tone-amber-text', '--tone-cyan-text', '--tone-cyan-bright',
+        '--tone-emerald-text', '--tone-crimson-text', '--tone-crimson-bright'
+      ];
+
+      function applyDeckTheme(rawTheme, themePayload) {
         const clean = String(rawTheme || '').trim().toLowerCase();
+        const rootStyle = document.documentElement.style;
         if (clean === 'light' || clean === 'dark') {
           document.documentElement.setAttribute('data-theme', clean);
+          rootStyle.colorScheme = clean;
+        }
+        DECK_CUSTOM_VARS.forEach((v) => rootStyle.removeProperty(v));
+        if (themePayload && themePayload.is_custom && themePayload.tokens) {
+          const t = themePayload.tokens;
+          if (t.bg_core) rootStyle.setProperty('--bg', t.bg_core);
+          if (t.bg_card) rootStyle.setProperty('--surface', t.bg_card);
+          if (t.bg_panel) { rootStyle.setProperty('--surface-2', t.bg_panel); rootStyle.setProperty('--deck-header-bg', t.bg_panel); }
+          if (t.bg_deep) rootStyle.setProperty('--inset', t.bg_deep);
+          if (t.border_subtle) {
+            rootStyle.setProperty('--border', t.border_subtle);
+            rootStyle.setProperty('--border-amber', t.border_subtle);
+          }
+          if (t.text_main) rootStyle.setProperty('--text', t.text_main);
+          if (t.text_dim) rootStyle.setProperty('--dim', t.text_dim);
+          const cy = t.accent_cyan || t.win_accent;
+          if (cy) {
+            rootStyle.setProperty('--cyan', cy);
+            rootStyle.setProperty('--tone-cyan-text', cy);
+            rootStyle.setProperty('--tone-cyan-bright', t.text_bright || cy);
+          }
+          if (t.accent_amber) {
+            rootStyle.setProperty('--amber', t.accent_amber);
+            rootStyle.setProperty('--amber-bright', t.accent_amber);
+            rootStyle.setProperty('--tone-amber-text', t.accent_amber);
+          }
+          if (t.accent_emerald) {
+            rootStyle.setProperty('--emerald', t.accent_emerald);
+            rootStyle.setProperty('--tone-emerald-text', t.accent_emerald);
+          }
+          if (t.accent_rose) {
+            rootStyle.setProperty('--crimson', t.accent_rose);
+            rootStyle.setProperty('--tone-crimson-text', t.accent_rose);
+            rootStyle.setProperty('--tone-crimson-bright', t.accent_rose);
+          }
         }
       }
 
@@ -5555,9 +5599,9 @@
         const msg = event.data;
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'soleneth:theme') {
-          applyDeckTheme(msg.theme);
+          applyDeckTheme(msg.theme, msg.themePayload);
         } else if (msg.type === 'soleneth:state') {
-          if (msg.theme) applyDeckTheme(msg.theme);
+          if (msg.theme) applyDeckTheme(msg.theme, msg.themePayload);
           deckState.latestMsg = msg;
           const t = msg.telemetry || {};
           if (!deckState.autoSwitchUserToggled && t.auto_tab_prefs && typeof t.auto_tab_prefs.phone === 'boolean') {

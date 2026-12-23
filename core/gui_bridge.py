@@ -1859,6 +1859,17 @@ class GuiBridge:
                     ui_in["dot_monitor"] = str(ui_in["dot_monitor"] or "auto")
                 if "hud_colors" in ui_in:
                     ui_in["hud_colors"] = sanitize_hud_colors(ui_in["hud_colors"])
+                from core.theme_config import (
+                    sanitize_custom_theme,
+                    sanitize_custom_theme_presets,
+                    sanitize_ui_theme_id,
+                )
+                if "theme" in ui_in:
+                    ui_in["theme"] = sanitize_ui_theme_id(ui_in["theme"])
+                if "custom_theme" in ui_in:
+                    ui_in["custom_theme"] = sanitize_custom_theme(ui_in["custom_theme"])
+                if "custom_theme_presets" in ui_in:
+                    ui_in["custom_theme_presets"] = sanitize_custom_theme_presets(ui_in["custom_theme_presets"])
                 if "vr_dot_enabled" in ui_in:
                     ui_in["vr_dot_enabled"] = bool(ui_in["vr_dot_enabled"])
                 if "vr_dot_anchor" in ui_in:
@@ -2759,18 +2770,38 @@ class GuiBridge:
 
         }
 
-    def set_overlay_theme(self, theme: str) -> dict:
-        """Pushes the resolved Light/Dark theme to the floating HUD overlay window."""
+    def set_overlay_theme(self, theme: str, theme_payload: Optional[dict] = None) -> dict:
+        """Pushes the resolved Light/Dark theme (and optional custom token payload) to Overlay & Companion."""
+        from core.theme_config import sanitize_theme_payload
+
         mode = "light" if str(theme).lower() == "light" else "dark"
+        clean_payload = sanitize_theme_payload(theme_payload)
+        effective_payload = clean_payload if clean_payload is not None else {
+            "theme": mode,
+            "pref": mode,
+            "label": "Light Theme" if mode == "light" else "Dark Theme",
+            "is_custom": False,
+            "tokens": None,
+        }
+        self._last_theme_payload = effective_payload
+
         overlay_win = getattr(self, "_overlay_window", None)
         if self._is_window_ready(overlay_win):
             try:
                 overlay_win.evaluate_js(
-                    f"window.applyOverlayTheme && window.applyOverlayTheme({json.dumps(mode)})"
+                    f"window.applyOverlayTheme && window.applyOverlayTheme({json.dumps(mode)}, {json.dumps(effective_payload)})"
                 )
             except Exception:
                 pass
-        return {"success": True, "theme": mode}
+
+        srv = getattr(self, "_companion_server", None)
+        if srv is not None:
+            try:
+                srv.broadcast("ui_prefs_updated", {"theme_payload": effective_payload})
+            except Exception:
+                pass
+
+        return {"success": True, "theme": mode, "theme_payload": effective_payload}
 
 
 
@@ -14485,6 +14516,7 @@ class GuiBridge:
         with self._config_lock:
             cd_cfg = dict(self._config.get("companion_deck") or {})
             hud_cfg = dict(self._config.get("hud") or {})
+            ui_cfg = dict(self._config.get("ui") or {})
             voice_pace = normalize_voice_pace(
                 self._config.get("voice_pace", (self._config.get("api") or {}).get("voice_pace", "natural")),
                 "natural",
@@ -14496,11 +14528,22 @@ class GuiBridge:
         for k, v in custom_colors.items():
             if k in merged_colors and isinstance(v, str) and v.strip():
                 merged_colors[k] = v.strip()
+        theme_payload = getattr(self, "_last_theme_payload", None)
+        if not isinstance(theme_payload, dict):
+            from core.theme_config import resolve_active_theme_payload
+
+            win_is_dark = True
+            try:
+                win_is_dark = bool(self.get_windows_theme().get("is_dark", True))
+            except Exception:
+                pass
+            theme_payload = resolve_active_theme_payload(ui_cfg, windows_is_dark=win_is_dark)
         return {
             "mic_handedness": handedness,
             "hud_colors": merged_colors,
             "playback_speed": 1.0,
             "voice_pace": voice_pace,
+            "theme_payload": theme_payload,
         }
 
     def _build_companion_snapshot(self) -> dict:

@@ -219,7 +219,7 @@
       font-size: 10.5px;
       font-weight: 700;
       letter-spacing: 0.3px;
-      color: #38bdf8;
+      color: var(--accent);
       background: rgba(56, 189, 248, 0.12);
       border: 1px solid rgba(56, 189, 248, 0.32);
       border-radius: 6px;
@@ -235,7 +235,7 @@
       font-size: 9.5px;
       font-weight: 700;
       letter-spacing: 0.4px;
-      color: #38bdf8;
+      color: var(--accent);
       background: rgba(56, 189, 248, 0.14);
       border: 1px solid rgba(56, 189, 248, 0.38);
       border-radius: 4px;
@@ -309,22 +309,22 @@
     .game-mode-badge.focused {
       background: rgba(0, 210, 255, 0.16);
       border: 1px solid rgba(0, 210, 255, 0.45);
-      color: #00d2ff;
-      box-shadow: 0 0 6px rgba(0, 210, 255, 0.25);
+      color: var(--accent);
+      box-shadow: 0 0 6px var(--accent-glow);
     }
 
     .game-mode-badge.standby {
       background: rgba(255, 209, 102, 0.16);
       border: 1px solid rgba(255, 209, 102, 0.45);
-      color: #ffd166;
+      color: var(--status-hearing);
     }
 
     /* 3-Segment Mode Switcher Control: [ — | ▢ | ⤢ ] */
     .mode-toggle-group {
       display: flex;
       align-items: center;
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: var(--bg-code);
+      border: 1px solid var(--border-glass);
       border-radius: 6px;
       padding: 1px;
       gap: 2px;
@@ -347,15 +347,15 @@
     }
 
     .mode-segment-btn:hover {
-      background: rgba(255, 255, 255, 0.12);
+      background: var(--bg-hover);
       color: var(--text-main);
     }
 
     .mode-segment-btn.active {
       background: rgba(0, 210, 255, 0.22);
       color: var(--text-main);
-      border-color: rgba(0, 210, 255, 0.55);
-      box-shadow: 0 0 8px rgba(0, 210, 255, 0.3);
+      border-color: var(--accent);
+      box-shadow: 0 0 8px var(--accent-glow);
       font-weight: bold;
     }
 
@@ -369,8 +369,8 @@
       width: 22px;
       height: 22px;
       border-radius: 6px;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border-glass);
+      background: var(--bg-code);
       color: var(--text-muted);
       cursor: pointer;
       display: flex;
@@ -382,9 +382,9 @@
     }
 
     .control-btn:hover {
-      background: rgba(255, 255, 255, 0.16);
+      background: var(--bg-hover);
       color: var(--text-main);
-      border-color: rgba(255, 255, 255, 0.2);
+      border-color: var(--border-input);
     }
 
     .control-btn.close:hover {
@@ -487,15 +487,15 @@
       width: 4px;
     }
     .exchange-body::-webkit-scrollbar-track {
-      background: rgba(255, 255, 255, 0.04);
+      background: var(--bg-code);
       border-radius: 3px;
     }
     .exchange-body::-webkit-scrollbar-thumb {
-      background: rgba(255, 255, 255, 0.18);
+      background: var(--border-input);
       border-radius: 3px;
     }
     .exchange-body::-webkit-scrollbar-thumb:hover {
-      background: rgba(0, 210, 255, 0.4);
+      background: var(--accent);
     }
 
     .exchange-body.user-text {
@@ -557,20 +557,20 @@
     .hud-section-header {
       font-size: 12.5px;
       font-weight: 700;
-      color: #00d2ff;
+      color: var(--accent);
       letter-spacing: 0.3px;
       margin-top: 4px;
       margin-bottom: 4px;
     }
 
     .hud-inline-code {
-      background: rgba(255, 255, 255, 0.09);
-      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: var(--bg-code);
+      border: 1px solid var(--border-glass);
       border-radius: 4px;
       padding: 1px 5px;
       font-family: Consolas, "Courier New", monospace;
       font-size: 11px;
-      color: #38bdf8;
+      color: var(--accent);
       user-select: text;
     }
 
@@ -2315,6 +2315,12 @@
       let hudTelemetryTimer = null;
       let hudActionTimestamps = [];
       let currentResolvedTheme = "dark";
+      let currentThemePayload = null;
+      const OVERLAY_CUSTOM_VARS = [
+        "--bg-glass", "--border-glass", "--bg-input", "--bg-hover", "--bg-code",
+        "--border-input", "--accent", "--accent-glow", "--text-main",
+        "--text-secondary", "--text-muted"
+      ];
 
       function injectHudPanelCsp(html) {
         const raw = String(html || "");
@@ -2345,6 +2351,7 @@
           tab: activeHudTab,
           mode: currentMode,
           theme: currentResolvedTheme,
+          themePayload: currentThemePayload,
           telemetry: cleanTel,
           flags: flags,
           status: src.active ? "live" : "standby"
@@ -2544,7 +2551,8 @@
               try {
                 hudModuleFrame.contentWindow.postMessage({
                   type: "soleneth:theme",
-                  theme: currentResolvedTheme
+                  theme: currentResolvedTheme,
+                  themePayload: currentThemePayload
                 }, "*");
                 hudModuleFrame.contentWindow.postMessage({
                   type: "soleneth:switch_hud_tab",
@@ -2810,14 +2818,37 @@
         }
       });
 
-      window.applyOverlayTheme = function(resolvedTheme) {
+      window.applyOverlayTheme = function(resolvedTheme, themePayload) {
         const mode = resolvedTheme === "light" ? "light" : "dark";
         currentResolvedTheme = mode;
+        if (themePayload !== undefined) {
+          currentThemePayload = (themePayload && typeof themePayload === "object") ? themePayload : null;
+        }
+        const rootStyle = document.documentElement.style;
+        OVERLAY_CUSTOM_VARS.forEach((v) => rootStyle.removeProperty(v));
         document.documentElement.setAttribute("data-theme", mode);
-        document.documentElement.style.colorScheme = mode;
+        rootStyle.colorScheme = mode;
+        if (currentThemePayload && currentThemePayload.is_custom && currentThemePayload.tokens) {
+          const t = currentThemePayload.tokens;
+          if (t.bg_glass || t.bg_panel) rootStyle.setProperty("--bg-glass", t.bg_glass || t.bg_panel);
+          if (t.border_subtle) rootStyle.setProperty("--border-glass", t.border_subtle);
+          if (t.bg_input) rootStyle.setProperty("--bg-input", t.bg_input);
+          if (t.bg_hover) rootStyle.setProperty("--bg-hover", t.bg_hover);
+          if (t.bg_deep) rootStyle.setProperty("--bg-code", t.bg_deep);
+          if (t.border_subtle) rootStyle.setProperty("--border-input", t.border_subtle);
+          if (t.win_accent) rootStyle.setProperty("--accent", t.win_accent);
+          if (t.win_accent_glow) rootStyle.setProperty("--accent-glow", t.win_accent_glow);
+          if (t.text_main) rootStyle.setProperty("--text-main", t.text_main);
+          if (t.text_secondary) rootStyle.setProperty("--text-secondary", t.text_secondary);
+          if (t.text_dim) rootStyle.setProperty("--text-muted", t.text_dim);
+        }
         if (hudModuleFrame && hudModuleFrame.contentWindow && hudPanelLoaded) {
           try {
-            hudModuleFrame.contentWindow.postMessage({ type: "soleneth:theme", theme: mode }, "*");
+            hudModuleFrame.contentWindow.postMessage({
+              type: "soleneth:theme",
+              theme: mode,
+              themePayload: currentThemePayload
+            }, "*");
           } catch (_) {}
         }
       };
@@ -2830,21 +2861,26 @@
         _hasInitializedOverlay = true;
 
         let windowsIsDark = true;
+        let windowsAccent = null;
         try {
           if (window.pywebview.api.get_windows_theme) {
             const theme = await window.pywebview.api.get_windows_theme();
             if (theme) {
               if (typeof theme.is_dark === "boolean") windowsIsDark = theme.is_dark;
-              if (theme.accent_color) {
-                document.documentElement.style.setProperty("--accent", theme.accent_color);
-              }
+              if (theme.accent_color) windowsAccent = theme.accent_color;
             }
           }
           if (window.pywebview.api.get_overlay_config) {
             const oCfg = await window.pywebview.api.get_overlay_config();
+            const payload = oCfg?.theme_payload || null;
             const pref = String(oCfg?.theme || "system").toLowerCase();
-            const resolved = (pref === "light" || pref === "dark") ? pref : (windowsIsDark ? "dark" : "light");
-            window.applyOverlayTheme(resolved);
+            const resolved = payload?.theme
+              ? (payload.theme === "light" ? "light" : "dark")
+              : ((pref === "light" || pref === "dark") ? pref : (windowsIsDark ? "dark" : "light"));
+            window.applyOverlayTheme(resolved, payload);
+            if (windowsAccent && !(payload && payload.is_custom)) {
+              document.documentElement.style.setProperty("--accent", windowsAccent);
+            }
             if (oCfg && oCfg.hud_colors) {
               applyCustomStatusColors(oCfg.hud_colors);
             }

@@ -357,7 +357,7 @@ function renderGameMemoriesList(memories) {
         header.innerHTML = `
             <div style="display: flex; align-items: center; gap: 8px;">
                 <span class="memory-category-chevron" aria-hidden="true">▾</span>
-                <span style="font-size: 0.82rem; font-weight: 700; letter-spacing: 0.04em; color: #cbd5e1; text-transform: uppercase;">${catMeta.icon} ${escapeGameHtml(catMeta.label)}</span>
+                <span style="font-size: 0.82rem; font-weight: 700; letter-spacing: 0.04em; color: var(--text-secondary); text-transform: uppercase;">${catMeta.icon} ${escapeGameHtml(catMeta.label)}</span>
                 <span class="badge-count">${catItems.length}</span>
             </div>
         `;
@@ -386,7 +386,7 @@ function renderGameMemoriesList(memories) {
             row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:6px;';
             const srcBadge = m.source === 'reflexion' ? 'AUTO' : 'MANUAL';
             const ephBadge = m.ephemeral
-                ? `<span style="font-size:0.64rem; padding:1px 5px; border-radius:4px; background:rgba(245,158,11,0.16); color:#fbbf24;">TEMP</span>`
+                ? `<span style="font-size:0.64rem; padding:1px 5px; border-radius:4px; background:rgba(245,158,11,0.16); color:var(--accent-amber);">TEMP</span>`
                 : '';
 
             const left = document.createElement('div');
@@ -582,7 +582,7 @@ async function confirmRenameGame() {
     const inputEl = document.getElementById('input-rename-game');
     const newName = (inputEl?.value || '').trim();
     if (!newName) {
-        if (inputEl) { inputEl.style.borderColor = '#ef4444'; inputEl.focus(); }
+        if (inputEl) { inputEl.style.borderColor = 'var(--accent-rose)'; inputEl.focus(); }
         return;
     }
     try {
@@ -1571,7 +1571,7 @@ async function handleConfirmSaveMacro() {
 
     const name = (nameEl?.value || '').trim();
     if (!name) {
-        if (nameEl) { nameEl.style.borderColor = '#ef4444'; nameEl.focus(); }
+        if (nameEl) { nameEl.style.borderColor = 'var(--accent-rose)'; nameEl.focus(); }
         return;
     }
 
@@ -1754,11 +1754,11 @@ async function handleConfirmSavePoi() {
     const notes = (notesEl?.value || '').trim();
 
     if (!name) {
-        if (nameEl) { nameEl.style.borderColor = '#ef4444'; nameEl.focus(); }
+        if (nameEl) { nameEl.style.borderColor = 'var(--accent-rose)'; nameEl.focus(); }
         return;
     }
     if (!location) {
-        if (locEl) { locEl.style.borderColor = '#ef4444'; locEl.focus(); }
+        if (locEl) { locEl.style.borderColor = 'var(--accent-rose)'; locEl.focus(); }
         return;
     }
 
@@ -1869,7 +1869,7 @@ function _ensureCustomBookmarksCardMounted(slot, spec) {
             <input type="text" id="input-bookmark-search" class="modal-input" style="width: 220px; padding: 5px 10px; font-size: 0.8rem;" placeholder="Search bookmarks..." autocomplete="off" />
           </div>
 
-          <div id="bookmark-editor-panel" class="hidden" style="margin-bottom: 14px; padding: 12px; border-radius: 8px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(56, 189, 248, 0.25);">
+          <div id="bookmark-editor-panel" class="hidden" style="margin-bottom: 14px; padding: 12px; border-radius: 8px; background: var(--bg-panel); border: 1px solid rgba(56, 189, 248, 0.25);">
             <input type="hidden" id="input-bm-id" value="" />
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px;">
               <div>
@@ -1895,7 +1895,7 @@ function _ensureCustomBookmarksCardMounted(slot, spec) {
               <button type="button" id="btn-bm-save" class="btn-primary-sm">Save Bookmark</button>
               <button type="button" id="btn-bm-cancel" class="btn-secondary-sm">Cancel</button>
             </div>
-            <div id="bm-editor-error" class="field-hint hidden" style="color: #f87171; margin-top: 6px;"></div>
+            <div id="bm-editor-error" class="field-hint hidden" style="color: var(--accent-rose); margin-top: 6px;"></div>
           </div>
 
           <table class="game-table" id="table-module-bookmarks">
@@ -2291,7 +2291,7 @@ function renderGameTriggersTable(triggers) {
         const row = document.createElement('tr');
         const whenText = tr.event_label || tr.event || '';
         const condBadge = tr.condition
-            ? `<div style="font-size: 0.72rem; color: #93c5fd; margin-top: 2px;">IF <code>${escapeGameHtml(tr.condition)}</code></div>`
+            ? `<div style="font-size: 0.72rem; color: var(--accent-cyan); margin-top: 2px;">IF <code>${escapeGameHtml(tr.condition)}</code></div>`
             : '';
         const delayNote = tr.delay_ms
             ? `<span style="font-size: 0.7rem; color: var(--text-dim); margin-left: 6px;">(${(tr.delay_ms / 1000).toFixed(1)}s delay)</span>`
@@ -2603,7 +2603,7 @@ async function handleConfirmSaveTrigger() {
     const actionType = typeEl ? typeEl.value : 'keybind';
 
     if (!name) {
-        if (nameEl) { nameEl.style.borderColor = '#ef4444'; nameEl.focus(); }
+        if (nameEl) { nameEl.style.borderColor = 'var(--accent-rose)'; nameEl.focus(); }
         return;
     }
     if (!eventName) {
@@ -2804,7 +2804,7 @@ async function handleBrowseGameExe() {
             const nameInput = document.getElementById('input-add-game-name');
             if (procInput) {
                 procInput.value = res.file_path || res.file_name || '';
-                procInput.style.borderColor = '#10b981';
+                procInput.style.borderColor = 'var(--accent-emerald)';
                 procInput.style.boxShadow = '0 0 0 2px rgba(16, 185, 129, 0.25)';
                 setTimeout(() => {
                     if (procInput) {
@@ -2850,7 +2850,7 @@ async function loadRunningProcesses() {
         cachedRunningProcesses = res;
         renderRunningProcessesList(res);
     } catch (err) {
-        list.innerHTML = '<div style="padding: 12px; text-align: center; color: #f87171; font-size: 0.8rem;">Could not load running processes.</div>';
+        list.innerHTML = '<div style="padding: 12px; text-align: center; color: var(--accent-rose); font-size: 0.8rem;">Could not load running processes.</div>';
     }
 }
 
@@ -2874,7 +2874,7 @@ function renderRunningProcessesList(data, filterText = '') {
     // 1. Applications with windows
     if (filteredApps.length > 0) {
         const sectionHeader = document.createElement('div');
-        sectionHeader.style.cssText = 'padding: 6px 10px; background: rgba(59, 130, 246, 0.08); font-size: 0.72rem; color: #60a5fa; font-weight: 700;';
+        sectionHeader.style.cssText = 'padding: 6px 10px; background: rgba(59, 130, 246, 0.08); font-size: 0.72rem; color: var(--accent-cyan); font-weight: 700;';
         sectionHeader.textContent = 'RUNNING WINDOWED APPLICATIONS';
         list.appendChild(sectionHeader);
 
@@ -2947,7 +2947,7 @@ async function handleConfirmAddGame() {
 
     if (!name) {
         if (nameInput) {
-            nameInput.style.borderColor = '#ef4444';
+            nameInput.style.borderColor = 'var(--accent-rose)';
             nameInput.focus();
         }
         return;
@@ -3033,11 +3033,11 @@ async function handleConfirmAddKeybind() {
     const desc = (d?.value || '').trim() || phrase;
 
     if (!phrase) {
-        if (p) { p.style.borderColor = '#ef4444'; p.focus(); }
+        if (p) { p.style.borderColor = 'var(--accent-rose)'; p.focus(); }
         return;
     }
     if (!key) {
-        if (k) { k.style.borderColor = '#ef4444'; k.focus(); }
+        if (k) { k.style.borderColor = 'var(--accent-rose)'; k.focus(); }
         return;
     }
 
@@ -3429,7 +3429,7 @@ function _showHudTabFeedback(msg, isError = false) {
     const statusEl = document.getElementById('gameHudTabVoiceStatus');
     if (statusEl) {
         statusEl.textContent = msg || '';
-        statusEl.style.color = isError ? '#f87171' : '';
+        statusEl.style.color = isError ? 'var(--accent-rose)' : '';
     }
     if (msg && window.solenethUI?.showToast) {
         window.solenethUI.showToast(msg);
@@ -3515,7 +3515,7 @@ function renderGameHudTabSettings(data) {
             inp.style.cssText = 'width: 100%; padding: 5px 8px; font-size: 0.82rem;';
             const errEl = document.createElement('div');
             errEl.className = 'hud-tab-inline-error';
-            errEl.style.cssText = 'display: none; color: #f87171; font-size: 0.74rem; margin-top: 4px;';
+            errEl.style.cssText = 'display: none; color: var(--accent-rose); font-size: 0.74rem; margin-top: 4px;';
             tdPhrases.appendChild(inp);
             tdPhrases.appendChild(errEl);
             setTimeout(() => {
@@ -4570,7 +4570,7 @@ function renderCompanionAppsList(apps) {
     list.forEach(app => {
         const row = document.createElement('div');
         row.className = 'companion-app-row';
-        row.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 8px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(148, 163, 184, 0.16);';
+        row.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 8px; background: var(--bg-panel); border: 1px solid rgba(148, 163, 184, 0.16);';
 
         const isRunning = Boolean(app.running);
         const exeLabel = app.executable ? `<code>${escapeGameHtml(app.executable)}</code>` : '';
@@ -4787,7 +4787,7 @@ async function handleBrowseCompanionExe() {
             const nameInput = document.getElementById('input-companion-app-name');
             if (procInput) {
                 procInput.value = res.file_path || res.file_name || '';
-                procInput.style.borderColor = '#10b981';
+                procInput.style.borderColor = 'var(--accent-emerald)';
                 setTimeout(() => { if (procInput) procInput.style.borderColor = ''; }, 2500);
                 procInput.scrollLeft = procInput.scrollWidth;
             }
@@ -4821,7 +4821,7 @@ async function loadCompanionRunningProcesses() {
         const filterVal = document.getElementById('input-filter-companion-running-proc')?.value || '';
         renderCompanionRunningProcessesList(res, filterVal);
     } catch (err) {
-        list.innerHTML = '<div style="padding: 12px; text-align: center; color: #f87171; font-size: 0.8rem;">Could not load running processes.</div>';
+        list.innerHTML = '<div style="padding: 12px; text-align: center; color: var(--accent-rose); font-size: 0.8rem;">Could not load running processes.</div>';
     }
 }
 
@@ -4845,7 +4845,7 @@ function renderCompanionRunningProcessesList(data, filterText = '') {
 
     if (filteredApps.length > 0) {
         const header = document.createElement('div');
-        header.style.cssText = 'padding: 6px 10px; background: rgba(59, 130, 246, 0.08); font-size: 0.72rem; color: #60a5fa; font-weight: 700;';
+        header.style.cssText = 'padding: 6px 10px; background: rgba(59, 130, 246, 0.08); font-size: 0.72rem; color: var(--accent-cyan); font-weight: 700;';
         header.textContent = 'RUNNING WINDOWED APPLICATIONS';
         list.appendChild(header);
 
@@ -4919,7 +4919,7 @@ async function confirmAddCompanionApp() {
 
     if (!name && !procOrPath) {
         if (nameInput) {
-            nameInput.style.borderColor = '#ef4444';
+            nameInput.style.borderColor = 'var(--accent-rose)';
             nameInput.focus();
         }
         return;
@@ -4996,7 +4996,7 @@ function renderGameExtensionsList(exts) {
     container.innerHTML = '';
     list.forEach(ext => {
         const row = document.createElement('div');
-        row.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(148, 163, 184, 0.16);';
+        row.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg-panel); border: 1px solid rgba(148, 163, 184, 0.16);';
 
         const isOfficialSigned = ext.trust_tier === 'official_signed' || Boolean(ext.auto_trusted);
         const originLabel = ext.origin === 'ota_signed'
@@ -5004,14 +5004,14 @@ function renderGameExtensionsList(exts) {
             : (ext.origin === 'bundled' ? 'Bundled' : (ext.origin === 'ota_modified' ? 'Modified OTA' : 'Community'));
         const trustTierBadge = isOfficialSigned
             ? `<span class="badge-status badge-online" style="font-size: 0.68rem; padding: 2px 7px;">Official Signed (Auto-Trusted)</span>`
-            : `<span class="badge-status" style="font-size: 0.68rem; padding: 2px 7px; background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4);">Community / Modified (SHA-256 Gate)</span>`;
+            : `<span class="badge-status" style="font-size: 0.68rem; padding: 2px 7px; background: rgba(245, 158, 11, 0.18); color: var(--accent-amber); border: 1px solid rgba(245, 158, 11, 0.4);">Community / Modified (SHA-256 Gate)</span>`;
 
         const statusBadge = isOfficialSigned
             ? `${trustTierBadge}<span class="field-hint" style="font-size: 0.72rem;">${escapeGameHtml(originLabel)}</span>`
             : (ext.trusted
                 ? `${trustTierBadge}<span class="badge-status badge-online" style="font-size: 0.68rem; padding: 2px 7px;">TRUSTED</span>`
                 : (ext.hash_changed
-                    ? `${trustTierBadge}<span class="badge-status" style="font-size: 0.68rem; padding: 2px 7px; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45);">MODIFIED — RE-TRUST</span>`
+                    ? `${trustTierBadge}<span class="badge-status" style="font-size: 0.68rem; padding: 2px 7px; background: rgba(239, 68, 68, 0.2); color: var(--accent-rose); border: 1px solid rgba(239, 68, 68, 0.45);">MODIFIED — RE-TRUST</span>`
                     : `${trustTierBadge}<span class="badge-status badge-offline" style="font-size: 0.68rem; padding: 2px 7px;">UNTRUSTED (DISABLED)</span>`));
 
         const shortSha = ext.sha256 ? String(ext.sha256).slice(0, 12) : '—';
@@ -5143,13 +5143,13 @@ function renderLocalGameSttStatus(st) {
         if (st.stage === 'extracting') {
             btn.textContent = '⏳ Extracting Model...';
             badge.textContent = 'Extracting Parakeet CPU (~630 MB)...';
-            badge.style.color = '#60a5fa';
+            badge.style.color = 'var(--accent-cyan)';
         } else {
             btn.textContent = `⬇ Downloading (${pct}%)`;
             const dlMb = Number(st.downloaded_mb || 0).toFixed(0);
             const totMb = Number(st.total_mb || 482).toFixed(0);
             badge.textContent = `Downloading ${dlMb} / ${totMb} MB...`;
-            badge.style.color = '#60a5fa';
+            badge.style.color = 'var(--accent-cyan)';
         }
         return;
     }
@@ -5162,21 +5162,21 @@ function renderLocalGameSttStatus(st) {
         btn.textContent = '✓ Local Game STT';
         btn.style.background = 'rgba(34, 197, 94, 0.16)';
         btn.style.border = '1px solid rgba(34, 197, 94, 0.45)';
-        btn.style.color = '#86efac';
-        badge.innerHTML = '<span style="color:#4ade80; font-weight:600;">● Installed</span> <span style="color:#64748b;">(Parakeet CPU)</span>';
+        btn.style.color = 'var(--accent-emerald)';
+        badge.innerHTML = '<span style="color:var(--accent-emerald); font-weight:600;">● Installed</span> <span style="color:var(--text-muted);">(Parakeet CPU)</span>';
     } else if (st && st.stage === 'error') {
         btn.textContent = '⬇ Retry Local Game STT';
         btn.style.background = '';
         btn.style.border = '';
         btn.style.color = '';
-        badge.innerHTML = `<span style="color:#f87171;">● Error</span> <span style="color:#94a3b8;">(click to retry)</span>`;
+        badge.innerHTML = `<span style="color:var(--accent-rose);">● Error</span> <span style="color:var(--text-muted);">(click to retry)</span>`;
         badge.title = st.error || 'Download failed';
     } else {
         btn.textContent = '⬇ Download Local Game STT';
         btn.style.background = '';
         btn.style.border = '';
         btn.style.color = '';
-        badge.innerHTML = '<span style="color:#f59e0b; font-weight:600;">○ Not Installed</span> <span style="color:#64748b;">(~482 MB)</span>';
+        badge.innerHTML = '<span style="color:var(--accent-amber); font-weight:600;">○ Not Installed</span> <span style="color:var(--text-muted);">(~482 MB)</span>';
     }
 }
 
@@ -9017,11 +9017,20 @@ function _getResolvedDesktopTheme() {
     return 'dark';
 }
 
-window.syncSandboxedPanelTheme = function (theme) {
+let lastKnownThemePayload = null;
+
+window.syncSandboxedPanelTheme = function (theme, themePayload) {
     const resolved = String(theme || '').toLowerCase() === 'light' ? 'light' : 'dark';
+    if (themePayload !== undefined) {
+        lastKnownThemePayload = themePayload || null;
+    }
     if (!mountedPanelIframe || !mountedPanelIframe.contentWindow) return;
     try {
-        mountedPanelIframe.contentWindow.postMessage({ type: 'soleneth:theme', theme: resolved }, '*');
+        mountedPanelIframe.contentWindow.postMessage({
+            type: 'soleneth:theme',
+            theme: resolved,
+            themePayload: lastKnownThemePayload,
+        }, '*');
     } catch (_) {}
 };
 
@@ -9042,6 +9051,7 @@ function _sanitizePanelTelemetryPayload(rawTelemetry) {
         type: 'soleneth:state',
         game_id: activeGameId || '',
         theme: _getResolvedDesktopTheme(),
+        themePayload: lastKnownThemePayload,
         telemetry: cleanTel,
         flags: flags,
         status: src.active ? 'live' : 'standby',
@@ -9660,7 +9670,7 @@ function renderVisionReviewTable() {
             statusHtml = '<span class="badge-status badge-offline" style="font-size: 0.68rem; padding: 2px 6px;" title="Already exists with identical key">Already Synced</span>';
         } else if (row.merge_status === 'remapped') {
             const diffTxt = escapeGameHtml(row.diff_label || 'Updated');
-            statusHtml = `<span class="badge-status" style="font-size: 0.68rem; padding: 2px 6px; background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35);" title="Updates existing binding in place">${diffTxt}</span>`;
+            statusHtml = `<span class="badge-status" style="font-size: 0.68rem; padding: 2px 6px; background: rgba(245, 158, 11, 0.18); color: var(--accent-amber); border: 1px solid rgba(245, 158, 11, 0.35);" title="Updates existing binding in place">${diffTxt}</span>`;
         }
 
         const tdChk = document.createElement('td');

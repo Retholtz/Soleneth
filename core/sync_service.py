@@ -162,6 +162,8 @@ PORTABLE_NESTED_ALLOWLIST: Dict[str, Optional[frozenset]] = {
     }),
     "ui": frozenset({
         "theme",
+        "custom_theme",
+        "custom_theme_presets",
         "hud_mode",
         "dot_size",
         "dot_position",

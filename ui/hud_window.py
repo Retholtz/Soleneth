@@ -585,12 +585,23 @@ class HUDBridge:
         hud_mode = ui_cfg.get("hud_mode", "normal")
         ui_theme = ui_cfg.get("theme", "system")
         hud_colors = sanitize_hud_colors(ui_cfg.get("hud_colors") or DEFAULT_HUD_STATUS_COLORS)
+        theme_payload = getattr(self._bridge, "_last_theme_payload", None)
+        if not isinstance(theme_payload, dict):
+            from core.theme_config import resolve_active_theme_payload
+
+            win_is_dark = True
+            try:
+                win_is_dark = bool(self._bridge.get_windows_theme().get("is_dark", True))
+            except Exception:
+                pass
+            theme_payload = resolve_active_theme_payload(ui_cfg, windows_is_dark=win_is_dark)
         is_running = getattr(self._bridge._engine, "is_running", False) if self._bridge._engine else False
         return {
             "success": True,
             "agent_name": agent_name,
             "hud_mode": hud_mode,
             "theme": ui_theme,
+            "theme_payload": theme_payload,
             "hud_colors": hud_colors,
             "dot_size": ui_cfg.get("dot_size", 22),
             "dot_position": ui_cfg.get("dot_position", "top_right"),

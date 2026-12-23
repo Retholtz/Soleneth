@@ -78,7 +78,7 @@
   display: inline-block;
   align-self: flex-start;
   background: rgba(0, 243, 255, 0.14);
-  color: #00F3FF;
+  color: var(--accent-cyan);
   border: 1px solid rgba(0, 243, 255, 0.4);
   border-radius: 4px;
   padding: 2px 8px;
@@ -158,7 +158,7 @@
 .dm-activate-btn {
   background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(56, 189, 248, 0.16));
   border-color: #38bdf8;
-  color: #e0f2fe;
+  color: var(--text-main);
 }
 
 .rp-docs-hint {
@@ -199,7 +199,7 @@
 
 .rp-doc-dropzone:hover,
 .rp-doc-dropzone.drag-over {
-  border-color: #00F3FF;
+  border-color: var(--accent-cyan);
   background: rgba(0, 243, 255, 0.08);
   color: var(--text-main);
 }
@@ -235,7 +235,7 @@
 }
 
 .rp-doc-item-info:hover .rp-doc-filename {
-  color: #00F3FF;
+  color: var(--accent-cyan);
 }
 
 .rp-doc-filename {
@@ -313,7 +313,7 @@
 .rp-staged-remove-btn {
   background: transparent;
   border: none;
-  color: #ef4444;
+  color: var(--accent-rose);
   cursor: pointer;
   padding: 2px 5px;
   font-size: 11px;
@@ -405,25 +405,25 @@
 
 .ladder-hp-pill.enemy-status.status-healthy {
   background: rgba(34, 197, 94, 0.15);
-  color: #4ade80;
+  color: var(--accent-emerald);
   border: 1px solid rgba(34, 197, 94, 0.35);
 }
 
 .ladder-hp-pill.enemy-status.status-injured {
   background: rgba(234, 179, 8, 0.15);
-  color: #facc15;
+  color: var(--accent-amber);
   border: 1px solid rgba(234, 179, 8, 0.35);
 }
 
 .ladder-hp-pill.enemy-status.status-bloodied {
   background: rgba(249, 115, 22, 0.15);
-  color: #fb923c;
+  color: var(--accent-amber);
   border: 1px solid rgba(249, 115, 22, 0.35);
 }
 
 .ladder-hp-pill.enemy-status.status-critical {
   background: rgba(239, 68, 68, 0.2);
-  color: #f87171;
+  color: var(--accent-rose);
   border: 1px solid rgba(239, 68, 68, 0.45);
 }
 
@@ -537,7 +537,7 @@
 
 .roster-grid::-webkit-scrollbar-thumb:hover {
   background: rgba(0, 243, 255, 0.55);
-  border-color: #00F3FF;
+  border-color: var(--accent-cyan);
 }
 
 .character-card {
@@ -561,7 +561,7 @@
 }
 
 .character-card:hover {
-  border-color: #00F3FF;
+  border-color: var(--accent-cyan);
 }
 
 /* Card Header Identity Layout */
@@ -579,13 +579,13 @@
 
 /* Single-Mic Active Speaker Glow */
 .character-card.active-speaker {
-  border-color: #00F3FF;
+  border-color: var(--accent-cyan);
   box-shadow: 0 0 16px rgba(0, 243, 255, 0.4), inset 0 0 8px rgba(0, 243, 255, 0.15);
 }
 
 .character-card.active-speaker .mic-pulse-indicator {
   display: inline-block;
-  color: #00F3FF;
+  color: var(--accent-cyan);
   animation: mic-pulse 1.4s infinite;
 }
 
@@ -598,7 +598,7 @@
 .caller-crown {
   display: none;
   background: rgba(255, 215, 0, 0.12);
-  color: #ffd700;
+  color: var(--accent-amber);
   border: 1px solid #ffd700;
   border-radius: 4px;
   font-size: 10px;
@@ -619,7 +619,7 @@
 .cyber-btn-tiny {
   background: var(--bg-card);
   border: 1px solid #283e54;
-  color: #8da4be;
+  color: var(--text-muted);
   font-size: 10px;
   padding: 2px 6px;
   border-radius: 3px;
@@ -689,7 +689,7 @@
 .char-guard-badge {
   background: rgba(56, 189, 248, 0.12);
   border: 1px solid rgba(56, 189, 248, 0.35);
-  color: #7dd3fc;
+  color: var(--accent-cyan);
   border-radius: 6px;
   padding: 3px 8px;
   font-size: 11px;
@@ -734,7 +734,7 @@
 
 .card-stats-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(0, 243, 255, 0.5);
-  border-color: #00F3FF;
+  border-color: var(--accent-cyan);
 }
 
 /* Vitals Bar */
@@ -749,7 +749,7 @@
   justify-content: space-between;
   align-items: center;
   font-size: 12px;
-  color: #a0b2c3;
+  color: var(--text-secondary);
   font-weight: 600;
 }
 
@@ -775,8 +775,8 @@
 }
 
 .vital-step-btn:hover {
-  border-color: #00F3FF;
-  color: #00F3FF;
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
 }
 
 .vital-progress-bg {
@@ -1124,7 +1124,7 @@
 
 .dice-btn:hover {
   background: rgba(0, 243, 255, 0.15);
-  border-color: #00F3FF;
+  border-color: var(--accent-cyan);
   color: var(--text-main);
 }
 
@@ -1164,8 +1164,8 @@
 }
 
 .dice-mode-chip.active {
-  border-color: #00F3FF;
-  color: #00F3FF;
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
   background: rgba(0, 243, 255, 0.1);
 }
 
@@ -1204,7 +1204,7 @@
   font-family: 'JetBrains Mono', monospace;
   font-size: 15px;
   font-weight: 700;
-  color: #00F3FF;
+  color: var(--accent-cyan);
 }
 
 .dice-audit-summary {
@@ -1228,7 +1228,7 @@
 
 .cyber-btn:hover {
   background: linear-gradient(135deg, #0369a1, #075985);
-  border-color: #00F3FF;
+  border-color: var(--accent-cyan);
 }
 
 .cyber-btn-small {
@@ -1244,7 +1244,7 @@
 }
 
 .cyber-btn-small:hover {
-  border-color: #00F3FF;
+  border-color: var(--accent-cyan);
   color: var(--text-main);
   background: rgba(0, 243, 255, 0.14);
 }
@@ -1373,7 +1373,7 @@
 .rp-clue-badge {
   background: rgba(245, 158, 11, 0.12);
   border: 1px solid rgba(245, 158, 11, 0.4);
-  color: #fcd34d;
+  color: var(--accent-amber);
   border-radius: 4px;
   padding: 3px 8px;
   font-size: 0.75rem;
@@ -1438,7 +1438,7 @@
 .rp-badge.diff-hard {
   background: rgba(248, 113, 113, 0.12);
   border: 1px solid rgba(248, 113, 113, 0.35);
-  color: #f87171;
+  color: var(--accent-rose);
 }
 
 /* Difficulty Selector Dropdown */
@@ -1523,7 +1523,7 @@
 .rp-btn-end-combat {
   background: rgba(239, 68, 68, 0.15);
   border: 1px solid rgba(239, 68, 68, 0.45);
-  color: #f87171;
+  color: var(--accent-rose);
   font-size: 11px;
   padding: 3px 8px;
   border-radius: 4px;
@@ -1742,7 +1742,7 @@
 .vault-char-badge-root {
   background: rgba(34, 197, 94, 0.15);
   border: 1px solid rgba(34, 197, 94, 0.4);
-  color: #4ade80;
+  color: var(--accent-emerald);
   font-size: 10px;
   font-weight: 700;
   padding: 2px 6px;
@@ -1753,7 +1753,7 @@
 .vault-char-badge-crossover {
   background: rgba(168, 85, 247, 0.15);
   border: 1px solid rgba(168, 85, 247, 0.4);
-  color: #c084fc;
+  color: var(--accent-violet);
   font-size: 10px;
   font-weight: 700;
   padding: 2px 6px;
@@ -1918,7 +1918,7 @@
 
 .inspiration-label {
   font-size: 0.75rem;
-  color: #ffd700;
+  color: var(--accent-amber);
   font-weight: 600;
 }
 
@@ -1973,7 +1973,7 @@
 .cyber-label-sub {
   font-size: 11px;
   font-weight: 700;
-  color: #8ea5be;
+  color: var(--text-muted);
   letter-spacing: 0.5px;
 }
 
@@ -1997,7 +1997,7 @@
 .slot-chip-label {
   font-size: 11px;
   font-weight: 700;
-  color: #00F3FF;
+  color: var(--accent-cyan);
 }
 
 .slot-spin-input {
@@ -2013,12 +2013,12 @@
 }
 
 .slot-spin-input:focus {
-  border-color: #00F3FF;
+  border-color: var(--accent-cyan);
   outline: none;
 }
 
 .slot-divider {
-  color: #536b84;
+  color: var(--text-muted);
   font-size: 11px;
 }
 
@@ -2029,7 +2029,7 @@
   padding: 3px 10px;
   border-radius: 12px;
   font-size: 0.72rem;
-  color: #f3e8ff;
+  color: var(--accent-violet);
   font-weight: 600;
 }
 
@@ -2099,7 +2099,7 @@
 .meter-val-display {
   font-size: 0.82rem;
   font-weight: bold;
-  color: #00F3FF;
+  color: var(--accent-cyan);
 }
 
 /* Roleplay Anchors Grid */
@@ -2114,7 +2114,7 @@
   width: 100%;
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  color: #e0e8f0;
+  color: var(--text-main);
   padding: 6px 8px;
   border-radius: 4px;
   font-size: 0.78rem;
@@ -2150,7 +2150,7 @@
 
 .card-slot-rank-label {
   font-weight: 700;
-  color: #8ea5be;
+  color: var(--text-muted);
   font-size: 10px;
 }
 
@@ -2163,7 +2163,7 @@
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  border: 1px solid #00F3FF;
+  border: 1px solid var(--accent-cyan);
   background: #00F3FF;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -2183,7 +2183,7 @@
 .unprepared-drawer-btn {
   background: transparent;
   border: none;
-  color: #5c748c;
+  color: var(--text-muted);
   font-size: 11px;
   cursor: pointer;
   padding: 4px 0;
@@ -2195,7 +2195,7 @@
 }
 
 .unprepared-drawer-btn:hover {
-  color: #00F3FF;
+  color: var(--accent-cyan);
 }
 
 .unprepared-spells-container {
@@ -2245,7 +2245,7 @@
 
 .spell-badge-type {
   font-size: 9px;
-  color: #c084fc;
+  color: var(--accent-violet);
   background: rgba(168, 85, 247, 0.15);
   padding: 1px 4px;
   border-radius: 3px;
@@ -2275,12 +2275,12 @@
 
 .action-btn:hover {
   background: var(--bg-card);
-  border-color: #00F3FF;
+  border-color: var(--accent-cyan);
   color: var(--text-main);
 }
 
 .action-btn.cast-btn {
-  color: #c084fc;
+  color: var(--accent-violet);
   border-color: rgba(168, 85, 247, 0.35);
   background: rgba(168, 85, 247, 0.1);
 }
@@ -2291,7 +2291,7 @@
 }
 
 .action-btn.dmg-btn {
-  color: #f87171;
+  color: var(--accent-rose);
   border-color: rgba(248, 113, 113, 0.35);
 }
 
@@ -2436,13 +2436,13 @@
 
 .byoc-disp-allied {
   background: rgba(16, 185, 129, 0.15);
-  color: #10b981;
+  color: var(--accent-emerald);
   border: 1px solid rgba(16, 185, 129, 0.3);
 }
 
 .byoc-disp-friendly {
   background: rgba(34, 197, 94, 0.15);
-  color: #22c55e;
+  color: var(--accent-emerald);
   border: 1px solid rgba(34, 197, 94, 0.3);
 }
 
@@ -2454,13 +2454,13 @@
 
 .byoc-disp-suspicious {
   background: rgba(245, 158, 11, 0.15);
-  color: #f59e0b;
+  color: var(--accent-amber);
   border: 1px solid rgba(245, 158, 11, 0.3);
 }
 
 .byoc-disp-hostile {
   background: rgba(239, 68, 68, 0.15);
-  color: #ef4444;
+  color: var(--accent-rose);
   border: 1px solid rgba(239, 68, 68, 0.3);
 }
 
@@ -2642,13 +2642,13 @@
 
 .wb-hazard-tag .wb-tag-remove {
   cursor: pointer;
-  color: #f87171;
+  color: var(--accent-rose);
   font-weight: 700;
   margin-left: 2px;
 }
 
 .wb-hazard-tag .wb-tag-remove:hover {
-  color: #ef4444;
+  color: var(--accent-rose);
 }
 
 .wb-obj-item-row {
@@ -2670,7 +2670,7 @@
 }
 
 .wb-obj-item-row .wb-obj-remove:hover {
-  color: #ef4444;
+  color: var(--accent-rose);
 }
 
 /* =========================================================================
@@ -2724,7 +2724,7 @@
 .vault-crossover-banner {
   background: rgba(168, 85, 247, 0.12);
   border: 1px solid rgba(168, 85, 247, 0.35);
-  color: #e9d5ff;
+  color: var(--accent-violet);
   font-size: 0.76rem;
   line-height: 1.4;
   padding: 8px 12px;
@@ -2911,19 +2911,19 @@
 
 .comp-pill-hb {
   background: rgba(168, 85, 247, 0.18);
-  color: #d8b4fe;
+  color: var(--accent-violet);
   border: 1px solid rgba(168, 85, 247, 0.4);
 }
 
 .comp-pill-magic {
   background: rgba(250, 204, 21, 0.14);
-  color: #fde047;
+  color: var(--accent-amber);
   border: 1px solid rgba(250, 204, 21, 0.35);
 }
 
 .comp-pill-mastery {
   background: rgba(249, 115, 22, 0.16);
-  color: #fdba74;
+  color: var(--accent-amber);
   border: 1px solid rgba(249, 115, 22, 0.4);
 }
 
@@ -3101,7 +3101,7 @@
   margin-left: auto;
   background: rgba(250, 204, 21, 0.12);
   border: 1px solid rgba(250, 204, 21, 0.4);
-  color: #fde047;
+  color: var(--accent-amber);
   font-size: 0.82rem;
   font-weight: 700;
   padding: 6px 12px;
@@ -3139,7 +3139,7 @@
   padding: 7px 16px;
   background: rgba(56, 189, 248, 0.08);
   border-bottom: 1px solid rgba(56, 189, 248, 0.25);
-  color: #bae6fd;
+  color: var(--text-main);
   font-size: 0.78rem;
   flex-shrink: 0;
 }
@@ -3155,15 +3155,15 @@
 }
 
 .shop-price-standard {
-  color: #fde047;
+  color: var(--accent-amber);
 }
 
 .shop-price-discount {
-  color: #4ade80;
+  color: var(--accent-emerald);
 }
 
 .shop-price-markup {
-  color: #fb923c;
+  color: var(--accent-amber);
 }
 
 .rest-top-controls {
@@ -3398,7 +3398,7 @@
 
 .levelup-stat-pill.boosted {
   border-color: rgba(74, 222, 128, 0.65);
-  color: #4ade80;
+  color: var(--accent-emerald);
   background: rgba(34, 197, 94, 0.1);
 }
 

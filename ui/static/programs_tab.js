@@ -282,7 +282,7 @@ async function handleBrowseProgramExe(isAddModal = true) {
 
             if (targetPath) {
                 targetPath.value = res.file_path;
-                targetPath.style.borderColor = '#10b981';
+                targetPath.style.borderColor = 'var(--accent-emerald)';
                 targetPath.style.boxShadow = '0 0 0 2px rgba(16, 185, 129, 0.25)';
                 setTimeout(() => {
                     if (targetPath) {
@@ -304,7 +304,7 @@ async function handleBrowseProgramExe(isAddModal = true) {
 
             if (targetCwd && res.directory) {
                 targetCwd.value = res.directory;
-                targetCwd.style.borderColor = '#10b981';
+                targetCwd.style.borderColor = 'var(--accent-emerald)';
                 setTimeout(() => {
                     if (targetCwd) targetCwd.style.borderColor = '';
                 }, 3000);
@@ -352,7 +352,7 @@ async function loadProgramRunningProcessesList(listContainerId, isAddModal = tru
         cachedProgramRunningProcs = res;
         renderProgramProcsList(listContainerId, res, '', isAddModal);
     } catch (e) {
-        list.innerHTML = '<div style="padding: 10px; text-align: center; color: #f87171; font-size: 0.78rem;">Could not load running processes.</div>';
+        list.innerHTML = '<div style="padding: 10px; text-align: center; color: var(--accent-rose); font-size: 0.78rem;">Could not load running processes.</div>';
     }
 }
 
@@ -375,7 +375,7 @@ function renderProgramProcsList(containerId, data, filterText = '', isAddModal =
 
     if (filteredApps.length > 0) {
         const header = document.createElement('div');
-        header.style.cssText = 'padding: 4px 8px; background: rgba(59, 130, 246, 0.12); font-size: 0.7rem; color: #60a5fa; font-weight: 700;';
+        header.style.cssText = 'padding: 4px 8px; background: rgba(59, 130, 246, 0.12); font-size: 0.7rem; color: var(--accent-cyan); font-weight: 700;';
         header.textContent = 'RUNNING WINDOWED APPLICATIONS';
         list.appendChild(header);
 
@@ -420,7 +420,7 @@ function selectProgramRunningProcess(exeName, windowTitle = '', isAddModal = tru
 
     if (targetPath) {
         targetPath.value = exeName;
-        targetPath.style.borderColor = '#10b981';
+        targetPath.style.borderColor = 'var(--accent-emerald)';
         targetPath.style.boxShadow = '0 0 0 2px rgba(16, 185, 129, 0.25)';
         setTimeout(() => {
             if (targetPath) {
@@ -463,7 +463,7 @@ async function handleConfirmAddProgram() {
 
     if (!name) {
         if (nameInput) {
-            nameInput.style.borderColor = '#ef4444';
+            nameInput.style.borderColor = 'var(--accent-rose)';
             nameInput.focus();
         }
         return;
@@ -584,7 +584,7 @@ async function loadInstalledProgramsForSync() {
 
     try {
         if (!window.pywebview || !window.pywebview.api) {
-            if (listEl) listEl.innerHTML = '<div style="padding: 20px; text-align: center; color: #f87171;">Soleneth bridge not ready.</div>';
+            if (listEl) listEl.innerHTML = '<div style="padding: 20px; text-align: center; color: var(--accent-rose);">Soleneth bridge not ready.</div>';
             return;
         }
 
@@ -599,13 +599,13 @@ async function loadInstalledProgramsForSync() {
             renderSyncProgramsList();
         } else {
             if (listEl) {
-                listEl.innerHTML = `<div style="padding: 20px; text-align: center; color: #f87171;">Failed to scan programs: ${escapeProgHtml((res && res.error) || 'Unknown error')}</div>`;
+                listEl.innerHTML = `<div style="padding: 20px; text-align: center; color: var(--accent-rose);">Failed to scan programs: ${escapeProgHtml((res && res.error) || 'Unknown error')}</div>`;
             }
         }
     } catch (err) {
         console.error("loadInstalledProgramsForSync error:", err);
         if (listEl) {
-            listEl.innerHTML = `<div style="padding: 20px; text-align: center; color: #f87171;">Error scanning programs: ${escapeProgHtml(err)}</div>`;
+            listEl.innerHTML = `<div style="padding: 20px; text-align: center; color: var(--accent-rose);">Error scanning programs: ${escapeProgHtml(err)}</div>`;
         }
     }
 }
@@ -655,7 +655,7 @@ function renderSyncProgramsList() {
 
         row.innerHTML = `
             <div style="display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0;">
-                <input type="checkbox" class="sync-chk" ${isChecked ? 'checked' : ''} ${isDisabled ? 'disabled' : ''} style="accent-color: #38bdf8; width: 16px; height: 16px; cursor: ${isDisabled ? 'not-allowed' : 'pointer'}; flex-shrink: 0;" />
+                <input type="checkbox" class="sync-chk" ${isChecked ? 'checked' : ''} ${isDisabled ? 'disabled' : ''} style="accent-color: var(--win-accent); width: 16px; height: 16px; cursor: ${isDisabled ? 'not-allowed' : 'pointer'}; flex-shrink: 0;" />
                 <div style="display: flex; flex-direction: column; min-width: 0; overflow: hidden;">
                     <div style="display: flex; align-items: center; gap: 6px; overflow: hidden;">
                         <span style="font-size: 0.84rem; font-weight: 600; color: ${isDisabled ? 'var(--text-muted)' : 'var(--text-main)'}; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${escapeProgHtml(item.name)}</span>
