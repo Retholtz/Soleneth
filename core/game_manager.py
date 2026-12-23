@@ -5329,7 +5329,6 @@ class GameManager:
         if not profile:
             return {
                 "frequency": "off",
-                "screen_peek": False,
                 "allow_profanity": False,
                 "emotive_voice": False,
                 "topic_jokes": False,
@@ -5349,7 +5348,6 @@ class GameManager:
             freq = "off"
         return {
             "frequency": freq,
-            "screen_peek": bool(profile.get("chitchat_screen_peek", False)),
             "allow_profanity": bool(profile.get("chitchat_allow_profanity", False)),
             "emotive_voice": bool(profile.get("chitchat_emotive_voice", False)),
             "topic_jokes": bool(profile.get("chitchat_topic_jokes", False)),
@@ -5369,7 +5367,6 @@ class GameManager:
         self,
         game_id: str,
         frequency: str = "off",
-        screen_peek: bool = False,
         allow_profanity: bool = False,
         emotive_voice: bool = False,
         topic_jokes: bool = False,
@@ -5391,7 +5388,7 @@ class GameManager:
         if freq not in ("off", "rare", "occasional", "chatty"):
             freq = "off"
         profile["chitchat_frequency"] = freq
-        profile["chitchat_screen_peek"] = bool(screen_peek)
+        profile.pop("chitchat_screen_peek", None)
         profile["chitchat_allow_profanity"] = bool(allow_profanity)
         profile["chitchat_emotive_voice"] = bool(emotive_voice)
         profile["chitchat_topic_jokes"] = bool(topic_jokes)
@@ -5409,7 +5406,6 @@ class GameManager:
         return {
             "success": True,
             "frequency": freq,
-            "screen_peek": bool(screen_peek),
             "allow_profanity": bool(allow_profanity),
             "emotive_voice": bool(emotive_voice),
             "topic_jokes": bool(topic_jokes),
@@ -5451,7 +5447,6 @@ class GameManager:
         res = self.set_chitchat_settings(
             gid,
             frequency=target_freq,
-            screen_peek=cur_settings["screen_peek"],
             allow_profanity=cur_settings["allow_profanity"],
             emotive_voice=cur_settings["emotive_voice"],
             topic_jokes=cur_settings["topic_jokes"],

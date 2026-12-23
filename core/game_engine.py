@@ -1672,9 +1672,8 @@ class GameEngine:
                     details={"category": "ambient_radio_sub", "field": field, "enabled": target_state, "result": ar_res},
                 )
 
-        # 4. Chit-Chat Sub-Toggles ("Screen peek off/on", "Ship scan off/on")
+        # 4. Chit-Chat Sub-Toggles ("Ship scan off/on", "Pop culture chatter off/on")
         cc_sub_map: Tuple[Tuple[Tuple[str, ...], str, str], ...] = (
-            (("screen peek", "visual peek"), "screen_peek", "Screen peek"),
             (("ship scan", "ship scans", "ship scan callout", "ship scan callouts", "target scan", "target scan callouts"), "ship_scan", "Ship scan commentary"),
             (("pop culture", "pop culture chatter", "pop culture references"), "topic_pop_culture", "Pop culture chatter"),
         )

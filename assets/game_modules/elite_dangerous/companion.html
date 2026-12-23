@@ -4662,7 +4662,6 @@
           ['chatty', 'Chatty (1-4m)'],
         ];
         const ccBehaviors = [
-          ['screen_peek', '👁️ Screen Peek'],
           ['allow_profanity', '🌶️ Profanity'],
           ['emotive_voice', '🎭 Emotive'],
         ];
@@ -4685,7 +4684,7 @@
           <div class="chatter-freq-grid">
             ${ccFreqs.map(([val, lbl]) => `<button type="button" class="chatter-pill-btn ${cc.frequency === val ? 'active' : ''}" data-cc-freq="${val}">${esc(lbl)}</button>`).join('')}
           </div>
-          <div class="chatter-sub-label">Style &amp; Vision</div>
+          <div class="chatter-sub-label">Style</div>
           <div class="flag-chips">
             ${ccBehaviors.map(([k, lbl]) => `<button type="button" class="chatter-toggle-chip ${cc[k] ? 'active' : ''}" data-cc-toggle="${k}">${lbl}</button>`).join('')}
           </div>

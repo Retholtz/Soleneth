@@ -1028,7 +1028,6 @@ class TestSystemIntelAndAmbientFilter(unittest.TestCase):
                 self.data = {"active_profile": "elite_dangerous_64"}
                 self.profile = {
                     "chitchat_frequency": "occasional",
-                    "chitchat_screen_peek": False,
                     "chitchat_ship_scan": False,
                     "ambient_radio": {"frequency": "moderate", "station_enabled": True, "npc_enabled": True, "carrier_enabled": True, "bandpass_filter": True},
                     "module_callouts": {"exobiology": True, "fss_bio_predictor": True, "mining_prospector": True, "bgs_powerplay": False},
@@ -1043,7 +1042,6 @@ class TestSystemIntelAndAmbientFilter(unittest.TestCase):
             def get_chitchat_settings(self, gid):
                 return {
                     "frequency": self.profile["chitchat_frequency"],
-                    "screen_peek": self.profile["chitchat_screen_peek"],
                     "allow_profanity": False,
                     "emotive_voice": False,
                     "topic_jokes": False,
@@ -1060,7 +1058,6 @@ class TestSystemIntelAndAmbientFilter(unittest.TestCase):
 
             def set_chitchat_settings(self, gid, **kwargs):
                 self.profile["chitchat_frequency"] = kwargs.get("frequency", "off")
-                self.profile["chitchat_screen_peek"] = bool(kwargs.get("screen_peek", False))
                 self.profile["chitchat_ship_scan"] = bool(kwargs.get("ship_scan", False))
                 return {"success": True, **self.get_chitchat_settings(gid)}
 
@@ -1111,9 +1108,9 @@ class TestSystemIntelAndAmbientFilter(unittest.TestCase):
         self.assertTrue(r_stn.handled)
         self.assertFalse(ge.manager.profile["ambient_radio"]["station_enabled"])
 
-        r_peek = ge.intercept_voice_turn("Screen peek on", agent_name="Soleneth")
-        self.assertTrue(r_peek.handled)
-        self.assertTrue(ge.manager.profile["chitchat_screen_peek"])
+        r_scan = ge.intercept_voice_turn("Ship scan on", agent_name="Soleneth")
+        self.assertTrue(r_scan.handled)
+        self.assertTrue(ge.manager.profile["chitchat_ship_scan"])
 
         # 2. GuiBridge get_chatter_settings & update_chatter_settings actions
         gb = GuiBridge.__new__(GuiBridge)
@@ -1134,14 +1131,14 @@ class TestSystemIntelAndAmbientFilter(unittest.TestCase):
         upd = gb._handle_companion_action(
             "update_chatter_settings",
             {
-                "chitchat": {"frequency": "chatty", "screen_peek": False},
+                "chitchat": {"frequency": "chatty"},
                 "ambient_radio": {"frequency": "busy", "npc_enabled": False},
                 "module_callouts": {"exobiology": False, "bgs_powerplay": True},
             },
         )
         self.assertTrue(upd["ok"])
         self.assertEqual(upd["chitchat"]["frequency"], "chatty")
-        self.assertFalse(upd["chitchat"]["screen_peek"])
+        self.assertNotIn("screen_peek", upd["chitchat"])
         self.assertEqual(upd["ambient_radio"]["frequency"], "busy")
         self.assertFalse(upd["ambient_radio"]["npc_enabled"])
         self.assertFalse(upd["module_callouts"]["settings"]["exobiology"])

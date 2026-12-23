@@ -207,25 +207,36 @@ class TestWorkOrderV2TelemetryAndScrubber(unittest.TestCase):
         cc = CompanionChitChatManager(mgr, engine=eng)
         cc.stop()
 
-        # 1. Disabled via telemetry.vision_polling_enabled=False -> 0 calls
-        out_disabled = cc._describe_screen_peek("space_sim")
-        self.assertFalse(out_disabled["notable"])
-        self.assertFalse(eng.genai_client.models.generate_content.called)
+        # Screen Peek has been removed from Companion Chit-Chat (Option A);
+        # on-demand PTT vision remains separate via capture_screen_snapshot.
+        self.assertFalse(hasattr(CompanionChitChatManager, "_describe_screen_peek"))
 
-        # 2. Enabled + Game Mode active -> identical static frames blocked by pixel-diff gate!
         mgr.game_mode_enabled = True
-        eng.config = {"telemetry": {"vision_polling_enabled": True, "vision_polling_cooldown_sec": 0.0, "vision_pixel_diff_threshold": 3.5}}
-        eng.genai_client.models.generate_content.return_value = _make_fake_response(
-            '{"notable": true, "urgent": false, "mood": "awe", "scene": "Bright nebula"}'
-        )
-        static_frame = _make_jpeg_bytes((40, 40, 40))
-        with patch("core.game_nav.UniversalGameNavigator.capture_viewport", return_value=(static_frame, 1280, 720)):
-            first = cc._describe_screen_peek("space_sim")
-            second = cc._describe_screen_peek("space_sim")
-
-        self.assertTrue(first["notable"])
-        self.assertFalse(second["notable"])  # Blocked by pixel-diff gate!
-        self.assertEqual(eng.genai_client.models.generate_content.call_count, 1)
+        mgr.should_suppress_alerts.return_value = False
+        mgr.data = {"active_profile": "space_sim"}
+        mgr.get_profile.return_value = {
+            "display_name": "Space Sim",
+            "process_name": "SpaceSim.exe",
+            "chitchat_frequency": "chatty",
+        }
+        eng.is_running = True
+        eng.is_speaking = False
+        eng._is_speaking = False
+        eng.is_user_speaking = False
+        eng._user_speaking = False
+        eng.config = {"telemetry": {"vision_polling_enabled": True}}
+        with patch("core.game_nav.UniversalGameNavigator.capture_viewport") as mock_cap, \
+             patch("core.game_triggers._is_game_process_actively_running", return_value=True), \
+             patch("core.game_triggers._dispatch_engine_proactive_prompt") as mock_disp, \
+             patch("core.game_triggers.random.random", return_value=0.0):
+            fired = cc.on_telemetry_event("space_sim", "UnderAttack", {"Target": "You"}, {"shields_up": True})
+            self.assertTrue(fired)
+            deadline = __import__("time").time() + 2.0
+            while not mock_disp.called and __import__("time").time() < deadline:
+                __import__("time").sleep(0.02)
+            self.assertTrue(mock_disp.called)
+            self.assertFalse(mock_cap.called)
+            self.assertFalse(eng.genai_client.models.generate_content.called)
 
     def test_browsing_games_tab_without_running_game_does_not_engage_game_mode_or_chitchat(self):
         """
@@ -250,7 +261,7 @@ class TestWorkOrderV2TelemetryAndScrubber(unittest.TestCase):
                             "elite_dangerous_64": {
                                 "display_name": "Elite Dangerous",
                                 "process_name": "EliteDangerous64.exe",
-                                "chitchat_settings": {"frequency": "high", "screen_peek": True},
+                                "chitchat_settings": {"frequency": "high"},
                                 "triggers": [
                                     {"id": "t1", "enabled": True, "event": "Docked", "action_type": "speak", "action_value": "Docked!"}
                                 ],

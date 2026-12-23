@@ -1321,8 +1321,6 @@ class CompanionChitChatManager:
         self._last_idle_topic_ts: float = time.time()
         self._last_route_dock_callout: Dict[str, Tuple[str, float]] = {}
         self._last_chat_relay_ts: float = 0.0
-        self._last_peek_ts: float = 0.0
-        self._last_peek_thumb: Optional[Any] = None
         self._last_event_ts: float = time.time()
         self._last_profanity_ts: float = 0.0
         self._session_chitchat_count: int = 0
@@ -1366,7 +1364,6 @@ class CompanionChitChatManager:
         if not isinstance(prof, dict):
             return {
                 "frequency": "off",
-                "screen_peek": False,
                 "allow_profanity": False,
                 "emotive_voice": False,
                 "topic_jokes": False,
@@ -1386,7 +1383,6 @@ class CompanionChitChatManager:
             freq = "off"
         return {
             "frequency": freq,
-            "screen_peek": bool(prof.get("chitchat_screen_peek", False)),
             "allow_profanity": bool(prof.get("chitchat_allow_profanity", False)),
             "emotive_voice": bool(prof.get("chitchat_emotive_voice", False)),
             "topic_jokes": bool(prof.get("chitchat_topic_jokes", False)),
@@ -1471,117 +1467,6 @@ class CompanionChitChatManager:
             if self._last_chitchat_ts > 0 and (time.time() - self._last_chitchat_ts) < self._next_cooldown_sec:
                 return False
         return True
-
-    def _describe_screen_peek(self, game_id: str) -> Dict[str, Any]:
-        """
-        100% genre-universal viewport glance for Companion Chit-Chat.
-        Returns `{"notable": bool, "urgent": bool, "scene": str}`.
-        Works for space sims, survival/horror (e.g. enemy hordes, stealth, weather),
-        RPGs, shooters, and open-world games alike; ignores pause/inventory menus.
-        """
-        empty = {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
-        client = None
-        if self.engine is not None:
-            client = getattr(self.engine, "genai_client", None) or getattr(self.engine, "client", None)
-        if client is None:
-            return empty
-        try:
-            import io as _io
-            import json as _json
-            import numpy as _np
-            from PIL import Image as _PILImage
-            from core.game_nav import UniversalGameNavigator
-            from core.api_telemetry import api_feature_context, make_image_part
-            from google.genai import types as genai_types
-
-            # Task 3 Safety Brake: honor `telemetry.vision_polling_enabled` (defaults False when no game active)
-            cfg = self.engine.config if (self.engine is not None and isinstance(getattr(self.engine, "config", None), dict)) else None
-            tel_cfg = (cfg or {}).get("telemetry") if isinstance(cfg, dict) else None
-            if isinstance(tel_cfg, dict) and tel_cfg.get("vision_polling_enabled") is False:
-                return empty
-            if not getattr(self.game_manager, "game_mode_enabled", False) or not _is_game_process_actively_running(self.game_manager, game_id):
-                if not (isinstance(tel_cfg, dict) and tel_cfg.get("vision_polling_enabled") is True and _is_game_process_actively_running(self.game_manager, game_id)):
-                    return empty
-
-            # Enforce minimum cooldown between Vision glances
-            min_peek_cd = float((tel_cfg or {}).get("vision_polling_cooldown_sec") or 15.0) if isinstance(tel_cfg, dict) else 15.0
-            now_ts = time.time()
-            with self._lock:
-                if self._last_peek_ts > 0 and (now_ts - self._last_peek_ts) < min_peek_cd:
-                    return empty
-
-            prof = self.game_manager.get_profile(game_id) or {}
-            game_name = prof.get("display_name") or game_id
-            nav = UniversalGameNavigator(client=client, target_process=prof.get("process_name") or "")
-            img_bytes, _, _ = nav.capture_viewport()
-            if not img_bytes:
-                return empty
-
-            # Pixel-diff gate: skip calling Gemini if the frame hasn't changed meaningfully (0 tokens on static HUD)
-            diff_thresh = float((tel_cfg or {}).get("vision_pixel_diff_threshold") or 3.5) if isinstance(tel_cfg, dict) else 3.5
-            try:
-                thumb = _PILImage.open(_io.BytesIO(img_bytes)).convert("L").resize((64, 36))
-                arr = _np.asarray(thumb, dtype=_np.float32)
-                with self._lock:
-                    prev_arr = self._last_peek_thumb
-                    if prev_arr is not None and prev_arr.shape == arr.shape:
-                        mad = float(_np.mean(_np.abs(arr - prev_arr)))
-                        if mad < diff_thresh:
-                            return empty
-                    self._last_peek_thumb = arr
-                    self._last_peek_ts = now_ts
-            except Exception:
-                with self._lock:
-                    self._last_peek_ts = now_ts
-
-            from core.model_discovery import get_configured_game_model, build_thinking_config
-            model, _ = get_configured_game_model(cfg, prefer_fast=True)
-            peek_prompt = (
-                f"You are glancing at a live gameplay frame of '{game_name}'. "
-                "Is this active gameplay (not a pause menu, settings screen, or loading screen) with something visually "
-                "notable, atmospheric, tense, or dangerous (e.g., enemy horde, ambush, stealth tension, boss, combat, "
-                "dramatic weather/scenery, multiple bright stars, neutron star jet cones, docking bay, cool landmark, low health)?\n"
-                "Return ONLY JSON: "
-                '{"notable": true/false, "urgent": true/false, "mood": "stealth"|"combat"|"awe"|"calm"|"celebration", "scene": "1 vivid short sentence describing what is visible, or empty string if menu/boring"}'
-            )
-            gen_kwargs: Dict[str, Any] = {
-                "response_mime_type": "application/json",
-                "temperature": 0.2,
-                "max_output_tokens": 256,
-            }
-            think_cfg = build_thinking_config(model, thinking_level="none")
-            if think_cfg is not None:
-                gen_kwargs["thinking_config"] = think_cfg
-            img_part = make_image_part(img_bytes, resolution="low", mime_type="image/jpeg")
-            with api_feature_context("agnostic_telemetry", "screen_peek", keep_latest_images=1):
-                resp = client.models.generate_content(
-                    model=model,
-                    contents=[img_part, peek_prompt],
-                    config=genai_types.GenerateContentConfig(**gen_kwargs),
-                )
-            raw = (getattr(resp, "text", None) or "").strip()
-            if raw.startswith("```"):
-                raw = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", raw, flags=re.DOTALL).strip()
-            try:
-                parsed = _json.loads(raw)
-                if isinstance(parsed, dict):
-                    scene = str(parsed.get("scene") or "").strip()[:240]
-                    mood = str(parsed.get("mood") or "calm").strip().lower()
-                    if mood not in ("stealth", "combat", "awe", "calm", "celebration"):
-                        mood = "calm"
-                    return {
-                        "notable": bool(parsed.get("notable", bool(scene))),
-                        "urgent": bool(parsed.get("urgent", False)),
-                        "mood": mood,
-                        "scene": scene,
-                    }
-            except Exception:
-                if raw and not raw.lstrip().startswith("{"):
-                    return {"notable": True, "urgent": False, "mood": "calm", "scene": raw[:240]}
-            return empty
-        except Exception as e:
-            logger.debug("[CHITCHAT] Screen peek skipped: %s", e)
-            return empty
 
     @staticmethod
     def _resolve_emotive_cue(
@@ -3065,6 +2950,77 @@ class CompanionChitChatManager:
                 )
             else:
                 bits.append(f"Our hired NPC fighter pilot{crew_part} just launched in our Ship-Launched Fighter")
+        if ev_type_low == "underattack":
+            ua_target = str(ev.get("Target") or "").strip().lower()
+            if ua_target == "fighter":
+                bits.append("Our deployed Ship-Launched Fighter is taking hostile fire")
+            elif ua_target == "mothership":
+                bits.append("Our mothership is taking hostile fire while we are flying the fighter")
+            else:
+                bits.append("Our ship is taking hostile fire")
+        if ev_type_low == "shieldstate":
+            if ev.get("ShieldsUp") is False:
+                bits.append("Our shields just went offline!")
+            elif ev.get("ShieldsUp") is True:
+                bits.append("Our shields are back online")
+        if ev_type_low == "bounty":
+            b_ship = str(ev.get("Target_Localised") or ev.get("Target") or "").strip()
+            b_reward = ev.get("TotalReward")
+            if b_reward is None:
+                b_reward = ev.get("Reward")
+            if b_ship:
+                b_msg = f"Hostile {b_ship} destroyed"
+                try:
+                    b_val = int(b_reward) if b_reward is not None else 0
+                    if b_val > 0:
+                        b_msg += f" (bounty {b_val:,} Cr)"
+                except (TypeError, ValueError):
+                    pass
+                bits.append(b_msg)
+        if ev_type_low in ("underattack", "hulldamage", "shieldstate", "heatwarning", "heatdamage", "fighterdestroyed"):
+            own_parts: List[str] = []
+            if "shields_up" in st and isinstance(st.get("shields_up"), bool):
+                own_parts.append("shields online" if st["shields_up"] else "shields DOWN")
+            hull_val = st.get("hull_health")
+            if isinstance(hull_val, (int, float)) and not isinstance(hull_val, bool):
+                own_parts.append(f"hull {round(float(hull_val) * 100)}%")
+            if st.get("overheating"):
+                own_parts.append("overheating")
+            if own_parts:
+                bits.append("Own ship: " + ", ".join(own_parts))
+            t_ship = str(st.get("target_ship") or "").strip() if st.get("target_locked") else ""
+            if t_ship:
+                t_parts = [t_ship]
+                t_pilot = str(st.get("target_pilot") or "").strip()
+                t_rank = str(st.get("target_rank") or "").strip()
+                t_legal = str(st.get("target_legal_status") or "").strip()
+                t_sub = str(st.get("target_subsystem") or "").strip()
+                t_sh = st.get("target_shield_pct")
+                t_hu = st.get("target_hull_pct")
+                if t_pilot:
+                    t_parts.append(f"pilot={t_pilot}")
+                if t_rank:
+                    t_parts.append(f"rank={t_rank}")
+                if isinstance(t_sh, (int, float)) and not isinstance(t_sh, bool):
+                    t_parts.append(f"shields={round(float(t_sh))}%")
+                if isinstance(t_hu, (int, float)) and not isinstance(t_hu, bool):
+                    t_parts.append(f"hull={round(float(t_hu))}%")
+                if t_legal:
+                    t_parts.append(f"status={t_legal}")
+                if t_sub:
+                    t_parts.append(f"subsystem={t_sub}")
+                bits.append("Currently locked target (sensors): " + ", ".join(t_parts))
+                bits.append(
+                    f"STRICT COMBAT GROUNDING: Sensors confirm our locked target is a {t_ship} "
+                    "(incoming fire may be from this contact or another nearby hostile). "
+                    "NEVER invent or guess a different ship class/model or specific enemy weapon types not listed in telemetry"
+                )
+            else:
+                bits.append(
+                    "STRICT COMBAT GROUNDING: No enemy ship model is confirmed on sensors — "
+                    "refer only to 'hostile(s)' or 'incoming fire'; NEVER invent or guess a specific ship model "
+                    "(e.g. Imperial Cutter, Python, Anaconda) or specific enemy weapon types"
+                )
         if ev.get("Message_Localised") and ev.get("From"):
             bits.append(f"Incoming hail from {ev.get('From')}: {str(ev.get('Message_Localised'))[:90]}")
         return ", ".join(bits)
@@ -3472,9 +3428,28 @@ class CompanionChitChatManager:
                     is_own_crew = True
 
             now = time.time()
-            # Normalize by pilot name (fallback to ship) so cycling back onto "Bob Jones" never repeats this session
+            # Normalize by pilot name (fallback to ship) so cycling back onto "Bob Jones" never repeats this session;
+            # include ship class for generic CZ/military/authority role labels so distinct ship classes still get called out.
             norm_pilot = re.sub(r"\s+", " ", pilot.lower()).strip() if pilot else ""
-            target_key = norm_pilot or f"ship:{ship.lower()}"
+            generic_role_labels = {
+                "imperial navy vessel",
+                "federal navy ship",
+                "alliance defence force",
+                "system defence force",
+                "system authority vessel",
+                "internal security service",
+                "allied police forces",
+                "federal security service",
+            }
+            generic_role_prefixes = ("spec ops", "warzone ", "combat ", "patrol ")
+            is_generic_role = bool(
+                norm_pilot
+                and (norm_pilot in generic_role_labels or norm_pilot.startswith(generic_role_prefixes))
+            )
+            if is_generic_role:
+                target_key = f"{norm_pilot}|{ship.lower()}" if ship else norm_pilot
+            else:
+                target_key = norm_pilot or f"ship:{ship.lower()}"
 
             with self._lock:
                 scan_log = self._load_session_scan_log(game_id)
@@ -3680,9 +3655,6 @@ class CompanionChitChatManager:
                 slf_redeployed_after_loss=slf_redeployed_after_loss,
                 emergency_drop_reason=emerg_reason,
             )
-            # Only run Screen Peek on scenic / urgent moments (skip on Jokes, Facts & News so stars don't hijack the topic!)
-            want_peek = bool(settings["screen_peek"]) and (is_combat_or_urgent_ev or angle == "scenic_observation")
-            peek = self._describe_screen_peek(game_id) if want_peek else {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
             with self._lock:
                 self._pending_history_tag = (game_id, angle, time.time())
             if angle == "game_news" and news_item and hasattr(self.game_manager, "record_chitchat_history"):
@@ -3691,13 +3663,13 @@ class CompanionChitChatManager:
                 game_id,
                 ctx_note,
                 settings,
-                screen_note=peek.get("scene", ""),
-                urgent=bool(peek.get("urgent", False) or is_emerg_drop),
+                screen_note="",
+                urgent=bool(is_emerg_drop),
                 banter_angle=angle,
                 theme_seed=theme_seed,
                 event_type=event_type,
                 state_snapshot=state_snapshot,
-                peek_mood=peek.get("mood", "calm"),
+                peek_mood="combat" if is_combat_or_urgent_ev else "calm",
                 news_item=news_item,
                 ext_ctx=ext_ctx,
             )
@@ -3749,30 +3721,6 @@ class CompanionChitChatManager:
                 continue
 
             adapter = getattr(self.game_manager, "active_telemetry_adapter", None)
-            has_live_tel = bool(adapter and hasattr(adapter, "is_active") and adapter.is_active())
-
-            # Vision-only games (e.g. survival/open-world games with no telemetry file) use the faster
-            # randomized cooldown cadence when Screen Peek is enabled so Soleneth can spot threats in time.
-            if not has_live_tel and settings["screen_peek"]:
-                peek = self._describe_screen_peek(active_id)
-                if not peek.get("notable"):
-                    continue
-                with self._lock:
-                    self._last_chitchat_ts = time.time()
-                    self._session_chitchat_count += 1
-                    self._roll_timers_locked(settings["frequency"])
-                prof = self.game_manager.get_profile(active_id) or {}
-                gname = prof.get("display_name") or active_id
-                prompt = self._build_chitchat_prompt(
-                    active_id,
-                    f"Live visual observation while playing {gname}",
-                    settings,
-                    screen_note=peek.get("scene", ""),
-                    urgent=bool(peek.get("urgent", False)),
-                    peek_mood=peek.get("mood", "calm"),
-                )
-                _dispatch_engine_proactive_prompt(self.engine, prompt)
-                continue
 
             # Idle topic cadence (Jokes, Lore/Facts, Relevant Info) runs on its own timer so frequent
             # jump/scan telemetry events never starve it; only require a brief 30s breathing gap after recent speech.
@@ -3896,22 +3844,16 @@ class CompanionChitChatManager:
                     ctx_parts.append(f"Active event progress: {active_ev_summary}")
                 if recent_log:
                     ctx_parts.append(f"Recent discovery: {recent_log}")
-            prefer_peek = bool(ext_ctx and ext_ctx.get("prefer_screen_peek"))
-            want_peek = bool(settings["screen_peek"]) and (
-                angle == "scenic_observation"
-                or (prefer_peek and angle in ("goal_checkin", "recent_discovery_callback"))
-            )
-            peek = self._describe_screen_peek(active_id) if want_peek else {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
             prompt = self._build_chitchat_prompt(
                 active_id,
                 " | ".join(ctx_parts),
                 settings,
-                screen_note=peek.get("scene", ""),
-                urgent=bool(peek.get("urgent", False)),
+                screen_note="",
+                urgent=False,
                 banter_angle=angle,
                 theme_seed=theme_seed,
                 state_snapshot=st,
-                peek_mood=peek.get("mood", "calm"),
+                peek_mood="calm",
                 news_item=news_item,
                 ext_ctx=ext_ctx,
             )

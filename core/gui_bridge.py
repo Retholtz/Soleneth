@@ -5966,7 +5966,6 @@ class GuiBridge:
         self,
         game_id: str,
         frequency: str = "off",
-        screen_peek: Any = False,
         allow_profanity: Any = False,
         emotive_voice: Any = False,
         topic_jokes: Any = False,
@@ -5985,7 +5984,6 @@ class GuiBridge:
         return self.game_mgr.set_chitchat_settings(
             game_id=game_id,
             frequency=frequency,
-            screen_peek=bool(screen_peek),
             allow_profanity=bool(allow_profanity),
             emotive_voice=bool(emotive_voice),
             topic_jokes=bool(topic_jokes),
@@ -15656,7 +15654,7 @@ class GuiBridge:
             if isinstance(cc_patch, dict):
                 cur_cc = self.game_mgr.get_chitchat_settings(gid)
                 allowed_cc = (
-                    "frequency", "screen_peek", "allow_profanity", "emotive_voice",
+                    "frequency", "allow_profanity", "emotive_voice",
                     "topic_jokes", "topic_facts", "topic_relevant", "topic_pop_culture",
                     "chat_local", "chat_system", "chat_npc",
                     "chat_squadron", "chat_player", "chat_translate", "ship_scan",

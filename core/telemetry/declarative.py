@@ -1280,6 +1280,21 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                 if event_type not in target_events:
                     continue
 
+                match_eq = handler.get("match_equals")
+                if isinstance(match_eq, dict) and match_eq:
+                    matched = True
+                    for mk, mv in match_eq.items():
+                        actual = ev.get(mk)
+                        if isinstance(mv, bool):
+                            if actual is not mv:
+                                matched = False
+                                break
+                        elif isinstance(actual, bool) or actual != mv:
+                            matched = False
+                            break
+                    if not matched:
+                        continue
+
                 # 1. Fixed constant state updates
                 for k, v in (handler.get("constants") or {}).items():
                     self.state[k] = v

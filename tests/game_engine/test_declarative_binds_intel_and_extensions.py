@@ -1114,12 +1114,11 @@ class TestTypedMacroSchemaAndAdHocSequenceTool(unittest.TestCase):
             te.stop()
 
             # Chit-Chat settings persist and build profanity + emotive-voice prompts when enabled
-            cc_res = mgr.set_chitchat_settings(gid, frequency="occasional", screen_peek=True, allow_profanity=True, emotive_voice=True)
+            cc_res = mgr.set_chitchat_settings(gid, frequency="occasional", allow_profanity=True, emotive_voice=True)
             self.assertTrue(cc_res["success"])
             saved_cc = mgr.get_chitchat_settings(gid)
             self.assertEqual(saved_cc, {
                 "frequency": "occasional",
-                "screen_peek": True,
                 "allow_profanity": True,
                 "emotive_voice": True,
                 "topic_jokes": False,
@@ -1606,7 +1605,6 @@ class TestProjectTrackerConstructionPOIAndCargoManifest(unittest.TestCase):
             res_set = mgr.set_chitchat_settings(
                 gid,
                 frequency="chatty",
-                screen_peek=False,
                 allow_profanity=True,
                 emotive_voice=True,
                 topic_jokes=True,

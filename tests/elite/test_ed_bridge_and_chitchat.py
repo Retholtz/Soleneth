@@ -157,7 +157,6 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
                             "elite_dangerous_64": {
                                 "display_name": "Elite Dangerous",
                                 "chitchat_frequency": "chatty",
-                                "chitchat_screen_peek": True,
                                 "chitchat_ship_scan": True,
                                 "keybinds": {},
                             }
@@ -175,7 +174,7 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
                 self.assertTrue(res_off.skip_llm)
                 st_off = ge.manager.get_chitchat_settings("elite_dangerous_64")
                 self.assertEqual(st_off["frequency"], "off")
-                self.assertTrue(st_off["screen_peek"])
+                self.assertNotIn("screen_peek", st_off)
                 self.assertTrue(st_off["ship_scan"])
 
                 res_on = ge.intercept_voice_turn("Resume Chit Chat")
@@ -2140,6 +2139,255 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
                 self.assertFalse(ok_red2)
 
             tracker.close()
+
+    def test_shiptargeted_persists_normalizes_resets_and_match_equals_bool_strict(self):
+        from core.telemetry.declarative import DeclarativeFileTelemetryAdapter
+
+        mod_path = Path(__file__).resolve().parents[2] / "assets" / "game_modules" / "elite_dangerous" / "module.json"
+        mod_cfg = json.loads(mod_path.read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            adapter = DeclarativeFileTelemetryAdapter(
+                game_id="elite_dangerous_64",
+                profile={"telemetry": mod_cfg["telemetry"]},
+                journal_dir=tmpdir,
+            )
+
+            # Stage 0: Vulture locked
+            adapter._parse_event_line(json.dumps({
+                "event": "ShipTargeted",
+                "TargetLocked": True,
+                "Ship": "vulture",
+                "Ship_Localised": "Vulture",
+                "ScanStage": 0,
+            }))
+            st = adapter.get_state()
+            self.assertTrue(st["target_locked"])
+            self.assertEqual(st["target_ship"], "Vulture")
+            self.assertIsNone(st["target_pilot"])
+
+            # Stage 3: Full scan data populates
+            adapter._parse_event_line(json.dumps({
+                "event": "ShipTargeted",
+                "TargetLocked": True,
+                "Ship": "vulture",
+                "Ship_Localised": "Vulture",
+                "ScanStage": 3,
+                "PilotName": "$npc_name_decorate:#name=Spec Ops Wing Delta;",
+                "PilotName_Localised": "Spec Ops Wing Delta",
+                "PilotRank": "Elite",
+                "ShieldHealth": 64.5,
+                "HullHealth": 88.2,
+                "Faction": "Aisling's Angels",
+                "LegalStatus": "Lawless",
+                "Bounty": 125000,
+                "Subsystem": "$int_powerplant_size4_class5_name;",
+                "Subsystem_Localised": "Power Plant",
+                "SubsystemHealth": 73.0,
+            }))
+            st = adapter.get_state()
+            self.assertEqual(st["target_pilot"], "Spec Ops Wing Delta")
+            self.assertEqual(st["target_rank"], "Elite")
+            self.assertAlmostEqual(st["target_shield_pct"], 64.5)
+            self.assertAlmostEqual(st["target_hull_pct"], 88.2)
+            self.assertEqual(st["target_faction"], "Aisling's Angels")
+            self.assertEqual(st["target_legal_status"], "Lawless")
+            self.assertEqual(st["target_bounty"], 125000)
+            self.assertEqual(st["target_subsystem"], "Power Plant")
+            self.assertAlmostEqual(st["target_subsystem_health"], 73.0)
+
+            # New target Stage 0 without Ship_Localised normalizes name and clears old target stats
+            adapter._parse_event_line(json.dumps({
+                "event": "ShipTargetted",
+                "TargetLocked": True,
+                "Ship": "empire_courier",
+                "ScanStage": 0,
+            }))
+            st = adapter.get_state()
+            self.assertTrue(st["target_locked"])
+            self.assertEqual(st["target_ship"], "Imperial Courier")
+            self.assertIsNone(st["target_pilot"])
+            self.assertIsNone(st["target_rank"])
+            self.assertIsNone(st["target_shield_pct"])
+            self.assertIsNone(st["target_hull_pct"])
+            self.assertIsNone(st["target_faction"])
+            self.assertIsNone(st["target_legal_status"])
+            self.assertIsNone(st["target_bounty"])
+            self.assertIsNone(st["target_subsystem"])
+            self.assertIsNone(st["target_subsystem_health"])
+
+            # Bool strictness: ScanStage=False must NOT trigger Stage 0 reset
+            adapter._parse_event_line(json.dumps({
+                "event": "ShipTargeted",
+                "TargetLocked": True,
+                "Ship": "empire_courier",
+                "ScanStage": 1,
+                "PilotName_Localised": "CMDR Test",
+            }))
+            adapter._parse_event_line(json.dumps({
+                "event": "ShipTargeted",
+                "TargetLocked": True,
+                "Ship": "empire_courier",
+                "ScanStage": False,
+            }))
+            self.assertEqual(adapter.get_state()["target_pilot"], "CMDR Test")
+
+            # Bool strictness: TargetLocked=0 must NOT match TargetLocked=false unlock handler
+            adapter._parse_event_line(json.dumps({
+                "event": "ShipTargeted",
+                "TargetLocked": 0,
+            }))
+            self.assertTrue(adapter.get_state()["target_locked"])
+            self.assertEqual(adapter.get_state()["target_ship"], "Imperial Courier")
+
+            # Explicit TargetLocked=false clears everything
+            adapter._parse_event_line(json.dumps({
+                "event": "ShipTargeted",
+                "TargetLocked": False,
+            }))
+            st = adapter.get_state()
+            self.assertFalse(st["target_locked"])
+            self.assertIsNone(st["target_ship"])
+            self.assertIsNone(st["target_pilot"])
+
+            # Instance-change events clear target state
+            for ev_name in ("SupercruiseEntry", "FSDJump", "Docked", "Died"):
+                adapter._parse_event_line(json.dumps({
+                    "event": "ShipTargeted",
+                    "TargetLocked": True,
+                    "Ship": "vulture",
+                    "Ship_Localised": "Vulture",
+                    "ScanStage": 0,
+                }))
+                self.assertTrue(adapter.get_state()["target_locked"])
+                adapter._parse_event_line(json.dumps({"event": ev_name}))
+                st = adapter.get_state()
+                self.assertFalse(st["target_locked"], msg=f"{ev_name} did not clear target_locked")
+                self.assertIsNone(st["target_ship"], msg=f"{ev_name} did not clear target_ship")
+
+    def test_underattack_enrichment_grounds_in_locked_target_telemetry(self):
+        from core.game_triggers import CompanionChitChatManager
+
+        mgr = MagicMock()
+        cc = CompanionChitChatManager(mgr, engine=None)
+        cc.stop()
+
+        ctx_locked = cc._enrich_event_context(
+            "UnderAttack",
+            {"Target": "You"},
+            {
+                "star_system": "Karid",
+                "shields_up": True,
+                "hull_health": 0.92,
+                "target_locked": True,
+                "target_ship": "Vulture",
+                "target_pilot": "Spec Ops Wing Delta",
+                "target_rank": "Elite",
+                "target_shield_pct": 45.0,
+                "target_hull_pct": 80.0,
+                "target_legal_status": "Lawless",
+                "target_subsystem": "Power Plant",
+            },
+        )
+        self.assertIn("taking hostile fire", ctx_locked)
+        self.assertIn("Own ship: shields online, hull 92%", ctx_locked)
+        self.assertIn("Currently locked target (sensors): Vulture", ctx_locked)
+        self.assertIn("STRICT COMBAT GROUNDING: Sensors confirm our locked target is a Vulture", ctx_locked)
+
+        ctx_unlocked = cc._enrich_event_context(
+            "UnderAttack",
+            {"Target": "You"},
+            {"star_system": "Karid", "shields_up": False, "hull_health": 0.55, "target_locked": False},
+        )
+        self.assertIn("Own ship: shields DOWN, hull 55%", ctx_unlocked)
+        self.assertIn("No enemy ship model is confirmed on sensors", ctx_unlocked)
+        self.assertIn("NEVER invent or guess a specific ship model", ctx_unlocked)
+
+        ctx_fighter = cc._enrich_event_context(
+            "UnderAttack",
+            {"Target": "Fighter"},
+            {"star_system": "Karid", "target_locked": False},
+        )
+        self.assertIn("Ship-Launched Fighter is taking hostile fire", ctx_fighter)
+
+    def test_cz_generic_shiptargeted_dedup_allows_distinct_ships_while_named_pilot_dedups(self):
+        from core.game_triggers import CompanionChitChatManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prof_path = Path(tmpdir) / "games.json"
+            prof_path.write_text(
+                json.dumps({
+                    "active_profile": "elite_dangerous_64",
+                    "profiles": {
+                        "elite_dangerous_64": {
+                            "display_name": "Elite Dangerous",
+                            "process_name": "EliteDangerous64.exe",
+                            "chitchat_frequency": "chatty",
+                            "chitchat_ship_scan": True,
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            ge = GameEngine(profiles_path=str(prof_path))
+            ge.manager.game_mode_enabled = True
+            ge.engine = MagicMock(is_running=True)
+            cc = CompanionChitChatManager(ge.manager, engine=ge.engine, scan_log_dir=tmpdir)
+            cc.stop()
+            try:
+                with patch("core.game_triggers._is_game_process_actively_running", return_value=True), \
+                     patch.object(cc, "_dispatch_or_defer_chat_prompt", return_value=True) as mock_disp:
+                    # 1. Generic CZ role label with Vulture -> dispatched
+                    self.assertTrue(cc.on_telemetry_event("elite_dangerous_64", "ShipTargeted", {
+                        "TargetLocked": True,
+                        "ScanStage": 3,
+                        "PilotName_Localised": "Imperial Navy Vessel",
+                        "Ship": "vulture",
+                        "Ship_Localised": "Vulture",
+                        "LegalStatus": "Lawless",
+                    }, {}))
+                    # 2. Same generic CZ label with Python -> ALSO dispatched (distinct ship)
+                    cc._last_ship_scan_ts = 0.0
+                    self.assertTrue(cc.on_telemetry_event("elite_dangerous_64", "ShipTargeted", {
+                        "TargetLocked": True,
+                        "ScanStage": 3,
+                        "PilotName_Localised": "Imperial Navy Vessel",
+                        "Ship": "python",
+                        "Ship_Localised": "Python",
+                        "LegalStatus": "Lawless",
+                    }, {}))
+                    # 3. Same generic CZ label with Vulture again -> suppressed
+                    cc._last_ship_scan_ts = 0.0
+                    self.assertFalse(cc.on_telemetry_event("elite_dangerous_64", "ShipTargeted", {
+                        "TargetLocked": True,
+                        "ScanStage": 3,
+                        "PilotName_Localised": "Imperial Navy Vessel",
+                        "Ship": "vulture",
+                        "Ship_Localised": "Vulture",
+                        "LegalStatus": "Lawless",
+                    }, {}))
+                    # 4. Named pilot "Bob Jones" -> dispatched once, suppressed on repeat even with different ship
+                    cc._last_ship_scan_ts = 0.0
+                    self.assertTrue(cc.on_telemetry_event("elite_dangerous_64", "ShipTargeted", {
+                        "TargetLocked": True,
+                        "ScanStage": 3,
+                        "PilotName_Localised": "Bob Jones",
+                        "Ship": "cobra_mkiii",
+                        "Ship_Localised": "Cobra MkIII",
+                        "LegalStatus": "Wanted",
+                    }, {}))
+                    cc._last_ship_scan_ts = 0.0
+                    self.assertFalse(cc.on_telemetry_event("elite_dangerous_64", "ShipTargeted", {
+                        "TargetLocked": True,
+                        "ScanStage": 3,
+                        "PilotName_Localised": "Bob Jones",
+                        "Ship": "python",
+                        "Ship_Localised": "Python",
+                        "LegalStatus": "Wanted",
+                    }, {}))
+                    self.assertEqual(mock_disp.call_count, 3)
+            finally:
+                ge.stop()
 
 
 if __name__ == "__main__":

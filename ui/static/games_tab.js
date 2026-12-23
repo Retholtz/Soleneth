@@ -1106,7 +1106,6 @@ function renderActiveGameDetail() {
 
     // Companion Chit-Chat Controls
     const ccFreq = document.getElementById('select-game-chitchat-freq');
-    const ccScreen = document.getElementById('chk-game-chitchat-screen');
     const ccProfanity = document.getElementById('chk-game-chitchat-profanity');
     const ccEmotive = document.getElementById('chk-game-chitchat-emotive');
     const ccJokes = document.getElementById('chk-game-chitchat-jokes');
@@ -1122,7 +1121,6 @@ function renderActiveGameDetail() {
     const ccChatTranslate = document.getElementById('chk-game-chat-translate');
     const ccStatus = document.getElementById('chitchat-save-status');
     if (ccFreq) ccFreq.value = profile.chitchat_frequency || 'off';
-    if (ccScreen) ccScreen.checked = Boolean(profile.chitchat_screen_peek);
     if (ccProfanity) ccProfanity.checked = Boolean(profile.chitchat_allow_profanity);
     if (ccEmotive) ccEmotive.checked = Boolean(profile.chitchat_emotive_voice);
     if (ccJokes) ccJokes.checked = Boolean(profile.chitchat_topic_jokes);
@@ -3802,7 +3800,6 @@ function initGamesTabEvents() {
     const persistChitChat = async () => {
         if (!activeGameId || !window.pywebview?.api?.set_game_chitchat_settings) return;
         const freqEl = document.getElementById('select-game-chitchat-freq');
-        const scrEl = document.getElementById('chk-game-chitchat-screen');
         const profEl = document.getElementById('chk-game-chitchat-profanity');
         const emoEl = document.getElementById('chk-game-chitchat-emotive');
         const jokesEl = document.getElementById('chk-game-chitchat-jokes');
@@ -3821,7 +3818,6 @@ function initGamesTabEvents() {
             const res = await window.pywebview.api.set_game_chitchat_settings(
                 activeGameId,
                 freqEl ? freqEl.value : 'off',
-                Boolean(scrEl && scrEl.checked),
                 Boolean(profEl && profEl.checked),
                 Boolean(emoEl && emoEl.checked),
                 Boolean(jokesEl && jokesEl.checked),
@@ -3840,7 +3836,6 @@ function initGamesTabEvents() {
                 const prof = currentGamesData?.profiles?.[activeGameId];
                 if (prof) {
                     prof.chitchat_frequency = res.frequency;
-                    prof.chitchat_screen_peek = res.screen_peek;
                     prof.chitchat_allow_profanity = res.allow_profanity;
                     prof.chitchat_emotive_voice = res.emotive_voice;
                     prof.chitchat_topic_jokes = res.topic_jokes;
@@ -3865,7 +3860,6 @@ function initGamesTabEvents() {
         }
     };
     document.getElementById('select-game-chitchat-freq')?.addEventListener('change', persistChitChat);
-    document.getElementById('chk-game-chitchat-screen')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chitchat-profanity')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chitchat-emotive')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chitchat-jokes')?.addEventListener('change', persistChitChat);

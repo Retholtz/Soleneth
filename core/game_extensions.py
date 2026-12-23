@@ -177,7 +177,6 @@ class GameExtension:
             "suppress_cargo_grounding": bool,     # hides ship cargo hold grounding
             "suppress_route_grounding": bool,     # hides ship route plotter grounding
             "suppress_ship_status_context": bool, # omits empty-cargo summary in idle loop
-            "prefer_screen_peek": bool,           # allows screen peek on relevant idle turns
         }
         Return None for default behavior.
         """
