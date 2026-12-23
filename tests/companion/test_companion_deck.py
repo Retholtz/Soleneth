@@ -560,11 +560,32 @@ class TestCompanionDeck(unittest.TestCase):
         self.assertEqual([t["widget"] for t in tabs], ["hud", "controls", "inventory", "plotter", "projects"])
 
     def test_crimson_desert_companion_tabs_resolution(self):
+        mod_root = os.path.join(self.test_dir, "mod_root_cd")
+        sample_dir = os.path.join(mod_root, "sample_rpg")
+        os.makedirs(sample_dir, exist_ok=True)
+        with open(os.path.join(sample_dir, "module.json"), "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "module_id": "sample_rpg",
+                    "display_name": "Sample RPG",
+                    "companion_tabs": [
+                        {
+                            "id": "quest",
+                            "label": "Current Quest",
+                            "icon": "📜",
+                            "widget": "objectives",
+                            "source": "active_quests_and_scratchpad",
+                        }
+                    ],
+                },
+                f,
+            )
         profiles_path = os.path.join(self.test_dir, "gm_profiles_cd.json")
         with open(profiles_path, "w", encoding="utf-8") as f:
             json.dump({"active_profile": "", "profiles": {}}, f)
         gm = GameManager(profiles_path=profiles_path)
-        tabs = gm.get_companion_tabs("crimson_desert")
+        with patch("core.game_modules.get_game_modules_dirs", return_value=[mod_root]):
+            tabs = gm.get_companion_tabs("sample_rpg")
         self.assertEqual([t["id"] for t in tabs], ["hud", "quest"])
         self.assertEqual(tabs[1]["widget"], "objectives")
         self.assertEqual(tabs[1]["source"], "active_quests_and_scratchpad")
@@ -596,6 +617,30 @@ class TestCompanionDeck(unittest.TestCase):
         self.dummy_game_mgr.ed_plotter.get_snapshot.assert_not_called()
 
     def test_live_game_switch_broadcasts_tabs_updated(self):
+        from core.game_modules import get_game_modules_dirs
+
+        mod_root = os.path.join(self.test_dir, "mod_root_switch")
+        cd_dir = os.path.join(mod_root, "crimson_desert")
+        os.makedirs(cd_dir, exist_ok=True)
+        with open(os.path.join(cd_dir, "module.json"), "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "module_id": "crimson_desert",
+                    "display_name": "Crimson Desert",
+                    "companion_tabs": [
+                        {
+                            "id": "quest",
+                            "label": "Current Quest",
+                            "icon": "📜",
+                            "widget": "objectives",
+                            "source": "active_quests_and_scratchpad",
+                        }
+                    ],
+                },
+                f,
+            )
+        search_dirs = list(get_game_modules_dirs()) + [mod_root]
+
         port = _find_free_port()
         self.bridge.set_companion_deck_enabled(True, port=port)
         ws_base = f"ws://127.0.0.1:{port}"
@@ -621,7 +666,8 @@ class TestCompanionDeck(unittest.TestCase):
                     self.assertEqual(quest_data["active_quest"], "Defend Hernand Square")
                     self.assertIn("Speak with Oongka at the tavern", quest_data["objectives"])
 
-        asyncio.run(_run())
+        with patch("core.game_modules.get_game_modules_dirs", return_value=search_dirs):
+            asyncio.run(_run())
 
     def test_cargo_source_does_not_leak_ttrpg_inventory_when_in_game_workspace(self):
         from core.companion_server import resolve_companion_tab_data

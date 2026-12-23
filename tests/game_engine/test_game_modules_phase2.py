@@ -86,18 +86,63 @@ class TestLocalhostHttpTelemetryProvider(unittest.TestCase):
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
         try:
-            msfs_prof = build_telemetry_profile_from_module("msfs_2024")
-            self.assertIsNotNone(msfs_prof)
-            self.assertEqual(msfs_prof.provider_type, "localhost_http")
-            msfs_prof = msfs_prof.model_copy(
-                update={"http_endpoint": f"http://127.0.0.1:{port}/api/sim/info"}
-            )
-            frame = LocalhostHttpTelemetryProvider(msfs_prof).poll()
-            self.assertIsNotNone(frame)
-            self.assertAlmostEqual(frame.vitals["fuel_pct"], 0.12, places=2)
-            self.assertIn("low_fuel", frame.states)
-            self.assertEqual(frame.resources["indicated_altitude_ft"], 14500)
-            self.assertEqual(frame.resources["ground_speed_kts"], 215)
+            with tempfile.TemporaryDirectory() as tmp:
+                msfs_dir = Path(tmp) / "msfs"
+                msfs_dir.mkdir()
+                msfs_mod = {
+                    "schema_version": 1,
+                    "module_id": "msfs",
+                    "display_name": "Microsoft Flight Simulator",
+                    "game_ids": ["msfs", "msfs_2020", "msfs_2024"],
+                    "telemetry": {
+                        "provider_type": "localhost_http",
+                        "poll_interval_sec": 1.0,
+                        "http_endpoint": f"http://127.0.0.1:{port}/api/sim/info",
+                        "http_timeout_sec": 1.5,
+                        "vital_mappings": {
+                            "fuel_pct": {
+                                "path": "fuel_total_percent",
+                                "scale_if_gt_1": 100.0,
+                            }
+                        },
+                        "resource_mappings": {
+                            "indicated_altitude_ft": "indicated_altitude",
+                            "ground_speed_kts": "ground_speed",
+                            "heading_deg": "heading",
+                            "vertical_speed_fpm": "vertical_speed",
+                            "on_ground": "on_ground",
+                        },
+                        "threshold_state_rules": [
+                            {
+                                "path": "fuel_pct",
+                                "op": "<",
+                                "value": 0.15,
+                                "state": "low_fuel",
+                            }
+                        ],
+                        "alert_rules": {
+                            "state_low_fuel": {
+                                "priority": 80,
+                                "critical": True,
+                                "prompt": "Co-pilot alert: Aircraft fuel reserves below 15%. Warn the pilot briefly.",
+                            }
+                        },
+                    },
+                }
+                (msfs_dir / "module.json").write_text(json.dumps(msfs_mod), encoding="utf-8")
+
+                msfs_prof = build_telemetry_profile_from_module("msfs_2024", extra_dirs=[tmp])
+                self.assertIsNotNone(msfs_prof)
+                self.assertEqual(msfs_prof.provider_type, "localhost_http")
+                msfs_prof = msfs_prof.model_copy(
+                    update={"http_endpoint": f"http://127.0.0.1:{port}/api/sim/info"}
+                )
+                frame = LocalhostHttpTelemetryProvider(msfs_prof).poll()
+                self.assertIsNotNone(frame)
+                self.assertAlmostEqual(frame.vitals["fuel_pct"], 0.12, places=2)
+                self.assertIn("low_fuel", frame.states)
+                self.assertEqual(frame.resources["indicated_altitude_ft"], 14500)
+                self.assertEqual(frame.resources["ground_speed_kts"], 215)
         finally:
             server.shutdown()
             server.server_close()

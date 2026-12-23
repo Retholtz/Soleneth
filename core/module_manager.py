@@ -156,6 +156,7 @@ class ModuleManager:
         on_modules_updated: Optional[Callable[[Dict[str, Any]], None]] = None,
         http_fetcher: Optional[Callable[[str, float], bytes]] = None,
         cache_path: Optional[str] = None,
+        auto_update_setter: Optional[Callable[[str, bool], None]] = None,
     ):
         self._config_getter = config_getter
         self._extra_dirs = list(extra_dirs or [])
@@ -163,11 +164,65 @@ class ModuleManager:
         self._on_modules_updated = on_modules_updated
         self._http_fetcher = http_fetcher or self._default_http_fetch
         self._cache_path = cache_path
+        self._auto_update_setter = auto_update_setter
+        self._auto_update_overrides: Dict[str, bool] = {}
         self._lock = threading.RLock()
         self._repo_cache: Optional[List[Dict[str, Any]]] = None
         self._repo_cache_ts: float = 0.0
         self._repo_cache_url: str = ""
         self._bg_refresh_inflight: bool = False
+
+    @staticmethod
+    def _normalize_auto_update_key(package_id: str, game_id: str = "") -> str:
+        raw = str(package_id or "").strip().lower()
+        if "/" in raw:
+            parts = raw.split("/", 1)
+            g = _normalize_id(parts[0])
+            a = _normalize_id(parts[1])
+            if g and a:
+                return f"{g}/{a}"
+        return _normalize_id(raw or game_id)
+
+    def get_auto_update_map(self) -> Dict[str, bool]:
+        result: Dict[str, bool] = {}
+        if callable(self._config_getter):
+            try:
+                cfg = self._config_getter() or {}
+                raw_map = (cfg.get("modules") or {}).get("auto_update")
+                if isinstance(raw_map, dict):
+                    for k, v in raw_map.items():
+                        nk = self._normalize_auto_update_key(str(k))
+                        if nk:
+                            result[nk] = bool(v)
+            except Exception:
+                pass
+        with self._lock:
+            for k, v in self._auto_update_overrides.items():
+                result[k] = bool(v)
+        return result
+
+    def is_auto_update_enabled(self, package_id: str, game_id: str = "") -> bool:
+        au_map = self.get_auto_update_map()
+        pkg_key = self._normalize_auto_update_key(package_id)
+        if pkg_key:
+            return bool(au_map.get(pkg_key, False))
+        gid_key = self._normalize_auto_update_key("", game_id)
+        return bool(au_map.get(gid_key, False)) if gid_key else False
+
+    def set_module_auto_update(self, package_id: str, enabled: bool) -> Dict[str, Any]:
+        key = self._normalize_auto_update_key(package_id)
+        if not key:
+            return {"ok": False, "error": "Invalid package_id."}
+        val = bool(enabled)
+        with self._lock:
+            self._auto_update_overrides[key] = val
+        if callable(self._auto_update_setter):
+            try:
+                self._auto_update_setter(key, val)
+            except Exception as exc:
+                logger.warning(f"[MODULES] Failed persisting auto_update for '{key}': {exc}")
+                return {"ok": False, "error": f"Failed saving auto-update preference: {exc}"}
+        return {"ok": True, "package_id": key, "auto_update": val}
 
     def get_repo_index_url(self) -> str:
         if callable(self._config_getter):
@@ -439,6 +494,7 @@ class ModuleManager:
         item_copy["update_available"] = bool(
             same_pack and is_newer_version(item_copy["version"], installed_ver)
         )
+        item_copy["auto_update"] = self.is_auto_update_enabled(package_id, game_id)
         item_copy["is_bundled"] = bool(orig.get("is_bundled", False))
         item_copy["has_user_override"] = bool(orig.get("has_user_override", False))
         item_copy["has_panel"] = has_panel
@@ -1533,6 +1589,74 @@ class ModuleManager:
             "panel_installed": panel_installed,
             "companion_panel_installed": companion_installed,
             "hud_installed": hud_installed,
+        }
+
+    def update_all_installed_modules(
+        self,
+        force_refresh: bool = False,
+        only_auto_update: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Batch-updates installed repository modules that have a newer version available.
+        When `only_auto_update=True`, updates only packs where the user enabled auto-update.
+        """
+        repo_res = self.list_repo_modules(force_refresh=bool(force_refresh))
+        modules = repo_res.get("modules") or []
+        if not repo_res.get("ok") or (repo_res.get("offline") and not modules):
+            return {
+                "ok": bool(repo_res.get("ok")),
+                "updated": [],
+                "failed": [],
+                "updated_count": 0,
+                "failed_count": 0,
+                "offline": bool(repo_res.get("offline")),
+                "only_auto_update": bool(only_auto_update),
+                "error": repo_res.get("error") or "",
+            }
+
+        targets = [
+            m for m in modules
+            if m.get("installed")
+            and m.get("update_available")
+            and (not only_auto_update or bool(m.get("auto_update")))
+        ]
+
+        updated: List[Dict[str, Any]] = []
+        failed: List[Dict[str, Any]] = []
+        for m in targets:
+            res = self.install_repo_module(
+                m.get("package_id") or m.get("id"),
+                download_url=m.get("download_url"),
+                panel_url=m.get("panel_url"),
+                companion_panel_url=m.get("companion_panel_url"),
+                hud_url=m.get("hud_url"),
+            )
+            if res.get("ok"):
+                updated.append({
+                    "id": m.get("id"),
+                    "package_id": m.get("package_id"),
+                    "game_id": m.get("game_id"),
+                    "name": m.get("name"),
+                    "from_version": m.get("installed_version") or "",
+                    "to_version": m.get("version") or "",
+                })
+            else:
+                failed.append({
+                    "id": m.get("id"),
+                    "package_id": m.get("package_id"),
+                    "game_id": m.get("game_id"),
+                    "name": m.get("name"),
+                    "error": res.get("error") or "Update failed.",
+                })
+
+        return {
+            "ok": len(failed) == 0,
+            "updated": updated,
+            "failed": failed,
+            "updated_count": len(updated),
+            "failed_count": len(failed),
+            "offline": bool(repo_res.get("offline")),
+            "only_auto_update": bool(only_auto_update),
         }
 
     def uninstall_user_module(self, module_id: str) -> Dict[str, Any]:

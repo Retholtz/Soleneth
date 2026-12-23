@@ -895,6 +895,157 @@ class TestRepoModuleSync(unittest.TestCase):
         self.assertIn("hud_url", comp_js)
         self.assertIn("Switch on PC", comp_js)
 
+    def test_auto_update_preferences_scoped_by_package_id(self):
+        from core.module_manager import ModuleManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "module_repo_cache.json"
+            user_dir = Path(tmp) / "user_modules"
+            user_dir.mkdir(parents=True, exist_ok=True)
+            cfg_store = {"modules": {"auto_update": {"star_sim/soleneth": True}}}
+            saved_calls = []
+
+            index_payload = {
+                "schema_version": 1,
+                "modules": [
+                    {
+                        "id": "star_sim__soleneth",
+                        "game_id": "star_sim",
+                        "author": "Soleneth",
+                        "author_id": "soleneth",
+                        "package_id": "star_sim/soleneth",
+                        "version": "1.2.0",
+                        "download_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/star_sim/soleneth/module.json",
+                    },
+                    {
+                        "id": "star_sim__alice",
+                        "game_id": "star_sim",
+                        "author": "Alice",
+                        "author_id": "alice",
+                        "package_id": "star_sim/alice",
+                        "version": "1.2.0",
+                        "download_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/star_sim/alice/module.json",
+                    },
+                ],
+            }
+
+            def _setter(key: str, enabled: bool):
+                saved_calls.append((key, enabled))
+                cfg_store.setdefault("modules", {}).setdefault("auto_update", {})[key] = enabled
+
+            mgr = ModuleManager(
+                config_getter=lambda: cfg_store,
+                auto_update_setter=_setter,
+                user_modules_dir=str(user_dir),
+                cache_path=str(cache_file),
+                http_fetcher=lambda url, timeout=10.0: json.dumps(index_payload).encode("utf-8"),
+            )
+
+            res = mgr.list_repo_modules(force_refresh=True)
+            by_pkg = {m["package_id"]: m for m in res["modules"]}
+            self.assertTrue(by_pkg["star_sim/soleneth"]["auto_update"])
+            self.assertFalse(by_pkg["star_sim/alice"]["auto_update"])
+
+            toggle_res = mgr.set_module_auto_update("star_sim/soleneth", False)
+            self.assertTrue(toggle_res["ok"])
+            self.assertFalse(toggle_res["auto_update"])
+            self.assertEqual(saved_calls, [("star_sim/soleneth", False)])
+            self.assertFalse(cfg_store["modules"]["auto_update"]["star_sim/soleneth"])
+
+            res_after = mgr.list_repo_modules(force_refresh=False)
+            by_pkg_after = {m["package_id"]: m for m in res_after["modules"]}
+            self.assertFalse(by_pkg_after["star_sim/soleneth"]["auto_update"])
+            self.assertFalse(by_pkg_after["star_sim/alice"]["auto_update"])
+
+    def test_update_all_installed_modules_respects_only_auto_update(self):
+        from core.module_manager import ModuleManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "module_repo_cache.json"
+            user_dir = Path(tmp) / "user_modules"
+            user_dir.mkdir(parents=True, exist_ok=True)
+
+            # Installed: game_a (auto_update=True, update available), game_b (auto_update=False, update available),
+            # game_c (auto_update=True, already up to date). Not installed: game_d (update N/A).
+            (user_dir / "game_a.solenethmodule.json").write_text(
+                json.dumps({"module_id": "game_a", "display_name": "Game A", "version": "1.0.0", "_installed_package_id": "game_a/soleneth", "_installed_author_id": "soleneth"}),
+                encoding="utf-8",
+            )
+            (user_dir / "game_b.solenethmodule.json").write_text(
+                json.dumps({"module_id": "game_b", "display_name": "Game B", "version": "1.0.0", "_installed_package_id": "game_b/soleneth", "_installed_author_id": "soleneth"}),
+                encoding="utf-8",
+            )
+            (user_dir / "game_c.solenethmodule.json").write_text(
+                json.dumps({"module_id": "game_c", "display_name": "Game C", "version": "2.0.0", "_installed_package_id": "game_c/soleneth", "_installed_author_id": "soleneth"}),
+                encoding="utf-8",
+            )
+
+            base = "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main"
+            index_payload = {
+                "schema_version": 1,
+                "modules": [
+                    {"id": "game_a", "game_id": "game_a", "name": "Game A", "author": "Soleneth", "version": "1.1.0", "download_url": f"{base}/game_a.json"},
+                    {"id": "game_b", "game_id": "game_b", "name": "Game B", "author": "Soleneth", "version": "1.2.0", "download_url": f"{base}/game_b.json"},
+                    {"id": "game_c", "game_id": "game_c", "name": "Game C", "author": "Soleneth", "version": "2.0.0", "download_url": f"{base}/game_c.json"},
+                    {"id": "game_d", "game_id": "game_d", "name": "Game D", "author": "Soleneth", "version": "1.0.0", "download_url": f"{base}/game_d.json"},
+                ],
+            }
+            payloads = {
+                f"{base}/index.json": index_payload,
+                f"{base}/game_a.json": {"module_id": "game_a", "display_name": "Game A", "version": "1.1.0"},
+                f"{base}/game_b.json": {"module_id": "game_b", "display_name": "Game B", "version": "1.2.0"},
+                f"{base}/game_c.json": {"module_id": "game_c", "display_name": "Game C", "version": "2.0.0"},
+                f"{base}/game_d.json": {"module_id": "game_d", "display_name": "Game D", "version": "1.0.0"},
+            }
+            cfg_store = {"modules": {"auto_update": {"game_a/soleneth": True, "game_b/soleneth": False, "game_c/soleneth": True}}}
+
+            def _fetch(url: str, timeout: float = 10.0) -> bytes:
+                if url in payloads:
+                    return json.dumps(payloads[url]).encode("utf-8")
+                return json.dumps(index_payload).encode("utf-8")
+
+            mgr = ModuleManager(
+                config_getter=lambda: cfg_store,
+                user_modules_dir=str(user_dir),
+                cache_path=str(cache_file),
+                http_fetcher=_fetch,
+            )
+
+            # 1) only_auto_update=True updates ONLY game_a
+            auto_res = mgr.update_all_installed_modules(force_refresh=True, only_auto_update=True)
+            self.assertTrue(auto_res["ok"])
+            self.assertTrue(auto_res["only_auto_update"])
+            self.assertEqual(auto_res["updated_count"], 1)
+            self.assertEqual(auto_res["updated"][0]["game_id"], "game_a")
+            self.assertEqual(auto_res["updated"][0]["to_version"], "1.1.0")
+            self.assertEqual(json.loads((user_dir / "game_a.solenethmodule.json").read_text(encoding="utf-8"))["version"], "1.1.0")
+            self.assertEqual(json.loads((user_dir / "game_b.solenethmodule.json").read_text(encoding="utf-8"))["version"], "1.0.0")
+            self.assertFalse((user_dir / "game_d.solenethmodule.json").exists())
+
+            # 2) only_auto_update=False updates remaining outdated installed module (game_b)
+            all_res = mgr.update_all_installed_modules(force_refresh=False, only_auto_update=False)
+            self.assertTrue(all_res["ok"])
+            self.assertFalse(all_res["only_auto_update"])
+            self.assertEqual(all_res["updated_count"], 1)
+            self.assertEqual(all_res["updated"][0]["game_id"], "game_b")
+            self.assertEqual(all_res["updated"][0]["to_version"], "1.2.0")
+            self.assertEqual(json.loads((user_dir / "game_b.solenethmodule.json").read_text(encoding="utf-8"))["version"], "1.2.0")
+            self.assertFalse((user_dir / "game_d.solenethmodule.json").exists())
+
+    def test_frontend_auto_update_toggle_and_update_all_wired(self):
+        html = (REPO_ROOT / "ui" / "static" / "index.html").read_text(encoding="utf-8")
+        games_js = (REPO_ROOT / "ui" / "static" / "games_tab.js").read_text(encoding="utf-8")
+        app_js = (REPO_ROOT / "ui" / "static" / "app.js").read_text(encoding="utf-8")
+
+        self.assertIn("btn-repo-modules-update-all", html)
+        self.assertIn("btn-repo-modules-update-all", games_js)
+        self.assertIn("chk-repo-auto-update", games_js)
+        self.assertIn("handleUpdateAllRepoModules", games_js)
+        self.assertIn("runAutoUpdateModulesOnStartup", games_js)
+        self.assertIn("runAutoUpdateModulesOnStartup", app_js)
+        self.assertIn("MODULE_AUTO_UPDATE_INTERVAL_MS", games_js)
+        self.assertIn("24 * 60 * 60 * 1000", games_js)
+
 
 if __name__ == "__main__":
     unittest.main()

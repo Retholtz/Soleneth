@@ -208,6 +208,11 @@ window.solenethUI = {
         setTimeout(() => {
           this.checkForUpdates(false);
         }, 1200);
+        setTimeout(() => {
+          if (typeof window.runAutoUpdateModulesOnStartup === "function") {
+            window.runAutoUpdateModulesOnStartup();
+          }
+        }, 2200);
       }
     } finally {
       this._isConfigLoading = false;

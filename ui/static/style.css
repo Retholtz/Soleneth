@@ -6315,6 +6315,43 @@ select option,
   gap: 6px;
 }
 
+.repo-auto-update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.06);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.repo-auto-update-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.hud-switch.hud-switch-sm {
+  width: 34px;
+  height: 18px;
+}
+
+.hud-switch.hud-switch-sm .switch-slider:before {
+  width: 12px;
+  height: 12px;
+  left: 2px;
+  bottom: 2px;
+}
+
+.hud-switch.hud-switch-sm input:checked + .switch-slider:before {
+  transform: translateX(16px);
+}
+
 /* Module Preview Modal (layers cleanly above #modal-repo-modules) */
 #modal-repo-module-preview {
   z-index: 100020;

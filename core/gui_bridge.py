@@ -14611,9 +14611,45 @@ class GuiBridge:
             if srv is not None and srv.is_running:
                 srv.broadcast("modules_updated", payload)
 
+        def _get_cfg():
+            cfg_mgr = getattr(self, "config_mgr", None)
+            if cfg_mgr is not None:
+                cfg = getattr(cfg_mgr, "config", None)
+                if isinstance(cfg, dict):
+                    return cfg
+            cfg = getattr(self, "_config", None)
+            return cfg if isinstance(cfg, dict) else {}
+
+        def _set_auto_update_pref(key: str, enabled: bool):
+            lock = getattr(self, "_config_lock", None)
+
+            def _apply():
+                cfg = _get_cfg()
+                if not isinstance(cfg, dict):
+                    return
+                mods_cfg = cfg.setdefault("modules", {})
+                if not isinstance(mods_cfg, dict):
+                    mods_cfg = {}
+                    cfg["modules"] = mods_cfg
+                au_map = mods_cfg.setdefault("auto_update", {})
+                if not isinstance(au_map, dict):
+                    au_map = {}
+                    mods_cfg["auto_update"] = au_map
+                au_map[key] = bool(enabled)
+                cfg_path = getattr(self, "_config_path", None)
+                if cfg_path:
+                    save_config_atomic(cfg, cfg_path)
+
+            if lock is not None:
+                with lock:
+                    _apply()
+            else:
+                _apply()
+
         mgr = ModuleManager(
-            config_getter=lambda: getattr(self.config_mgr, "config", {}) if getattr(self, "config_mgr", None) else {},
+            config_getter=_get_cfg,
             on_modules_updated=_on_mods_updated,
+            auto_update_setter=_set_auto_update_pref,
         )
         self._module_manager = mgr
         return mgr
@@ -14724,6 +14760,30 @@ class GuiBridge:
     def uninstall_user_module(self, module_id: str) -> dict:
         try:
             return self._get_module_manager().uninstall_user_module(module_id)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def set_module_auto_update(self, package_id: str, enabled: bool) -> dict:
+        try:
+            return self._get_module_manager().set_module_auto_update(package_id, enabled)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def update_all_repo_modules(self, force_refresh: bool = False) -> dict:
+        try:
+            return self._get_module_manager().update_all_installed_modules(
+                force_refresh=bool(force_refresh),
+                only_auto_update=False,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def run_auto_update_modules(self, force_refresh: bool = False) -> dict:
+        try:
+            return self._get_module_manager().update_all_installed_modules(
+                force_refresh=bool(force_refresh),
+                only_auto_update=True,
+            )
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 

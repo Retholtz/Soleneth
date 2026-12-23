@@ -4009,6 +4009,7 @@ function initGamesTabEvents() {
     document.getElementById('btn-open-repo-modules-empty')?.addEventListener('click', openRepoModulesModal);
     document.getElementById('btn-close-repo-modules-modal')?.addEventListener('click', closeRepoModulesModal);
     document.getElementById('btn-close-repo-modules-footer')?.addEventListener('click', closeRepoModulesModal);
+    document.getElementById('btn-repo-modules-update-all')?.addEventListener('click', handleUpdateAllRepoModules);
     document.getElementById('btn-repo-modules-refresh')?.addEventListener('click', () => loadRepoModulesModal(true));
     document.getElementById('input-repo-modules-search')?.addEventListener('input', (e) => {
         repoModalSearch = (e.target?.value || '').trim();
@@ -7728,6 +7729,99 @@ let repoModalSort = 'game_official';
 let repoModalSearch = '';
 let repoModalMeta = { offline: false, from_cache: false, last_synced: null, message: '', error: '' };
 let repoPreviewState = { entry: null, data: null, activeTab: 'overview', hudSubTab: '', phoneSubTab: '', seq: 0 };
+let _repoUpdateAllInFlight = false;
+let _startupModuleAutoUpdateRan = false;
+const MODULE_AUTO_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+let _moduleAutoUpdateInFlight = false;
+let _moduleAutoUpdateTimerId = null;
+
+function _syncRepoUpdateAllButton() {
+    const btn = document.getElementById('btn-repo-modules-update-all');
+    if (!btn || _repoUpdateAllInFlight) return;
+    const updatableCount = repoModalModules.filter((m) => Boolean(m.installed && m.update_available)).length;
+    if (updatableCount > 0) {
+        btn.disabled = false;
+        btn.className = 'btn-primary-sm';
+        btn.textContent = `⬆️ Update All (${updatableCount})`;
+    } else {
+        btn.disabled = true;
+        btn.className = 'btn-secondary-sm';
+        btn.textContent = '⬆️ Update All';
+    }
+}
+
+async function handleUpdateAllRepoModules() {
+    if (_repoUpdateAllInFlight || !window.pywebview?.api?.update_all_repo_modules) return;
+    const btn = document.getElementById('btn-repo-modules-update-all');
+    const refreshBtn = document.getElementById('btn-repo-modules-refresh');
+    _repoUpdateAllInFlight = true;
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Updating…';
+    }
+    if (refreshBtn) refreshBtn.disabled = true;
+    try {
+        const res = await window.pywebview.api.update_all_repo_modules(false);
+        await loadGamesUI();
+        if (activeGameId) await refreshCustomPanelForActiveGame(activeGameId);
+        await loadRepoModulesModal(false);
+        if (window.solenethUI?.showToast) {
+            const updCount = Number(res?.updated_count || 0);
+            const failCount = Number(res?.failed_count || 0);
+            if (failCount > 0) {
+                window.solenethUI.showToast(`Updated ${updCount} module${updCount === 1 ? '' : 's'}; ${failCount} failed.`);
+            } else if (updCount > 0) {
+                window.solenethUI.showToast(`Updated ${updCount} game module${updCount === 1 ? '' : 's'}.`);
+            } else {
+                window.solenethUI.showToast('All installed modules are up to date.');
+            }
+        }
+    } catch (err) {
+        console.error('handleUpdateAllRepoModules error:', err);
+        alert('Failed updating installed modules.');
+    } finally {
+        _repoUpdateAllInFlight = false;
+        if (refreshBtn) refreshBtn.disabled = false;
+        _syncRepoUpdateAllButton();
+    }
+}
+
+async function _runModuleAutoUpdateCheck(forceRefresh = false) {
+    if (_moduleAutoUpdateInFlight || !window.pywebview?.api?.run_auto_update_modules) return;
+    if (window.solenethUI?.currentConfig?.auto_check_updates === false) return;
+    _moduleAutoUpdateInFlight = true;
+    try {
+        const res = await window.pywebview.api.run_auto_update_modules(Boolean(forceRefresh));
+        if (res && Number(res.updated_count || 0) > 0) {
+            const names = (Array.isArray(res.updated) ? res.updated : [])
+                .map((u) => u.name || u.id || u.package_id)
+                .filter(Boolean);
+            await loadGamesUI();
+            if (activeGameId) await refreshCustomPanelForActiveGame(activeGameId);
+            await refreshRepoUpdateBadge(false);
+            if (window.solenethUI?.showToast && names.length) {
+                window.solenethUI.showToast(`Auto-updated ${names.join(', ')}`);
+            }
+        } else {
+            refreshRepoUpdateBadge(false);
+        }
+    } catch (_) {
+        // Non-fatal background check
+    } finally {
+        _moduleAutoUpdateInFlight = false;
+    }
+}
+
+window.runAutoUpdateModulesOnStartup = async function () {
+    if (_startupModuleAutoUpdateRan || !window.pywebview?.api?.run_auto_update_modules) return;
+    _startupModuleAutoUpdateRan = true;
+    await _runModuleAutoUpdateCheck(false);
+    if (_moduleAutoUpdateTimerId === null) {
+        _moduleAutoUpdateTimerId = setInterval(() => {
+            _runModuleAutoUpdateCheck(true);
+        }, MODULE_AUTO_UPDATE_INTERVAL_MS);
+    }
+};
 
 let addGameRepoMatch = null;
 let addGameRepoMatchIgnored = false;
@@ -7854,6 +7948,7 @@ async function loadRepoModulesModal(forceRefresh = false) {
         }
         const res = await window.pywebview.api.list_repo_modules(Boolean(forceRefresh));
         repoModalModules = Array.isArray(res?.modules) ? res.modules : [];
+        _syncRepoUpdateAllButton();
         repoModalMeta = {
             offline: Boolean(res?.offline),
             from_cache: Boolean(res?.from_cache),
@@ -7885,6 +7980,7 @@ async function loadRepoModulesModal(forceRefresh = false) {
         renderRepoModulesModal();
     } finally {
         if (refreshBtn) refreshBtn.disabled = false;
+        _syncRepoUpdateAllButton();
     }
 }
 
@@ -7976,6 +8072,19 @@ function _renderRepoModuleCardHtml(m) {
         ? `<button type="button" class="btn-danger-sm btn-repo-modal-uninstall" data-game-id="${escapeGameHtml(gameKey)}" data-is-bundled="${m.is_bundled ? '1' : '0'}" title="${m.is_bundled ? 'Remove downloaded override and revert to bundled default' : 'Remove downloaded module override'}">${m.is_bundled ? '↩️ Revert' : '🗑️ Remove'}</button>`
         : '';
 
+    const packKey = m.package_id || `${gameKey}/${m.author_id || 'community'}`;
+    const autoUpdateHtml = m.installed
+        ? `
+            <div class="repo-auto-update-row" title="Automatically install newer versions of this pack when Soleneth starts">
+                <span class="repo-auto-update-label">🔄 Auto-update</span>
+                <label class="hud-switch hud-switch-sm" aria-label="Auto-update ${escapeGameHtml(m.name || gameKey)}">
+                    <input type="checkbox" class="chk-repo-auto-update" data-package-id="${escapeGameHtml(packKey)}" data-mod-id="${escapeGameHtml(m.id)}" ${m.auto_update ? 'checked' : ''} />
+                    <span class="switch-slider"></span>
+                </label>
+            </div>
+        `
+        : '';
+
     return `
         <div class="repo-module-card${m.official ? ' is-official' : ''}">
             <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
@@ -7985,13 +8094,14 @@ function _renderRepoModuleCardHtml(m) {
                         ${officialBadge}
                         ${updatedBadge}
                     </div>
-                    <div class="field-hint" style="font-size: 0.7rem; margin-top: 2px;">${escapeGameHtml(m.package_id || `${gameKey}/${m.author_id || 'community'}`)} ${originBadge}</div>
+                    <div class="field-hint" style="font-size: 0.7rem; margin-top: 2px;">${escapeGameHtml(packKey)} ${originBadge}</div>
                 </div>
                 ${versionBadge}
             </div>
             <div class="field-hint" style="font-size: 0.78rem; line-height: 1.4;">${escapeGameHtml(m.description || 'Declarative Soleneth game module.')}</div>
             ${pillsRow}
             ${statsHtml}
+            ${autoUpdateHtml}
             <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: auto; padding-top: 4px;">
                 ${primaryAction}
                 ${previewBtn}
@@ -8006,6 +8116,7 @@ function renderRepoModulesModal() {
     const grid = document.getElementById('repo-modules-grid');
     const banner = document.getElementById('repo-modules-banner');
     const countEl = document.getElementById('repo-modules-count');
+    _syncRepoUpdateAllButton();
     if (!grid) return;
 
     if (banner) {
@@ -8120,6 +8231,42 @@ function renderRepoModulesModal() {
             </div>
         `;
     }).join('');
+
+    grid.querySelectorAll('.chk-repo-auto-update').forEach((chk) => {
+        chk.addEventListener('change', async () => {
+            const pkgId = chk.dataset.packageId || '';
+            const modId = chk.dataset.modId || '';
+            const entry = entryById.get(modId);
+            const enabled = Boolean(chk.checked);
+            if (!window.pywebview?.api?.set_module_auto_update || !pkgId) {
+                chk.checked = !enabled;
+                return;
+            }
+            chk.disabled = true;
+            try {
+                const res = await window.pywebview.api.set_module_auto_update(pkgId, enabled);
+                if (res && res.ok) {
+                    if (entry) entry.auto_update = enabled;
+                    if (window.solenethUI?.showToast) {
+                        const label = entry?.name || entry?.id || pkgId;
+                        window.solenethUI.showToast(
+                            enabled
+                                ? `Auto-update enabled for ${label}`
+                                : `Auto-update disabled for ${label}`
+                        );
+                    }
+                } else {
+                    chk.checked = !enabled;
+                    alert((res && res.error) || 'Failed updating auto-update preference.');
+                }
+            } catch (err) {
+                chk.checked = !enabled;
+                console.error('set_module_auto_update error:', err);
+            } finally {
+                chk.disabled = false;
+            }
+        });
+    });
 
     grid.querySelectorAll('.btn-repo-modal-preview').forEach((btn) => {
         btn.addEventListener('click', () => {

@@ -6057,33 +6057,6 @@ Format strictly as valid JSON.
 
     def _get_builtin_default_keybinds(self, game_id: str, display_name: str = "") -> Dict[str, dict]:
         """Returns curated PC default keybindings for known titles when offline or unconfigured."""
-        target = f"{game_id} {display_name}".lower()
-        if "crimson" in target and "desert" in target:
-            return {
-                "open inventory": {"key": "i", "modifiers": [], "description": "Open equipment and inventory screen", "source": "web_defaults"},
-                "open map": {"key": "m", "modifiers": [], "description": "Open world map", "source": "web_defaults"},
-                "move forward": {"key": "w", "modifiers": [], "description": "Move character forward", "source": "web_defaults"},
-                "move backward": {"key": "s", "modifiers": [], "description": "Move character backward", "source": "web_defaults"},
-                "move left": {"key": "a", "modifiers": [], "description": "Move character left", "source": "web_defaults"},
-                "move right": {"key": "d", "modifiers": [], "description": "Move character right", "source": "web_defaults"},
-                "sprint": {"key": "shift", "modifiers": [], "description": "Sprint or dash", "source": "web_defaults"},
-                "jump": {"key": "space", "modifiers": [], "description": "Jump or vault over obstacles", "source": "web_defaults"},
-                "crouch": {"key": "c", "modifiers": [], "description": "Crouch or enter stealth posture", "source": "web_defaults"},
-                "dodge": {"key": "e", "modifiers": [], "description": "Perform an evasive roll or step", "source": "web_defaults"},
-                "primary attack": {"key": "mouse_left", "modifiers": [], "description": "Perform light or primary melee attack", "source": "web_defaults"},
-                "secondary attack": {"key": "mouse_right", "modifiers": [], "description": "Perform heavy attack or special combat action", "source": "web_defaults"},
-                "guard": {"key": "q", "modifiers": [], "description": "Block incoming attacks or ready shield", "source": "web_defaults"},
-                "kick": {"key": "f", "modifiers": [], "description": "Execute a kick to break guard or stagger enemies", "source": "web_defaults"},
-                "interact": {"key": "r", "modifiers": [], "description": "Interact with objects, NPCs, or loot", "source": "web_defaults"},
-                "lock on": {"key": "mouse_middle", "modifiers": [], "description": "Lock camera onto targeted enemy", "source": "web_defaults"},
-                "call mount": {"key": "h", "modifiers": [], "description": "Whistle to call mount", "source": "web_defaults"},
-                "pause menu": {"key": "escape", "modifiers": [], "description": "Open main system menu or pause game", "source": "web_defaults"},
-                "use potion": {"key": "1", "modifiers": [], "description": "Consume primary healing item", "source": "web_defaults"},
-                "quick slot 1": {"key": "1", "modifiers": [], "description": "Use assigned item in quick slot 1", "source": "web_defaults"},
-                "quick slot 2": {"key": "2", "modifiers": [], "description": "Use assigned item in quick slot 2", "source": "web_defaults"},
-                "quick slot 3": {"key": "3", "modifiers": [], "description": "Use assigned item in quick slot 3", "source": "web_defaults"},
-                "quick slot 4": {"key": "4", "modifiers": [], "description": "Use assigned item in quick slot 4", "source": "web_defaults"},
-            }
         return {}
 
     def sync_game_binds(self, game_id: str, client=None, model_endpoint: str = "gemini-helium:low") -> dict:

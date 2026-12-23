@@ -31,7 +31,8 @@ class TestDeclarativeGameModules(unittest.TestCase):
         modules = load_all_game_modules()
         self.assertIn("elite_dangerous", modules)
         self.assertIn("elite_dangerous_64", modules)
-        self.assertIn("crimson_desert", modules)
+        self.assertNotIn("crimson_desert", modules)
+        self.assertNotIn("msfs", modules)
 
         ed_prof = build_telemetry_profile_from_module("elite_dangerous_64")
         self.assertIsNotNone(ed_prof)
@@ -43,15 +44,40 @@ class TestDeclarativeGameModules(unittest.TestCase):
         self.assertEqual(ed_prof.bitmask_mappings["Flags"]["low_fuel"], 1 << 19)
         self.assertEqual(ed_prof.bitmask_mappings["Flags"]["is_in_danger"], 1 << 22)
 
-        cd_prof = build_telemetry_profile_from_module("crimson_desert")
-        self.assertIsNotNone(cd_prof)
-        self.assertEqual(cd_prof.provider_type, "vision_hud")
-        self.assertEqual([b.name for b in cd_prof.hud_bars], ["health", "stamina", "spirit"])
+        with tempfile.TemporaryDirectory() as tmp:
+            sample_dir = Path(tmp) / "sample_rpg"
+            sample_dir.mkdir()
+            sample_mod = {
+                "schema_version": 1,
+                "module_id": "sample_rpg",
+                "display_name": "Sample RPG",
+                "game_ids": ["sample_rpg"],
+                "executables": ["SampleRpg.exe"],
+                "telemetry": {
+                    "provider_type": "vision_hud",
+                    "poll_interval_sec": 0.4,
+                    "hud_bars": [
+                        {"name": "health", "bbox_pct": [0.04, 0.05, 0.18, 0.015], "color_profile": "red"},
+                        {"name": "stamina", "bbox_pct": [0.04, 0.072, 0.15, 0.012], "color_profile": "green"},
+                        {"name": "spirit", "bbox_pct": [0.04, 0.092, 0.14, 0.012], "color_profile": "yellow"},
+                    ],
+                },
+            }
+            (sample_dir / "module.json").write_text(json.dumps(sample_mod), encoding="utf-8")
 
-        # Match by executable name when game_id differs
-        matched = get_module_for_game("my_custom_alias", profile={"process_name": "CrimsonDesert.exe"})
-        self.assertIsNotNone(matched)
-        self.assertEqual(matched["module_id"], "crimson_desert")
+            rpg_prof = build_telemetry_profile_from_module("sample_rpg", extra_dirs=[tmp])
+            self.assertIsNotNone(rpg_prof)
+            self.assertEqual(rpg_prof.provider_type, "vision_hud")
+            self.assertEqual([b.name for b in rpg_prof.hud_bars], ["health", "stamina", "spirit"])
+
+            # Match by executable name when game_id differs
+            matched = get_module_for_game(
+                "my_custom_alias",
+                profile={"process_name": "SampleRpg.exe"},
+                extra_dirs=[tmp],
+            )
+            self.assertIsNotNone(matched)
+            self.assertEqual(matched["module_id"], "sample_rpg")
 
     def test_custom_community_module_works_with_zero_python_changes(self):
         from core.game_modules import build_telemetry_profile_from_module
