@@ -494,7 +494,8 @@
 
       const HUD_CUSTOM_VARS = [
         "--bg-card", "--bg-inset", "--bg-row", "--border", "--border-soft",
-        "--text-main", "--text-dim", "--cyan", "--amber", "--emerald", "--crimson"
+        "--text-main", "--text-dim", "--cyan", "--amber", "--emerald", "--crimson",
+        "--pill-bg", "--pill-active"
       ];
 
       function applyTheme(theme, themePayload) {
@@ -503,7 +504,7 @@
         document.documentElement.setAttribute("data-theme", mode);
         rootStyle.colorScheme = mode;
         HUD_CUSTOM_VARS.forEach((v) => rootStyle.removeProperty(v));
-        if (themePayload && themePayload.is_custom && themePayload.tokens) {
+        if (themePayload && themePayload.tokens) {
           const t = themePayload.tokens;
           if (t.bg_glass || t.bg_card) rootStyle.setProperty("--bg-card", t.bg_glass || t.bg_card);
           if (t.bg_deep) rootStyle.setProperty("--bg-inset", t.bg_deep);
@@ -518,6 +519,10 @@
           if (t.accent_amber) rootStyle.setProperty("--amber", t.accent_amber);
           if (t.accent_emerald) rootStyle.setProperty("--emerald", t.accent_emerald);
           if (t.accent_rose) rootStyle.setProperty("--crimson", t.accent_rose);
+          if (t.win_accent) {
+            rootStyle.setProperty("--pill-bg", "var(--win-accent-soft)");
+            rootStyle.setProperty("--pill-active", "var(--win-accent-hover-bg)");
+          }
         }
       }
 

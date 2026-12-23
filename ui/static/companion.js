@@ -544,14 +544,65 @@
     renderActiveTabWidget();
   }
 
+  const SOLENETH_COMPANION_THEME_SHIM = `<script>
+(function(){
+  var MAP = {
+    bg_core:'--bg-core', bg_panel:'--bg-panel', bg_card:'--bg-card', bg_input:'--bg-input',
+    bg_hover:'--bg-hover', bg_elevated:'--bg-elevated', bg_deep:'--bg-deep', bg_glass:'--bg-glass',
+    border_subtle:'--border-subtle', border_focus:'--border-focus',
+    win_accent:'--win-accent', win_accent_hover:'--win-accent-hover', win_accent_glow:'--win-accent-glow',
+    text_main:'--text-main', text_secondary:'--text-secondary', text_dim:'--text-dim', text_bright:'--text-bright',
+    accent_cyan:'--accent-cyan', accent_emerald:'--accent-emerald', accent_amber:'--accent-amber',
+    accent_rose:'--accent-rose', accent_violet:'--accent-violet',
+    status_green:'--status-green', status_yellow:'--status-yellow', status_red:'--status-red', status_gray:'--status-gray'
+  };
+  function rgba(hex, a){
+    if(typeof hex !== 'string') return '';
+    var m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+    if(!m) return '';
+    var n = parseInt(m[1], 16);
+    return 'rgba(' + ((n>>16)&255) + ',' + ((n>>8)&255) + ',' + (n&255) + ',' + a + ')';
+  }
+  function apply(theme, payload){
+    var r = document.documentElement, s = r.style;
+    var mode = (String((payload && payload.theme) || theme || '').toLowerCase() === 'light') ? 'light' : 'dark';
+    r.setAttribute('data-theme', mode);
+    s.colorScheme = mode;
+    var t = payload && payload.tokens;
+    Object.keys(MAP).forEach(function(k){
+      if(t && t[k]) s.setProperty(MAP[k], t[k]);
+      else s.removeProperty(MAP[k]);
+    });
+    if(t && t.text_dim) s.setProperty('--text-muted', t.text_dim); else s.removeProperty('--text-muted');
+    if(t && t.win_accent){
+      s.setProperty('--win-accent-soft', rgba(t.win_accent, mode === 'light' ? 0.12 : 0.16));
+      s.setProperty('--win-accent-border', rgba(t.win_accent, mode === 'light' ? 0.42 : 0.50));
+      s.setProperty('--win-accent-hover-bg', rgba(t.win_accent, mode === 'light' ? 0.20 : 0.24));
+    } else {
+      s.removeProperty('--win-accent-soft');
+      s.removeProperty('--win-accent-border');
+      s.removeProperty('--win-accent-hover-bg');
+    }
+  }
+  window.addEventListener('message', function(ev){
+    var m = ev && ev.data;
+    if(!m || typeof m !== 'object') return;
+    if(m.type === 'soleneth:theme' || (m.type === 'soleneth:state' && (m.theme || m.themePayload))){
+      apply(m.theme, m.themePayload);
+    }
+  });
+})();
+<` + `/script>`;
+
   function injectCompanionPanelCsp(html) {
     const raw = String(html || '');
+    const inject = COMPANION_PANEL_CSP_META + '\n' + SOLENETH_COMPANION_THEME_SHIM;
     const headMatch = /<head(?:\s[^>]*)?>/i.exec(raw);
     if (headMatch) {
       const idx = headMatch.index + headMatch[0].length;
-      return raw.slice(0, idx) + '\n' + COMPANION_PANEL_CSP_META + raw.slice(idx);
+      return raw.slice(0, idx) + '\n' + inject + raw.slice(idx);
     }
-    return COMPANION_PANEL_CSP_META + '\n' + raw;
+    return inject + '\n' + raw;
   }
 
   function unmountCompanionCustomPanel() {
@@ -601,6 +652,18 @@
       clean === 'auto' &&
       state.desktopThemePayload &&
       state.desktopThemePayload.is_custom &&
+      state.desktopThemePayload.tokens
+    ) {
+      return state.desktopThemePayload;
+    }
+    return null;
+  }
+
+  function getCompanionIframeThemePayload(pref) {
+    const clean = String(pref || state.themePref || getCompanionThemePref()).trim().toLowerCase();
+    if (
+      clean === 'auto' &&
+      state.desktopThemePayload &&
       state.desktopThemePayload.tokens
     ) {
       return state.desktopThemePayload;
@@ -663,7 +726,7 @@
     if (icon) icon.textContent = meta.icon;
     if (txt) txt.textContent = meta.text;
     if (btn) btn.classList.toggle('active', clean !== 'auto' || Boolean(activePayload));
-    postCompanionTheme(resolved, activePayload);
+    postCompanionTheme(resolved, getCompanionIframeThemePayload(clean));
     return resolved;
   }
 
@@ -674,7 +737,7 @@
       iframe.contentWindow.postMessage({
         type: 'soleneth:state',
         theme: resolveCompanionTheme(),
-        themePayload: getActiveCompanionThemePayload(),
+        themePayload: getCompanionIframeThemePayload(),
         game_id: state.companionPanel?.game_id || state.activeGame?.game_id || '',
         active_game: state.activeGame || {},
         tab_data: state.tabData || {},
@@ -758,7 +821,7 @@
       iframe.referrerPolicy = 'no-referrer';
       iframe.addEventListener('load', () => {
         if (state.mountedCompanionIframe !== iframe) return;
-        postCompanionTheme(resolveCompanionTheme());
+        postCompanionTheme(resolveCompanionTheme(), getCompanionIframeThemePayload());
         pushCompanionPanelState();
         if (state.pendingCompanionSwitchTab) {
           postCompanionSwitchTab(state.pendingCompanionSwitchTab);

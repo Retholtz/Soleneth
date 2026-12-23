@@ -128,8 +128,8 @@
       width: 100%;
       height: 100%;
       background:
-        radial-gradient(circle at top right, rgba(245, 158, 11, 0.08), transparent 45%),
-        radial-gradient(circle at bottom left, rgba(56, 189, 248, 0.07), transparent 45%),
+        radial-gradient(circle at top right, var(--win-accent-soft, rgba(245, 158, 11, 0.08)), transparent 45%),
+        radial-gradient(circle at bottom left, transparent, transparent 45%),
         var(--bg-void);
       color: var(--text-main);
       font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
@@ -188,7 +188,7 @@
       font-weight: 700;
       letter-spacing: 0.09em;
       text-transform: uppercase;
-      color: var(--amber);
+      color: var(--win-accent, var(--amber));
     }
 
     .cell-value {
@@ -233,14 +233,14 @@
 
     .icarus-tab-btn:hover {
       color: var(--text-main);
-      background: rgba(56, 189, 248, 0.08);
+      background: var(--bg-hover, rgba(56, 189, 248, 0.08));
     }
 
     .icarus-tab-btn.active {
-      background: rgba(245, 158, 11, 0.16);
-      border-color: rgba(245, 158, 11, 0.55);
-      color: var(--amber-bright);
-      box-shadow: 0 0 10px rgba(245, 158, 11, 0.14);
+      background: var(--win-accent-soft, rgba(245, 158, 11, 0.16));
+      border-color: var(--win-accent-border, rgba(245, 158, 11, 0.55));
+      color: var(--win-accent, var(--amber-bright));
+      box-shadow: 0 0 10px var(--win-accent-soft, rgba(245, 158, 11, 0.14));
     }
 
     .panel-exit-fs-btn {
@@ -6733,7 +6733,9 @@
         '--cyan', '--tone-cyan-text', '--tone-cyan-bright',
         '--amber', '--amber-bright', '--tone-amber-text', '--tone-amber-soft',
         '--emerald', '--tone-emerald-text', '--tone-emerald-bright',
-        '--crimson', '--tone-crimson-text', '--tone-crimson-bright'
+        '--crimson', '--tone-crimson-text', '--tone-crimson-bright',
+        '--deck-btn-bg', '--deck-btn-border', '--deck-btn-hover-bg',
+        '--deck-btn-hover-text', '--deck-btn-active-bg'
       ];
 
       function applyPanelTheme(rawTheme, themePayload) {
@@ -6744,7 +6746,7 @@
           rootStyle.colorScheme = clean;
         }
         PANEL_CUSTOM_VARS.forEach((v) => rootStyle.removeProperty(v));
-        if (themePayload && themePayload.is_custom && themePayload.tokens) {
+        if (themePayload && themePayload.tokens) {
           const t = themePayload.tokens;
           if (t.bg_core) rootStyle.setProperty('--bg-void', t.bg_core);
           if (t.bg_panel) { rootStyle.setProperty('--bg-panel', t.bg_panel); rootStyle.setProperty('--bg-row', t.bg_panel); }
@@ -6778,6 +6780,13 @@
             rootStyle.setProperty('--crimson', t.accent_rose);
             rootStyle.setProperty('--tone-crimson-text', t.accent_rose);
             rootStyle.setProperty('--tone-crimson-bright', t.accent_rose);
+          }
+          if (t.win_accent) {
+            rootStyle.setProperty('--deck-btn-bg', 'var(--win-accent-soft)');
+            rootStyle.setProperty('--deck-btn-border', 'var(--win-accent-border)');
+            rootStyle.setProperty('--deck-btn-hover-bg', 'var(--win-accent-hover-bg)');
+            rootStyle.setProperty('--deck-btn-hover-text', t.text_bright || t.text_main || '#ffffff');
+            rootStyle.setProperty('--deck-btn-active-bg', 'var(--win-accent-hover-bg)');
           }
         }
       }

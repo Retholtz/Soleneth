@@ -629,17 +629,21 @@ def resolve_active_theme_payload(ui_cfg: Optional[Dict[str, Any]], windows_is_da
         }
 
     if pref == "light":
-        return {"theme": "light", "pref": "light", "label": "Light Theme", "is_custom": False, "tokens": None}
+        _, tokens = _build_derived_tokens(BUILTIN_THEME_PRESETS["windows_light"]["colors"], base_pref="light")
+        return {"theme": "light", "pref": "light", "label": "Light Theme", "is_custom": False, "tokens": tokens}
     if pref == "dark":
-        return {"theme": "dark", "pref": "dark", "label": "Dark Theme", "is_custom": False, "tokens": None}
+        _, tokens = _build_derived_tokens(BUILTIN_THEME_PRESETS["windows_dark"]["colors"], base_pref="dark")
+        return {"theme": "dark", "pref": "dark", "label": "Dark Theme", "is_custom": False, "tokens": tokens}
 
     resolved_base = "dark" if windows_is_dark else "light"
+    preset_key = "windows_dark" if resolved_base == "dark" else "windows_light"
+    _, tokens = _build_derived_tokens(BUILTIN_THEME_PRESETS[preset_key]["colors"], base_pref=resolved_base)
     return {
         "theme": resolved_base,
         "pref": "system",
         "label": f"System ({'Light' if resolved_base == 'light' else 'Dark'})",
         "is_custom": False,
-        "tokens": None,
+        "tokens": tokens,
     }
 
 
@@ -654,7 +658,7 @@ def sanitize_theme_payload(raw: Any) -> Optional[Dict[str, Any]]:
     label = raw_label.strip()[:60] if isinstance(raw_label, str) and raw_label.strip() else mode.title()
 
     clean_tokens: Optional[Dict[str, str]] = None
-    if is_custom and isinstance(raw.get("tokens"), dict):
+    if isinstance(raw.get("tokens"), dict):
         clean_tokens = {}
         for k, v in raw["tokens"].items():
             if not isinstance(k, str) or k not in _ALLOWED_PAYLOAD_TOKEN_KEYS or not isinstance(v, str):

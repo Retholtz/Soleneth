@@ -2772,17 +2772,14 @@ class GuiBridge:
 
     def set_overlay_theme(self, theme: str, theme_payload: Optional[dict] = None) -> dict:
         """Pushes the resolved Light/Dark theme (and optional custom token payload) to Overlay & Companion."""
-        from core.theme_config import sanitize_theme_payload
+        from core.theme_config import resolve_active_theme_payload, sanitize_theme_payload
 
         mode = "light" if str(theme).lower() == "light" else "dark"
         clean_payload = sanitize_theme_payload(theme_payload)
-        effective_payload = clean_payload if clean_payload is not None else {
-            "theme": mode,
-            "pref": mode,
-            "label": "Light Theme" if mode == "light" else "Dark Theme",
-            "is_custom": False,
-            "tokens": None,
-        }
+        effective_payload = clean_payload if clean_payload is not None else resolve_active_theme_payload(
+            {"theme": mode},
+            windows_is_dark=(mode != "light"),
+        )
         self._last_theme_payload = effective_payload
 
         overlay_win = getattr(self, "_overlay_window", None)

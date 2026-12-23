@@ -900,16 +900,34 @@
 
   function buildCrossSurfacePayload(resolvedState) {
     if (!resolvedState) {
-      return { theme: "dark", pref: "dark", label: "Dark Theme", is_custom: false, tokens: null };
+      const darkBuilt = buildCssVariableMap({ base: "dark", colors: getBuiltinPreset("windows_dark").colors });
+      return {
+        theme: "dark",
+        pref: "dark",
+        label: "Dark Theme",
+        is_custom: false,
+        tokens: Object.assign({}, darkBuilt.colors, {
+          bg_glass: darkBuilt.vars["--bg-glass"],
+          win_accent_glow: darkBuilt.vars["--win-accent-glow"],
+          accent_violet: darkBuilt.vars["--accent-violet"],
+        }),
+      };
     }
     const isCustom = resolvedState.kind !== "standard";
-    const tokens = isCustom && resolvedState.colors
-      ? Object.assign({}, resolvedState.colors, {
-          bg_glass: resolvedState.vars?.["--bg-glass"] || null,
-          win_accent_glow: resolvedState.vars?.["--win-accent-glow"] || null,
-          accent_violet: resolvedState.vars?.["--accent-violet"] || null,
-        })
-      : null;
+    const built = buildCssVariableMap({
+      id: resolvedState.presetId,
+      base: resolvedState.resolvedBase,
+      colors: resolvedState.colors || (
+        resolvedState.resolvedBase === "light"
+          ? getBuiltinPreset("windows_light").colors
+          : getBuiltinPreset("windows_dark").colors
+      ),
+    });
+    const tokens = Object.assign({}, built.colors, {
+      bg_glass: resolvedState.vars?.["--bg-glass"] || built.vars["--bg-glass"],
+      win_accent_glow: resolvedState.vars?.["--win-accent-glow"] || built.vars["--win-accent-glow"],
+      accent_violet: resolvedState.vars?.["--accent-violet"] || built.vars["--accent-violet"],
+    });
     return {
       theme: resolvedState.resolvedBase === "light" ? "light" : "dark",
       pref: resolvedState.pref || "system",

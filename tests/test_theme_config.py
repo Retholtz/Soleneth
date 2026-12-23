@@ -140,20 +140,22 @@ class TestThemeConfig(unittest.TestCase):
         self.assertEqual(merged["ui"]["custom_theme_presets"], full_cfg["ui"]["custom_theme_presets"])
 
     def test_resolve_active_theme_payload(self):
-        # Standard themes emit is_custom=False and tokens=None
+        # Standard themes emit is_custom=False AND populated canonical tokens (Option A)
         p_sys_dark = resolve_active_theme_payload({"theme": "system"}, windows_is_dark=True)
         self.assertEqual(p_sys_dark["theme"], "dark")
         self.assertFalse(p_sys_dark["is_custom"])
-        self.assertIsNone(p_sys_dark["tokens"])
+        self.assertEqual(p_sys_dark["tokens"]["bg_core"], "#202020")
+        self.assertEqual(p_sys_dark["tokens"]["win_accent"], "#0078d4")
 
         p_sys_light = resolve_active_theme_payload({"theme": "system"}, windows_is_dark=False)
         self.assertEqual(p_sys_light["theme"], "light")
         self.assertFalse(p_sys_light["is_custom"])
-        self.assertIsNone(p_sys_light["tokens"])
+        self.assertEqual(p_sys_light["tokens"]["bg_core"], "#f1f5f9")
 
         p_light = resolve_active_theme_payload({"theme": "light"}, windows_is_dark=True)
         self.assertEqual(p_light["theme"], "light")
         self.assertFalse(p_light["is_custom"])
+        self.assertEqual(p_light["tokens"]["bg_card"], "#ffffff")
 
         # Built-in preset (Warm Parchment -> light base + tokens)
         p_parch = resolve_active_theme_payload({"theme": "preset:warm_parchment"})
@@ -212,6 +214,17 @@ class TestThemeConfig(unittest.TestCase):
             "bg_core": "#f4ede2",
             "bg_glass": "rgba(244, 237, 226, 0.92)",
         })
+
+        # Preserves tokens even when is_custom=False (standard theme tokens for game panels)
+        std_clean = sanitize_theme_payload({
+            "theme": "dark",
+            "pref": "dark",
+            "label": "Dark Theme",
+            "is_custom": False,
+            "tokens": {"bg_core": "#202020", "win_accent": "#0078d4"},
+        })
+        self.assertFalse(std_clean["is_custom"])
+        self.assertEqual(std_clean["tokens"], {"bg_core": "#202020", "win_accent": "#0078d4"})
 
     def test_new_pink_purple_and_light_presets(self):
         expected = {

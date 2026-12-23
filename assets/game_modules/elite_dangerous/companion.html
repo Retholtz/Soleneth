@@ -106,8 +106,8 @@
       width: 100%;
       height: 100%;
       background:
-        radial-gradient(circle at top right, rgba(245, 158, 11, 0.08), transparent 48%),
-        radial-gradient(circle at bottom left, rgba(56, 189, 248, 0.08), transparent 48%),
+        radial-gradient(circle at top right, var(--win-accent-soft, rgba(245, 158, 11, 0.08)), transparent 48%),
+        radial-gradient(circle at bottom left, transparent, transparent 48%),
         var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -137,7 +137,7 @@
 
     .deck-sys {
       font-weight: 700;
-      color: var(--amber-bright);
+      color: var(--win-accent, var(--amber-bright));
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -184,10 +184,10 @@
       transition: all 0.14s ease;
     }
     .subtab-btn.active {
-      border-color: rgba(245, 158, 11, 0.75);
-      background: rgba(245, 158, 11, 0.16);
-      color: var(--tone-amber-text);
-      box-shadow: 0 0 10px rgba(245, 158, 11, 0.16);
+      border-color: var(--win-accent-border, rgba(245, 158, 11, 0.75));
+      background: var(--win-accent-soft, rgba(245, 158, 11, 0.16));
+      color: var(--win-accent, var(--tone-amber-text));
+      box-shadow: 0 0 10px var(--win-accent-soft, rgba(245, 158, 11, 0.16));
     }
 
     /* Scrollable Deck Viewport */
@@ -5368,7 +5368,7 @@
           rootStyle.colorScheme = clean;
         }
         DECK_CUSTOM_VARS.forEach((v) => rootStyle.removeProperty(v));
-        if (themePayload && themePayload.is_custom && themePayload.tokens) {
+        if (themePayload && themePayload.tokens) {
           const t = themePayload.tokens;
           if (t.bg_core) rootStyle.setProperty('--bg', t.bg_core);
           if (t.bg_card) rootStyle.setProperty('--surface', t.bg_card);
