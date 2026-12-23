@@ -960,7 +960,33 @@ class TestAmbientRadio(unittest.TestCase):
         self.assertEqual(limpets["highest_tier"], "null_utility")
         self.assertTrue(limpets["has_only_null_utility"])
         self.assertFalse(limpets["has_notable_cargo"])
-        self.assertIn("expendable utility supplies", limpets["carrier_context_line"])
+        self.assertTrue(limpets["ignored_utility_only"])
+        self.assertTrue(limpets["suppress_cargo_commentary"])
+        self.assertEqual(limpets["commentary_items"], [])
+        self.assertEqual(limpets["commentary_tons"], 0)
+        self.assertEqual(limpets["prompt_guidance"], "")
+        self.assertEqual(limpets["carrier_context_line"], "")
+
+        mixed = analyze(
+            [
+                {"Name": "platinum", "Name_Localised": "Platinum", "Count": 20, "Stolen": 0},
+                {"Name": "drones", "Name_Localised": "Limpet", "Count": 12, "Stolen": 0},
+            ],
+            cargo_count=32,
+        )
+        self.assertEqual(mixed["highest_tier"], "high_value")
+        self.assertFalse(mixed["suppress_cargo_commentary"])
+        self.assertFalse(mixed["ignored_utility_only"])
+        self.assertEqual(mixed["commentary_tons"], 20)
+        self.assertEqual(mixed["summary_text"], "Platinum x20")
+        self.assertNotIn("Limpet", mixed["summary_text"])
+        self.assertNotIn("Limpet", mixed["prompt_guidance"])
+        self.assertNotIn("Limpet", mixed["carrier_context_line"])
+
+        biowaste = analyze([{"name": "Biowaste", "count": 10}], cargo_count=10)
+        self.assertEqual(biowaste["highest_tier"], "null_utility")
+        self.assertFalse(biowaste["ignored_utility_only"])
+        self.assertFalse(biowaste["suppress_cargo_commentary"])
 
         low_v = analyze([{"name": "Fruit and Vegetables", "count": 20}], cargo_count=20)
         self.assertEqual(low_v["highest_tier"], "low_value")
@@ -1002,8 +1028,25 @@ class TestAmbientRadio(unittest.TestCase):
             "Lone Wolf",
             limpet_ctx,
         )
-        self.assertIn("Limpet x12", prompt_limpets)
-        self.assertIn("do NOT act eager", prompt_limpets)
+        self.assertNotIn("limpet", prompt_limpets.lower())
+        self.assertNotIn("Optional ship context:", prompt_limpets)
+
+        mixed_xeno_ctx = {
+            "cargo_count": 14,
+            "cargo_items": [
+                {"name": "Meta-Alloys", "count": 2, "stolen": 0},
+                {"name": "Limpet", "count": 12, "stolen": 0},
+            ],
+        }
+        self.assertEqual(AmbientRadioEngine._carrier_member_weight(qm_member, mixed_xeno_ctx), 2.0)
+        prompt_mixed_xeno = AmbientRadioEngine.build_carrier_storytelling_prompt(
+            "fleet_carrier",
+            qm_member,
+            "Lone Wolf",
+            mixed_xeno_ctx,
+        )
+        self.assertIn("Thargoid", prompt_mixed_xeno)
+        self.assertNotIn("limpet", prompt_mixed_xeno.lower())
 
         xeno_ctx = {
             "cargo_count": 2,
@@ -1069,6 +1112,108 @@ class TestAmbientRadio(unittest.TestCase):
             self.assertTrue(res_hot)
             self.assertEqual(len(dispatched), 1)
             self.assertIn("STOLEN GOODS", dispatched[0])
+
+    def test_npc_chat_relay_ignores_limpets_and_gates_cargo_note(self):
+        from unittest.mock import patch
+        from core.game_triggers import CompanionChitChatManager
+
+        self.gm.set_game_mode(True, user_explicit=True)
+        prof = self.gm.get_profile("elite_dangerous_64")
+        prof["chitchat_frequency"] = "chatty"
+        prof["chitchat_chat_npc"] = True
+        ext = load_bundled_extension("elite_dangerous")
+        self.gm.active_extensions = {"elite_dangerous": ext}
+
+        fake_eng = _FakeEngine()
+        fake_eng.is_running = True
+        fake_eng.is_tool_executing = False
+        cc = CompanionChitChatManager(self.gm, engine=fake_eng)
+        dispatched = []
+        cc._dispatch_or_defer_chat_prompt = lambda gid, prompt, ttl_sec=15.0: dispatched.append(prompt) or True
+
+        limpet_state = {"cargo_count": 12, "cargo_items": [{"name": "Limpet", "count": 12, "stolen": 0}]}
+        mixed_state = {
+            "cargo_count": 32,
+            "cargo_items": [
+                {"name": "Platinum", "count": 20, "stolen": 0},
+                {"name": "Limpet", "count": 12, "stolen": 0},
+            ],
+        }
+
+        with patch("core.game_triggers._is_game_process_actively_running", return_value=True):
+            # 1. Unrelated cruise ship with 12 limpets -> fires without cargo note or limpet mention
+            cc._last_chat_relay_ts = 0.0
+            res_cruise = cc.on_telemetry_event(
+                "elite_dangerous_64",
+                "ReceiveText",
+                {
+                    "event": "ReceiveText",
+                    "From": "Cruise Ship",
+                    "Message": "$CruiseLiner_SCPatrol02;",
+                    "Message_Localised": "We will be cruising in-system for a while, please feel free to take advantage of our in-flight entertainment.",
+                    "Channel": "npc",
+                },
+                limpet_state,
+            )
+            self.assertTrue(res_cruise)
+            self.assertNotIn("limpet", dispatched[-1].lower())
+            self.assertNotIn("Live cargo", dispatched[-1])
+
+            # 2. Unrelated trader warning with 12 limpets -> fires without cargo note or limpet mention
+            cc._last_chat_relay_ts = 0.0
+            res_trader = cc.on_telemetry_event(
+                "elite_dangerous_64",
+                "ReceiveText",
+                {
+                    "event": "ReceiveText",
+                    "From": "Nick Coates",
+                    "Message": "$Trader_OnEnemyShipDetection03;",
+                    "Message_Localised": "Oh no you don't!",
+                    "Channel": "npc",
+                },
+                limpet_state,
+            )
+            self.assertTrue(res_trader)
+            self.assertNotIn("limpet", dispatched[-1].lower())
+            self.assertNotIn("Live cargo", dispatched[-1])
+
+            # 3. Pirate cargo scan with 12 limpets -> fires saying no commercial/tradeable cargo, zero limpet/drone mention
+            cc._last_chat_relay_ts = 0.0
+            res_pirate_limpets = cc.on_telemetry_event(
+                "elite_dangerous_64",
+                "ReceiveText",
+                {
+                    "event": "ReceiveText",
+                    "From": "Wulfie",
+                    "Message": "$Pirate_OnStartScanCargo08;",
+                    "Message_Localised": "What do you have in your cargo hold?",
+                    "Channel": "npc",
+                },
+                limpet_state,
+            )
+            self.assertTrue(res_pirate_limpets)
+            self.assertIn("no commercial or tradeable cargo", dispatched[-1])
+            self.assertNotIn("limpet", dispatched[-1].lower())
+            self.assertNotIn("drone", dispatched[-1].lower())
+
+            # 4. Pirate cargo scan with Platinum x20 + Limpet x12 -> shows Platinum x20 only, no limpet
+            cc._last_chat_relay_ts = 0.0
+            res_pirate_mixed = cc.on_telemetry_event(
+                "elite_dangerous_64",
+                "ReceiveText",
+                {
+                    "event": "ReceiveText",
+                    "From": "Wulfie",
+                    "Message": "$Pirate_OnStartScanCargo01;",
+                    "Message_Localised": "Let's see what you're hauling!",
+                    "Channel": "npc",
+                },
+                mixed_state,
+            )
+            self.assertTrue(res_pirate_mixed)
+            self.assertIn("Platinum x20", dispatched[-1])
+            self.assertIn("20t", dispatched[-1])
+            self.assertNotIn("limpet", dispatched[-1].lower())
 
     def test_ui_task_telemetry_short_circuit_skips_extra_vision_call(self):
         from unittest.mock import MagicMock, patch

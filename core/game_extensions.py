@@ -145,7 +145,9 @@ class GameExtension:
     def describe_cargo_context(self, state_snapshot: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
         """
         Optional game-specific cargo/inventory value & risk classification for commentary filters.
-        Returns a dict with `highest_tier`, `has_notable_cargo`, `prompt_guidance`, etc., or None.
+        Returns a dict with `highest_tier`, `has_notable_cargo`, `prompt_guidance`, etc., plus
+        optional commentary-filtering keys (`commentary_items`, `commentary_tons`,
+        `ignored_utility_only`, `suppress_cargo_commentary`), or None.
         """
         return None
 

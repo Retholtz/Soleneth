@@ -2204,6 +2204,7 @@ class CompanionChitChatManager:
         self,
         game_id: str,
         state_snapshot: Optional[Dict[str, Any]] = None,
+        cargo_info: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Builds a strict ground-truth cargo hold summary and guidance for proactive crew banter."""
         st = dict(state_snapshot or {})
@@ -2226,6 +2227,11 @@ class CompanionChitChatManager:
         if c_items is None and c_count is None:
             return ""
 
+        if cargo_info is None:
+            cargo_info = self._resolve_cargo_context(game_id, st)
+        if isinstance(cargo_info, dict) and cargo_info.get("suppress_cargo_commentary"):
+            return ""
+
         c_cap = st.get("cargo_capacity")
         cap_part = ""
         if c_cap is not None and not isinstance(c_cap, bool):
@@ -2238,8 +2244,9 @@ class CompanionChitChatManager:
 
         item_entries: List[str] = []
         item_total = 0
-        if isinstance(c_items, list):
-            for it in c_items:
+        commentary_items = cargo_info.get("commentary_items") if isinstance(cargo_info, dict) else None
+        if isinstance(commentary_items, list) and commentary_items:
+            for it in commentary_items:
                 if not isinstance(it, dict):
                     continue
                 name = str(it.get("name") or it.get("Name_Localised") or it.get("Name") or "").strip()
@@ -2252,32 +2259,51 @@ class CompanionChitChatManager:
                     item_total += cnt
                     if len(item_entries) < 8:
                         item_entries.append(f"{name} x{cnt}")
-        elif isinstance(c_items, dict):
-            for k, v in c_items.items():
-                name = str(k or "").strip()
+            try:
+                c_tons = int(cargo_info.get("commentary_tons") or 0)
+            except (TypeError, ValueError):
+                c_tons = 0
+            count_i = c_tons if c_tons > 0 else max(0, item_total)
+        else:
+            if isinstance(c_items, list):
+                for it in c_items:
+                    if not isinstance(it, dict):
+                        continue
+                    name = str(it.get("name") or it.get("Name_Localised") or it.get("Name") or "").strip()
+                    raw_cnt = it.get("count") if it.get("count") is not None else it.get("Count", 0)
+                    try:
+                        cnt = int(raw_cnt or 0)
+                    except (TypeError, ValueError):
+                        cnt = 0
+                    if name and cnt > 0:
+                        item_total += cnt
+                        if len(item_entries) < 8:
+                            item_entries.append(f"{name} x{cnt}")
+            elif isinstance(c_items, dict):
+                for k, v in c_items.items():
+                    name = str(k or "").strip()
+                    try:
+                        cnt = int(v or 0)
+                    except (TypeError, ValueError):
+                        cnt = 0
+                    if name and cnt > 0:
+                        item_total += cnt
+                        if len(item_entries) < 8:
+                            item_entries.append(f"{name} x{cnt}")
+
+            if c_count is not None and not isinstance(c_count, bool):
                 try:
-                    cnt = int(v or 0)
+                    count_i = max(0, int(c_count))
                 except (TypeError, ValueError):
-                    cnt = 0
-                if name and cnt > 0:
-                    item_total += cnt
-                    if len(item_entries) < 8:
-                        item_entries.append(f"{name} x{cnt}")
+                    count_i = max(0, item_total)
+            else:
+                count_i = max(0, item_total)
 
         top_items = ", ".join(item_entries)
-        if c_count is not None and not isinstance(c_count, bool):
-            try:
-                count_i = max(0, int(c_count))
-            except (TypeError, ValueError):
-                count_i = max(0, item_total)
-        else:
-            count_i = max(0, item_total)
-
-        cargo_info = self._resolve_cargo_context(game_id, st)
         if not top_items and count_i <= 0:
             grounding = (
                 f" LIVE CARGO HOLD (ground truth): COMPLETELY EMPTY (0t{cap_part}). "
-                f"STRICT ACCURACY: Our cargo hold is EMPTY — NEVER invent cargo, NEVER claim we are carrying limpets/canisters/goods, "
+                f"STRICT ACCURACY: Our cargo hold is EMPTY — NEVER invent cargo, NEVER claim we are carrying canisters/commodities/goods, "
                 f"and NEVER carry over cargo mentioned in past remarks."
             )
         elif top_items:
@@ -2427,6 +2453,10 @@ class CompanionChitChatManager:
         active_ext_ctx = ext_ctx if isinstance(ext_ctx, dict) else self._get_extension_chitchat_context(game_id, st_chk, event_type=event_type)
         suppress_cargo = bool(active_ext_ctx and active_ext_ctx.get("suppress_cargo_grounding"))
         suppress_route = bool(active_ext_ctx and active_ext_ctx.get("suppress_route_grounding"))
+        cargo_info = None if suppress_cargo else self._resolve_cargo_context(game_id, st_chk)
+        suppress_cargo_for_banter = suppress_cargo or bool(
+            isinstance(cargo_info, dict) and cargo_info.get("suppress_cargo_commentary")
+        )
 
         clean_angle_seed = str(theme_seed or "").strip()
         if clean_angle_seed and banter_angle in ("scenic_observation", "goal_checkin", "recent_discovery_callback"):
@@ -2464,7 +2494,11 @@ class CompanionChitChatManager:
             "goal_checkin": situational_hint or (
                 " Riff naturally on the current situation, local setting, or active goal (NEVER open with 'Quiet stretches...')."
                 if suppress_cargo
-                else " Riff specifically on the player's live cargo (only if non-empty), plotted route, current system politics/Powerplay, or active goal (NEVER open with 'Quiet stretches...' or talk about stars/coronas)."
+                else (
+                    " Riff specifically on the plotted route, current system politics/Powerplay, or active goal (NEVER open with 'Quiet stretches...' or talk about stars/coronas)."
+                    if suppress_cargo_for_banter
+                    else " Riff specifically on the player's live cargo (only if non-empty), plotted route, current system politics/Powerplay, or active goal (NEVER open with 'Quiet stretches...' or talk about stars/coronas)."
+                )
             ),
             "recent_discovery_callback": situational_hint or " Call back specifically to a recent location, discovery, or session milestone from the context (NEVER open with 'Quiet stretches...' or talk about stars/coronas).",
             "game_news": news_hint or " Share a casual in-universe rumor or current-events remark.",
@@ -2521,7 +2555,11 @@ class CompanionChitChatManager:
         except Exception:
             pass
         route_grounding = "" if suppress_route else self._format_live_route_grounding(st_chk)
-        cargo_grounding = "" if suppress_cargo else self._format_live_cargo_grounding(game_id, st_chk)
+        cargo_grounding = (
+            ""
+            if suppress_cargo_for_banter
+            else self._format_live_cargo_grounding(game_id, st_chk, cargo_info=cargo_info)
+        )
         ext_grounding = self._get_extension_chitchat_grounding(game_id, st_chk, event_type=event_type)
         mission_grounding = ""
         if banter_angle not in ("fact", "joke", "pop_culture", "game_news"):
@@ -2564,6 +2602,32 @@ class CompanionChitChatManager:
             "ship scan",
         )
         return any(p in msg_low for p in scan_phrases)
+
+    @staticmethod
+    def _is_cargo_related_npc_chatter(code_low: str, msg_low: str, sender_low: str) -> bool:
+        """Returns True when an NPC broadcast actually concerns cargo, scanning, piracy, or smuggling."""
+        code_tokens = (
+            "pirate",
+            "cargo",
+            "scan",
+            "smuggl",
+            "contraband",
+            "police",
+            "bounty",
+            "hatch",
+            "jettison",
+            "haul",
+        )
+        if any(tok in code_low for tok in code_tokens):
+            return True
+        if "what do you have" in msg_low:
+            return True
+        return bool(
+            re.search(
+                r"\b(cargo|hold|haul|scan|scanning|jettison|contraband|illegal|smuggl\w*|manifest|freight|loot|goodies|valuable|pirate|tons?)\b",
+                msg_low,
+            )
+        )
 
     def _get_extension_chitchat_context(
         self,
@@ -3237,7 +3301,8 @@ class CompanionChitChatManager:
                 else ""
             )
             if bucket == "npc":
-                # Attach live cargo/inventory facts & value tier guidance so Soleneth matches cargo value cleanly
+                # Attach live cargo/inventory facts only when relevant or notable, using commentary-filtered items
+                cargo_related = self._is_cargo_related_npc_chatter(code_low, msg_low, raw_sender.lower())
                 cargo_note = ""
                 c_items = st.get("cargo_items") or st.get("cargo_manifest")
                 c_count = st.get("cargo_count") if st.get("cargo_count") is not None else st.get("cargo_used")
@@ -3251,32 +3316,68 @@ class CompanionChitChatManager:
                     cap_part = f" / {int(c_cap)}t capacity" if c_cap is not None and int(c_cap) > 0 else ""
                 except (TypeError, ValueError):
                     cap_part = ""
-                if isinstance(c_items, list) and c_items:
-                    top_items = ", ".join(
-                        f"{it.get('name', '?')} x{it.get('count', 0)}"
-                        for it in c_items[:6]
-                        if isinstance(it, dict) and int(it.get("count") or 0) > 0
-                    )
-                    if top_items:
+
+                if isinstance(cargo_info, dict):
+                    if cargo_info.get("suppress_cargo_commentary"):
+                        if cargo_related:
+                            cargo_note = (
+                                " Live cargo hold: no commercial or tradeable cargo onboard "
+                                "(effectively empty for trade/piracy — do NOT invent cargo)."
+                            )
+                    elif cargo_info.get("commentary_items"):
+                        if cargo_related or cargo_info.get("has_notable_cargo"):
+                            c_list = cargo_info["commentary_items"]
+                            top_items = ", ".join(
+                                f"{it.get('name', '?')} x{it.get('count', 0)}"
+                                for it in c_list[:6]
+                                if isinstance(it, dict) and int(it.get("count") or 0) > 0
+                            )
+                            c_tons = cargo_info.get("commentary_tons")
+                            if top_items:
+                                cargo_note = f" Live cargo manifest ({c_tons or 'loaded'}t{cap_part}): {top_items}."
+                            if cargo_info.get("prompt_guidance"):
+                                cargo_note += f" {cargo_info['prompt_guidance']}"
+                    elif cargo_related:
+                        total_i = int(cargo_info.get("total_tons") or 0)
+                        cargo_note = (
+                            f" Live cargo hold: {total_i}t onboard{cap_part}."
+                            if total_i > 0
+                            else f" Live cargo hold: completely empty (0t{cap_part})."
+                        )
+                        if cargo_info.get("prompt_guidance"):
+                            cargo_note += f" {cargo_info['prompt_guidance']}"
+                elif cargo_related:
+                    if isinstance(c_items, list) and c_items:
+                        top_items = ", ".join(
+                            f"{it.get('name', '?')} x{it.get('count', 0)}"
+                            for it in c_items[:6]
+                            if isinstance(it, dict) and int(it.get("count") or 0) > 0
+                        )
+                        if top_items:
+                            cargo_note = f" Live cargo manifest ({c_count or 'loaded'}t{cap_part}): {top_items}."
+                    elif isinstance(c_items, dict) and c_items:
+                        top_items = ", ".join(f"{k} x{v}" for k, v in list(c_items.items())[:6])
                         cargo_note = f" Live cargo manifest ({c_count or 'loaded'}t{cap_part}): {top_items}."
-                elif isinstance(c_items, dict) and c_items:
-                    top_items = ", ".join(f"{k} x{v}" for k, v in list(c_items.items())[:6])
-                    cargo_note = f" Live cargo manifest ({c_count or 'loaded'}t{cap_part}): {top_items}."
-                elif c_count is not None:
-                    cargo_note = (
-                        f" Live cargo hold: {int(c_count)}t onboard{cap_part}."
-                        if int(c_count) > 0
-                        else f" Live cargo hold: completely empty (0t{cap_part})."
-                    )
-                if isinstance(cargo_info, dict) and cargo_info.get("prompt_guidance"):
-                    cargo_note += f" {cargo_info['prompt_guidance']}"
+                    elif c_count is not None:
+                        cargo_note = (
+                            f" Live cargo hold: {int(c_count)}t onboard{cap_part}."
+                            if int(c_count) > 0
+                            else f" Live cargo hold: completely empty (0t{cap_part})."
+                        )
+
+                accuracy_rule = (
+                    " STRICT ACCURACY: If you mention cargo, tonnage, or ship state, use ONLY the exact numbers in the Live cargo manifest/hold above "
+                    "(NEVER invent a cargo capacity or tonnage, and NEVER say the hold is empty if cargo is onboard)."
+                    if cargo_note
+                    else ""
+                )
                 chat_prompt = (
                     f"[IN-GAME CHAT RELAY — NPC CHATTER] "
                     f"Background NPC ({sender}) just broadcast: \"{msg_txt}\".{cargo_note} "
                     f"Do NOT read their message verbatim! Instead, react with a quick, witty 1-sentence in-character "
                     f"co-pilot comment or eye-roll riffing on what they said (e.g. mocking a cruise liner bragging about "
-                    f"being in the top 1%, or reacting casually to station traffic). "
-                    f"STRICT ACCURACY: If you mention cargo, tonnage, or ship state, use ONLY the exact numbers in the Live cargo manifest/hold above (NEVER invent a cargo capacity or tonnage, and NEVER say the hold is empty if cargo is onboard)."
+                    f"being in the top 1%, or reacting casually to station traffic)."
+                    f"{accuracy_rule}"
                 )
             else:
                 chat_prompt = (
@@ -3737,23 +3838,46 @@ class CompanionChitChatManager:
                 recent_log = self._consume_fresh_copilot_discovery(prof)
                 active_ev_summary = str(st.get("active_events_summary") or "").strip()
                 if not suppress_ship_ctx:
-                    cargo_items = [
-                        f"{it.get('name')} x{it.get('count')}"
-                        for it in (st.get("cargo_items") or [])[:5]
-                        if isinstance(it, dict) and it.get("name") and int(it.get("count") or 0) > 0
-                    ]
-                    if cargo_items:
-                        ctx_parts.append(f"Cargo hold: {', '.join(cargo_items)}")
-                    elif st.get("cargo_count") is not None and int(st.get("cargo_count") or 0) == 0:
-                        c_cap = st.get("cargo_capacity")
-                        cap_str = ""
-                        if c_cap is not None and not isinstance(c_cap, bool):
-                            try:
-                                if int(c_cap) > 0:
-                                    cap_str = f" / {int(c_cap)}t"
-                            except (TypeError, ValueError):
-                                pass
-                        ctx_parts.append(f"Cargo hold: Empty (0{cap_str or 't'})")
+                    idle_cargo_info = self._resolve_cargo_context(active_id, st)
+                    if isinstance(idle_cargo_info, dict):
+                        if idle_cargo_info.get("suppress_cargo_commentary"):
+                            pass
+                        elif idle_cargo_info.get("commentary_items"):
+                            cargo_items = [
+                                f"{it.get('name')} x{it.get('count')}"
+                                for it in (idle_cargo_info.get("commentary_items") or [])[:5]
+                                if isinstance(it, dict) and it.get("name") and int(it.get("count") or 0) > 0
+                            ]
+                            if cargo_items:
+                                ctx_parts.append(f"Cargo hold: {', '.join(cargo_items)}")
+                        elif int(idle_cargo_info.get("total_tons") or 0) == 0:
+                            c_cap = st.get("cargo_capacity")
+                            cap_str = ""
+                            if c_cap is not None and not isinstance(c_cap, bool):
+                                try:
+                                    if int(c_cap) > 0:
+                                        cap_str = f" / {int(c_cap)}t"
+                                except (TypeError, ValueError):
+                                    pass
+                            ctx_parts.append(f"Cargo hold: Empty (0{cap_str or 't'})")
+                    else:
+                        cargo_items = [
+                            f"{it.get('name')} x{it.get('count')}"
+                            for it in (st.get("cargo_items") or [])[:5]
+                            if isinstance(it, dict) and it.get("name") and int(it.get("count") or 0) > 0
+                        ]
+                        if cargo_items:
+                            ctx_parts.append(f"Cargo hold: {', '.join(cargo_items)}")
+                        elif st.get("cargo_count") is not None and int(st.get("cargo_count") or 0) == 0:
+                            c_cap = st.get("cargo_capacity")
+                            cap_str = ""
+                            if c_cap is not None and not isinstance(c_cap, bool):
+                                try:
+                                    if int(c_cap) > 0:
+                                        cap_str = f" / {int(c_cap)}t"
+                                except (TypeError, ValueError):
+                                    pass
+                            ctx_parts.append(f"Cargo hold: Empty (0{cap_str or 't'})")
                 ctrl_pow = str(st.get("controlling_power") or "").strip()
                 pp_state = str(st.get("powerplay_state") or "").strip()
                 if ctrl_pow and not suppress_ship_ctx:

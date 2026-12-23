@@ -1599,8 +1599,10 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
         self.assertIn("NEVER carry over cargo mentioned in past remarks", p_empty)
         self.assertIn("OUTDATED past remarks — NOT current ship state, cargo, or location", p_empty)
         self.assertIn("Hold is empty (0t).", p_empty)
+        empty_grounding = p_empty.split("LIVE CARGO HOLD", 1)[1].split("Sound like", 1)[0]
+        self.assertNotIn("limpet", empty_grounding.lower())
 
-        # Case B: Loaded hold -> itemized manifest + utility/null-value guidance
+        # Case B: Limpets-only hold -> suppressed completely from commentary grounding & goal_checkin riff cue
         p_loaded = mgr._build_chitchat_prompt(
             "elite_dangerous_64",
             "Event=FSDJump, Location=Los",
@@ -1613,9 +1615,29 @@ class TestElitePanelTabsAndUIContracts(unittest.TestCase):
                 "cargo_capacity": 16,
             },
         )
-        self.assertIn("LIVE CARGO HOLD (ground truth — 12t / 16t capacity): Limpet x12", p_loaded)
-        self.assertIn("UTILITY / NULL-VALUE HOLD ONLY", p_loaded)
-        self.assertIn("player's live cargo (only if non-empty)", p_loaded)
+        self.assertNotIn("LIVE CARGO HOLD", p_loaded)
+        self.assertNotIn("UTILITY / NULL-VALUE", p_loaded)
+        self.assertNotIn("player's live cargo", p_loaded)
+
+        # Case B2: Mixed hold (Gold x10 + Limpet x12) -> shows Gold x10 and 10t only
+        p_mixed = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Event=FSDJump, Location=Los",
+            settings,
+            banter_angle="goal_checkin",
+            state_snapshot={
+                "star_system": "Los",
+                "cargo_count": 22,
+                "cargo_items": [
+                    {"name": "Gold", "count": 10},
+                    {"name": "Limpet", "count": 12},
+                ],
+                "cargo_capacity": 64,
+            },
+        )
+        self.assertIn("LIVE CARGO HOLD (ground truth — 10t / 64t capacity): Gold x10", p_mixed)
+        self.assertNotIn("Limpet x12", p_mixed)
+        self.assertIn("player's live cargo (only if non-empty)", p_mixed)
 
         # Case C: Partial state_snapshot missing cargo keys falls back to adapter.get_state()
         adapter = MagicMock()
