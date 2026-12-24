@@ -113,7 +113,7 @@ for _pres_pkg in ("pptx", "matplotlib"):
         pass
 
 # Collect native/runtime assets for WebView2, Python.NET, ViGEm, sounddevice, sherpa-onnx, OpenVR, and cryptography
-for pkg in ("webview", "pythonnet", "clr_loader", "vgamepad", "sounddevice", "sherpa_onnx", "openvr", "cryptography"):
+for pkg in ("webview", "pythonnet", "clr_loader", "vgamepad", "sounddevice", "soundfile", "miniaudio", "sherpa_onnx", "openvr", "cryptography"):
     try:
         pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
         datas += pkg_datas

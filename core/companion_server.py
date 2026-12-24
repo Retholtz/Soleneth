@@ -234,7 +234,18 @@ def normalize_audio_to_16k_mono_wav(raw_bytes: bytes, content_type: str = "") ->
     except Exception:
         pass
 
-    # 3. ffmpeg subprocess fallback for Opus/WebM/AAC/MP4 when available
+    # 3. soundfile / audio_codec decoding (opus/ogg/mp3/flac/wav without requiring ffmpeg)
+    try:
+        from core.audio_codec import decode_audio_bytes_to_pcm16
+
+        pcm_16k = decode_audio_bytes_to_pcm16(raw_bytes, target_sample_rate=16000)
+        if pcm_16k and len(pcm_16k) >= 2:
+            samples = np.frombuffer(pcm_16k, dtype="<i2").astype(np.float32)
+            return _pcm_to_wav_16k_mono(samples, 16000, 1)
+    except Exception:
+        pass
+
+    # 4. ffmpeg subprocess fallback for WebM/AAC/MP4 when available
     ffmpeg_bin = shutil.which("ffmpeg")
     if ffmpeg_bin:
         try:

@@ -15,13 +15,15 @@ import contextlib
 from dataclasses import dataclass
 import hashlib
 import heapq
+import os
 import random
 import threading
 import time
-from typing import Any, Callable, Deque, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Deque, Dict, Iterator, List, Optional, Set, Tuple, Union
 
 import numpy as np
 
+from core.audio_codec import decode_audio_bytes_to_pcm16, decode_audio_file_to_pcm16
 from core.logger import get_logger
 from core.voice_catalog import STUDIO_CLASSIC_BY_ID, STUDIO_CLASSIC_RAW, get_cached_voices_offline
 
@@ -890,6 +892,112 @@ class TTSManager:
         if start_worker:
             self._ensure_worker_started()
         return True
+
+    def enqueue_audio_bytes(
+        self,
+        raw_bytes: bytes,
+        *,
+        apply_bandpass: bool = False,
+        gain: float = 0.85,
+        max_duration_sec: Optional[float] = 15.0,
+        filename_hint: str = "",
+        sender: str = "",
+        text: str = "",
+        channel: str = "sfx",
+        priority: int = PRIORITY_AMBIENT,
+        start_worker: bool = True,
+        on_play_start: Optional[Callable[[], Any]] = None,
+        allow_queue_when_busy: bool = True,
+        ttl_seconds: float = 30.0,
+        star_system: str = "",
+    ) -> bool:
+        """
+        Decodes encoded audio bytes (`.opus`, `.ogg`, `.mp3`, `.wav`, `.flac`) to
+        24 kHz mono 16-bit PCM and queues them onto the ambient playback floor.
+        """
+        if not raw_bytes or self.is_ptt_or_user_active():
+            return False
+        try:
+            pcm_bytes = decode_audio_bytes_to_pcm16(
+                raw_bytes,
+                target_sample_rate=DEFAULT_SAMPLE_RATE,
+                gain=gain,
+                max_duration_sec=max_duration_sec,
+                filename_hint=filename_hint,
+            )
+        except Exception as exc:
+            logger.warning(
+                "[TTS_MANAGER] Failed decoding audio bytes (%s): %s",
+                filename_hint or "inline",
+                exc,
+            )
+            return False
+        return self.enqueue_ambient(
+            pcm_bytes,
+            apply_bandpass=apply_bandpass,
+            sample_rate=DEFAULT_SAMPLE_RATE,
+            sender=sender,
+            text=text,
+            channel=channel,
+            priority=priority,
+            start_worker=start_worker,
+            on_play_start=on_play_start,
+            allow_queue_when_busy=allow_queue_when_busy,
+            ttl_seconds=ttl_seconds,
+            star_system=star_system,
+        )
+
+    def enqueue_audio_file(
+        self,
+        file_path: Union[str, os.PathLike],
+        *,
+        apply_bandpass: bool = False,
+        gain: float = 0.85,
+        max_duration_sec: Optional[float] = 15.0,
+        sender: str = "",
+        text: str = "",
+        channel: str = "sfx",
+        priority: int = PRIORITY_AMBIENT,
+        start_worker: bool = True,
+        on_play_start: Optional[Callable[[], Any]] = None,
+        allow_queue_when_busy: bool = True,
+        ttl_seconds: float = 30.0,
+        star_system: str = "",
+    ) -> bool:
+        """
+        Reads and decodes an audio file (`.opus`, `.ogg`, `.mp3`, `.wav`, `.flac`) to
+        24 kHz mono 16-bit PCM and queues it onto the ambient playback floor.
+        """
+        if self.is_ptt_or_user_active():
+            return False
+        try:
+            pcm_bytes = decode_audio_file_to_pcm16(
+                file_path,
+                target_sample_rate=DEFAULT_SAMPLE_RATE,
+                gain=gain,
+                max_duration_sec=max_duration_sec,
+            )
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "[TTS_MANAGER] Failed decoding audio file '%s': %s",
+                file_path,
+                exc,
+            )
+            return False
+        return self.enqueue_ambient(
+            pcm_bytes,
+            apply_bandpass=apply_bandpass,
+            sample_rate=DEFAULT_SAMPLE_RATE,
+            sender=sender,
+            text=text,
+            channel=channel,
+            priority=priority,
+            start_worker=start_worker,
+            on_play_start=on_play_start,
+            allow_queue_when_busy=allow_queue_when_busy,
+            ttl_seconds=ttl_seconds,
+            star_system=star_system,
+        )
 
     def clear_stale_system_items(self, current_system: str) -> int:
         """Removes queued ambient items tagged with a different star system."""
