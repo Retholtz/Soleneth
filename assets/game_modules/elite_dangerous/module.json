@@ -1429,6 +1429,13 @@
   "ship_pets": {
     "enabled": true,
     "default_pet": "cat",
+    "suppress_when_flags": [
+      "on_foot",
+      "in_srv",
+      "in_fighter",
+      "in_taxi",
+      "in_menu_or_loading"
+    ],
     "pets": [
       {
         "id": "cat",

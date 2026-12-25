@@ -1001,9 +1001,30 @@ def validate_game_module(raw_data: Any) -> Tuple[bool, Optional[Dict[str, Any]],
         pl_val = str(raw_data["panel_label"]).strip()[:24]
         if pl_val:
             sanitized["panel_label"] = pl_val
-    for dict_field in ("default_vr_presets", "local_profile", "chat_channels"):
+    for dict_field in ("default_vr_presets", "local_profile", "chat_channels", "sound_packs"):
         if isinstance(raw_data.get(dict_field), dict):
             sanitized[dict_field] = copy.deepcopy(raw_data[dict_field])
+    if isinstance(raw_data.get("ship_pets"), dict):
+        raw_sp = raw_data["ship_pets"]
+        clean_sp: Dict[str, Any] = {
+            "enabled": bool(raw_sp.get("enabled", True)),
+        }
+        if raw_sp.get("default_pet") is not None:
+            dp_val = str(raw_sp.get("default_pet")).strip()
+            if dp_val:
+                clean_sp["default_pet"] = dp_val
+        for flag_key in ("suppress_when_flags", "require_flags"):
+            if flag_key in raw_sp and isinstance(raw_sp[flag_key], list):
+                clean_sp[flag_key] = [
+                    str(f).strip()
+                    for f in raw_sp[flag_key]
+                    if str(f).strip()
+                ]
+        if isinstance(raw_sp.get("pets"), list):
+            clean_sp["pets"] = [
+                copy.deepcopy(p) for p in raw_sp["pets"] if isinstance(p, dict)
+            ]
+        sanitized["ship_pets"] = clean_sp
     for list_field in ("profile_toggles", "default_character_roster", "companion_quick_controls"):
         if isinstance(raw_data.get(list_field), list):
             sanitized[list_field] = copy.deepcopy(raw_data[list_field])

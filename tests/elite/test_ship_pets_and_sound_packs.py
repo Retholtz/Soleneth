@@ -766,6 +766,246 @@ class TestShipPetsAndSoundPacks(unittest.TestCase):
             self.assertTrue(any("Queued %s clip" in m for m in msgs))
             self.assertTrue(any("Dispatching crew reaction" in m for m in msgs))
 
+    def test_elite_module_declares_ship_pet_suppress_when_flags(self):
+        mod_path = Path("assets/game_modules/elite_dangerous/module.json")
+        mod_data = json.loads(mod_path.read_text(encoding="utf-8"))
+        sp = mod_data.get("ship_pets") or {}
+        suppress = sp.get("suppress_when_flags")
+        self.assertIsInstance(suppress, list)
+        for flag in ("on_foot", "in_srv", "in_fighter", "in_taxi", "in_menu_or_loading"):
+            self.assertIn(flag, suppress)
+
+    def test_ship_pet_suppression_ed_and_nested_state_flags(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clip_path = os.path.join(tmpdir, "Cat_Meow_01.opus")
+            Path(clip_path).write_bytes(b"OggS")
+
+            gm = MagicMock()
+            gm.get_profile.return_value = {"display_name": "Elite Dangerous", "module_id": "elite_dangerous"}
+            gm.get_ship_pet_settings.return_value = {
+                "enabled": True,
+                "pet_type": "cat",
+                "pet_name": "Oliver",
+                "frequency": "moderate",
+            }
+            gm.get_chitchat_settings.return_value = {"frequency": "chatty"}
+
+            fake_tts = MagicMock()
+            fake_tts.is_ptt_or_user_active.return_value = False
+            fake_tts.enqueue_audio_file.return_value = True
+
+            fake_eng = MagicMock()
+            fake_eng.tts_manager = fake_tts
+
+            mgr = ShipPetManager(gm, engine=fake_eng, start_thread=False, rng=lambda: 0.0)
+            with patch.object(mgr, "discover_pet_clips", return_value={"cat_meow": [clip_path]}):
+                for flag in ("on_foot", "in_srv", "in_fighter", "in_taxi", "in_menu_or_loading"):
+                    self.assertFalse(
+                        mgr.trigger_pet_moment("elite_dangerous_64", state_snapshot={flag: True}, start_worker=False),
+                        f"Expected trigger_pet_moment suppressed when {flag}=True",
+                    )
+                    self.assertFalse(
+                        mgr.on_telemetry_event("elite_dangerous_64", "Interdicted", {}, {flag: True}),
+                        f"Expected on_telemetry_event suppressed when {flag}=True",
+                    )
+
+                # Nested state_flags (e.g. Flags2 bitmask flags like in_taxi not mirrored in flag_to_state)
+                self.assertFalse(
+                    mgr.trigger_pet_moment(
+                        "elite_dangerous_64",
+                        state_snapshot={"state_flags": {"in_taxi": True}},
+                        start_worker=False,
+                    )
+                )
+                self.assertFalse(
+                    mgr.on_telemetry_event(
+                        "elite_dangerous_64",
+                        "Interdicted",
+                        {},
+                        {"state_flags": {"in_taxi": True}},
+                    )
+                )
+
+                # Allowed when aboard ship with all suppress flags cleared
+                self.assertTrue(
+                    mgr.trigger_pet_moment(
+                        "elite_dangerous_64",
+                        state_snapshot={"in_main_ship": True, "state_flags": {"on_foot": False, "in_taxi": False}},
+                        start_worker=False,
+                    )
+                )
+
+    def test_ship_pet_suppression_is_game_agnostic_from_module_json(self):
+        msfs_module = {
+            "module_id": "msfs_2024",
+            "ship_pets": {
+                "enabled": True,
+                "suppress_when_flags": ["outside_aircraft", "in_menu"],
+                "require_flags": ["in_cockpit"],
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clip_path = os.path.join(tmpdir, "Cat_Purr_01.opus")
+            Path(clip_path).write_bytes(b"OggS")
+
+            gm = MagicMock()
+            gm.get_profile.return_value = {"display_name": "MSFS 2024", "module_id": "msfs_2024"}
+            gm.get_ship_pet_settings.return_value = {
+                "enabled": True,
+                "pet_type": "cat",
+                "pet_name": "Maverick",
+                "frequency": "moderate",
+            }
+            gm.get_chitchat_settings.return_value = {"frequency": "chatty"}
+
+            fake_tts = MagicMock()
+            fake_tts.is_ptt_or_user_active.return_value = False
+            fake_tts.enqueue_audio_file.return_value = True
+            fake_eng = MagicMock()
+            fake_eng.tts_manager = fake_tts
+
+            mgr = ShipPetManager(gm, engine=fake_eng, start_thread=False, rng=lambda: 0.0)
+            with patch("core.ship_pets.get_module_for_game", return_value=msfs_module), \
+                 patch.object(mgr, "discover_pet_clips", return_value={"cat_purr": [clip_path]}):
+                # Suppressed by module-declared flag (top-level & nested)
+                self.assertFalse(mgr.trigger_pet_moment("msfs_2024", state_snapshot={"outside_aircraft": True, "in_cockpit": True}, start_worker=False))
+                self.assertFalse(mgr.trigger_pet_moment("msfs_2024", state_snapshot={"state_flags": {"outside_aircraft": True}, "in_cockpit": True}, start_worker=False))
+                # Suppressed when require_flags is missing/false
+                self.assertFalse(mgr.trigger_pet_moment("msfs_2024", state_snapshot={"outside_aircraft": False, "in_cockpit": False}, start_worker=False))
+                # Allowed even when Elite's `on_foot` is True because MSFS didn't list it
+                self.assertTrue(mgr.trigger_pet_moment("msfs_2024", state_snapshot={"on_foot": True, "outside_aircraft": False, "in_menu": False, "in_cockpit": True}, start_worker=False))
+
+    def test_on_done_skips_crew_reaction_if_left_ship_mid_clip(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clip_path = os.path.join(tmpdir, "Cat_Breaking_Glass_01.opus")
+            Path(clip_path).write_bytes(b"OggS")
+
+            gm = MagicMock()
+            gm.get_profile.return_value = {"display_name": "Elite Dangerous", "module_id": "elite_dangerous"}
+            gm.get_ship_pet_settings.return_value = {
+                "enabled": True,
+                "pet_type": "cat",
+                "pet_name": "Oliver",
+                "frequency": "moderate",
+            }
+            gm.get_chitchat_settings.return_value = {"frequency": "moderate"}
+            adapter = MagicMock()
+            adapter.get_state.return_value = {"in_srv": True}
+            adapter.get_state_flags.return_value = {"in_srv": True}
+            gm.active_telemetry_adapter = adapter
+
+            captured = {}
+
+            def _fake_enqueue(*args, **kwargs):
+                captured["on_done"] = kwargs.get("on_play_complete")
+                return True
+
+            fake_tts = MagicMock()
+            fake_tts.is_ptt_or_user_active.return_value = False
+            fake_tts.enqueue_audio_file.side_effect = _fake_enqueue
+            fake_eng = MagicMock()
+            fake_eng.tts_manager = fake_tts
+            fake_cc = MagicMock()
+
+            mgr = ShipPetManager(
+                gm,
+                engine=fake_eng,
+                chitchat_manager=fake_cc,
+                start_thread=False,
+                reaction_delay_sec=0.0,
+                min_reaction_cooldown_sec=0.0,
+                rng=lambda: 0.0,
+            )
+            with patch.object(mgr, "discover_pet_clips", return_value={"cat_breaking_glass": [clip_path]}):
+                self.assertTrue(mgr.trigger_pet_moment("elite_dangerous_64", state_snapshot={"in_main_ship": True}))
+                # Player transitioned to SRV before clip finished
+                captured["on_done"](True)
+
+            fake_cc.dispatch_ship_pet_reaction.assert_not_called()
+
+    def test_chitchat_grounding_respects_ship_pet_suppression_flags(self):
+        gm = MagicMock()
+        gm.get_callsign.return_value = "Commander"
+        gm.should_suppress_alerts.return_value = False
+        gm.get_ship_pet_settings.return_value = {
+            "enabled": True,
+            "pet_type": "cat",
+            "pet_name": "Milo",
+            "frequency": "moderate",
+        }
+        gm.get_profile.return_value = {
+            "display_name": "Elite Dangerous",
+            "module_id": "elite_dangerous",
+            "universe_name": "Milky Way",
+            "chitchat_history": [],
+            "chitchat_allow_profanity": False,
+            "chitchat_emotive_voice": True,
+        }
+        gm.is_character_roster_enabled.return_value = False
+        eng = MagicMock()
+        eng.is_running = True
+
+        cc = CompanionChitChatManager(gm, engine=eng)
+        cc.stop()
+
+        for flag in ("on_foot", "in_srv", "in_fighter"):
+            adapter = MagicMock()
+            adapter.get_state.return_value = {flag: True}
+            adapter.get_state_flags.return_value = {flag: True}
+            gm.active_telemetry_adapter = adapter
+            prompt = cc._build_chitchat_prompt(
+                "elite_dangerous_64",
+                "Exploring",
+                {"frequency": "chatty", "allow_profanity": False, "emotive_voice": False},
+            )
+            self.assertNotIn("SHIP PET ABOARD", prompt, f"Expected SHIP PET ABOARD omitted when {flag}=True")
+
+        adapter = MagicMock()
+        adapter.get_state.return_value = {"in_main_ship": True}
+        adapter.get_state_flags.return_value = {"in_main_ship": True}
+        gm.active_telemetry_adapter = adapter
+        prompt_aboard = cc._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Cruising",
+            {"frequency": "chatty", "allow_profanity": False, "emotive_voice": False},
+        )
+        self.assertIn("SHIP PET ABOARD: A ship cat named 'Milo'", prompt_aboard)
+
+    def test_validate_game_module_preserves_ship_pets_suppression_rules(self):
+        from core.game_modules import validate_game_module
+
+        ok, sanitized, err = validate_game_module({
+            "module_id": "custom_sim",
+            "display_name": "Custom Sim",
+            "ship_pets": {
+                "enabled": True,
+                "default_pet": "dog",
+                "suppress_when_flags": ["outside_aircraft", "  ", "in_menu"],
+                "require_flags": ["in_cockpit"],
+                "pets": [{"id": "dog", "label": "Dog"}],
+            },
+            "sound_packs": {
+                "pets/dog": {"id": "pets/dog", "subdir": "pets/dog"},
+            },
+        })
+        self.assertTrue(ok, err)
+        self.assertEqual(sanitized["ship_pets"]["suppress_when_flags"], ["outside_aircraft", "in_menu"])
+        self.assertEqual(sanitized["ship_pets"]["require_flags"], ["in_cockpit"])
+        self.assertEqual(sanitized["ship_pets"]["default_pet"], "dog")
+        self.assertEqual(sanitized["sound_packs"]["pets/dog"]["id"], "pets/dog")
+
+        # Explicit empty suppress_when_flags list is preserved (not dropped)
+        ok_empty, san_empty, err_empty = validate_game_module({
+            "module_id": "custom_sim_2",
+            "display_name": "Custom Sim 2",
+            "ship_pets": {
+                "enabled": True,
+                "suppress_when_flags": [],
+            },
+        })
+        self.assertTrue(ok_empty, err_empty)
+        self.assertEqual(san_empty["ship_pets"]["suppress_when_flags"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

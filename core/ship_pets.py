@@ -33,6 +33,14 @@ SHIP_PET_FREQUENCY_INTERVALS: Dict[str, Tuple[float, float]] = {
     "lively": (60.0, 150.0),     # 1-2.5 min
 }
 
+DEFAULT_SUPPRESS_WHEN_FLAGS: Tuple[str, ...] = (
+    "on_foot",
+    "in_srv",
+    "in_fighter",
+    "in_taxi",
+    "in_menu_or_loading",
+)
+
 _TRAILING_INDEX_RE = re.compile(r"(?:[_\-\s]+\d+)+$")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
@@ -333,6 +341,77 @@ def resolve_game_module_id(game_id: str, game_manager: Any = None) -> str:
     return re.sub(r"[^a-z0-9_-]", "", gid.lower())
 
 
+def _state_flag_is_truthy(state_snapshot: Dict[str, Any], flag_name: str) -> bool:
+    """Checks a boolean telemetry flag at top level or inside nested `state_flags` / `flags`."""
+    if bool(state_snapshot.get(flag_name)):
+        return True
+    state_flags = state_snapshot.get("state_flags")
+    if isinstance(state_flags, dict) and bool(state_flags.get(flag_name)):
+        return True
+    flags = state_snapshot.get("flags")
+    if isinstance(flags, dict) and bool(flags.get(flag_name)):
+        return True
+    return False
+
+
+def resolve_ship_pet_suppression_rules(
+    game_id: str,
+    game_manager: Any = None,
+) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """
+    Returns `(suppress_when_flags, require_flags)` declared in the game module's
+    `ship_pets` block, falling back to `DEFAULT_SUPPRESS_WHEN_FLAGS` when a
+    module omits `suppress_when_flags`. An explicit empty list (`[]`) disables
+    default suppress flags for that game.
+    """
+    gid = str(game_id or "").strip()
+    prof = None
+    if game_manager is not None and gid and hasattr(game_manager, "get_profile"):
+        try:
+            prof = game_manager.get_profile(gid)
+        except Exception:
+            prof = None
+    mod = get_module_for_game(gid, prof) if gid else None
+    ship_pets_cfg = (
+        mod.get("ship_pets")
+        if isinstance(mod, dict) and isinstance(mod.get("ship_pets"), dict)
+        else {}
+    )
+    if "suppress_when_flags" in ship_pets_cfg and isinstance(ship_pets_cfg["suppress_when_flags"], list):
+        suppress = tuple(
+            str(f).strip()
+            for f in ship_pets_cfg["suppress_when_flags"]
+            if str(f).strip()
+        )
+    else:
+        suppress = DEFAULT_SUPPRESS_WHEN_FLAGS
+
+    if "require_flags" in ship_pets_cfg and isinstance(ship_pets_cfg["require_flags"], list):
+        require = tuple(
+            str(f).strip()
+            for f in ship_pets_cfg["require_flags"]
+            if str(f).strip()
+        )
+    else:
+        require = ()
+
+    return suppress, require
+
+
+def is_ship_pet_allowed(
+    game_id: str,
+    state_snapshot: Optional[Dict[str, Any]],
+    game_manager: Any = None,
+) -> bool:
+    """Evaluates whether Ship Pets are allowed under the active game module's rules."""
+    suppress_flags, require_flags = resolve_ship_pet_suppression_rules(game_id, game_manager)
+    return ShipPetManager.is_aboard_ship(
+        state_snapshot,
+        suppress_flags=suppress_flags,
+        require_flags=require_flags,
+    )
+
+
 class ShipPetManager:
     """Schedules ambient and telemetry-reactive Ship Pet audio clips and AI crew reactions."""
 
@@ -481,23 +560,52 @@ class ShipPetManager:
     def _get_state_snapshot(self) -> Dict[str, Any]:
         gm = self.game_manager
         adapter = getattr(gm, "active_telemetry_adapter", None) if gm is not None else None
+        snap: Dict[str, Any] = {}
         if adapter is not None and hasattr(adapter, "get_state"):
             try:
                 st = adapter.get_state()
                 if isinstance(st, dict):
-                    return dict(st)
+                    snap = dict(st)
             except Exception:
                 pass
-        return {}
+        if adapter is not None and hasattr(adapter, "get_state_flags") and not isinstance(snap.get("state_flags"), dict):
+            try:
+                flags = adapter.get_state_flags()
+                if isinstance(flags, dict):
+                    snap["state_flags"] = dict(flags)
+            except Exception:
+                pass
+        return snap
 
     @staticmethod
-    def is_aboard_ship(state_snapshot: Optional[Dict[str, Any]]) -> bool:
-        """Returns False when player is on foot, in SRV, in fighter, or in main menu/loading."""
+    def is_aboard_ship(
+        state_snapshot: Optional[Dict[str, Any]],
+        *,
+        suppress_flags: Optional[Tuple[str, ...]] = None,
+        require_flags: Optional[Tuple[str, ...]] = None,
+    ) -> bool:
+        """
+        Returns False when any flag in `suppress_flags` (defaulting to
+        `DEFAULT_SUPPRESS_WHEN_FLAGS`) is truthy or any flag in `require_flags`
+        is falsy in `state_snapshot` (top-level or nested `state_flags`/`flags`).
+        """
         st = state_snapshot if isinstance(state_snapshot, dict) else {}
-        for flag in ("on_foot", "in_srv", "in_fighter", "in_menu_or_loading"):
-            if bool(st.get(flag)):
+        active_suppress = DEFAULT_SUPPRESS_WHEN_FLAGS if suppress_flags is None else suppress_flags
+        for flag in active_suppress:
+            if _state_flag_is_truthy(st, flag):
+                return False
+        for flag in (require_flags or ()):
+            if not _state_flag_is_truthy(st, flag):
                 return False
         return True
+
+    def is_pet_allowed_for_state(
+        self,
+        game_id: str,
+        state_snapshot: Optional[Dict[str, Any]],
+    ) -> bool:
+        """Checks declarative `ship_pets` suppression rules for `game_id` against `state_snapshot`."""
+        return is_ship_pet_allowed(game_id, state_snapshot, self.game_manager)
 
     def _pick_clip(
         self,
@@ -599,7 +707,7 @@ class ShipPetManager:
 
                 self._schedule_ambient_next(settings.get("frequency", "moderate"))
                 st = self._get_state_snapshot()
-                if not self.is_aboard_ship(st):
+                if not self.is_pet_allowed_for_state(game_id, st):
                     continue
                 if self._is_chitchat_paused(game_id):
                     continue
@@ -636,7 +744,7 @@ class ShipPetManager:
             return False
 
         st = state_snapshot if isinstance(state_snapshot, dict) else self._get_state_snapshot()
-        if not self.is_aboard_ship(st):
+        if not self.is_pet_allowed_for_state(game_id, st):
             return False
 
         behaviors, prob, cooldown_sec = spec
@@ -678,7 +786,7 @@ class ShipPetManager:
         if not settings.get("enabled"):
             return False
         st = state_snapshot if isinstance(state_snapshot, dict) else self._get_state_snapshot()
-        if not self.is_aboard_ship(st):
+        if not self.is_pet_allowed_for_state(game_id, st):
             return False
 
         tts = self._get_tts_manager()
@@ -705,6 +813,8 @@ class ShipPetManager:
             if self.chitchat_manager is None or not hasattr(self.chitchat_manager, "dispatch_ship_pet_reaction"):
                 return
             if self._is_chitchat_paused(game_id):
+                return
+            if not self.is_pet_allowed_for_state(game_id, self._get_state_snapshot()):
                 return
             if self._rng() >= b_prof["reaction_prob"]:
                 return

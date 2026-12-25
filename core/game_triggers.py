@@ -2916,18 +2916,31 @@ class CompanionChitChatManager:
             if gm_pet and hasattr(gm_pet, "get_ship_pet_settings"):
                 pet_cfg = gm_pet.get_ship_pet_settings(game_id) or {}
                 if pet_cfg.get("enabled"):
-                    p_type = str(pet_cfg.get("pet_type") or "cat").strip().lower()
-                    p_name = str(pet_cfg.get("pet_name") or "").strip()
-                    if p_name:
-                        ship_pet_grounding = (
-                            f" SHIP PET ABOARD: A ship {p_type} named '{p_name}' lives aboard the ship "
-                            "(only mention them organically when it fits — never force it into every remark)."
-                        )
-                    else:
-                        ship_pet_grounding = (
-                            f" SHIP PET ABOARD: A ship {p_type} lives aboard the ship "
-                            "(only mention them organically when it fits — never force it into every remark)."
-                        )
+                    from core.ship_pets import is_ship_pet_allowed
+
+                    pet_st_chk = dict(st_chk) if isinstance(st_chk, dict) else {}
+                    if not isinstance(pet_st_chk.get("state_flags"), dict):
+                        adapter_pet = getattr(gm_pet, "active_telemetry_adapter", None)
+                        if adapter_pet is not None and hasattr(adapter_pet, "get_state_flags"):
+                            try:
+                                raw_flags = adapter_pet.get_state_flags()
+                                if isinstance(raw_flags, dict):
+                                    pet_st_chk["state_flags"] = dict(raw_flags)
+                            except Exception:
+                                pass
+                    if is_ship_pet_allowed(game_id, pet_st_chk, gm_pet):
+                        p_type = str(pet_cfg.get("pet_type") or "cat").strip().lower()
+                        p_name = str(pet_cfg.get("pet_name") or "").strip()
+                        if p_name:
+                            ship_pet_grounding = (
+                                f" SHIP PET ABOARD: A ship {p_type} named '{p_name}' lives aboard the ship "
+                                "(only mention them organically when it fits — never force it into every remark)."
+                            )
+                        else:
+                            ship_pet_grounding = (
+                                f" SHIP PET ABOARD: A ship {p_type} lives aboard the ship "
+                                "(only mention them organically when it fits — never force it into every remark)."
+                            )
         except Exception:
             ship_pet_grounding = ""
         return (
