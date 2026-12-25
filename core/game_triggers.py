@@ -2582,12 +2582,188 @@ class CompanionChitChatManager:
             if st_chk.get("in_menu_or_loading")
             else ""
         )
+        ship_pet_grounding = ""
+        try:
+            gm_pet = self.game_manager
+            if gm_pet and hasattr(gm_pet, "get_ship_pet_settings"):
+                pet_cfg = gm_pet.get_ship_pet_settings(game_id) or {}
+                if pet_cfg.get("enabled"):
+                    p_type = str(pet_cfg.get("pet_type") or "cat").strip().lower()
+                    p_name = str(pet_cfg.get("pet_name") or "").strip()
+                    if p_name:
+                        ship_pet_grounding = (
+                            f" SHIP PET ABOARD: A ship {p_type} named '{p_name}' lives aboard the ship "
+                            "(only mention them organically when it fits — never force it into every remark)."
+                        )
+                    else:
+                        ship_pet_grounding = (
+                            f" SHIP PET ABOARD: A ship {p_type} lives aboard the ship "
+                            "(only mention them organically when it fits — never force it into every remark)."
+                        )
+        except Exception:
+            ship_pet_grounding = ""
         return (
             f"[COMPANION CHIT-CHAT] Game: {game_scope_lbl} (stay strictly in-universe). "
             f"Make a spontaneous, natural 1-2 sentence in-character co-pilot remark{addr} "
             f"fitting the moment. Context: {context_note}.{screen_part}{emotive_part}{angle_part}{anti_cliche_rule}"
-            f"{profanity_rule}{recent_avoid}{recent_themes_avoid}{route_grounding}{cargo_grounding}{ext_grounding}{mission_grounding}{ctx_grounding}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant. "
+            f"{profanity_rule}{recent_avoid}{recent_themes_avoid}{route_grounding}{cargo_grounding}{ext_grounding}{mission_grounding}{ctx_grounding}{ship_pet_grounding}{loading_guard} Sound like a real human wingman/co-pilot, NOT an AI assistant. "
             f"NEVER refer to pilots, pirates, traders, authorities, enemies, or crew as 'NPC' or 'NPCs' — always use in-universe roles (e.g. 'a pirate', 'traders', 'local pilots', 'security').{roster_banter_part}"
+        )
+
+    def dispatch_ship_pet_reaction(
+        self,
+        game_id: str,
+        *,
+        pet_name: str,
+        pet_type: str,
+        behavior_key: str,
+        scene_cue: str,
+        preferred_roles: Optional[List[str]] = None,
+        event_context: str = "",
+        state_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """
+        Generates and dispatches a varied, AI-driven in-character Ship Crew reaction
+        immediately after a notable Ship Pet audio clip finishes playing.
+        """
+        eng = self.engine
+        if eng is None or not getattr(eng, "is_running", False):
+            return False
+        if (
+            getattr(eng, "is_speaking", False)
+            or getattr(eng, "_is_speaking", False)
+            or getattr(eng, "is_user_speaking", False)
+            or getattr(eng, "_user_speaking", False)
+            or getattr(eng, "is_tool_executing", False)
+        ):
+            return False
+        if self.game_manager and hasattr(self.game_manager, "should_suppress_alerts"):
+            try:
+                if self.game_manager.should_suppress_alerts(game_id):
+                    return False
+            except Exception:
+                pass
+
+        settings = self.get_settings(game_id) if hasattr(self, "get_settings") else {}
+        prof = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else {}
+        game_title = str((prof or {}).get("display_name") or game_id or "this game").strip()
+        universe_name = str((prof or {}).get("universe_name") or (prof or {}).get("world_name") or "").strip()
+        game_scope_lbl = f"{game_title} ({universe_name})" if universe_name else game_title
+
+        st = dict(state_snapshot or {})
+        ship_name = str(
+            st.get("ship_display_name") or st.get("ship_name") or st.get("ship") or "the ship"
+        ).strip()
+        clean_type = str(pet_type or "cat").strip().lower() or "cat"
+        clean_name = str(pet_name or "").strip()
+        pet_ref = f"{clean_name} (the ship's {clean_type})" if clean_name else f"the ship's {clean_type}"
+
+        beh_low = str(behavior_key or "").strip().lower()
+        is_chaotic = any(
+            tok in beh_low
+            for tok in ("breaking_glass", "shock_wire", "crash", "alarm", "angry", "mug", "cables", "hiss", "startle")
+        )
+        allow_swear_now = self._should_allow_profanity_now(
+            settings=settings,
+            urgent=is_chaotic,
+            peek_mood="combat" if is_chaotic else "calm",
+            event_type=event_context or beh_low,
+            banter_angle="banter",
+        )
+        profanity_rule = (
+            " A single brief, understated casual expletive is okay ONLY if it genuinely fits the moment."
+            if allow_swear_now
+            else " Keep language clean (no profanity on this line)."
+        )
+        emotive_part = (
+            self._resolve_emotive_cue(
+                event_type=event_context or beh_low,
+                state_snapshot=st,
+                peek_mood="combat" if is_chaotic else "calm",
+                urgent=is_chaotic,
+            )
+            if settings.get("emotive_voice")
+            else ""
+        )
+
+        hist_entries = [str(x) for x in ((prof or {}).get("chitchat_history") or [])[-20:] if str(x).strip()]
+        with self._lock:
+            session_spoken = list(self._recent_spoken_lines[-15:])
+        avoid_bits = list(dict.fromkeys(session_spoken + hist_entries))
+        recent_avoid = (
+            f" ANTI-REPETITION (do NOT recycle phrasing from these recent remarks): {'; '.join(avoid_bits[-20:])}."
+            if avoid_bits
+            else ""
+        )
+
+        event_note = f" (This just happened right around a live game event: {event_context}.)" if event_context else ""
+
+        resolved_voice: Optional[str] = None
+        resolved_accent: Optional[str] = None
+        chosen_char_id: Optional[str] = None
+        roster_dir = ""
+        try:
+            gm = self.game_manager
+            if gm and hasattr(gm, "is_character_roster_enabled") and gm.is_character_roster_enabled(game_id):
+                enabled_crew = [m for m in gm.get_character_roster(game_id) if m.get("enabled", True)]
+                if enabled_crew:
+                    preferred_set = {str(r).strip().lower() for r in (preferred_roles or []) if str(r).strip()}
+                    matched_member = None
+                    if preferred_set:
+                        for pref_role in (preferred_roles or []):
+                            pr_low = str(pref_role).strip().lower()
+                            for m in enabled_crew:
+                                mid_low = str(m.get("id") or "").strip().lower()
+                                pos_low = str(m.get("position") or "").strip().lower()
+                                if mid_low == pr_low or pr_low.replace("_", " ") in pos_low:
+                                    matched_member = m
+                                    break
+                            if matched_member:
+                                break
+                    if matched_member is None:
+                        matched_member = next(
+                            (m for m in enabled_crew if m.get("is_primary")),
+                            enabled_crew[0],
+                        )
+                    chosen_char_id = str(matched_member.get("id") or "").strip() or None
+                    resolved_voice = matched_member.get("voice") or None
+                    resolved_accent = matched_member.get("accent") or None
+
+                    crew_summary = "; ".join(
+                        f"[{m.get('id')}] {m.get('name')} ({m.get('position')})"
+                        for m in enabled_crew
+                    )
+                    banter_on = bool(hasattr(gm, "is_crew_banter_enabled") and gm.is_crew_banter_enabled(game_id))
+                    target_speakers = min(2, roll_banter_speaker_count(len(enabled_crew))) if banter_on else 1
+                    if target_speakers >= 2 and len(enabled_crew) >= 2:
+                        roster_dir = (
+                            f"\nCREW BANTER ACTIVE (2 SPEAKERS — {crew_summary}): "
+                            f"Prefix each speaker's line with `[CHAR:<id>]`. Lead with `[{chosen_char_id}]` "
+                            "reacting naturally to what the pet just did, then have ONE other crew member chime in "
+                            "with a short, witty 1-sentence follow-up on a new `[CHAR:<id2>]` line."
+                        )
+                    else:
+                        roster_dir = (
+                            f"\nCHARACTER ROSTER ({crew_summary}): "
+                            f"SINGLE SPEAKER ONLY — prefix your line with `[CHAR:{chosen_char_id}]` and do NOT add a second speaker."
+                        )
+        except Exception:
+            pass
+
+        prompt = (
+            f"[COMPANION CHIT-CHAT — SHIP PET REACTION] Game: {game_scope_lbl} (stay strictly in-universe). "
+            f"Aboard {ship_name}, the crew just heard {pet_ref} make a noise right now: {scene_cue}{event_note} "
+            f"React spontaneously in 1-2 short, natural, varied in-character sentences (like real crewmates who actually heard it happen). "
+            f"Invent a fresh reaction every time — NEVER repeat generic stock lines."
+            f"{emotive_part}{profanity_rule}{recent_avoid}{roster_dir}"
+        )
+        return _dispatch_engine_proactive_prompt(
+            eng,
+            prompt,
+            voice_name=resolved_voice,
+            voice_accent=resolved_accent,
+            topic_hint=f"ship pet {clean_type} {beh_low}",
+            character_id=chosen_char_id,
         )
 
     @staticmethod

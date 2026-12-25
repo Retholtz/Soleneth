@@ -517,6 +517,32 @@
                       </label>
                       <span id="ambient-radio-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
                     </div>
+                    <!-- Ship Pets Controls (shown for modules with ship_pets support, e.g. Elite Dangerous) -->
+                    <div id="game-ship-pet-row" class="hidden" style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 6px; padding-top: 8px; border-top: 1px dashed rgba(148, 163, 184, 0.14); width: 100%;">
+                      <label class="game-multi-char-label" for="chk-game-ship-pet-enabled" title="Add an ambient ship pet aboard your vessel whose sounds play on Soleneth's audio floor and prompt varied AI crew reactions.">
+                        <input type="checkbox" id="chk-game-ship-pet-enabled" />
+                        <span>🐾 Ship Pet</span>
+                      </label>
+                      <div class="game-setting-field">
+                        <label for="select-game-ship-pet-type" class="game-setting-label" style="min-width: auto;">Pet:</label>
+                        <select id="select-game-ship-pet-type" class="hud-select" style="width: auto; min-width: 115px;">
+                          <option value="cat">🐱 Cat</option>
+                        </select>
+                      </div>
+                      <input type="text" id="input-game-ship-pet-name" class="hud-input" maxlength="40" placeholder="Pet name (e.g. Jonesy)" style="min-width: 150px; max-width: 210px;" title="Optional name your Ship Crew will use when reacting to your pet." />
+                      <div class="game-setting-field">
+                        <label for="select-game-ship-pet-freq" class="game-setting-label" style="min-width: auto;">Activity:</label>
+                        <select id="select-game-ship-pet-freq" class="hud-select" style="width: auto; min-width: 165px;">
+                          <option value="rare">🐾 Rare (4–8m)</option>
+                          <option value="moderate" selected>🐾 Moderate (2–4.5m)</option>
+                          <option value="lively">🐾 Lively (1–2.5m)</option>
+                        </select>
+                      </div>
+                      <button type="button" id="btn-download-ship-pet-sounds" class="btn-secondary-sm hidden" title="Download and extract the sound pack for this pet from Soleneth-Modules.">⬇ Download Sounds</button>
+                      <button type="button" id="btn-test-ship-pet-sound" class="btn-secondary-sm" title="Play a random pet sound clip">🔊 Test</button>
+                      <span id="ship-pet-pack-badge" class="field-hint" style="font-size: 0.74rem;"></span>
+                      <span id="ship-pet-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
+                    </div>
                     <!-- Declarative Module Callouts Row (populated dynamically from active game extension) -->
                     <div id="game-module-callouts-row" class="hidden" style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 6px; padding-top: 8px; border-top: 1px dashed rgba(148, 163, 184, 0.14); width: 100%;">
                       <span class="game-setting-label" style="min-width: auto;" title="Module-specific crew-routed callout engines for the active game.">Module Callouts:</span>

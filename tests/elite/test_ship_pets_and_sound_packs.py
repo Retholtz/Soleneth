@@ -1,0 +1,625 @@
+"""Comprehensive unit tests for Ship Pets, sound-pack zip downloader/extractor, and Crew Reactions."""
+
+import hashlib
+import io
+import json
+import os
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+import soundfile as sf
+
+from core.game_manager import GameManager
+from core.game_triggers import CompanionChitChatManager
+from core.gui_bridge import GuiBridge
+from core.module_manager import MAX_SOUND_PACK_UNPACKED_BYTES, ModuleManager
+from core.ship_pets import (
+    CAT_BEHAVIOR_CATALOG,
+    ShipPetManager,
+    get_behavior_profile,
+    parse_pet_clip_behavior,
+)
+from core.tts_manager import TTSManager
+
+EXPECTED_CAT_ZIP_SHA256 = "b254e559ba613c5dbf792893285fae9d29de10dd3f4802df56e537f2ff49f22d"
+
+
+def _make_opus_bytes(duration_sec: float = 0.2, freq: float = 440.0) -> bytes:
+    sr = 48000
+    t = np.arange(int(sr * duration_sec), dtype=np.float32) / float(sr)
+    wave_1d = (0.35 * np.sin(2.0 * np.pi * freq * t)).astype(np.float32)
+    buf = io.BytesIO()
+    sf.write(buf, wave_1d, sr, format="OGG", subtype="OPUS")
+    return buf.getvalue()
+
+
+def _build_zip(entries: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+class TestShipPetsAndSoundPacks(unittest.TestCase):
+    def test_extracted_cat_pack_discovery_and_catalog_coverage(self):
+        cat_dir = Path("data/game_modules/elite_dangerous/sounds/pets/cat")
+        self.assertTrue(cat_dir.is_dir(), "Extracted cat sound directory must exist")
+        opus_files = sorted(cat_dir.glob("*.opus"))
+        self.assertEqual(len(opus_files), 120)
+
+        stamp_path = cat_dir / ".sound_pack.json"
+        self.assertTrue(stamp_path.is_file())
+        stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+        self.assertEqual(stamp["sha256"], EXPECTED_CAT_ZIP_SHA256)
+        self.assertEqual(stamp["file_count"], 120)
+
+        mgr = ShipPetManager(MagicMock(), start_thread=False)
+        clips = mgr.discover_pet_clips("elite_dangerous", "cat", use_cache=False)
+        total_discovered = sum(len(v) for v in clips.values())
+        self.assertEqual(total_discovered, 120)
+        # Every discovered behavior category should have an explicit catalog entry
+        missing = sorted(set(clips.keys()) - set(CAT_BEHAVIOR_CATALOG.keys()))
+        self.assertEqual(missing, [], f"Uncataloged cat behaviors: {missing}")
+
+    def test_parse_pet_clip_behavior(self):
+        self.assertEqual(parse_pet_clip_behavior("Cat_Breaking_Glass_04.opus"), "cat_breaking_glass")
+        self.assertEqual(parse_pet_clip_behavior("Cat_Jump_Control_Panel_Alarm_02.opus"), "cat_jump_control_panel_alarm")
+        self.assertEqual(parse_pet_clip_behavior("Cat_Mylar_Ratio_Playing_01.opus"), "cat_mylar_ratio_playing")
+        self.assertEqual(parse_pet_clip_behavior("Cat_Meow_10.opus"), "cat_meow")
+        self.assertEqual(parse_pet_clip_behavior("custom/sub/Cat_Vent_03.OPUS"), "cat_vent")
+
+        prof_fallback = get_behavior_profile("dog", "dog_zoomie_bark")
+        self.assertIn("dog zoomie bark", prof_fallback["scene_cue"])
+
+    def test_extract_sound_pack_zip_valid_and_security_guards(self):
+        opus_a = _make_opus_bytes(0.15, 500.0)
+        opus_b = _make_opus_bytes(0.15, 700.0)
+        valid_zip = _build_zip({
+            "nested/Cat_Meow_01.opus": opus_a,
+            "nested/Cat_Breaking_Glass_01.opus": opus_b,
+            "README.txt": b"ignore non-audio files",
+            "__MACOSX/._Cat_Meow_01.opus": b"junk",
+            ".hidden.opus": opus_a,
+        })
+        valid_sha = hashlib.sha256(valid_zip).hexdigest()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mm = ModuleManager(user_modules_dir=tmpdir, cache_path=os.path.join(tmpdir, "cache.json"))
+            res = mm.extract_sound_pack_zip(
+                valid_zip,
+                "elite_dangerous",
+                "pets/cat",
+                pack_id="pets/cat",
+                version="1.0.0",
+                source_url="https://github.com/Retholtz/Soleneth-Modules/releases/download/ed-sounds-v1/Elite_Dangerous_Cat_V1.zip",
+                expected_sha256=valid_sha,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["file_count"], 2)
+            self.assertEqual(res["sha256"], valid_sha)
+
+            target_dir = Path(res["sounds_dir"])
+            self.assertTrue((target_dir / "Cat_Meow_01.opus").is_file())
+            self.assertTrue((target_dir / "Cat_Breaking_Glass_01.opus").is_file())
+            self.assertFalse((target_dir / "README.txt").exists())
+            self.assertTrue((target_dir / ".sound_pack.json").is_file())
+
+            # SHA-256 mismatch rejected
+            with self.assertRaises(ValueError):
+                mm.extract_sound_pack_zip(
+                    valid_zip,
+                    "elite_dangerous",
+                    "pets/cat",
+                    expected_sha256="0" * 64,
+                )
+
+            # Path traversal rejected
+            evil_zip = _build_zip({"../escape.opus": opus_a})
+            with self.assertRaises(ValueError):
+                mm.extract_sound_pack_zip(evil_zip, "elite_dangerous", "pets/cat")
+
+            # No supported audio rejected
+            text_only_zip = _build_zip({"notes.txt": b"no audio here"})
+            with self.assertRaises(ValueError):
+                mm.extract_sound_pack_zip(text_only_zip, "elite_dangerous", "pets/cat")
+
+            # Zip-bomb limit rejected
+            with patch("core.module_manager.MAX_SOUND_PACK_UNPACKED_BYTES", 50):
+                with self.assertRaises(ValueError):
+                    mm.extract_sound_pack_zip(valid_zip, "elite_dangerous", "pets/cat")
+
+    def test_download_sound_pack_mocked_and_idempotent(self):
+        opus_a = _make_opus_bytes(0.15, 520.0)
+        pack_zip = _build_zip({"Cat_Purr_01.opus": opus_a})
+        pack_sha = hashlib.sha256(pack_zip).hexdigest()
+        dl_url = "https://github.com/Retholtz/Soleneth-Modules/releases/download/ed-sounds-v1/test_cat.zip"
+        fetches = []
+
+        def _fake_fetch(url: str, timeout: float = 60.0) -> bytes:
+            fetches.append(url)
+            return pack_zip
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mm = ModuleManager(
+                user_modules_dir=tmpdir,
+                cache_path=os.path.join(tmpdir, "cache.json"),
+                http_fetcher=_fake_fetch,
+            )
+            # Untrusted host rejected
+            bad = mm.download_sound_pack(
+                "elite_dangerous",
+                "pets/cat",
+                download_url="https://evil.example.com/cat.zip",
+            )
+            self.assertFalse(bad["ok"])
+            self.assertEqual(len(fetches), 0)
+
+            # Valid download extracts
+            r1 = mm.download_sound_pack(
+                "elite_dangerous",
+                "pets/cat",
+                download_url=dl_url,
+                expected_sha256=pack_sha,
+                version="1.0.0",
+            )
+            self.assertTrue(r1["ok"])
+            self.assertFalse(r1["already_installed"])
+            self.assertEqual(r1["file_count"], 1)
+            self.assertEqual(len(fetches), 1)
+
+            # Second call is idempotent
+            r2 = mm.download_sound_pack(
+                "elite_dangerous",
+                "pets/cat",
+                download_url=dl_url,
+                expected_sha256=pack_sha,
+                version="1.0.0",
+            )
+            self.assertTrue(r2["ok"])
+            self.assertTrue(r2["already_installed"])
+            self.assertEqual(len(fetches), 1)
+
+            # force=True re-downloads & re-extracts
+            r3 = mm.download_sound_pack(
+                "elite_dangerous",
+                "pets/cat",
+                download_url=dl_url,
+                expected_sha256=pack_sha,
+                version="1.0.0",
+                force=True,
+            )
+            self.assertTrue(r3["ok"])
+            self.assertFalse(r3["already_installed"])
+            self.assertEqual(len(fetches), 2)
+
+    def test_game_manager_ship_pet_persistence_and_sanitization(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prof_path = Path(tmpdir) / "games.json"
+            prof_path.write_text(
+                json.dumps({
+                    "active_profile": "elite_dangerous_64",
+                    "profiles": {
+                        "elite_dangerous_64": {"display_name": "Elite Dangerous", "module_id": "elite_dangerous"},
+                    },
+                }),
+                encoding="utf-8",
+            )
+            gm = GameManager(profiles_path=str(prof_path))
+            defaults = gm.get_ship_pet_settings("elite_dangerous_64")
+            self.assertEqual(defaults, {"enabled": False, "pet_type": "cat", "pet_name": "", "frequency": "moderate"})
+
+            res = gm.set_ship_pet_settings(
+                "elite_dangerous_64",
+                enabled=True,
+                pet_type="Cat!!",
+                pet_name="  Jonesy\x07  " + ("x" * 50),
+                frequency="invalid_freq",
+            )
+            self.assertTrue(res["success"])
+            self.assertTrue(res["enabled"])
+            self.assertEqual(res["pet_type"], "cat")
+            self.assertEqual(len(res["pet_name"]), 40)
+            self.assertTrue(res["pet_name"].startswith("Jonesy"))
+            self.assertEqual(res["frequency"], "moderate")
+
+            reloaded = gm.get_ship_pet_settings("elite_dangerous_64")
+            self.assertEqual(reloaded["enabled"], True)
+            self.assertEqual(reloaded["pet_type"], "cat")
+
+    def test_ship_pet_guards_telemetry_and_play_complete_reaction(self):
+        gm = MagicMock()
+        gm.get_profile.return_value = {"display_name": "Elite Dangerous", "module_id": "elite_dangerous"}
+        gm.get_ship_pet_settings.return_value = {
+            "enabled": True,
+            "pet_type": "cat",
+            "pet_name": "Jonesy",
+            "frequency": "moderate",
+        }
+        gm.get_chitchat_settings.return_value = {"frequency": "chatty"}
+
+        eng = MagicMock()
+        eng.is_running = True
+        eng.is_speaking = False
+        eng._is_speaking = False
+        eng.is_user_speaking = False
+        eng._user_speaking = False
+        eng._ptt_active = False
+        eng.audio = None
+        eng.audio_player = None
+
+        tts = TTSManager(engine=eng, playback_callback=lambda chunk, sr: None, post_speech_delay_sec=0.0)
+        eng.tts_manager = tts
+        cc = MagicMock()
+
+        mgr = ShipPetManager(
+            gm,
+            engine=eng,
+            chitchat_manager=cc,
+            start_thread=False,
+            min_reaction_cooldown_sec=0.0,
+            reaction_delay_sec=0.0,
+            rng=lambda: 0.0,
+        )
+        try:
+            # Guards block on_foot, in_srv, in_fighter, in_menu_or_loading
+            for flag in ("on_foot", "in_srv", "in_fighter", "in_menu_or_loading"):
+                self.assertFalse(mgr.is_aboard_ship({flag: True}))
+                self.assertFalse(mgr.trigger_pet_moment("elite_dangerous_64", state_snapshot={flag: True}, start_worker=False))
+
+            # Full sequence: trigger -> enqueue_audio_file -> play_item_blocking -> on_play_complete -> crew reaction
+            queued = mgr.trigger_pet_moment(
+                "elite_dangerous_64",
+                behavior_hints=["cat_breaking_glass"],
+                event_context="",
+                state_snapshot={"ship_display_name": "Krait Mark II"},
+                start_worker=False,
+            )
+            self.assertTrue(queued)
+            item = tts._queue.popleft()
+            self.assertEqual(item.channel, "pet_sfx")
+            self.assertFalse(item.apply_bandpass)
+            self.assertTrue(tts.play_item_blocking(item, realtime_pacing=False))
+
+            cc.dispatch_ship_pet_reaction.assert_called_once()
+            kwargs = cc.dispatch_ship_pet_reaction.call_args.kwargs
+            self.assertEqual(kwargs["pet_name"], "Jonesy")
+            self.assertEqual(kwargs["pet_type"], "cat")
+            self.assertEqual(kwargs["behavior_key"], "cat_breaking_glass")
+            self.assertIn("first_officer", kwargs["preferred_roles"])
+
+            # Telemetry reaction on Interdicted selects startle/hiss
+            ok_ev = mgr.on_telemetry_event(
+                "elite_dangerous_64",
+                "Interdicted",
+                {"event": "Interdicted"},
+                {"ship_display_name": "Krait Mark II"},
+            )
+            self.assertTrue(ok_ev)
+        finally:
+            tts.stop()
+            mgr.stop()
+
+    def test_chitchat_ship_pet_reaction_prompt_and_passive_awareness(self):
+        gm = MagicMock()
+        gm.get_callsign.return_value = "Commander"
+        gm.should_suppress_alerts.return_value = False
+        gm.get_ship_pet_settings.return_value = {
+            "enabled": True,
+            "pet_type": "cat",
+            "pet_name": "Milo",
+            "frequency": "moderate",
+        }
+        gm.get_profile.return_value = {
+            "display_name": "Elite Dangerous",
+            "universe_name": "Milky Way",
+            "chitchat_history": [],
+            "chitchat_allow_profanity": False,
+            "chitchat_emotive_voice": True,
+        }
+        gm.is_character_roster_enabled.return_value = True
+        gm.is_crew_banter_enabled.return_value = True
+        gm.get_character_roster.return_value = [
+            {"id": "first_officer", "name": "Elena", "position": "First Officer", "voice": "Sulafat", "accent": "british", "is_primary": True, "enabled": True},
+            {"id": "navigation", "name": "Kael", "position": "Navigation", "voice": "Achernar", "accent": "default", "is_primary": False, "enabled": True},
+        ]
+        eng = MagicMock()
+        eng.is_running = True
+        eng.is_speaking = False
+        eng._is_speaking = False
+        eng.is_user_speaking = False
+        eng._user_speaking = False
+        eng.is_tool_executing = False
+
+        cc = CompanionChitChatManager(gm, engine=eng)
+        cc.stop()
+
+        # Passive grounding present when enabled
+        p_on = cc._build_chitchat_prompt("elite_dangerous_64", "Cruising", {"frequency": "chatty", "allow_profanity": False, "emotive_voice": False})
+        self.assertIn("SHIP PET ABOARD: A ship cat named 'Milo'", p_on)
+
+        # Passive grounding absent when disabled
+        gm.get_ship_pet_settings.return_value = {"enabled": False, "pet_type": "cat", "pet_name": "Milo", "frequency": "moderate"}
+        p_off = cc._build_chitchat_prompt("elite_dangerous_64", "Cruising", {"frequency": "chatty", "allow_profanity": False, "emotive_voice": False})
+        self.assertNotIn("SHIP PET ABOARD", p_off)
+
+        # Active reaction prompt targets preferred role & includes pet name and scene cue
+        with patch("core.game_triggers._dispatch_engine_proactive_prompt", return_value=True) as mock_disp, \
+             patch("core.game_triggers.roll_banter_speaker_count", return_value=1):
+            ok = cc.dispatch_ship_pet_reaction(
+                "elite_dangerous_64",
+                pet_name="Milo",
+                pet_type="cat",
+                behavior_key="cat_jump_control_panel_alarm",
+                scene_cue="The ship's cat leaped right onto the control panel and set off a momentary cockpit warning beep/alarm.",
+                preferred_roles=["navigation", "first_officer"],
+                state_snapshot={"ship_display_name": "Cobra Mk V"},
+            )
+        self.assertTrue(ok)
+        sent_prompt = mock_disp.call_args[0][1]
+        self.assertIn("Milo", sent_prompt)
+        self.assertIn("control panel", sent_prompt)
+        self.assertIn("[CHAR:navigation]", sent_prompt)
+        self.assertEqual(mock_disp.call_args.kwargs["character_id"], "navigation")
+        self.assertEqual(mock_disp.call_args.kwargs["voice_name"], "Achernar")
+
+    def test_gui_bridge_and_ui_wiring(self):
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge.game_mgr = MagicMock()
+        bridge.game_mgr.data = {"active_profile": "elite_dangerous_64"}
+        bridge.game_mgr.get_profile.return_value = {"display_name": "Elite Dangerous", "module_id": "elite_dangerous"}
+        bridge.game_mgr.get_ship_pet_settings.return_value = {"enabled": True, "pet_type": "cat", "pet_name": "Jonesy", "frequency": "lively"}
+        bridge.game_mgr.set_ship_pet_settings.return_value = {"success": True, "game_id": "elite_dangerous_64", "enabled": True, "pet_type": "cat", "pet_name": "Jonesy", "frequency": "lively"}
+        fake_mm = MagicMock()
+        fake_mm.get_sound_pack_status.return_value = {"ok": True, "installed": True, "file_count": 120, "download_url": "https://github.com/Retholtz/Soleneth-Modules/releases/download/ed-sounds-v1/Elite_Dangerous_Cat_V1.zip"}
+        fake_mm.download_sound_pack.return_value = {"ok": True, "file_count": 120, "already_installed": False}
+        bridge._get_module_manager = MagicMock(return_value=fake_mm)
+
+        got = bridge.get_game_ship_pet_settings("elite_dangerous_64")
+        self.assertTrue(got["success"])
+        self.assertTrue(got["supported"])
+        self.assertEqual(got["pets"][0]["id"], "cat")
+        self.assertEqual(got["sound_pack"]["file_count"], 120)
+
+        saved = bridge.set_game_ship_pet_settings("elite_dangerous_64", True, "cat", "Jonesy", "lively")
+        self.assertTrue(saved["success"])
+        self.assertEqual(saved["sound_pack"]["file_count"], 120)
+
+        dl = bridge.download_game_ship_pet_sounds("elite_dangerous_64", "cat")
+        self.assertTrue(dl["success"])
+        fake_mm.download_sound_pack.assert_called_once()
+
+        html = Path("ui/static/index.html").read_text(encoding="utf-8")
+        for el_id in (
+            "game-ship-pet-row",
+            "chk-game-ship-pet-enabled",
+            "select-game-ship-pet-type",
+            "input-game-ship-pet-name",
+            "select-game-ship-pet-freq",
+            "btn-download-ship-pet-sounds",
+            "btn-test-ship-pet-sound",
+        ):
+            self.assertIn(f'id="{el_id}"', html)
+
+        js = Path("ui/static/games_tab.js").read_text(encoding="utf-8")
+        self.assertIn("loadShipPetSettings(activeGameId)", js)
+        self.assertIn("download_game_ship_pet_sounds", js)
+        self.assertIn("test_game_ship_pet_sound", js)
+
+    def test_alias_module_id_resolution_and_repo_badges(self):
+        from core.ship_pets import resolve_game_module_id
+
+        gm = MagicMock()
+        gm.data = {"active_profile": "elite_dangerous_64"}
+        gm.get_profile.return_value = {
+            "display_name": "Elite Dangerous",
+            "module_id": "elite_dangerous_64",
+        }
+        gm.get_ship_pet_settings.return_value = {
+            "enabled": True,
+            "pet_type": "cat",
+            "pet_name": "Oliver",
+            "frequency": "moderate",
+        }
+        self.assertEqual(resolve_game_module_id("elite_dangerous_64", gm), "elite_dangerous")
+
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge.game_mgr = gm
+        bridge._module_manager = ModuleManager()
+        got = bridge.get_game_ship_pet_settings("elite_dangerous_64")
+        self.assertTrue(got["success"])
+        self.assertEqual(got["module_id"], "elite_dangerous")
+        self.assertTrue(got["sound_pack"]["installed"])
+        self.assertEqual(got["sound_pack"]["file_count"], 120)
+
+        # Remote index.json preserves sound_packs and adds badges even if features omits them
+        sample_idx = {
+            "schema_version": 1,
+            "modules": [
+                {
+                    "id": "elite_dangerous",
+                    "name": "Elite Dangerous",
+                    "version": "1.0.0",
+                    "author": "Soleneth",
+                    "download_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/elite_dangerous.solenethmodule.json",
+                    "has_panel": True,
+                    "has_companion_panel": True,
+                    "has_hud": True,
+                    "has_extension": True,
+                    "features": ["Official", "Desktop Panel", "Phone Companion", "HUD Overlay", "Signed Extension"],
+                },
+                {
+                    "id": "custom_audio_game",
+                    "name": "Custom Audio Game",
+                    "version": "1.0.0",
+                    "author": "Community",
+                    "download_url": "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/custom_audio_game.solenethmodule.json",
+                    "sound_packs": {
+                        "sfx/ambient": {
+                            "id": "sfx/ambient",
+                            "version": "1.0.0",
+                            "subdir": "sfx/ambient",
+                            "download_url": "https://github.com/Retholtz/Soleneth-Modules/releases/download/v1/amb.zip",
+                            "sha256": "a" * 64,
+                        }
+                    },
+                    "has_ship_pets": True,
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mm = ModuleManager(
+                user_modules_dir=tmpdir,
+                cache_path=os.path.join(tmpdir, "cache.json"),
+                http_fetcher=lambda u, t=10.0: json.dumps(sample_idx).encode("utf-8"),
+            )
+            res = mm.list_repo_modules(force_refresh=True)
+            self.assertTrue(res["ok"])
+            by_id = {m["id"]: m for m in res["modules"]}
+            # Bundled elite_dangerous enriches local has_sound_packs & has_ship_pets badges!
+            self.assertTrue(by_id["elite_dangerous"]["has_sound_packs"])
+            self.assertTrue(by_id["elite_dangerous"]["has_ship_pets"])
+            self.assertIn("Sound Packs", by_id["elite_dangerous"]["features"])
+            self.assertIn("Ship Pets", by_id["elite_dangerous"]["features"])
+            # Remote sound_packs dict is preserved and adds both badges
+            self.assertIn("sfx/ambient", by_id["custom_audio_game"]["sound_packs"])
+            self.assertIn("Sound Packs", by_id["custom_audio_game"]["features"])
+            self.assertIn("Ship Pets", by_id["custom_audio_game"]["features"])
+
+    def test_official_vs_external_sound_pack_trust_guardrails(self):
+        from core.module_manager import describe_sound_pack_origin, is_official_sound_pack_url
+
+        # Bundled Elite Dangerous module.json uses the official raw.githubusercontent.com path
+        ed_mod = json.loads(Path("assets/game_modules/elite_dangerous/module.json").read_text(encoding="utf-8"))
+        ed_cat_url = ed_mod["sound_packs"]["pets/cat"]["download_url"]
+        self.assertEqual(
+            ed_cat_url,
+            "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/elite_dangerous/soleneth/soundpacks/Elite_Dangerous_Cat_V1.zip",
+        )
+        self.assertTrue(is_official_sound_pack_url(ed_cat_url))
+        self.assertTrue(
+            is_official_sound_pack_url(
+                "https://github.com/Retholtz/Soleneth-Modules/releases/download/ed-sounds-v1/Elite_Dangerous_Cat_V1.zip"
+            )
+        )
+
+        ext_raw = "https://raw.githubusercontent.com/SomeUser/Soleneth/main/elite_dangerous/Soundpacks/Sound_Pack_alpha.zip"
+        ext_rel = "https://github.com/SomeUser/Soleneth-Soundpacks/releases/download/v1/alpha.zip"
+        self.assertFalse(is_official_sound_pack_url(ext_raw))
+        info_ext = describe_sound_pack_origin(ext_rel)
+        self.assertTrue(info_ext["trusted_host"])
+        self.assertFalse(info_ext["is_official"])
+        self.assertTrue(info_ext["is_external"])
+        self.assertEqual(info_ext["source_owner"], "SomeUser")
+        self.assertEqual(info_ext["source_repo"], "SomeUser/Soleneth-Soundpacks")
+
+        opus_a = _make_opus_bytes(0.15, 510.0)
+        pack_zip = _build_zip({"Cat_Meow_01.opus": opus_a})
+        pack_sha = hashlib.sha256(pack_zip).hexdigest()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mm = ModuleManager(
+                user_modules_dir=tmpdir,
+                cache_path=os.path.join(tmpdir, "cache.json"),
+                http_fetcher=lambda u, t=60.0: pack_zip,
+            )
+
+            # 1. Official pack downloads without allow_external
+            off_res = mm.download_sound_pack(
+                "custom_off",
+                "pets/cat",
+                download_url="https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/custom_off/soleneth/soundpacks/cat.zip",
+                expected_sha256=pack_sha,
+                allow_external=False,
+            )
+            self.assertTrue(off_res["ok"])
+            self.assertTrue(off_res["is_official"])
+            self.assertFalse(off_res["is_external"])
+
+            # 2. External pack missing SHA-256 fails even with allow_external=True
+            no_sha = mm.download_sound_pack(
+                "custom_ext",
+                "pets/cat",
+                download_url=ext_raw,
+                expected_sha256="",
+                allow_external=True,
+            )
+            self.assertFalse(no_sha["ok"])
+            self.assertTrue(no_sha["is_external"])
+            self.assertIn("SHA-256", no_sha["error"])
+
+            # 3. External pack with SHA-256 but allow_external=False prompts confirmation
+            need_confirm = mm.download_sound_pack(
+                "custom_ext",
+                "pets/cat",
+                download_url=ext_raw,
+                expected_sha256=pack_sha,
+                allow_external=False,
+            )
+            self.assertFalse(need_confirm["ok"])
+            self.assertTrue(need_confirm["requires_confirmation"])
+            self.assertTrue(need_confirm["is_external"])
+            self.assertEqual(need_confirm["source_owner"], "SomeUser")
+
+            # 4. External pack with SHA-256 and allow_external=True succeeds
+            ok_ext = mm.download_sound_pack(
+                "custom_ext",
+                "pets/cat",
+                download_url=ext_raw,
+                expected_sha256=pack_sha,
+                allow_external=True,
+            )
+            self.assertTrue(ok_ext["ok"])
+            self.assertTrue(ok_ext["is_external"])
+            self.assertEqual(ok_ext["source_owner"], "SomeUser")
+            self.assertEqual(ok_ext["file_count"], 1)
+
+        # GuiBridge forwards allow_external properly
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge.game_mgr = MagicMock()
+        bridge.game_mgr.data = {"active_profile": "elite_dangerous_64"}
+        bridge.game_mgr.get_profile.return_value = {"display_name": "Elite Dangerous", "module_id": "elite_dangerous"}
+        fake_mm = MagicMock()
+        fake_mm.download_sound_pack.return_value = {"ok": True, "file_count": 1}
+        bridge._get_module_manager = MagicMock(return_value=fake_mm)
+        bridge.download_game_ship_pet_sounds("elite_dangerous_64", "cat", False, True)
+        self.assertTrue(fake_mm.download_sound_pack.call_args.kwargs["allow_external"])
+
+        # Frontend prevents silent auto-download of external packs and wires explicit button
+        js = Path("ui/static/games_tab.js").read_text(encoding="utf-8")
+        self.assertIn("!res.sound_pack.is_external", js)
+        self.assertIn("Download External Pack", js)
+
+    def test_default_binary_fetcher_streams_over_2mb_without_json_limit(self):
+        # 2.5 MB payload would fail if mistakenly routed through _default_http_fetch (2 MB MAX_MODULE_BYTES)
+        big_payload = b"Z" * (2 * 1024 * 1024 + 512 * 1024)
+        chunks = [big_payload[i:i + 65536] for i in range(0, len(big_payload), 65536)] + [b""]
+
+        fake_resp = MagicMock()
+        fake_resp.__enter__.return_value = fake_resp
+        fake_resp.__exit__.return_value = False
+        fake_resp.read.side_effect = chunks
+
+        fake_opener = MagicMock()
+        fake_opener.open.return_value = fake_resp
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mm = ModuleManager(user_modules_dir=tmpdir, cache_path=os.path.join(tmpdir, "cache.json"))
+            self.assertFalse(mm._has_custom_http_fetcher)
+            with patch("core.module_manager.urllib.request.build_opener", return_value=fake_opener) as mock_build, \
+                 patch.object(mm, "_default_http_fetch", side_effect=AssertionError("Must not call 2 MB JSON fetcher")):
+                got = mm._fetch_binary_asset(
+                    "https://raw.githubusercontent.com/Retholtz/Soleneth-Modules/main/modules/elite_dangerous/soleneth/soundpacks/Elite_Dangerous_Cat_V1.zip",
+                    timeout=60.0,
+                )
+        mock_build.assert_called_once()
+        fake_opener.open.assert_called_once()
+        self.assertEqual(len(got), len(big_payload))
+
+
+if __name__ == "__main__":
+    unittest.main()

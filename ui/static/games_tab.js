@@ -1205,6 +1205,7 @@ function renderActiveGameDetail() {
             refreshEdPlotterState();
         }
     }
+    loadShipPetSettings(activeGameId);
 }
 
 let currentGameMacrosMap = {};
@@ -3917,6 +3918,88 @@ function initGamesTabEvents() {
     document.getElementById('chk-game-ambient-npc')?.addEventListener('change', persistAmbientRadio);
     document.getElementById('chk-game-ambient-carrier')?.addEventListener('change', persistAmbientRadio);
     document.getElementById('chk-game-ambient-bandpass')?.addEventListener('change', persistAmbientRadio);
+
+    // Ship Pets settings autosave, auto-download & test playback
+    let shipPetNameTimer = null;
+    const persistShipPet = async (autoDownloadIfMissing = false) => {
+        if (!activeGameId || !window.pywebview?.api?.set_game_ship_pet_settings) return;
+        const enabledEl = document.getElementById('chk-game-ship-pet-enabled');
+        const typeEl = document.getElementById('select-game-ship-pet-type');
+        const nameEl = document.getElementById('input-game-ship-pet-name');
+        const freqEl = document.getElementById('select-game-ship-pet-freq');
+        const statusEl = document.getElementById('ship-pet-save-status');
+        const isEnabled = enabledEl ? Boolean(enabledEl.checked) : false;
+        const petType = typeEl ? (typeEl.value || 'cat') : 'cat';
+        const petName = nameEl ? nameEl.value.trim() : '';
+        const freq = freqEl ? (freqEl.value || 'moderate') : 'moderate';
+        try {
+            const res = await window.pywebview.api.set_game_ship_pet_settings(
+                activeGameId,
+                isEnabled,
+                petType,
+                petName,
+                freq,
+            );
+            if (res && res.success) {
+                const prof = currentGamesData?.profiles?.[activeGameId];
+                if (prof) {
+                    prof.ship_pet = {
+                        enabled: res.enabled,
+                        pet_type: res.pet_type,
+                        pet_name: res.pet_name,
+                        frequency: res.frequency,
+                    };
+                }
+                updateShipPetPackUi(res.sound_pack);
+                if (statusEl) {
+                    statusEl.textContent = 'Saved';
+                    setTimeout(() => { if (statusEl && statusEl.textContent === 'Saved') statusEl.textContent = ''; }, 1800);
+                }
+                if (autoDownloadIfMissing && isEnabled && res.sound_pack && !res.sound_pack.installed && res.sound_pack.download_url && !res.sound_pack.is_external) {
+                    downloadShipPetSounds(activeGameId, petType, false, false);
+                }
+            }
+        } catch (err) {
+            console.error("set_game_ship_pet_settings error:", err);
+        }
+    };
+    document.getElementById('chk-game-ship-pet-enabled')?.addEventListener('change', () => persistShipPet(true));
+    document.getElementById('select-game-ship-pet-type')?.addEventListener('change', () => persistShipPet(true));
+    document.getElementById('select-game-ship-pet-freq')?.addEventListener('change', () => persistShipPet(false));
+    document.getElementById('input-game-ship-pet-name')?.addEventListener('input', () => {
+        if (shipPetNameTimer) clearTimeout(shipPetNameTimer);
+        shipPetNameTimer = setTimeout(() => persistShipPet(false), 450);
+    });
+    document.getElementById('input-game-ship-pet-name')?.addEventListener('change', () => {
+        if (shipPetNameTimer) clearTimeout(shipPetNameTimer);
+        persistShipPet(false);
+    });
+    document.getElementById('btn-download-ship-pet-sounds')?.addEventListener('click', (ev) => {
+        if (!activeGameId) return;
+        const btn = ev.currentTarget;
+        const isExt = Boolean(btn && btn.dataset && btn.dataset.external === '1');
+        const typeEl = document.getElementById('select-game-ship-pet-type');
+        downloadShipPetSounds(activeGameId, typeEl ? (typeEl.value || 'cat') : 'cat', false, isExt);
+    });
+    document.getElementById('btn-test-ship-pet-sound')?.addEventListener('click', async () => {
+        if (!activeGameId || !window.pywebview?.api?.test_game_ship_pet_sound) return;
+        const typeEl = document.getElementById('select-game-ship-pet-type');
+        const statusEl = document.getElementById('ship-pet-save-status');
+        const petType = typeEl ? (typeEl.value || 'cat') : 'cat';
+        try {
+            const res = await window.pywebview.api.test_game_ship_pet_sound(activeGameId, petType);
+            if (statusEl) {
+                if (res && res.success) {
+                    statusEl.textContent = `Played: ${res.clip || res.behavior || petType}`;
+                } else {
+                    statusEl.textContent = (res && res.error) ? res.error : 'Could not play sound.';
+                }
+                setTimeout(() => { if (statusEl && statusEl.textContent.startsWith('Played:')) statusEl.textContent = ''; }, 3000);
+            }
+        } catch (err) {
+            console.error("test_game_ship_pet_sound error:", err);
+        }
+    });
 
     // Per-Game Action Confirmations Radio Wiring (Silent / Succinct / Verbose)
     document.querySelectorAll('input[name="gameConfirmationLevel"]').forEach((radio) => {
@@ -7410,6 +7493,150 @@ async function loadAmbientRadioSettings(gameId) {
         if (statusEl) statusEl.textContent = '';
     } catch (err) {
         console.error("loadAmbientRadioSettings error:", err);
+    }
+}
+
+function updateShipPetPackUi(pack) {
+    const badgeEl = document.getElementById('ship-pet-pack-badge');
+    const dlBtn = document.getElementById('btn-download-ship-pet-sounds');
+    const testBtn = document.getElementById('btn-test-ship-pet-sound');
+    if (!pack || typeof pack !== 'object') {
+        if (badgeEl) {
+            badgeEl.textContent = '';
+            badgeEl.title = '';
+        }
+        if (dlBtn) {
+            dlBtn.classList.add('hidden');
+            dlBtn.dataset.external = '0';
+        }
+        if (testBtn) testBtn.disabled = false;
+        return;
+    }
+    const installed = Boolean(pack.installed);
+    const count = Number(pack.file_count || 0);
+    const hasUrl = Boolean(pack.download_url);
+    const updateAvail = Boolean(pack.update_available);
+    const isExt = Boolean(pack.is_external);
+    const hasSha = pack.has_valid_sha256 !== false;
+    const owner = String(pack.source_owner || 'community');
+    const tipParts = [];
+    if (pack.source_repo) tipParts.push(`Hosted at ${pack.source_repo}`);
+    if (pack.license) tipParts.push(`License: ${pack.license}`);
+    if (pack.notes) tipParts.push(String(pack.notes));
+    const tooltip = tipParts.join(' • ');
+
+    if (badgeEl) badgeEl.title = tooltip;
+    if (dlBtn) {
+        dlBtn.dataset.external = isExt ? '1' : '0';
+        dlBtn.title = tooltip || '';
+    }
+
+    if (installed) {
+        if (badgeEl) {
+            badgeEl.textContent = updateAvail
+                ? `✓ ${count} sounds (update available)`
+                : `✓ ${count} sounds ready`;
+        }
+        if (dlBtn) {
+            dlBtn.textContent = isExt ? '↻ Update External Pack' : '↻ Update Sounds';
+            dlBtn.classList.toggle('hidden', !(updateAvail && hasUrl && (!isExt || hasSha)));
+        }
+        if (testBtn) testBtn.disabled = false;
+    } else if (hasUrl && isExt) {
+        if (!hasSha) {
+            if (badgeEl) badgeEl.textContent = 'External pack missing required SHA-256';
+            if (dlBtn) dlBtn.classList.add('hidden');
+        } else {
+            if (badgeEl) badgeEl.textContent = `External pack by ${owner} on GitHub`;
+            if (dlBtn) {
+                dlBtn.textContent = '⬇ Download External Pack';
+                dlBtn.classList.remove('hidden');
+            }
+        }
+        if (testBtn) testBtn.disabled = true;
+    } else {
+        if (badgeEl) {
+            badgeEl.textContent = hasUrl ? 'Sounds not downloaded' : 'No sound pack configured';
+        }
+        if (dlBtn) {
+            dlBtn.textContent = '⬇ Download Sounds';
+            dlBtn.classList.toggle('hidden', !hasUrl);
+        }
+        if (testBtn) testBtn.disabled = true;
+    }
+}
+
+async function downloadShipPetSounds(gameId, petType = 'cat', force = false, allowExternal = false) {
+    if (!gameId || !window.pywebview?.api?.download_game_ship_pet_sounds) return;
+    const badgeEl = document.getElementById('ship-pet-pack-badge');
+    const dlBtn = document.getElementById('btn-download-ship-pet-sounds');
+    const pretty = petType ? (petType.charAt(0).toUpperCase() + petType.slice(1)) : 'Pet';
+    if (badgeEl) badgeEl.textContent = `Downloading ${pretty} sound pack...`;
+    if (dlBtn) dlBtn.disabled = true;
+    try {
+        const res = await window.pywebview.api.download_game_ship_pet_sounds(gameId, petType, Boolean(force), Boolean(allowExternal));
+        if (gameId !== activeGameId) return;
+        if (res && res.success) {
+            updateShipPetPackUi({
+                installed: true,
+                file_count: res.file_count || 0,
+                update_available: false,
+                download_url: res.source_url || '',
+                is_external: Boolean(res.is_external),
+                source_owner: res.source_owner || '',
+                source_repo: res.source_repo || '',
+                has_valid_sha256: true,
+            });
+        } else {
+            if (badgeEl) badgeEl.textContent = (res && res.error) ? `Download failed: ${res.error}` : 'Download failed';
+            if (dlBtn) dlBtn.classList.remove('hidden');
+        }
+    } catch (err) {
+        console.error("downloadShipPetSounds error:", err);
+        if (badgeEl) badgeEl.textContent = 'Download failed (offline or unreachable)';
+        if (dlBtn) dlBtn.classList.remove('hidden');
+    } finally {
+        if (dlBtn) dlBtn.disabled = false;
+    }
+}
+
+async function loadShipPetSettings(gameId) {
+    const row = document.getElementById('game-ship-pet-row');
+    if (!gameId || !window.pywebview?.api?.get_game_ship_pet_settings) {
+        if (row) row.classList.add('hidden');
+        return;
+    }
+    try {
+        const res = await window.pywebview.api.get_game_ship_pet_settings(gameId);
+        if (gameId !== activeGameId || !res) return;
+        const supported = Boolean(res.supported);
+        if (row) row.classList.toggle('hidden', !supported);
+        if (!supported) return;
+
+        const enabledEl = document.getElementById('chk-game-ship-pet-enabled');
+        const typeEl = document.getElementById('select-game-ship-pet-type');
+        const nameEl = document.getElementById('input-game-ship-pet-name');
+        const freqEl = document.getElementById('select-game-ship-pet-freq');
+        const statusEl = document.getElementById('ship-pet-save-status');
+
+        if (typeEl && Array.isArray(res.pets) && res.pets.length > 0) {
+            typeEl.innerHTML = '';
+            res.pets.forEach((p) => {
+                const opt = document.createElement('option');
+                opt.value = String(p.id || 'cat');
+                opt.textContent = `${p.icon || '🐾'} ${p.label || p.id}`;
+                typeEl.appendChild(opt);
+            });
+        }
+        if (enabledEl) enabledEl.checked = Boolean(res.enabled);
+        if (typeEl) typeEl.value = res.pet_type || 'cat';
+        if (nameEl) nameEl.value = res.pet_name || '';
+        if (freqEl) freqEl.value = res.frequency || 'moderate';
+        if (statusEl) statusEl.textContent = '';
+        updateShipPetPackUi(res.sound_pack);
+    } catch (err) {
+        console.error("loadShipPetSettings error:", err);
+        if (row) row.classList.add('hidden');
     }
 }
 

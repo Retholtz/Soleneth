@@ -5365,6 +5365,132 @@ class GuiBridge:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    # --- Ship Pets Settings, Sound-Pack Download & Test Playback ---
+
+    def _resolve_ship_pet_module_info(self, game_id: str) -> tuple:
+        from core.game_modules import get_module_for_game
+        from core.ship_pets import resolve_game_module_id
+
+        gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+        prof = self.game_mgr.get_profile(gid) if (gid and hasattr(self.game_mgr, "get_profile")) else None
+        mod = get_module_for_game(gid, prof) if gid else None
+        mod_id = resolve_game_module_id(gid, self.game_mgr)
+        cfg = (mod.get("ship_pets") if isinstance(mod, dict) else None) or {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        return mod_id, cfg
+
+    def get_game_ship_pet_settings(self, game_id: str) -> dict:
+        """Returns Ship Pet settings, available pets from module manifest, and sound-pack status."""
+        try:
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            if not gid:
+                return {"success": False, "supported": False, "pets": [], "enabled": False, "pet_type": "cat", "pet_name": "", "frequency": "moderate"}
+            mod_id, pet_cfg = self._resolve_ship_pet_module_info(gid)
+            supported = bool(pet_cfg.get("enabled") and isinstance(pet_cfg.get("pets"), list) and len(pet_cfg.get("pets")) > 0)
+            pets = [dict(p) for p in (pet_cfg.get("pets") or []) if isinstance(p, dict) and p.get("id")]
+            settings = self.game_mgr.get_ship_pet_settings(gid)
+            pet_type = str(settings.get("pet_type") or "cat").strip().lower() or "cat"
+            if pets and not any(str(p.get("id") or "").lower() == pet_type for p in pets):
+                pet_type = str(pet_cfg.get("default_pet") or pets[0].get("id") or "cat").strip().lower()
+                settings["pet_type"] = pet_type
+            sound_pack = None
+            if supported and mod_id:
+                pet_entry = next((p for p in pets if str(p.get("id") or "").lower() == pet_type), {})
+                pack_id = str(pet_entry.get("sound_pack_id") or f"pets/{pet_type}").strip()
+                subdir = str(pet_entry.get("sound_subdir") or f"pets/{pet_type}").strip()
+                sound_pack = self._get_module_manager().get_sound_pack_status(mod_id, pack_id, subdir=subdir)
+            return {
+                "success": True,
+                "game_id": gid,
+                "module_id": mod_id,
+                "supported": supported,
+                "pets": pets,
+                "sound_pack": sound_pack,
+                **settings,
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def set_game_ship_pet_settings(
+        self,
+        game_id: str,
+        enabled: Any = False,
+        pet_type: str = "cat",
+        pet_name: str = "",
+        frequency: str = "moderate",
+    ) -> dict:
+        """Persists per-game Ship Pet settings and returns current sound-pack status."""
+        try:
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            res = self.game_mgr.set_ship_pet_settings(
+                game_id=gid,
+                enabled=bool(enabled),
+                pet_type=pet_type,
+                pet_name=pet_name,
+                frequency=frequency,
+            )
+            if not res.get("success"):
+                return res
+            mod_id, pet_cfg = self._resolve_ship_pet_module_info(gid)
+            pets = [dict(p) for p in (pet_cfg.get("pets") or []) if isinstance(p, dict) and p.get("id")]
+            eff_type = str(res.get("pet_type") or "cat").strip().lower()
+            pet_entry = next((p for p in pets if str(p.get("id") or "").lower() == eff_type), {})
+            pack_id = str(pet_entry.get("sound_pack_id") or f"pets/{eff_type}").strip()
+            subdir = str(pet_entry.get("sound_subdir") or f"pets/{eff_type}").strip()
+            sound_pack = self._get_module_manager().get_sound_pack_status(mod_id, pack_id, subdir=subdir) if mod_id else None
+            return {**res, "module_id": mod_id, "sound_pack": sound_pack}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def download_game_ship_pet_sounds(
+        self,
+        game_id: str,
+        pet_type: str = "cat",
+        force: Any = False,
+        allow_external: Any = False,
+    ) -> dict:
+        """Downloads and extracts the Ship Pet sound-pack zip from Soleneth-Modules or an explicitly confirmed external GitHub repo."""
+        try:
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            mod_id, pet_cfg = self._resolve_ship_pet_module_info(gid)
+            if not mod_id:
+                return {"success": False, "ok": False, "error": "Unable to determine module for game."}
+            pets = [dict(p) for p in (pet_cfg.get("pets") or []) if isinstance(p, dict) and p.get("id")]
+            clean_type = str(pet_type or "cat").strip().lower() or "cat"
+            pet_entry = next((p for p in pets if str(p.get("id") or "").lower() == clean_type), {})
+            pack_id = str(pet_entry.get("sound_pack_id") or f"pets/{clean_type}").strip()
+            subdir = str(pet_entry.get("sound_subdir") or f"pets/{clean_type}").strip()
+            res = self._get_module_manager().download_sound_pack(
+                mod_id,
+                pack_id,
+                subdir=subdir,
+                force=bool(force),
+                allow_external=bool(allow_external),
+            )
+            eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+            ge = getattr(eng, "game_engine", None) if eng is not None else None
+            pet_mgr = getattr(ge, "ship_pet_manager", None) if ge is not None else None
+            if pet_mgr is not None and hasattr(pet_mgr, "invalidate_clip_cache"):
+                pet_mgr.invalidate_clip_cache(mod_id, clean_type)
+            return {**res, "success": bool(res.get("ok"))}
+        except Exception as e:
+            return {"success": False, "ok": False, "error": str(e)}
+
+    def test_game_ship_pet_sound(self, game_id: str, pet_type: str = "") -> dict:
+        """Plays a random Ship Pet clip immediately for UI testing."""
+        try:
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+            ge = getattr(eng, "game_engine", None) if eng is not None else None
+            pet_mgr = getattr(ge, "ship_pet_manager", None) if ge is not None else None
+            if pet_mgr is None:
+                from core.ship_pets import ShipPetManager
+                pet_mgr = ShipPetManager(self.game_mgr, engine=eng, start_thread=False)
+            return pet_mgr.play_test_sound(gid, pet_type=(pet_type or None))
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     def _get_active_extension_for_game(self, game_id: str) -> Any:
         gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
         if not gid:

@@ -9,6 +9,8 @@ validates and installs declarative JSON modules from trusted GitHub hosts.
 from __future__ import annotations
 
 import glob
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -19,7 +21,10 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from core.audio_codec import is_supported_audio_file
 
 from core.game_extensions import (
     _is_safe_manifest_rel_path,
@@ -35,6 +40,7 @@ from core.game_modules import (
     get_game_custom_panel,
     get_game_hud_panel,
     get_game_modules_dirs,
+    get_module_for_game,
     get_user_modules_dir,
     load_all_game_modules,
     sanitize_companion_tabs,
@@ -51,6 +57,78 @@ ALLOWED_REPO_HOSTS = frozenset({"raw.githubusercontent.com", "github.com"})
 REPO_CACHE_TTL_SECONDS = 600.0  # 10 minutes
 MAX_MODULE_BYTES = 2 * 1024 * 1024  # 2 MB
 MAX_PANEL_BYTES = CUSTOM_PANEL_MAX_BYTES  # 1 MB
+MAX_SOUND_PACK_ZIP_BYTES = 100 * 1024 * 1024  # 100 MB
+MAX_SOUND_PACK_UNPACKED_BYTES = 150 * 1024 * 1024  # 150 MB
+MAX_SOUND_PACK_FILES = 500
+ALLOWED_SOUND_PACK_REDIRECT_HOSTS = frozenset({
+    "raw.githubusercontent.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+})
+OFFICIAL_MODULE_REPO_PREFIXES = ("retholtz/soleneth-modules/",)
+_SOUND_SUBDIR_SEG_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def describe_sound_pack_origin(url: str) -> Dict[str, Any]:
+    """
+    Classifies a sound-pack download URL as Official (`Retholtz/Soleneth-Modules`)
+    or External (third-party GitHub repo), extracting owner/repo attribution.
+    """
+    raw = str(url or "").strip()
+    empty = {
+        "trusted_host": False,
+        "is_official": False,
+        "is_external": False,
+        "source_owner": "",
+        "source_repo": "",
+        "host": "",
+    }
+    if not raw:
+        return empty
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        host = (parsed.hostname or "").strip().lower()
+        if parsed.scheme.lower() != "https" or host not in ALLOWED_REPO_HOSTS:
+            return {**empty, "host": host}
+        path_parts = [p for p in parsed.path.split("/") if p]
+        source_owner = path_parts[0] if len(path_parts) >= 1 else ""
+        source_repo = f"{path_parts[0]}/{path_parts[1]}" if len(path_parts) >= 2 else ""
+        is_official = bool(
+            len(path_parts) >= 2
+            and f"{path_parts[0]}/{path_parts[1]}/".lower() in OFFICIAL_MODULE_REPO_PREFIXES
+        )
+        is_external = bool(source_repo and not is_official)
+        return {
+            "trusted_host": True,
+            "is_official": is_official,
+            "is_external": is_external,
+            "source_owner": source_owner,
+            "source_repo": source_repo,
+            "host": host,
+        }
+    except Exception:
+        return empty
+
+
+def is_official_sound_pack_url(url: str) -> bool:
+    """Returns True only for HTTPS URLs hosted inside `Retholtz/Soleneth-Modules`."""
+    return bool(describe_sound_pack_origin(url).get("is_official"))
+
+
+class _SafeSoundPackRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allows HTTPS redirects only to trusted GitHub / GitHub Release asset hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            parsed = urllib.parse.urlparse(str(newurl or "").strip())
+        except Exception as exc:
+            raise ValueError(f"Invalid redirect URL: {exc}") from exc
+        host = (parsed.hostname or "").strip().lower()
+        if parsed.scheme.lower() != "https" or host not in ALLOWED_SOUND_PACK_REDIRECT_HOSTS:
+            raise ValueError(f"Blocked untrusted sound-pack redirect host: {host or newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def is_trusted_repo_url(url: str) -> bool:
@@ -138,6 +216,8 @@ def _module_dict_to_summary(mod_id: str, mod_data: Dict[str, Any]) -> Dict[str, 
         "process_names": proc_names,
         "file_path": str(mod_data.get("_source_path") or ""),
         "installed": True,
+        "has_sound_packs": bool(mod_data.get("sound_packs")),
+        "has_ship_pets": bool(isinstance(mod_data.get("ship_pets"), dict) and mod_data["ship_pets"].get("enabled")),
         "hud_schema": _extract_hud_schema(mod_data),
     }
 
@@ -162,6 +242,7 @@ class ModuleManager:
         self._extra_dirs = list(extra_dirs or [])
         self._user_modules_dir = user_modules_dir
         self._on_modules_updated = on_modules_updated
+        self._has_custom_http_fetcher = http_fetcher is not None
         self._http_fetcher = http_fetcher or self._default_http_fetch
         self._cache_path = cache_path
         self._auto_update_setter = auto_update_setter
@@ -442,6 +523,27 @@ class ModuleManager:
         has_comp = bool(item_copy.get("has_companion_panel", False))
         has_hud = bool(item_copy.get("has_hud", False))
         has_ext = bool(item_copy.get("has_extension", False))
+        local = local_by_id.get(game_id)
+        orig = origins.get(game_id, {})
+        game_installed = local is not None
+        same_pack = bool(
+            local and (
+                local.get("package_id") == package_id
+                or local.get("author_id") == author_id
+            )
+        )
+        installed_ver = local["version"] if same_pack else None
+
+        has_sound_packs = (
+            bool(item_copy.get("has_sound_packs"))
+            or bool(item_copy.get("sound_packs"))
+            or bool(same_pack and local and local.get("has_sound_packs"))
+        )
+        has_ship_pets = (
+            bool(item_copy.get("has_ship_pets"))
+            or bool(isinstance(item_copy.get("ship_pets"), dict) and item_copy["ship_pets"].get("enabled"))
+            or bool(same_pack and local and local.get("has_ship_pets"))
+        )
 
         raw_features = item_copy.get("features")
         features = (
@@ -460,24 +562,22 @@ class ModuleManager:
                 features.append("HUD Overlay")
             if has_ext:
                 features.append("Signed Extension")
+        feat_lower = {f.lower() for f in features}
+        if has_sound_packs and "sound packs" not in feat_lower:
+            features.append("Sound Packs")
+            feat_lower.add("sound packs")
+        if has_ship_pets and "ship pets" not in feat_lower:
+            features.append("Ship Pets")
+            feat_lower.add("ship pets")
 
         stats = dict(item_copy.get("stats")) if isinstance(item_copy.get("stats"), dict) else {}
-
-        local = local_by_id.get(game_id)
-        orig = origins.get(game_id, {})
-        game_installed = local is not None
-        same_pack = bool(
-            local and (
-                local.get("package_id") == package_id
-                or local.get("author_id") == author_id
-            )
-        )
-        installed_ver = local["version"] if same_pack else None
 
         item_copy["game_id"] = game_id
         item_copy["author_id"] = author_id
         item_copy["package_id"] = package_id
         item_copy["official"] = official
+        item_copy["has_sound_packs"] = has_sound_packs
+        item_copy["has_ship_pets"] = has_ship_pets
         item_copy["updated_at"] = str(item_copy.get("updated_at") or "").strip()
         item_copy["features"] = features
         item_copy["stats"] = stats
@@ -639,6 +739,12 @@ class ModuleManager:
                     has_extension = bool(item.get("has_extension", False))
                     ext_sig_url = str(item.get("extension_sig_url") or "").strip() or None
                     ext_files = item.get("extension_files")
+                    raw_sound_packs = item.get("sound_packs")
+                    sound_packs = raw_sound_packs if isinstance(raw_sound_packs, (dict, list)) else None
+                    has_sound_packs = bool(item.get("has_sound_packs", False)) or bool(sound_packs)
+                    has_ship_pets = bool(item.get("has_ship_pets", False)) or bool(
+                        isinstance(item.get("ship_pets"), dict) and item["ship_pets"].get("enabled")
+                    )
 
                     raw_features = item.get("features")
                     features = (
@@ -657,6 +763,13 @@ class ModuleManager:
                             features.append("HUD Overlay")
                         if has_extension:
                             features.append("Signed Extension")
+                    feat_lower = {f.lower() for f in features}
+                    if has_sound_packs and "sound packs" not in feat_lower:
+                        features.append("Sound Packs")
+                        feat_lower.add("sound packs")
+                    if has_ship_pets and "ship pets" not in feat_lower:
+                        features.append("Ship Pets")
+                        feat_lower.add("ship pets")
 
                     stats = dict(item.get("stats")) if isinstance(item.get("stats"), dict) else {}
 
@@ -685,6 +798,9 @@ class ModuleManager:
                         "has_extension": has_extension,
                         "extension_sig_url": ext_sig_url,
                         "extension_files": ext_files,
+                        "has_sound_packs": has_sound_packs,
+                        "has_ship_pets": has_ship_pets,
+                        "sound_packs": sound_packs,
                         "features": features,
                         "stats": stats,
                     })
@@ -1728,3 +1844,530 @@ class ModuleManager:
             "reverted_to_bundled": fallback is not None,
             "module": fallback,
         }
+
+    # --- Reusable .zip Sound-Pack Downloader & Safe Extractor ---
+
+    @staticmethod
+    def _sanitize_sound_subdir(subdir: str) -> str:
+        raw = str(subdir or "").strip()
+        if not raw:
+            return ""
+        if "\\" in raw or ":" in raw or raw.startswith("/"):
+            raise ValueError(f"Unsafe sound pack subdir: {subdir!r}")
+        parts = [p for p in raw.strip("/").split("/") if p]
+        for seg in parts:
+            if seg in (".", "..") or not _SOUND_SUBDIR_SEG_RE.match(seg):
+                raise ValueError(f"Unsafe sound pack subdir segment: {seg!r}")
+        return "/".join(parts)
+
+    def _resolve_canonical_module_id(self, module_id: str) -> str:
+        norm = _normalize_id(module_id)
+        if not norm:
+            return ""
+        try:
+            mod = get_module_for_game(norm)
+            if isinstance(mod, dict) and mod.get("module_id"):
+                return _normalize_id(mod["module_id"]) or norm
+        except Exception:
+            pass
+        return norm
+
+    def get_module_sounds_dir(self, module_id: str, subdir: str = "") -> str:
+        norm_id = self._resolve_canonical_module_id(module_id)
+        if not norm_id:
+            raise ValueError("Invalid module_id.")
+        clean_sub = self._sanitize_sound_subdir(subdir)
+        user_dir = os.path.realpath(self._get_target_user_dir())
+        base_sounds = os.path.realpath(os.path.join(user_dir, norm_id, "sounds"))
+        target = os.path.realpath(os.path.join(base_sounds, *clean_sub.split("/"))) if clean_sub else base_sounds
+        if target != base_sounds and not target.startswith(base_sounds + os.sep):
+            raise ValueError(f"Sound directory escapes module sounds root: {subdir!r}")
+        if not base_sounds.startswith(user_dir + os.sep):
+            raise ValueError("Module sounds directory escapes user modules root.")
+        return target
+
+    def _get_bundled_sounds_dirs(self, module_id: str, subdir: str = "") -> List[str]:
+        norm_id = self._resolve_canonical_module_id(module_id)
+        if not norm_id:
+            return []
+        clean_sub = self._sanitize_sound_subdir(subdir)
+        user_dir = os.path.realpath(self._get_target_user_dir())
+        dirs: List[str] = []
+        for root_dir in get_game_modules_dirs():
+            root_real = os.path.realpath(root_dir)
+            if root_real == user_dir or root_real.startswith(user_dir + os.sep):
+                continue
+            cand = os.path.join(root_real, norm_id, "sounds")
+            if clean_sub:
+                cand = os.path.join(cand, *clean_sub.split("/"))
+            if os.path.isdir(cand):
+                dirs.append(os.path.realpath(cand))
+        return dirs
+
+    @staticmethod
+    def _lookup_pack_entry(sound_packs: Any, pack_id: str) -> Optional[Dict[str, Any]]:
+        target = str(pack_id or "").strip().lower()
+        if not target or not sound_packs:
+            return None
+        target_leaf = target.split("/")[-1]
+        if isinstance(sound_packs, dict):
+            for k, v in sound_packs.items():
+                if not isinstance(v, dict):
+                    continue
+                k_low = str(k).strip().lower()
+                vid_low = str(v.get("id") or "").strip().lower()
+                if k_low == target or vid_low == target:
+                    out = dict(v)
+                    out.setdefault("id", str(k))
+                    return out
+            for k, v in sound_packs.items():
+                if not isinstance(v, dict):
+                    continue
+                k_leaf = str(k).strip().lower().split("/")[-1]
+                vid_leaf = str(v.get("id") or "").strip().lower().split("/")[-1]
+                if k_leaf == target_leaf or vid_leaf == target_leaf:
+                    out = dict(v)
+                    out.setdefault("id", str(k))
+                    return out
+        elif isinstance(sound_packs, list):
+            for v in sound_packs:
+                if not isinstance(v, dict):
+                    continue
+                vid_low = str(v.get("id") or "").strip().lower()
+                if vid_low == target:
+                    return dict(v)
+            for v in sound_packs:
+                if not isinstance(v, dict):
+                    continue
+                vid_leaf = str(v.get("id") or "").strip().lower().split("/")[-1]
+                if vid_leaf == target_leaf:
+                    return dict(v)
+        return None
+
+    def _resolve_sound_pack_manifest(
+        self,
+        module_id: str,
+        pack_id: str,
+        force_refresh_repo: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        norm_id = self._resolve_canonical_module_id(module_id)
+        if not norm_id:
+            return None
+        merged: Dict[str, Any] = {}
+        try:
+            local_raw = self._discover_raw_local_modules().get(norm_id)
+            if isinstance(local_raw, dict):
+                local_entry = self._lookup_pack_entry(local_raw.get("sound_packs"), pack_id)
+                if local_entry:
+                    merged.update(local_entry)
+        except Exception:
+            pass
+
+        repo_mods: List[Dict[str, Any]] = []
+        if force_refresh_repo:
+            try:
+                repo_res = self.list_repo_modules(force_refresh=True)
+                repo_mods = list(repo_res.get("modules") or [])
+            except Exception:
+                repo_mods = []
+        else:
+            with self._lock:
+                if self._repo_cache:
+                    repo_mods = list(self._repo_cache)
+            if not repo_mods:
+                loaded = self._load_disk_cache(self.get_repo_index_url())
+                if loaded:
+                    repo_mods = list(loaded[0])
+
+        for rm in repo_mods:
+            if not isinstance(rm, dict):
+                continue
+            rm_gid = _normalize_id(rm.get("game_id") or rm.get("module_id") or rm.get("id") or "")
+            if rm_gid != norm_id:
+                continue
+            remote_entry = self._lookup_pack_entry(rm.get("sound_packs"), pack_id)
+            if remote_entry:
+                # Repo manifest overrides local metadata when remote defines a newer or explicit release URL
+                for rk, rv in remote_entry.items():
+                    if rv not in (None, ""):
+                        merged[rk] = rv
+                break
+
+        return merged or None
+
+    def _fetch_binary_asset(
+        self,
+        url: str,
+        timeout: float = 60.0,
+        max_bytes: int = MAX_SOUND_PACK_ZIP_BYTES,
+    ) -> bytes:
+        if not is_trusted_repo_url(url):
+            raise ValueError("Untrusted sound-pack host. Only HTTPS GitHub URLs are allowed.")
+        # Honor test-injected custom http_fetcher
+        if getattr(self, "_has_custom_http_fetcher", False):
+            data = self._http_fetcher(url, timeout)
+            if not isinstance(data, (bytes, bytearray)):
+                raise ValueError("Sound-pack fetcher returned non-bytes payload.")
+            out = bytes(data)
+            if len(out) > max_bytes:
+                raise ValueError(f"Sound pack exceeds {max_bytes // (1024 * 1024)} MB safety limit.")
+            return out
+
+        opener = urllib.request.build_opener(_SafeSoundPackRedirectHandler())
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Soleneth-ModuleManager/1.0", "Accept": "application/octet-stream"},
+        )
+        chunks: List[bytes] = []
+        total = 0
+        with opener.open(req, timeout=timeout) as resp:
+            while True:
+                buf = resp.read(65536)
+                if not buf:
+                    break
+                total += len(buf)
+                if total > max_bytes:
+                    raise ValueError(f"Sound pack exceeds {max_bytes // (1024 * 1024)} MB safety limit.")
+                chunks.append(buf)
+        return b"".join(chunks)
+
+    @staticmethod
+    def _count_audio_files(directory: str) -> int:
+        if not directory or not os.path.isdir(directory):
+            return 0
+        count = 0
+        for _root, _dirs, filenames in os.walk(directory):
+            for fname in filenames:
+                if fname.startswith("."):
+                    continue
+                if is_supported_audio_file(fname):
+                    count += 1
+        return count
+
+    def get_sound_pack_status(self, module_id: str, pack_id: str, subdir: str = "") -> Dict[str, Any]:
+        norm_id = self._resolve_canonical_module_id(module_id)
+        if not norm_id:
+            return {"ok": False, "error": "Invalid module_id."}
+        manifest = self._resolve_sound_pack_manifest(norm_id, pack_id) or {}
+        eff_subdir = self._sanitize_sound_subdir(subdir or manifest.get("subdir") or pack_id)
+        user_sounds_dir = self.get_module_sounds_dir(norm_id, eff_subdir)
+        user_count = self._count_audio_files(user_sounds_dir)
+        bundled_count = 0
+        for bdir in self._get_bundled_sounds_dirs(norm_id, eff_subdir):
+            bundled_count += self._count_audio_files(bdir)
+        file_count = user_count + bundled_count
+
+        stamp: Dict[str, Any] = {}
+        stamp_path = os.path.join(user_sounds_dir, ".sound_pack.json")
+        if os.path.isfile(stamp_path):
+            try:
+                with open(stamp_path, "r", encoding="utf-8") as fh:
+                    parsed = json.load(fh)
+                if isinstance(parsed, dict):
+                    stamp = parsed
+            except Exception:
+                stamp = {}
+
+        local_ver = str(stamp.get("version") or "").strip()
+        local_sha = str(stamp.get("sha256") or "").strip().lower()
+        remote_ver = str(manifest.get("version") or "").strip()
+        remote_sha = str(manifest.get("sha256") or "").strip().lower()
+        dl_url = str(manifest.get("download_url") or "").strip()
+        origin = describe_sound_pack_origin(dl_url) if dl_url else {
+            "is_official": False,
+            "is_external": False,
+            "source_owner": "",
+            "source_repo": "",
+        }
+        has_valid_sha = bool(_SHA256_HEX_RE.match(remote_sha))
+
+        installed = file_count > 0
+        update_available = False
+        if installed and dl_url:
+            if remote_ver and local_ver and is_newer_version(remote_ver, local_ver):
+                update_available = True
+            elif remote_sha and local_sha and remote_sha != local_sha:
+                update_available = True
+
+        return {
+            "ok": True,
+            "module_id": norm_id,
+            "pack_id": str(pack_id or eff_subdir),
+            "subdir": eff_subdir,
+            "installed": installed,
+            "file_count": file_count,
+            "version": local_ver,
+            "remote_version": remote_ver,
+            "download_url": dl_url,
+            "sha256": remote_sha or local_sha,
+            "local_sha256": local_sha,
+            "has_valid_sha256": has_valid_sha,
+            "is_official": bool(origin.get("is_official")),
+            "is_external": bool(origin.get("is_external")),
+            "source_owner": str(origin.get("source_owner") or ""),
+            "source_repo": str(origin.get("source_repo") or ""),
+            "license": str(manifest.get("license") or "").strip(),
+            "notes": str(manifest.get("notes") or "").strip(),
+            "update_available": update_available,
+            "sounds_dir": user_sounds_dir,
+        }
+
+    def extract_sound_pack_zip(
+        self,
+        zip_bytes: bytes,
+        module_id: str,
+        subdir: str,
+        *,
+        pack_id: str = "",
+        version: str = "1.0.0",
+        source_url: str = "",
+        expected_sha256: str = "",
+    ) -> Dict[str, Any]:
+        """
+        Safely validates and extracts a `.zip` sound pack into
+        `data/game_modules/<module_id>/sounds/<subdir>/`, enforcing SHA-256 verification,
+        zip-bomb size limits, path traversal protection, and audio-only extension filtering.
+        """
+        norm_id = self._resolve_canonical_module_id(module_id)
+        if not norm_id:
+            raise ValueError("Invalid module_id.")
+        eff_subdir = self._sanitize_sound_subdir(subdir)
+        if not zip_bytes:
+            raise ValueError("Empty sound-pack zip payload.")
+        if len(zip_bytes) > MAX_SOUND_PACK_ZIP_BYTES:
+            raise ValueError(f"Sound-pack zip exceeds {MAX_SOUND_PACK_ZIP_BYTES // (1024 * 1024)} MB limit.")
+
+        actual_sha256 = hashlib.sha256(zip_bytes).hexdigest().lower()
+        clean_expected = str(expected_sha256 or "").strip().lower()
+        if clean_expected:
+            if not _SHA256_HEX_RE.match(clean_expected):
+                raise ValueError("Invalid expected SHA-256 digest format.")
+            if actual_sha256 != clean_expected:
+                raise ValueError("Sound pack SHA-256 mismatch.")
+
+        target_dir = self.get_module_sounds_dir(norm_id, eff_subdir)
+
+        with tempfile.TemporaryDirectory(prefix=f"soleneth_snd_{norm_id}_") as staging_dir:
+            staging_root = os.path.realpath(staging_dir)
+            audio_entries: List[Tuple[zipfile.ZipInfo, str]] = []
+            declared_total = 0
+
+            with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                for info in zf.infolist():
+                    raw_name = str(info.filename or "")
+                    if not raw_name or info.is_dir():
+                        continue
+                    # Normalize separators for inspection while rejecting explicit backslashes/drives
+                    if "\\" in raw_name or raw_name.startswith("/"):
+                        raise ValueError(f"Unsafe path in sound pack zip: {raw_name!r}")
+                    if re.match(r"^[a-zA-Z]:", raw_name):
+                        raise ValueError(f"Drive path rejected in sound pack zip: {raw_name!r}")
+                    parts = [p for p in raw_name.split("/") if p]
+                    if any(p == ".." for p in parts):
+                        raise ValueError(f"Path traversal rejected in sound pack zip: {raw_name!r}")
+                    if not parts:
+                        continue
+                    # Skip macOS resource forks and hidden dotfiles
+                    if parts[0] == "__MACOSX" or any(p.startswith(".") for p in parts):
+                        continue
+                    # Reject encrypted entries
+                    if info.flag_bits & 0x1:
+                        raise ValueError(f"Encrypted entry rejected in sound pack zip: {raw_name!r}")
+                    # Reject symlinks
+                    if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                        raise ValueError(f"Symlink rejected in sound pack zip: {raw_name!r}")
+
+                    base_name = parts[-1]
+                    if not is_supported_audio_file(base_name):
+                        continue
+                    declared_total += max(0, int(info.file_size or 0))
+                    if declared_total > MAX_SOUND_PACK_UNPACKED_BYTES:
+                        raise ValueError(
+                            f"Sound pack exceeds {MAX_SOUND_PACK_UNPACKED_BYTES // (1024 * 1024)} MB unpacked limit."
+                        )
+                    audio_entries.append((info, "/".join(parts)))
+                    if len(audio_entries) > MAX_SOUND_PACK_FILES:
+                        raise ValueError(f"Sound pack exceeds maximum of {MAX_SOUND_PACK_FILES} audio files.")
+
+                if not audio_entries:
+                    raise ValueError("Sound pack zip contains no supported audio files.")
+
+                # Determine destination relative path: flatten to basename unless duplicates exist
+                base_counts: Dict[str, int] = {}
+                for _info, rel_p in audio_entries:
+                    bn = os.path.basename(rel_p).lower()
+                    base_counts[bn] = base_counts.get(bn, 0) + 1
+
+                staged_rel_paths: List[str] = []
+                actual_total = 0
+                for info, rel_p in audio_entries:
+                    bn = os.path.basename(rel_p)
+                    out_rel = bn if base_counts.get(bn.lower(), 0) == 1 else rel_p
+                    dest_stage = os.path.realpath(os.path.join(staging_root, *out_rel.split("/")))
+                    if not dest_stage.startswith(staging_root + os.sep):
+                        raise ValueError(f"Unsafe extracted target path: {out_rel!r}")
+                    os.makedirs(os.path.dirname(dest_stage), exist_ok=True)
+                    with zf.open(info, "r") as src_f, open(dest_stage, "wb") as dst_f:
+                        while True:
+                            chunk = src_f.read(65536)
+                            if not chunk:
+                                break
+                            actual_total += len(chunk)
+                            if actual_total > MAX_SOUND_PACK_UNPACKED_BYTES:
+                                raise ValueError(
+                                    f"Sound pack exceeded {MAX_SOUND_PACK_UNPACKED_BYTES // (1024 * 1024)} MB while extracting."
+                                )
+                            dst_f.write(chunk)
+                    staged_rel_paths.append(out_rel)
+
+            # Atomically move validated audio files into target_dir
+            os.makedirs(target_dir, exist_ok=True)
+            new_set = {p.lower() for p in staged_rel_paths}
+            for root, _dirs, filenames in os.walk(target_dir):
+                for fname in filenames:
+                    if fname.startswith(".") or not is_supported_audio_file(fname):
+                        continue
+                    existing_full = os.path.join(root, fname)
+                    rel_existing = Path(existing_full).relative_to(target_dir).as_posix()
+                    if rel_existing.lower() not in new_set:
+                        try:
+                            os.remove(existing_full)
+                        except OSError:
+                            pass
+
+            for out_rel in staged_rel_paths:
+                src_file = os.path.join(staging_root, *out_rel.split("/"))
+                dst_file = os.path.realpath(os.path.join(target_dir, *out_rel.split("/")))
+                if not dst_file.startswith(os.path.realpath(target_dir) + os.sep):
+                    raise ValueError(f"Unsafe destination path: {out_rel!r}")
+                os.makedirs(os.path.dirname(dst_file), exist_ok=True)
+                tmp_dst = dst_file + ".tmp"
+                shutil.copyfile(src_file, tmp_dst)
+                os.replace(tmp_dst, dst_file)
+
+            stamp = {
+                "pack_id": str(pack_id or eff_subdir),
+                "module_id": norm_id,
+                "subdir": eff_subdir,
+                "version": str(version or "1.0.0"),
+                "sha256": actual_sha256,
+                "file_count": len(staged_rel_paths),
+                "source_url": str(source_url or ""),
+                "installed_at": time.time(),
+            }
+            stamp_path = os.path.join(target_dir, ".sound_pack.json")
+            stamp_tmp = stamp_path + ".tmp"
+            with open(stamp_tmp, "w", encoding="utf-8") as sf:
+                json.dump(stamp, sf, indent=2)
+            os.replace(stamp_tmp, stamp_path)
+
+            logger.info(
+                "[MODULES] Extracted sound pack '%s' for '%s' (%d files, sha256=%s).",
+                pack_id or eff_subdir,
+                norm_id,
+                len(staged_rel_paths),
+                actual_sha256[:12],
+            )
+            return {
+                "ok": True,
+                "module_id": norm_id,
+                "pack_id": str(pack_id or eff_subdir),
+                "subdir": eff_subdir,
+                "file_count": len(staged_rel_paths),
+                "sha256": actual_sha256,
+                "version": str(version or "1.0.0"),
+                "sounds_dir": target_dir,
+            }
+
+    def download_sound_pack(
+        self,
+        module_id: str,
+        pack_id: str,
+        *,
+        download_url: str = "",
+        subdir: str = "",
+        expected_sha256: str = "",
+        version: str = "",
+        force: bool = False,
+        allow_external: bool = False,
+    ) -> Dict[str, Any]:
+        """Downloads, verifies, and extracts a module's `.zip` sound pack."""
+        norm_id = self._resolve_canonical_module_id(module_id)
+        if not norm_id:
+            return {"ok": False, "error": "Invalid module_id."}
+
+        manifest = self._resolve_sound_pack_manifest(norm_id, pack_id, force_refresh_repo=False) or {}
+        eff_url = str(download_url or manifest.get("download_url") or "").strip()
+        if not eff_url:
+            manifest = self._resolve_sound_pack_manifest(norm_id, pack_id, force_refresh_repo=True) or manifest
+            eff_url = str(download_url or manifest.get("download_url") or "").strip()
+
+        eff_subdir = str(subdir or manifest.get("subdir") or pack_id).strip()
+        eff_sha = str(expected_sha256 or manifest.get("sha256") or "").strip().lower()
+        eff_ver = str(version or manifest.get("version") or "1.0.0").strip()
+
+        status = self.get_sound_pack_status(norm_id, pack_id, subdir=eff_subdir)
+        is_up_to_date = bool(
+            status.get("installed")
+            and not force
+            and (
+                (eff_sha and status.get("local_sha256") == eff_sha)
+                or (not eff_sha and not status.get("update_available"))
+            )
+        )
+        if is_up_to_date:
+            return {**status, "ok": True, "already_installed": True}
+
+        if not eff_url:
+            return {"ok": False, "error": f"No download_url configured for sound pack '{pack_id}'."}
+        if not is_trusted_repo_url(eff_url):
+            return {"ok": False, "error": "Untrusted sound-pack host. Only HTTPS GitHub URLs are allowed."}
+
+        origin = describe_sound_pack_origin(eff_url)
+        if not origin["is_official"]:
+            if not _SHA256_HEX_RE.match(eff_sha):
+                return {
+                    "ok": False,
+                    "is_official": False,
+                    "is_external": True,
+                    "source_owner": origin["source_owner"],
+                    "source_repo": origin["source_repo"],
+                    "error": "External sound packs require a pinned 64-character SHA-256 hash in module.json.",
+                }
+            if not allow_external:
+                return {
+                    "ok": False,
+                    "requires_confirmation": True,
+                    "is_official": False,
+                    "is_external": True,
+                    "source_owner": origin["source_owner"],
+                    "source_repo": origin["source_repo"],
+                    "error": (
+                        f"External sound pack hosted by {origin['source_owner']} "
+                        f"({origin['source_repo']}) requires explicit download confirmation."
+                    ),
+                }
+
+        try:
+            zip_bytes = self._fetch_binary_asset(eff_url, timeout=60.0, max_bytes=MAX_SOUND_PACK_ZIP_BYTES)
+            extract_res = self.extract_sound_pack_zip(
+                zip_bytes,
+                norm_id,
+                eff_subdir,
+                pack_id=pack_id,
+                version=eff_ver,
+                source_url=eff_url,
+                expected_sha256=eff_sha,
+            )
+            return {
+                **extract_res,
+                "ok": True,
+                "already_installed": False,
+                "is_official": bool(origin["is_official"]),
+                "is_external": bool(origin["is_external"]),
+                "source_owner": origin["source_owner"],
+                "source_repo": origin["source_repo"],
+            }
+        except Exception as exc:
+            logger.warning("[MODULES] Failed downloading/extracting sound pack '%s/%s': %s", norm_id, pack_id, exc)
+            return {"ok": False, "error": str(exc), "module_id": norm_id, "pack_id": pack_id}

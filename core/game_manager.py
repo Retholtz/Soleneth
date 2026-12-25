@@ -55,6 +55,13 @@ DEFAULT_AMBIENT_RADIO_SETTINGS: Dict[str, Any] = {
     "carrier_enabled": True,
     "bandpass_filter": True,
 }
+VALID_SHIP_PET_FREQUENCIES = ("rare", "moderate", "lively")
+DEFAULT_SHIP_PET_SETTINGS: Dict[str, Any] = {
+    "enabled": False,
+    "pet_type": "cat",
+    "pet_name": "",
+    "frequency": "moderate",
+}
 CARRIER_ROSTER_PREFIX_MAP: Dict[str, str] = {
     "fleet_carrier": "fleet_carrier",
     "squadron_carrier": "squadron_carrier",
@@ -5577,6 +5584,53 @@ class GameManager:
         if bandpass_filter is not None:
             cur["bandpass_filter"] = bool(bandpass_filter)
         profile["ambient_radio"] = dict(cur)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {"success": True, "game_id": game_id, **cur}
+
+    # --- Ship Pet Settings (Per-Game Profile Persistence) ---
+
+    def get_ship_pet_settings(self, game_id: str) -> Dict[str, Any]:
+        """Returns persisted Ship Pet settings from data/games/<game_id>.json."""
+        profile = self.get_profile(game_id) if game_id else None
+        raw = profile.get("ship_pet") if isinstance(profile, dict) else None
+        if not isinstance(raw, dict):
+            return dict(DEFAULT_SHIP_PET_SETTINGS)
+        pet_type = re.sub(r"[^a-z0-9_-]", "", str(raw.get("pet_type") or "cat").strip().lower()) or "cat"
+        pet_name = re.sub(r"[\x00-\x1f\x7f]", "", str(raw.get("pet_name") or "").strip())[:40]
+        freq = str(raw.get("frequency") or "moderate").strip().lower()
+        if freq not in VALID_SHIP_PET_FREQUENCIES:
+            freq = "moderate"
+        return {
+            "enabled": bool(raw.get("enabled", False)),
+            "pet_type": pet_type,
+            "pet_name": pet_name,
+            "frequency": freq,
+        }
+
+    def set_ship_pet_settings(
+        self,
+        game_id: str,
+        enabled: Optional[bool] = None,
+        pet_type: Optional[str] = None,
+        pet_name: Optional[str] = None,
+        frequency: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Persists per-game Ship Pet settings in data/games/<game_id>.json."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        cur = self.get_ship_pet_settings(game_id)
+        if enabled is not None:
+            cur["enabled"] = bool(enabled)
+        if pet_type is not None:
+            clean_type = re.sub(r"[^a-z0-9_-]", "", str(pet_type or "cat").strip().lower()) or "cat"
+            cur["pet_type"] = clean_type
+        if pet_name is not None:
+            cur["pet_name"] = re.sub(r"[\x00-\x1f\x7f]", "", str(pet_name or "").strip())[:40]
+        if frequency is not None:
+            freq = str(frequency or "moderate").strip().lower()
+            cur["frequency"] = freq if freq in VALID_SHIP_PET_FREQUENCIES else "moderate"
+        profile["ship_pet"] = dict(cur)
         self._save_profiles(self.data, target_game_id=game_id)
         return {"success": True, "game_id": game_id, **cur}
 

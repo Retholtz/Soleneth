@@ -116,11 +116,17 @@ class GameEngine:
         if self.engine is not None:
             self.manager.vision_client = getattr(self.engine, "genai_client", None) or getattr(self.engine, "client", None)
 
-        # Initialize 100% game-agnostic Event Triggers (When/If -> Then) & Companion Chit-Chat engines
+        # Initialize 100% game-agnostic Event Triggers (When/If -> Then), Companion Chit-Chat & Ship Pets engines
         from core.game_triggers import GameTriggerEngine, CompanionChitChatManager
         from core.game_extensions import load_all_active_extensions
+        from core.ship_pets import ShipPetManager
         self.trigger_engine = GameTriggerEngine(self.manager, engine=self.engine)
         self.chitchat_manager = CompanionChitChatManager(self.manager, engine=self.engine)
+        self.ship_pet_manager = ShipPetManager(
+            self.manager,
+            engine=self.engine,
+            chitchat_manager=self.chitchat_manager,
+        )
         self._trade_ledgers: Dict[str, Any] = {}
         self._trade_ledger_lock = threading.Lock()
         self.manager.get_trade_ledger = self.get_trade_ledger
@@ -189,6 +195,11 @@ class GameEngine:
                 self.chitchat_manager.on_telemetry_event(game_id, event_type, ev_for_chitchat, state_snapshot)
             except Exception as e:
                 logger.debug("[GAME_ENGINE] chitchat_manager.on_telemetry_event error: %s", e)
+            try:
+                if getattr(self, "ship_pet_manager", None) is not None:
+                    self.ship_pet_manager.on_telemetry_event(game_id, event_type, raw_event, state_snapshot)
+            except Exception as e:
+                logger.debug("[GAME_ENGINE] ship_pet_manager.on_telemetry_event error: %s", e)
 
         self.manager.on_telemetry_event = _on_telemetry_event
         if self.manager.active_telemetry_adapter is not None:
@@ -239,6 +250,11 @@ class GameEngine:
                     ext.stop()
                 except Exception:
                     pass
+            try:
+                if getattr(self, "ship_pet_manager", None) is not None:
+                    self.ship_pet_manager.stop()
+            except Exception:
+                pass
             if self.engine is not None and getattr(self.engine, "tts_manager", None) is not None:
                 self.engine.tts_manager.stop()
             with getattr(self, "_trade_ledger_lock", threading.Lock()):

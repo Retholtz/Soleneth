@@ -576,6 +576,7 @@ class AmbientAudioItem:
     sender: str = ""
     channel: str = "ambient"
     on_play_start: Optional[Callable[[], Any]] = None
+    on_play_complete: Optional[Callable[[bool], Any]] = None
     queued_at: float = 0.0
     ttl_seconds: float = 45.0
     star_system: str = ""
@@ -839,6 +840,7 @@ class TTSManager:
         priority: int = PRIORITY_AMBIENT,
         start_worker: bool = True,
         on_play_start: Optional[Callable[[], Any]] = None,
+        on_play_complete: Optional[Callable[[bool], Any]] = None,
         allow_queue_when_busy: bool = True,
         ttl_seconds: float = 45.0,
         star_system: str = "",
@@ -874,6 +876,7 @@ class TTSManager:
             sender=sender,
             channel=channel,
             on_play_start=on_play_start,
+            on_play_complete=on_play_complete,
             queued_at=time.monotonic(),
             ttl_seconds=max(0.0, float(ttl_seconds if ttl_seconds is not None else 45.0)),
             star_system=str(star_system or "").strip(),
@@ -907,6 +910,7 @@ class TTSManager:
         priority: int = PRIORITY_AMBIENT,
         start_worker: bool = True,
         on_play_start: Optional[Callable[[], Any]] = None,
+        on_play_complete: Optional[Callable[[bool], Any]] = None,
         allow_queue_when_busy: bool = True,
         ttl_seconds: float = 30.0,
         star_system: str = "",
@@ -942,6 +946,7 @@ class TTSManager:
             priority=priority,
             start_worker=start_worker,
             on_play_start=on_play_start,
+            on_play_complete=on_play_complete,
             allow_queue_when_busy=allow_queue_when_busy,
             ttl_seconds=ttl_seconds,
             star_system=star_system,
@@ -960,6 +965,7 @@ class TTSManager:
         priority: int = PRIORITY_AMBIENT,
         start_worker: bool = True,
         on_play_start: Optional[Callable[[], Any]] = None,
+        on_play_complete: Optional[Callable[[bool], Any]] = None,
         allow_queue_when_busy: bool = True,
         ttl_seconds: float = 30.0,
         star_system: str = "",
@@ -994,6 +1000,7 @@ class TTSManager:
             priority=priority,
             start_worker=start_worker,
             on_play_start=on_play_start,
+            on_play_complete=on_play_complete,
             allow_queue_when_busy=allow_queue_when_busy,
             ttl_seconds=ttl_seconds,
             star_system=star_system,
@@ -1127,6 +1134,7 @@ class TTSManager:
             except Exception:
                 pass
 
+        played_ok = False
         try:
             offset = 0
             while offset < total_len:
@@ -1166,12 +1174,18 @@ class TTSManager:
                     time.sleep(0.025)
             with self._lock:
                 self._last_ambient_finished_mono = time.monotonic()
+            played_ok = True
             return True
         finally:
             with self._lock:
                 self._ambient_playing = False
             if own_token is not None:
                 self.release_speech_floor(own_token)
+            if floor_token is None and callable(item.on_play_complete):
+                try:
+                    item.on_play_complete(played_ok)
+                except Exception:
+                    pass
 
     def _prune_expired_locked(self) -> None:
         if not self._queue:
@@ -1215,6 +1229,7 @@ class TTSManager:
                 continue
 
             item: Optional[AmbientAudioItem] = None
+            played_ok = False
             try:
                 with self._lock:
                     self._prune_expired_locked()
@@ -1227,9 +1242,14 @@ class TTSManager:
                         item = self._queue.popleft()
 
                 if item is not None:
-                    self.play_item_blocking(item, realtime_pacing=True, floor_token=token)
+                    played_ok = self.play_item_blocking(item, realtime_pacing=True, floor_token=token)
             finally:
                 self.release_speech_floor(token)
+            if item is not None and callable(item.on_play_complete):
+                try:
+                    item.on_play_complete(played_ok)
+                except Exception:
+                    pass
 
     def stop(self) -> None:
         self._stop_worker = True
