@@ -2486,6 +2486,7 @@
         <button type="button" class="sys-filter-pill hidden" id="btnBridgeRouteCarrier" data-bridge-route="carrier">Carrier</button>
         <button type="button" class="sys-filter-pill" data-bridge-route="riches">Cartography</button>
         <button type="button" class="sys-filter-pill" id="btnBridgeRouteShadow" data-bridge-route="shadow">Shadow</button>
+        <button type="button" class="sys-filter-pill" id="btnBridgeRouteCustom" data-bridge-route="custom">Custom</button>
       </div>
 
       <div class="panel-card">
@@ -2669,6 +2670,28 @@
             </div>
             <div class="plot-field" style="justify-content:flex-end;">
               <button type="button" class="plotter-btn amber" data-inline-plot-btn="shadow">Plan &amp; Start Shadow Run</button>
+            </div>
+          </div>
+
+          <div class="hidden" data-inline-plot-mode="custom">
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+              <button type="button" class="plotter-btn amber" data-inline-plot-btn="custom_traders">Plan 3-Material-Trader Loop</button>
+              <label style="display:flex;align-items:center;gap:6px;font-size:0.75rem;color:var(--text-dim);cursor:pointer;">
+                <input type="checkbox" id="chkPlotFormCustomLoop" checked /> Return to origin
+              </label>
+            </div>
+            <div class="plot-form-grid">
+              <div class="plot-field">
+                <label for="plotFormCustomTitle">Route Title</label>
+                <input id="plotFormCustomTitle" type="text" placeholder="e.g. Engineer Tour" />
+              </div>
+              <div class="plot-field" style="grid-column:span 2;">
+                <label for="plotFormCustomStops">Stops (one per line: System or System / Station)</label>
+                <textarea id="plotFormCustomStops" rows="2" placeholder="Deciat / Farseer Inc&#10;Khun / Long Sight Base" style="width:100%;resize:vertical;"></textarea>
+              </div>
+              <div class="plot-field" style="justify-content:flex-end;">
+                <button type="button" class="plotter-btn" data-inline-plot-btn="custom">Load Custom Route</button>
+              </div>
             </div>
           </div>
 
@@ -4604,7 +4627,7 @@
 
         const routeOrder = [];
         if (activeType) routeOrder.push(activeType);
-        ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow'].forEach((rt) => {
+        ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'custom'].forEach((rt) => {
           if (!routeOrder.includes(rt)) routeOrder.push(rt);
         });
         let matchedSpanshType = null;
@@ -4686,7 +4709,8 @@
           xeno: { badge: '🧬 XENO', title: '🧬 XENO-SURVEY — Exobiology Plotter' },
           carrier: { badge: '🛸 CARRIER', title: '🛸 FLEET CARRIER ROUTER — Tritium & Refuel Planner' },
           riches: { badge: '💎 CARTOGRAPHY', title: '💎 CARTOGRAPHY RUN — High-Value Planet Mapping' },
-          shadow: { badge: '🕶️ SHADOW', title: '🕶️ SHADOW RUN — Hybrid Smuggling & Backhaul Circuit' }
+          shadow: { badge: '🕶️ SHADOW', title: '🕶️ SHADOW RUN — Hybrid Smuggling & Backhaul Circuit' },
+          custom: { badge: '🗺️ CUSTOM', title: '🗺️ CUSTOM ROUTE — Multi-Stop & Loop Planner' }
         };
 
         /* === ROUTE PLOTTER FORM === */
@@ -4764,6 +4788,10 @@
           } else if (viewType === 'riches') {
             const estR = formatCreditsShort(route.est_total_value || 0);
             bannerEl.textContent = `${route.start_system || sysName} → ${route.destination_system || 'Loop'} • Est. Scan/Map Value: ${estR}`;
+          } else if (viewType === 'custom') {
+            const cTitle = route.title || 'Custom Route';
+            const remLy = Number(route.total_distance_ly || 0) > 0 ? ` • ${Number(route.remaining_ly || 0).toFixed(1)} LY rem` : '';
+            bannerEl.textContent = `${cTitle} • ${hops.length} Stops${route.is_loop ? ' (Loop)' : ''}${remLy}`;
           } else if (viewType === 'shadow') {
             const estS = route.est_total_profit_label ? `Est. Total Profit: ${route.est_total_profit_label}` : `${hops.length} Stops`;
             bannerEl.textContent = `${route.start_system || sysName} → ${route.destination_system || 'Circuit'} • ${estS}`;
@@ -4784,6 +4812,8 @@
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System</th><th>Jump Dist (LY)</th><th>Tritium / Refuel</th><th>Tank Remaining</th></tr>');
           } else if (viewType === 'riches') {
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System</th><th>Dist (LY)</th><th>Target Bodies</th><th>Est. Value</th></tr>');
+          } else if (viewType === 'custom') {
+            setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System &amp; Station</th><th>Stop / Role</th><th>Notes</th><th>Dist (LY)</th></tr>');
           } else if (viewType === 'shadow') {
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System &amp; Station</th><th>Buy / Sell Action</th><th>Leg Type &amp; Risk</th><th>Est. Profit</th></tr>');
           } else {
@@ -4852,6 +4882,17 @@
                 : 'Transit hop';
               const valTxt = Number(h.est_system_value || 0) > 0 ? formatCreditsShort(h.est_system_value) : '—';
               rowsParts.push(`<tr class="${rowCls}"><td>${statusTag}</td><td>${sysCell}</td><td>${jDist}</td><td>${bTxt}</td><td>${valTxt}</td></tr>`);
+            } else if (viewType === 'custom') {
+              const padTxt = h.pad_size ? ` · Pad ${esc(h.pad_size)}` : '';
+              const distLs = h.distance_ls != null ? ` · ${Math.round(Number(h.distance_ls)).toLocaleString()} Ls` : '';
+              const stnLine = h.station ? `<div style="font-size:0.68rem;color:var(--text-dim);">🛰️ <strong>${esc(h.station)}</strong>${padTxt}${distLs}</div>` : '';
+              const sysStnCell = `<div>${sysCell}</div>${stnLine}`;
+              const roleBadge = h.is_return_leg
+                ? `<span class="pir-tier-pill pir-risk-low">↩ ${esc(h.label || 'Return Origin')}</span>`
+                : `<span class="sys-mini-tag">${esc(h.label || 'Waypoint')}</span>`;
+              const noteCell = esc(h.notes || '—');
+              const dCell = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)}` : '—';
+              rowsParts.push(`<tr class="${rowCls}"><td>${statusTag}</td><td>${sysStnCell}</td><td>${roleBadge}</td><td>${noteCell}</td><td>${dCell}</td></tr>`);
             } else if (viewType === 'shadow') {
               const padTxt = h.pad_size || 'M';
               const distTxt = h.distance_ls != null ? ` · ${Math.round(Number(h.distance_ls)).toLocaleString()} Ls` : '';
@@ -7753,6 +7794,15 @@
           } else if (mode === 'shadow') {
             payload.hops = Math.max(2, Math.min(20, parseInt(document.getElementById('plotFormShadowHops')?.value || '5', 10) || 5));
             payload.max_leg_ly = Math.max(10, Math.min(180, Number(document.getElementById('plotFormShadowMaxLeg')?.value || 45) || 45));
+          } else if (mode === 'custom_traders') {
+            payload.route_type = 'custom';
+            payload.preset = 'material_traders';
+            payload.include_return = Boolean(document.getElementById('chkPlotFormCustomLoop')?.checked);
+          } else if (mode === 'custom') {
+            payload.route_type = 'custom';
+            payload.title = document.getElementById('plotFormCustomTitle')?.value || 'Custom Route';
+            payload.is_loop = Boolean(document.getElementById('chkPlotFormCustomLoop')?.checked);
+            payload.stops = document.getElementById('plotFormCustomStops')?.value || '';
           }
           postAction('extension_action', { ext_action: 'plot_spansh_route', data: payload });
         });

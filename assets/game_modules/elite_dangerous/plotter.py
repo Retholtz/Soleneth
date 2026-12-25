@@ -50,7 +50,7 @@ _KGBFOAM_SPANSH_SUBTYPES = [
     "K (Yellow-Orange) Star",
     "M (Red dwarf) Star",
 ]
-VALID_ROUTE_TYPES = ("neutron", "cargo", "xeno", "carrier", "riches", "shadow")
+VALID_ROUTE_TYPES = ("neutron", "cargo", "xeno", "carrier", "riches", "shadow", "custom")
 VALID_CARGO_FILTERS = ("ports_only", "ports_and_settlements", "settlements_only")
 VALID_CARGO_ROUTE_MODES = ("loop", "multi_hop")
 ROUTE_LABELS = {
@@ -60,6 +60,7 @@ ROUTE_LABELS = {
     "carrier": "Fleet Carrier Router",
     "riches": "Cartography Run",
     "shadow": "Shadow Run",
+    "custom": "Custom",
 }
 
 _ELITE_GAME_IDS = {"elite_dangerous", "elite_dangerous_64"}
@@ -502,7 +503,7 @@ class ElitePlotterManager:
         return {
             "active_route_type": None,
             "ui_state": {
-                "collapsed": {"neutron": False, "cargo": False, "xeno": False, "carrier": False, "riches": False, "shadow": False},
+                "collapsed": {"neutron": False, "cargo": False, "xeno": False, "carrier": False, "riches": False, "shadow": False, "custom": False},
                 "cargo_facility_filter": "ports_and_settlements",
                 "cargo_route_mode": "multi_hop",
                 "cargo_max_hops": 10,
@@ -548,6 +549,7 @@ class ElitePlotterManager:
                 "carrier": None,
                 "riches": None,
                 "shadow": None,
+                "custom": None,
             },
         }
 
@@ -3611,6 +3613,28 @@ class ElitePlotterManager:
                             changed = True
                             advanced_types.append("riches")
 
+                # Advance system-only Custom Route waypoints on matching FSDJump / Location arrival
+                if ev_name in ("FSDJump", "Location") and ev_sys:
+                    cu_route = self._state["routes"].get("custom")
+                    if isinstance(cu_route, dict) and cu_route.get("hops"):
+                        ev_sys_low = ev_sys.lower()
+                        matched_idx = None
+                        for idx, h in enumerate(cu_route["hops"]):
+                            if h.get("status") == "completed":
+                                continue
+                            h_stn = str(h.get("station") or "").strip()
+                            h_sys = str(h.get("system") or "").strip().lower()
+                            if not h_stn and h_sys == ev_sys_low:
+                                matched_idx = idx
+                                break
+                            break  # Don't skip ahead past an unvisited station stop
+                        if matched_idx is not None:
+                            for i in range(matched_idx + 1):
+                                cu_route["hops"][i]["status"] = "completed"
+                            self._recompute_route_progress(cu_route)
+                            changed = True
+                            advanced_types.append("custom")
+
             elif ev_name == "Docked":
                 tel["docked"] = True
                 if ev_sys:
@@ -3670,6 +3694,27 @@ class ElitePlotterManager:
                         self._recompute_route_progress(s_route)
                         changed = True
                         advanced_types.append("shadow")
+
+                # Advance Custom Route on matching Docked stop
+                cu_route = self._state["routes"].get("custom")
+                if isinstance(cu_route, dict) and cu_route.get("hops") and ev_sys:
+                    ev_sys_low = ev_sys.lower()
+                    ev_stn_low = ev_stn.lower()
+                    matched_idx = None
+                    for idx, h in enumerate(cu_route["hops"]):
+                        if h.get("status") == "completed":
+                            continue
+                        h_sys = str(h.get("system") or "").strip().lower()
+                        h_stn = str(h.get("station") or "").strip().lower()
+                        if h_sys == ev_sys_low and (not h_stn or not ev_stn_low or h_stn == ev_stn_low):
+                            matched_idx = idx
+                            break
+                    if matched_idx is not None:
+                        for i in range(matched_idx + 1):
+                            cu_route["hops"][i]["status"] = "completed"
+                        self._recompute_route_progress(cu_route)
+                        changed = True
+                        advanced_types.append("custom")
 
             elif ev_name == "JetConeBoost":
                 tel["is_supercharged"] = True
@@ -4146,6 +4191,112 @@ class ElitePlotterManager:
             self._save_state()
         copied = self._push_hop_to_clipboard("shadow")
         return {"success": True, "clipboard_copied": copied, **self.get_snapshot()}
+
+    def set_custom_route(
+        self,
+        stops: List[Dict[str, Any]],
+        *,
+        title: str = "Custom Route",
+        is_loop: bool = False,
+        start_system: str = "",
+        set_active: bool = True,
+    ) -> Dict[str, Any]:
+        """Stores a user/AI-defined multi-stop or loop route in the 'custom' plotter slot."""
+        if not isinstance(stops, list) or not stops:
+            return {"success": False, "error": "Custom route requires at least one stop."}
+
+        normalized: List[Dict[str, Any]] = []
+        total_dist_ly = 0.0
+        for raw in stops:
+            if isinstance(raw, str):
+                sys_name = raw.strip()
+                if not sys_name:
+                    continue
+                item: Dict[str, Any] = {"system": sys_name}
+            elif isinstance(raw, dict):
+                sys_name = str(raw.get("system") or raw.get("system_name") or "").strip()
+                if not sys_name:
+                    continue
+                item = dict(raw)
+                item["system"] = sys_name
+            else:
+                continue
+            d_ly = item.get("distance_ly")
+            if isinstance(d_ly, (int, float)) and d_ly >= 0:
+                total_dist_ly += float(d_ly)
+            normalized.append(item)
+
+        if not normalized:
+            return {"success": False, "error": "Custom route contains no valid stops."}
+
+        running_remaining = total_dist_ly
+        hops_out: List[Dict[str, Any]] = []
+        assigned_current = False
+        last_idx = len(normalized) - 1
+        for idx, item in enumerate(normalized):
+            raw_d_ly = item.get("distance_ly")
+            d_ly_val: Optional[float] = round(float(raw_d_ly), 2) if isinstance(raw_d_ly, (int, float)) and raw_d_ly >= 0 else None
+            hop_rem = round(max(0.0, running_remaining), 2) if total_dist_ly > 0 else None
+            if d_ly_val is not None:
+                running_remaining = max(0.0, running_remaining - d_ly_val)
+
+            if item.get("already_completed"):
+                status = "completed"
+            elif not assigned_current:
+                status = "current"
+                assigned_current = True
+            else:
+                status = "pending"
+
+            pad_raw = str(item.get("pad_size") or item.get("max_pad") or "").strip().upper()
+            pad_clean = pad_raw if pad_raw in ("L", "M", "S") else ""
+            raw_ls = item.get("distance_ls")
+            ls_val: Optional[int] = int(round(float(raw_ls))) if isinstance(raw_ls, (int, float)) and raw_ls >= 0 else None
+
+            hops_out.append({
+                "index": idx + 1,
+                "system": item["system"],
+                "station": str(item.get("station") or "").strip(),
+                "status": status,
+                "label": str(item.get("label") or ("Return Origin" if item.get("is_return_leg") else "Waypoint")).strip(),
+                "notes": str(item.get("notes") or "").strip(),
+                "pad_size": pad_clean,
+                "distance_ls": ls_val,
+                "distance_ly": d_ly_val,
+                "remaining_ly": hop_rem,
+                "is_return_leg": bool(item.get("is_return_leg")),
+                "is_final_destination": idx == last_idx,
+            })
+
+        clean_title = str(title or "Custom Route").strip() or "Custom Route"
+        clean_start = str(start_system or "").strip() or hops_out[0]["system"]
+        route_obj = {
+            "route_type": "custom",
+            "title": clean_title,
+            "is_loop": bool(is_loop),
+            "start_system": clean_start,
+            "destination_system": hops_out[-1]["system"],
+            "total_hops": len(hops_out),
+            "total_jumps": len(hops_out),
+            "total_distance_ly": round(total_dist_ly, 2),
+            "remaining_ly": round(total_dist_ly, 2),
+            "hops": hops_out,
+        }
+        self._recompute_route_progress(route_obj)
+        with self._lock:
+            self._state["routes"]["custom"] = route_obj
+            if set_active:
+                self._state["active_route_type"] = "custom"
+            self._save_state()
+        copied = self._push_hop_to_clipboard("custom")
+        snap = self.get_snapshot()
+        cb = self._on_route_updated
+        if callable(cb):
+            try:
+                cb(snap)
+            except Exception:
+                pass
+        return {"success": True, "clipboard_copied": copied, "route_type": "custom", **snap}
 
     def set_xeno_high_payout_only(
         self,

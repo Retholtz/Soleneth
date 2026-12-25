@@ -1054,6 +1054,7 @@
           carrier: "🛸 Carrier",
           riches: "💎 Cartography",
           shadow: "🕶️ SHADOW RUN",
+          custom: "🗺️ CUSTOM",
         };
 
         const activeRoute = spanshRoute || userRoute;
@@ -1089,11 +1090,22 @@
         const remainingHops = hops.slice(Math.max(0, curIdx));
         const isShadow = isSpansh && activeSpanshType === "shadow";
         const isCargo = isSpansh && activeSpanshType === "cargo";
-        remPill.textContent = (isShadow || isCargo)
+        const isCustom = isSpansh && activeSpanshType === "custom";
+        remPill.textContent = (isShadow || isCargo || isCustom)
           ? `${remainingHops.length} / ${hops.length} STOPS`
           : `${stats.remJumps} / ${stats.totalJumps} JUMPS`;
         const nextTxt = immediateNext ? `Next: <strong>${esc(immediateNext.system || "")}</strong>` : `<strong>Route Complete</strong>`;
-        if (isShadow && nextHop) {
+        if (isCustom && nextHop) {
+          const cTitle = activeRoute.title || "Custom Route";
+          const curStn = nextHop.station ? `${nextHop.system || ""} (${nextHop.station})` : (nextHop.system || "—");
+          const cRole = nextHop.label ? ` • ${esc(nextHop.label)}` : "";
+          const cNotes = nextHop.notes ? ` — ${esc(nextHop.notes)}` : "";
+          stripEl.innerHTML = `
+            <span class="summary-metric"><strong>${esc(cTitle)}</strong></span>
+            <span class="summary-metric">Stop: <strong>${esc(curStn)}</strong>${cRole}${cNotes}</span>
+            <span class="summary-metric">${remainingHops.length} stops left • ${nextTxt}</span>
+          `;
+        } else if (isShadow && nextHop) {
           const curStn = nextHop.station ? `${nextHop.system || ""} (${nextHop.station})` : (nextHop.system || "—");
           const instrParts = [nextHop.sell_hint, nextHop.buy_hint].filter(Boolean).map(esc);
           const sDest = resolveShadowDestination(hops, curIdx);
@@ -1146,7 +1158,24 @@
           const isCur = relIdx === 0;
           const rowCls = hasNestedChildren ? "current-parent" : (isCur ? "current" : "");
           const prefix = isCur && !hasNestedChildren ? "▶" : `#${absIdx + 1}`;
-          if (isShadow) {
+          if (isCustom) {
+            const stnTxt = h.station ? ` • ${h.station}` : "";
+            const roleTxt = h.label || (h.is_return_leg ? "Return" : "Stop");
+            const roleBadge = h.is_return_leg
+              ? `<span class="badge badge-hold">↩ ${esc(roleTxt)}</span>`
+              : `<span class="badge">${esc(roleTxt)}</span>`;
+            const noteTxt = h.notes ? ` <span>${esc(h.notes)}</span>` : "";
+            const distTxt = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)} ly` : "";
+            htmlParts.push(`
+              <div class="item-row ${rowCls}">
+                <div class="item-left">
+                  <div class="item-title">${prefix} ${esc(h.system || "")}${esc(stnTxt)}</div>
+                  <div class="item-sub">${roleBadge}${noteTxt}</div>
+                </div>
+                <div class="qty-col">${esc(distTxt)}</div>
+              </div>
+            `);
+          } else if (isShadow) {
             const stnTxt = h.station ? ` • ${h.station}` : "";
             const legTag = h.is_final_destination
               ? `<span class="badge badge-hold">🏁 FINAL SELL</span>`

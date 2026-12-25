@@ -580,6 +580,7 @@ class AmbientAudioItem:
     queued_at: float = 0.0
     ttl_seconds: float = 45.0
     star_system: str = ""
+    is_sfx: bool = False
 
 
 class TTSManager:
@@ -828,6 +829,14 @@ class TTSManager:
         with self._lock:
             return len(self._queue)
 
+    @staticmethod
+    def _is_sfx_item(item: AmbientAudioItem) -> bool:
+        """Returns True for non-radio SFX clips (explicit is_sfx or channel 'sfx' / '*_sfx')."""
+        if bool(getattr(item, "is_sfx", False)):
+            return True
+        ch = str(getattr(item, "channel", "") or "").strip().lower()
+        return ch == "sfx" or ch.endswith("_sfx")
+
     def enqueue_ambient(
         self,
         pcm_bytes: bytes,
@@ -844,6 +853,7 @@ class TTSManager:
         allow_queue_when_busy: bool = True,
         ttl_seconds: float = 45.0,
         star_system: str = "",
+        is_sfx: Optional[bool] = None,
     ) -> bool:
         """
         Queues ambient radio PCM at PRIORITY_AMBIENT.
@@ -867,6 +877,8 @@ class TTSManager:
         if not processed:
             return False
 
+        ch_low = str(channel or "").strip().lower()
+        resolved_is_sfx = bool(is_sfx) if is_sfx is not None else (ch_low == "sfx" or ch_low.endswith("_sfx"))
         item = AmbientAudioItem(
             text=text,
             pcm_bytes=processed,
@@ -880,6 +892,7 @@ class TTSManager:
             queued_at=time.monotonic(),
             ttl_seconds=max(0.0, float(ttl_seconds if ttl_seconds is not None else 45.0)),
             star_system=str(star_system or "").strip(),
+            is_sfx=resolved_is_sfx,
         )
 
         with self._lock:
@@ -914,6 +927,7 @@ class TTSManager:
         allow_queue_when_busy: bool = True,
         ttl_seconds: float = 30.0,
         star_system: str = "",
+        is_sfx: Optional[bool] = None,
     ) -> bool:
         """
         Decodes encoded audio bytes (`.opus`, `.ogg`, `.mp3`, `.wav`, `.flac`) to
@@ -950,6 +964,7 @@ class TTSManager:
             allow_queue_when_busy=allow_queue_when_busy,
             ttl_seconds=ttl_seconds,
             star_system=star_system,
+            is_sfx=is_sfx,
         )
 
     def enqueue_audio_file(
@@ -969,6 +984,7 @@ class TTSManager:
         allow_queue_when_busy: bool = True,
         ttl_seconds: float = 30.0,
         star_system: str = "",
+        is_sfx: Optional[bool] = None,
     ) -> bool:
         """
         Reads and decodes an audio file (`.opus`, `.ogg`, `.mp3`, `.wav`, `.flac`) to
@@ -1004,6 +1020,7 @@ class TTSManager:
             allow_queue_when_busy=allow_queue_when_busy,
             ttl_seconds=ttl_seconds,
             star_system=star_system,
+            is_sfx=is_sfx,
         )
 
     def clear_stale_system_items(self, current_system: str) -> int:
@@ -1173,7 +1190,8 @@ class TTSManager:
                         return False
                     time.sleep(0.025)
             with self._lock:
-                self._last_ambient_finished_mono = time.monotonic()
+                if not self._is_sfx_item(item):
+                    self._last_ambient_finished_mono = time.monotonic()
             played_ok = True
             return True
         finally:

@@ -6133,6 +6133,7 @@ class GuiBridge:
         chat_translate: Any = True,
         ship_scan: Any = False,
         topic_pop_culture: Any = False,
+        topic_web_discovery: Any = True,
     ) -> dict:
         """Persists per-game Companion Chit-Chat frequency, behavior toggles, banter topics, and chat-channel filters."""
         return self.game_mgr.set_chitchat_settings(
@@ -6151,6 +6152,7 @@ class GuiBridge:
             chat_translate=bool(chat_translate),
             ship_scan=bool(ship_scan),
             topic_pop_culture=bool(topic_pop_culture),
+            topic_web_discovery=bool(topic_web_discovery),
         )
 
     def get_game_triggers(self, game_id: str) -> dict:
@@ -15881,7 +15883,7 @@ class GuiBridge:
                 cur_cc = self.game_mgr.get_chitchat_settings(gid)
                 allowed_cc = (
                     "frequency", "allow_profanity", "emotive_voice",
-                    "topic_jokes", "topic_facts", "topic_relevant", "topic_pop_culture",
+                    "topic_jokes", "topic_facts", "topic_relevant", "topic_pop_culture", "topic_web_discovery",
                     "chat_local", "chat_system", "chat_npc",
                     "chat_squadron", "chat_player", "chat_translate", "ship_scan",
                 )

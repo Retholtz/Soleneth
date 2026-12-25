@@ -564,20 +564,37 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             details=details or ""
         )
 
+    def _format_checklist_lines(raw_text: str) -> str:
+        lines = []
+        for ln in str(raw_text or "").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            if re.match(r"^[-*]\s*\[[ xX]\]\s*", s):
+                lines.append(re.sub(r"^[-*]\s*\[([ xX])\]\s*", lambda m: f"- [{'x' if m.group(1).lower() == 'x' else ' '}] ", s))
+            else:
+                s = re.sub(r"^[-*]\s+", "", s).strip()
+                if s:
+                    lines.append(f"- [ ] {s}")
+        return "\n".join(lines)
+
     @dispatcher.register(
         name="update_game_scratchpad",
-        description="Updates the player's personal scratchpad/notes (e.g. when user says 'note down that...', 'add to my scratchpad', or 'clear my scratchpad').",
+        description=(
+            "Updates the player's HUD Notes tab / personal scratchpad with checkable bullet items "
+            "(e.g. 'jot down...', 'add to my notes...', 'check off...', 'remove from notes...', or 'clear my notepad')."
+        ),
         parameters={
             "type": "object",
             "properties": {
                 "note": {
                     "type": "string",
-                    "description": "The note text or checklist item to add or update."
+                    "description": "The note text or substring to add, check, uncheck, remove, or replace."
                 },
                 "action": {
                     "type": "string",
-                    "enum": ["append", "replace", "clear"],
-                    "description": "Action to perform: 'append' (default, adds a new line), 'replace' (overwrites), or 'clear'."
+                    "enum": ["append", "check", "uncheck", "remove", "replace", "clear"],
+                    "description": "Action: 'append' (default), 'check', 'uncheck', 'remove', 'replace', or 'clear'."
                 }
             },
             "required": ["note"]
@@ -592,21 +609,55 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             return {"success": False, "error": "Profile not found."}
 
         act = (action or "append").lower().strip()
+        needle = str(note or "").strip().lower()
+        current_lines = [ln for ln in str(profile.get("scratchpad_raw") or "").splitlines() if ln.strip()]
         if act == "clear":
             profile["scratchpad_raw"] = ""
         elif act == "replace":
-            profile["scratchpad_raw"] = note.strip()
+            profile["scratchpad_raw"] = _format_checklist_lines(note)
+        elif act == "check":
+            updated = []
+            for ln in current_lines:
+                if needle and needle in ln.lower():
+                    body = re.sub(r"^[-*]\s*\[[ xX]\]\s*", "", ln).strip()
+                    body = re.sub(r"^[-*]\s+", "", body).strip()
+                    updated.append(f"- [x] {body}")
+                else:
+                    updated.append(ln)
+            profile["scratchpad_raw"] = "\n".join(updated)
+        elif act == "uncheck":
+            updated = []
+            for ln in current_lines:
+                if needle and needle in ln.lower():
+                    body = re.sub(r"^[-*]\s*\[[ xX]\]\s*", "", ln).strip()
+                    body = re.sub(r"^[-*]\s+", "", body).strip()
+                    updated.append(f"- [ ] {body}")
+                else:
+                    updated.append(ln)
+            profile["scratchpad_raw"] = "\n".join(updated)
+        elif act == "remove":
+            kept = [ln for ln in current_lines if not (needle and needle in ln.lower())]
+            profile["scratchpad_raw"] = "\n".join(kept)
         else:  # append
-            current = profile.get("scratchpad_raw", "")
-            if current.strip():
-                profile["scratchpad_raw"] = current.rstrip() + "\n" + note.strip()
-            else:
-                profile["scratchpad_raw"] = note.strip()
+            formatted_new = _format_checklist_lines(note)
+            if formatted_new:
+                if current_lines:
+                    profile["scratchpad_raw"] = "\n".join(current_lines) + "\n" + formatted_new
+                else:
+                    profile["scratchpad_raw"] = formatted_new
         game_manager._save_profiles(game_manager.data)
+        if engine is not None and hasattr(engine, "notify"):
+            try:
+                engine.notify("scratchpad_updated", {
+                    "game_id": active_id,
+                    "scratchpad": profile.get("scratchpad_raw", ""),
+                })
+            except Exception:
+                pass
         return {
             "success": True,
             "action": act,
-            "scratchpad": profile["scratchpad_raw"]
+            "scratchpad": profile.get("scratchpad_raw", "")
         }
 
     @dispatcher.register(
@@ -938,6 +989,27 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         if not q:
             return raw_name, None
 
+        # 0a) Resolve directly against active MissionTracker (if already initialized) before POI/log fallbacks
+        tracker = getattr(game_manager, "ed_mission_tracker", None) if game_manager is not None else None
+        if tracker is None and engine is not None:
+            active_exts = getattr(getattr(engine, "game_engine", None), "active_extensions", None)
+            if isinstance(active_exts, dict):
+                for _ext in active_exts.values():
+                    _mt = getattr(_ext, "mission_tracker", None)
+                    if _mt is not None:
+                        tracker = _mt
+                        break
+        if tracker is not None and hasattr(tracker, "resolve_destination_query"):
+            try:
+                _st = (tel_adapter.get_state() or {}) if (tel_adapter is not None and hasattr(tel_adapter, "get_state")) else {}
+                _cur_sys = str(_st.get("star_system") or "").strip() if isinstance(_st, dict) else ""
+                _cur_stn = str(_st.get("station") or _st.get("settlement") or "").strip() if isinstance(_st, dict) else ""
+                m_res = tracker.resolve_destination_query(raw_name, current_system=_cur_sys, current_station=_cur_stn)
+                if isinstance(m_res, tuple) and len(m_res) == 2 and m_res[0]:
+                    return str(m_res[0]), m_res[1]
+            except Exception:
+                pass
+
         candidates: List[Dict[str, Any]] = []
         # 0) Include typed in-session locations captured from intel/telemetry (Port/Settlement/Carrier -> Sector)
         if game_manager and hasattr(game_manager, "get_session_locations"):
@@ -1051,6 +1123,10 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                 for idx, c in enumerate(all_hits, 1)
             ]
 
+        # Protect exact known star system names from being remapped by fuzzy POI or log matching
+        if any(str(c.get("system") or "").strip().lower() == q for c in candidates):
+            return raw_name, None
+
         # Fallback 1: Phonetic / fuzzy SequenceMatcher match against known Ports/Settlements/POIs
         # (catches STT spellings like "Cheers Follies" -> "Chios' Folly" -> Sector "30 Serpentis")
         if len(q) >= 4 and candidates:
@@ -1075,11 +1151,29 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                 return str(best_cand.get("system") or "").strip(), str(best_cand.get("name") or raw_name)
 
         # Fallback 2: scan recent copilot_log entries for matching POI name + recorded parent system
+        # Restricted to landmark/POI/discovery categories so mission/route logs (e.g. Target: Sothis at Robigo)
+        # never hijack a destination star system name to the mission's origin location.
         if isinstance(profile, dict) and isinstance(profile.get("copilot_log"), list):
+            _poi_log_cats = {"", "poi", "landmark", "discovery", "location", "station", "settlement"}
+            _mission_prefixes = (
+                "accepted mission",
+                "completed mission",
+                "redirected mission",
+                "failed mission",
+                "abandoned mission",
+            )
             for entry in reversed(profile["copilot_log"][-120:]):
                 if not isinstance(entry, dict):
                     continue
+                cat = str(entry.get("category") or "").strip().lower()
+                if cat not in _poi_log_cats:
+                    continue
                 summary = str(entry.get("summary") or "").lower()
+                if summary.startswith(_mission_prefixes) or "| target:" in summary:
+                    continue
+                details_low = str(entry.get("details") or "").lower()
+                if f'"destinationsystem":"{q}"' in details_low or f'"destinationsystem": "{q}"' in details_low:
+                    continue
                 loc = str(entry.get("location") or "").strip()
                 if q in summary and loc and loc.lower() != "unknown":
                     parent_sys = loc.split(",")[0].strip()

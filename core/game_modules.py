@@ -923,7 +923,9 @@ def validate_game_module(raw_data: Any) -> Tuple[bool, Optional[Dict[str, Any]],
         sanitized["chitchat_events"] = [str(e).strip() for e in raw_data["chitchat_events"] if str(e).strip()]
     for topic_key in (
         "chitchat_lore_topics",
+        "chitchat_community_topics",
         "chitchat_realworld_trivia_topics",
+        "chitchat_earth_history_topics",
         "chitchat_joke_topics",
         "chitchat_pop_culture_topics",
     ):

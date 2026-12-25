@@ -620,6 +620,152 @@ class TestShipPetsAndSoundPacks(unittest.TestCase):
         fake_opener.open.assert_called_once()
         self.assertEqual(len(got), len(big_payload))
 
+    def test_pet_sfx_does_not_trigger_ambient_grace_cooldown(self):
+        from core.tts_manager import AmbientAudioItem, TTSManager
+
+        played = []
+        tts = TTSManager(engine=None, playback_callback=lambda pcm, sr: played.append(len(pcm)), post_speech_delay_sec=0.0)
+        try:
+            pet_item = AmbientAudioItem(
+                text="",
+                pcm_bytes=b"\x00\x00" * 120,
+                sample_rate=24000,
+                apply_bandpass=False,
+                sender="Oliver",
+                channel="pet_sfx",
+            )
+            ok = tts.play_item_blocking(pet_item, realtime_pacing=False)
+            self.assertTrue(ok)
+            self.assertEqual(tts._last_ambient_finished_mono, 0.0)
+            self.assertFalse(tts.has_ambient_activity(recent_grace_sec=8.0))
+
+            # Non-pet game SFX channel (e.g. MSFS aircraft_sfx) also skips grace cooldown
+            msfs_item = AmbientAudioItem(
+                text="",
+                pcm_bytes=b"\x00\x00" * 120,
+                sample_rate=24000,
+                apply_bandpass=False,
+                sender="Cabin",
+                channel="aircraft_sfx",
+            )
+            self.assertTrue(tts.play_item_blocking(msfs_item, realtime_pacing=False))
+            self.assertEqual(tts._last_ambient_finished_mono, 0.0)
+            self.assertFalse(tts.has_ambient_activity(recent_grace_sec=8.0))
+
+            # Explicit is_sfx=True skips grace cooldown regardless of channel name
+            custom_sfx = AmbientAudioItem(
+                text="",
+                pcm_bytes=b"\x00\x00" * 120,
+                sample_rate=24000,
+                apply_bandpass=False,
+                sender="Cockpit",
+                channel="cabin_audio",
+                is_sfx=True,
+            )
+            self.assertTrue(tts.play_item_blocking(custom_sfx, realtime_pacing=False))
+            self.assertEqual(tts._last_ambient_finished_mono, 0.0)
+            self.assertFalse(tts.has_ambient_activity(recent_grace_sec=8.0))
+
+            # Non-pet ambient radio still stamps the grace cooldown
+            radio_item = AmbientAudioItem(
+                text="Clear for departure.",
+                pcm_bytes=b"\x00\x00" * 120,
+                sample_rate=24000,
+                apply_bandpass=False,
+                sender="ATC",
+                channel="station",
+            )
+            ok2 = tts.play_item_blocking(radio_item, realtime_pacing=False)
+            self.assertTrue(ok2)
+            self.assertGreater(tts._last_ambient_finished_mono, 0.0)
+            self.assertTrue(tts.has_ambient_activity(recent_grace_sec=8.0))
+        finally:
+            tts.stop()
+
+    def test_inject_tactical_alert_allows_pet_reaction_during_grace_window(self):
+        import asyncio
+        from core.engine import SolenethEngine
+
+        with patch.object(SolenethEngine, "__init__", lambda self, *a, **kw: None):
+            eng = SolenethEngine()
+            eng.audio = None
+            eng.is_running = True
+            eng.is_speaking = False
+            eng._is_speaking = False
+            eng.is_tool_executing = False
+            eng.is_effective_game_mode_active = MagicMock(return_value=True)
+            eng.tts_manager = MagicMock()
+            eng.tts_manager.has_ambient_activity.return_value = False
+            eng.client = None
+            eng.genai_client = None
+            eng.config_getter = MagicMock(return_value={})
+            eng.game_mgr = None
+            eng.game_engine = None
+            eng._get_tts_playback_lock = MagicMock(return_value=MagicMock(locked=MagicMock(return_value=False)))
+
+            asyncio.run(eng.inject_tactical_alert("[COMPANION CHIT-CHAT — SHIP PET REACTION] Oliver knocked over a mug."))
+            eng.tts_manager.has_ambient_activity.assert_called_with(recent_grace_sec=0.0)
+
+            eng.tts_manager.has_ambient_activity.reset_mock()
+            asyncio.run(eng.inject_tactical_alert("[COMPANION CHIT-CHAT — SFX REACTION] Cabin turbulence rattle."))
+            eng.tts_manager.has_ambient_activity.assert_called_with(recent_grace_sec=0.0)
+
+            eng.tts_manager.has_ambient_activity.reset_mock()
+            asyncio.run(eng.inject_tactical_alert("[COMPANION CHIT-CHAT — AMBIENT REACTION] Seatbelt chime."))
+            eng.tts_manager.has_ambient_activity.assert_called_with(recent_grace_sec=0.0)
+
+            eng.tts_manager.has_ambient_activity.reset_mock()
+            asyncio.run(eng.inject_tactical_alert("[COMPANION CHIT-CHAT] Routine cruising banter."))
+            eng.tts_manager.has_ambient_activity.assert_called_with(recent_grace_sec=8.0)
+
+    def test_ship_pet_moment_logs_queue_and_reaction_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clip_path = os.path.join(tmpdir, "Cat_Breaking_Glass_01.opus")
+            Path(clip_path).write_bytes(b"OggS")
+
+            gm = MagicMock()
+            gm.get_ship_pet_settings.return_value = {
+                "enabled": True,
+                "pet_type": "cat",
+                "pet_name": "Oliver",
+                "frequency": "moderate",
+            }
+            gm.get_chitchat_settings.return_value = {"frequency": "moderate"}
+
+            captured = {}
+
+            def _fake_enqueue(*args, **kwargs):
+                captured["on_done"] = kwargs.get("on_play_complete")
+                return True
+
+            fake_tts = MagicMock()
+            fake_tts.is_ptt_or_user_active.return_value = False
+            fake_tts.enqueue_audio_file.side_effect = _fake_enqueue
+
+            fake_eng = MagicMock()
+            fake_eng.tts_manager = fake_tts
+            fake_cc = MagicMock()
+            fake_cc.dispatch_ship_pet_reaction.return_value = True
+
+            mgr = ShipPetManager(
+                gm,
+                engine=fake_eng,
+                chitchat_manager=fake_cc,
+                start_thread=False,
+                reaction_delay_sec=0.0,
+                min_reaction_cooldown_sec=0.0,
+                rng=lambda: 0.0,
+            )
+            with patch.object(mgr, "discover_pet_clips", return_value={"cat_breaking_glass": [clip_path]}), \
+                 patch("core.ship_pets.logger.info") as mock_info:
+                ok = mgr.trigger_pet_moment("elite_dangerous_64", state_snapshot={})
+                self.assertTrue(ok)
+                captured["on_done"](True)
+
+            msgs = [c.args[0] for c in mock_info.call_args_list if c.args]
+            self.assertTrue(any("Queued %s clip" in m for m in msgs))
+            self.assertTrue(any("Dispatching crew reaction" in m for m in msgs))
+
 
 if __name__ == "__main__":
     unittest.main()

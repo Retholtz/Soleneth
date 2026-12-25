@@ -152,6 +152,34 @@ class TestTranscribingSafeguard(unittest.TestCase):
         self.assertFalse(eng_empty._in_active_turn)
         eng_empty.notify.assert_any_call("status", {"state": "standby", "message": "Soleneth is ready (Push-to-Talk)."})
 
+    def test_silent_fast_path_hud_does_not_show_thinking(self):
+        """Silent instant commands must not leave Desktop/Companion HUD stuck on Thinking."""
+        from pathlib import Path
+
+        repo_root = Path(__file__).resolve().parents[2]
+        overlay_html = (repo_root / "ui" / "static" / "overlay.html").read_text(encoding="utf-8")
+        # resetNormalTurn should not eagerly render "Thinking..." before LLM is invoked
+        reset_idx = overlay_html.index("function resetNormalTurn(userText)")
+        reset_end = overlay_html.index("function updateNormalUserText(", reset_idx)
+        reset_body = overlay_html[reset_idx:reset_end]
+        self.assertNotIn("Thinking...", reset_body)
+        # setStatus renders "Thinking..." only when state === "thinking"
+        self.assertIn('if (state === "thinking" && normalTurnState === "listening" && !normalAgentHasChunk && normalAgentText)', overlay_html)
+        self.assertIn('else if (data.type === "system" || data.type === "tool")', overlay_html)
+        self.assertIn("completeNormalTurn(data.content);", overlay_html)
+
+        # Companion HUD maps transcribing to 'Transcribing', not 'Thinking'
+        companion_js = (repo_root / "ui" / "static" / "companion.js").read_text(encoding="utf-8")
+        self.assertIn("transcribing: { label: 'Transcribing', colorKey: 'thinking' }", companion_js)
+        self.assertNotIn("transcribing: { label: 'Thinking'", companion_js)
+
+        # Economy loop skip_llm returns to PTT standby when audio.mode == "ptt"
+        engine_py = (repo_root / "core" / "engine.py").read_text(encoding="utf-8")
+        skip_idx = engine_py.index("if intercept.skip_llm:")
+        skip_snippet = engine_py[skip_idx:skip_idx + 450]
+        self.assertIn('getattr(self.audio, "mode", "") == "ptt"', skip_snippet)
+        self.assertIn('{"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."}', skip_snippet)
+
 
 if __name__ == "__main__":
     unittest.main()

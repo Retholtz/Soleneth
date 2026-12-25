@@ -1830,6 +1830,30 @@ class HUDBridge:
             return self._bridge.panel_companion_action(action, pl)
         return {"ok": False, "status": "unavailable", "message": "Bridge unavailable."}
 
+    def get_hud_notes(self, game_id: str = "") -> dict:
+        """Returns the active game profile's scratchpad/notes for the native HUD Notes tab."""
+        gm = getattr(self._bridge, "game_mgr", None)
+        if gm is None:
+            return {"success": False, "game_id": "", "scratchpad": ""}
+        gid = str(game_id or (getattr(gm, "data", {}) or {}).get("active_profile") or "").strip()
+        if not gid:
+            return {"success": True, "game_id": "", "scratchpad": ""}
+        prof = gm.get_profile(gid) if hasattr(gm, "get_profile") else None
+        raw = str((prof or {}).get("scratchpad_raw") or "")
+        return {"success": True, "game_id": gid, "scratchpad": raw}
+
+    def save_hud_notes(self, game_id: str, scratchpad_text: str) -> dict:
+        """Persists edits from the native HUD Notes tab back to the game profile."""
+        gm = getattr(self._bridge, "game_mgr", None)
+        gid = str(game_id or ((getattr(gm, "data", {}) or {}).get("active_profile") if gm else "") or "").strip()
+        if not gid:
+            return {"success": False, "error": "No active game profile."}
+        txt = str(scratchpad_text or "")
+        if hasattr(self._bridge, "update_game_scratchpad"):
+            res = self._bridge.update_game_scratchpad(gid, txt)
+            return {"success": bool(res.get("success", True)), "game_id": gid, "scratchpad": txt}
+        return {"success": False, "error": "Bridge unavailable."}
+
 
 class HudWindow:
     """Encapsulates the PyWebView HUD interface, floating overlay, and system tray."""

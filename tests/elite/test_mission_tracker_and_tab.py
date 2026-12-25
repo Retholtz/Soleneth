@@ -232,7 +232,7 @@ class TestExtensionAndMissionsTabWiring(unittest.TestCase):
             "panel.html switchPanelTab array must include 'missions' between 'bgs_pp' and 'piracy'",
         )
         self.assertIn(
-            "const SUBTAB_ORDER = ['controls', 'ship', 'cargo', 'system', 'route', 'construction', 'shopping', 'bgs_pp', 'missions', 'piracy', 'career', 'chatter'];",
+            "const SUBTAB_ORDER = ['controls', 'ship', 'cargo', 'system', 'route', 'construction', 'shopping', 'bgs_pp', 'missions', 'piracy', 'notes', 'career', 'chatter'];",
             comp_html,
             "companion.html SUBTAB_ORDER must include 'missions' between 'bgs_pp' and 'piracy'",
         )
@@ -248,6 +248,318 @@ class TestExtensionAndMissionsTabWiring(unittest.TestCase):
         for label, html in (("panel.html", panel_html), ("companion.html", comp_html)):
             self.assertNotIn("fetch(", html, f"fetch() forbidden in {label}")
             self.assertNotIn("WebSocket", html, f"WebSocket forbidden in {label}")
+
+
+class TestPassengerTrackingAndCommentary(unittest.TestCase):
+    def test_passenger_metadata_migration_comms_and_chitchat_context(self):
+        import os
+        import sqlite3
+        from core.game_extensions import load_bundled_extension
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "legacy_history.db")
+            # Create a legacy active_missions table WITHOUT passenger_* columns
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                """
+                CREATE TABLE active_missions (
+                    mission_id INTEGER PRIMARY KEY,
+                    name TEXT DEFAULT '',
+                    localised_name TEXT DEFAULT '',
+                    category TEXT DEFAULT 'other',
+                    issuing_faction TEXT DEFAULT '',
+                    target_faction TEXT DEFAULT '',
+                    target_name TEXT DEFAULT '',
+                    destination_system TEXT DEFAULT '',
+                    destination_station TEXT DEFAULT '',
+                    destination_settlement TEXT DEFAULT '',
+                    commodity TEXT DEFAULT '',
+                    commodity_count INTEGER DEFAULT 0,
+                    delivered_count INTEGER DEFAULT 0,
+                    kill_count INTEGER DEFAULT 0,
+                    kills_done INTEGER DEFAULT 0,
+                    passenger_count INTEGER DEFAULT 0,
+                    reward_cr INTEGER DEFAULT 0,
+                    influence TEXT DEFAULT '',
+                    reputation TEXT DEFAULT '',
+                    is_wing INTEGER DEFAULT 0,
+                    is_redirected INTEGER DEFAULT 0,
+                    is_complete_ready INTEGER DEFAULT 0,
+                    is_failed INTEGER DEFAULT 0,
+                    expiry_iso TEXT DEFAULT '',
+                    expiry_ts REAL DEFAULT 0.0,
+                    accepted_ts REAL DEFAULT 0.0,
+                    updated_ts REAL DEFAULT 0.0
+                )
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            now = 1_700_000_000.0
+            tracker = MissionTracker(db_path=db_path, clock=lambda: now)
+            tracker.handle_journal_event(
+                "MissionAccepted",
+                {
+                    "event": "MissionAccepted",
+                    "MissionID": 501,
+                    "Name": "Mission_PassengerVIP",
+                    "LocalisedName": "Transport Wanted Criminal Mastermind",
+                    "Faction": "Robigo Cartel",
+                    "Target_Localised": "Lord Vance",
+                    "DestinationSystem": "Sothis",
+                    "DestinationStation": "Sirius Atmospherics",
+                    "PassengerCount": 4,
+                    "PassengerVIPs": True,
+                    "PassengerWanted": True,
+                    "PassengerType": "Criminal",
+                    "Reward": 4_500_000,
+                },
+            )
+
+            pax_sum = tracker.get_active_passenger_summary()
+            self.assertIsNotNone(pax_sum)
+            self.assertEqual(pax_sum["total_passengers"], 4)
+            self.assertTrue(pax_sum["has_wanted"])
+            self.assertTrue(pax_sum["has_vips"])
+            self.assertTrue(pax_sum["has_high_maintenance"])
+            self.assertFalse(pax_sum["clean_only"])
+
+            prompt_txt = tracker.format_active_missions_for_prompt()
+            self.assertIn("4x VIP WANTED/ILLEGAL Criminal", prompt_txt)
+            self.assertIn("[high-maintenance]", prompt_txt)
+
+            # Passenger demand comms triggers high-maintenance note & synthetic event
+            pax_ev = tracker.handle_passenger_comms(
+                {
+                    "event": "ReceiveText",
+                    "From": "Lord Vance",
+                    "Message": "We demand a quick detour to pick up 2 tons of Luxury Wine.",
+                    "Channel": "npc",
+                }
+            )
+            self.assertIsNotNone(pax_ev)
+            self.assertEqual(pax_ev["kind"], "demand")
+            self.assertIn("Luxury Wine", pax_ev["message"])
+            self.assertIn("demand:", tracker.get_active_passenger_summary()["notes"][0])
+
+            # Extension wires PassengerCommsUpdate + passenger chitchat context (yielding to combat)
+            ext = load_bundled_extension("elite_dangerous")
+            prev_tracker = ext.mission_tracker
+            prev_gm = ext.game_manager
+            ext.mission_tracker = tracker
+            emitted = []
+            fake_gm = MagicMock()
+            fake_gm.get_profile.return_value = {"display_name": "Elite Dangerous", "module_id": "elite_dangerous"}
+            fake_gm.on_telemetry_event = lambda gid, etype, ev, st: emitted.append((etype, ev))
+            ext.game_manager = fake_gm
+            try:
+                with patch.object(ext, "_ensure_mission_tracker", return_value=tracker):
+                    ext.on_telemetry_event(
+                        "elite_dangerous",
+                        "ReceiveText",
+                        {
+                            "event": "ReceiveText",
+                            "From": "Lord Vance",
+                            "Message": "I am unhappy with how long this trip is taking!",
+                            "Channel": "npc",
+                        },
+                        {"star_system": "Sothis"},
+                    )
+                self.assertTrue(any(et == "PassengerCommsUpdate" for et, _ in emitted))
+
+                p_ctx = ext.describe_chitchat_context({"star_system": "Sothis", "hardpoints_deployed": False})
+                self.assertEqual(p_ctx["context_mode"], "passengers")
+                self.assertIn("ILLEGAL / WANTED", p_ctx["grounding"])
+                self.assertIn("HIGH-MAINTENANCE", p_ctx["grounding"])
+
+                # Combat mode overrides passenger mode when weapons are hot
+                c_ctx = ext.describe_chitchat_context({
+                    "star_system": "Sothis",
+                    "hardpoints_deployed": True,
+                    "has_weapons": True,
+                    "analysis_mode": False,
+                    "docked": False,
+                    "supercruise": False,
+                })
+                self.assertEqual(c_ctx["context_mode"], "combat")
+            finally:
+                ext.mission_tracker = prev_tracker
+                ext.game_manager = prev_gm
+                tracker.close()
+
+
+class TestMissionTargetRouting(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db_path = str(Path(self._tmp.name) / "history.db")
+        self.now = 1_800_000_000.0
+        self.tracker = MissionTracker(db_path=self.db_path, clock=lambda: self.now)
+
+    def tearDown(self):
+        self.tracker.close()
+        self._tmp.cleanup()
+
+    def test_next_mission_target_prefers_off_system_sothis_over_current_robigo(self):
+        # Local same-system mission (Robigo) that is even marked ready
+        self.tracker.handle_journal_event("MissionAccepted", {
+            "event": "MissionAccepted",
+            "MissionID": 301,
+            "Name": "Mission_Sightseeing_Tourist_BOOM",
+            "LocalisedName": "Local Robigo Return",
+            "Faction": "Robigo Cartel",
+            "DestinationSystem": "Robigo",
+            "DestinationStation": "Robigo Mines",
+            "PassengerCount": 4,
+            "Reward": 1_500_000,
+        })
+        self.tracker.handle_journal_event("MissionRedirected", {
+            "event": "MissionRedirected",
+            "MissionID": 301,
+            "NewDestinationSystem": "Robigo",
+            "NewDestinationStation": "Robigo Mines",
+        })
+        # Off-system active mission targeting Sothis
+        self.tracker.handle_journal_event("MissionAccepted", {
+            "event": "MissionAccepted",
+            "MissionID": 302,
+            "Name": "Mission_Sightseeing_Criminal_BOOM",
+            "LocalisedName": "Kailey Holt Seeks Sightseeing Adventure",
+            "Faction": "Sirius Corporation",
+            "DestinationSystem": "Sothis",
+            "PassengerCount": 4,
+            "PassengerVIPs": True,
+            "PassengerWanted": True,
+            "PassengerType": "Criminal",
+            "Reward": 2_147_135,
+        })
+
+        # While in Robigo / Robigo Mines, off-system Sothis wins
+        nxt_from_robigo = self.tracker.get_next_mission_target(
+            current_system="Robigo",
+            current_station="Robigo Mines",
+        )
+        self.assertIsNotNone(nxt_from_robigo)
+        self.assertEqual(nxt_from_robigo["destination_system"], "Sothis")
+        self.assertTrue(nxt_from_robigo["off_system"])
+        self.assertEqual(nxt_from_robigo["all_target_systems"], ["Sothis", "Robigo"])
+
+        # While in Sothis, off-system return leg Robigo wins
+        nxt_from_sothis = self.tracker.get_next_mission_target(
+            current_system="Sothis",
+            current_station="Sirius Atmospherics",
+        )
+        self.assertIsNotNone(nxt_from_sothis)
+        self.assertEqual(nxt_from_sothis["destination_system"], "Robigo")
+        self.assertTrue(nxt_from_sothis["off_system"])
+
+    def test_get_active_missions_tool_includes_next_target(self):
+        self.tracker.handle_journal_event("MissionAccepted", {
+            "event": "MissionAccepted",
+            "MissionID": 401,
+            "Name": "Mission_Sightseeing_Criminal_BOOM",
+            "LocalisedName": "VIP Run to Sothis",
+            "Faction": "Sirius Corporation",
+            "DestinationSystem": "Sothis",
+            "PassengerCount": 4,
+            "Reward": 2_000_000,
+        })
+        ext = load_bundled_extension("elite_dangerous")
+        registered = {}
+
+        class _FakeDispatcher:
+            def register(self, name, description="", parameters=None):
+                def _wrap(fn):
+                    registered[name] = fn
+                    return fn
+                return _wrap
+
+        fake_gm = MagicMock()
+        fake_gm.active_telemetry_adapter = MagicMock()
+        fake_gm.active_telemetry_adapter.get_state.return_value = {
+            "star_system": "Robigo",
+            "station": "Robigo Mines",
+        }
+        with patch.object(ext, "_ensure_mission_tracker", return_value=self.tracker):
+            ext.register_tools(_FakeDispatcher(), fake_gm)
+            self.assertIn("get_active_missions", registered)
+            res = registered["get_active_missions"]()
+        self.assertTrue(res["success"])
+        self.assertIsNotNone(res["next_target"])
+        self.assertEqual(res["next_target"]["destination_system"], "Sothis")
+        self.assertTrue(res["next_target"]["off_system"])
+
+    def test_search_and_route_destination_sothis_not_hijacked_by_robigo_copilot_log_and_resolves_next_mission(self):
+        from tools.game_tools import register_game_tools
+
+        self.tracker.handle_journal_event("MissionAccepted", {
+            "event": "MissionAccepted",
+            "MissionID": 501,
+            "Name": "Mission_Sightseeing_Criminal_BOOM",
+            "LocalisedName": "Kailey Holt Seeks Sightseeing Adventure",
+            "Faction": "Sirius Corporation",
+            "DestinationSystem": "Sothis",
+            "PassengerCount": 4,
+            "PassengerVIPs": True,
+            "PassengerWanted": True,
+            "PassengerType": "Criminal",
+            "Reward": 2_147_135,
+        })
+
+        registered = {}
+
+        class _FakeDispatcher:
+            def register(self, name, description="", parameters=None):
+                def _wrap(fn):
+                    registered[name] = fn
+                    return fn
+                return _wrap
+
+        profile = {
+            "display_name": "Elite Dangerous",
+            "module_id": "elite_dangerous",
+            "known_pois": {},
+            "copilot_log": [
+                {
+                    "id": "copilot_1",
+                    "category": "mission",
+                    "summary": "Accepted mission: Mission_Sightseeing_Criminal_BOOM | Target: Sothis ()",
+                    "location": "Robigo, Robigo Mines",
+                    "details": '{"event":"MissionAccepted","DestinationSystem":"Sothis"}',
+                }
+            ],
+        }
+        fake_gm = MagicMock()
+        fake_gm.data = {"active_profile": "elite_dangerous_64"}
+        fake_gm.get_input_mode.return_value = "autonomous"
+        fake_gm.get_profile.return_value = profile
+        fake_gm.get_session_locations.return_value = []
+        fake_gm.ed_mission_tracker = None  # First verify Fallback 2 fix even WITHOUT MissionTracker
+
+        fake_nav = MagicMock()
+        fake_nav.telemetry_adapter = MagicMock()
+        fake_nav.telemetry_adapter.get_state.return_value = {
+            "star_system": "Robigo",
+            "station": "Robigo Mines",
+            "docked": True,
+        }
+        fake_nav.search_and_route_destination.return_value = {"status": "success", "message": "ok"}
+
+        register_game_tools(_FakeDispatcher(), fake_gm, engine=None)
+        with patch("core.game_nav.GameNavigator", return_value=fake_nav):
+            # 1. Without MissionTracker: "Sothis" must NOT be hijacked to "Robigo" by mission copilot_log
+            registered["search_and_route_destination"]("Sothis")
+            fake_nav.search_and_route_destination.assert_called_with(destination_name="Sothis")
+
+            # 2. With MissionTracker attached: "Sothis" stays "Sothis" and "next mission target" resolves to "Sothis"
+            fake_gm.ed_mission_tracker = self.tracker
+            fake_nav.search_and_route_destination.reset_mock()
+            registered["search_and_route_destination"]("Sothis")
+            fake_nav.search_and_route_destination.assert_called_with(destination_name="Sothis")
+
+            fake_nav.search_and_route_destination.reset_mock()
+            registered["search_and_route_destination"]("next mission target")
+            fake_nav.search_and_route_destination.assert_called_with(destination_name="Sothis")
 
 
 if __name__ == "__main__":

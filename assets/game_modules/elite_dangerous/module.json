@@ -7,15 +7,43 @@
   "panel_label": "Bridge",
   "hud_panel": "hud.html",
   "hud_tabs": [
-    { "id": "route", "label": "Route", "hide_chat_input": true },
-    { "id": "construction", "label": "Construction", "hide_chat_input": true },
-    { "id": "blueprints", "label": "Blueprints", "hide_chat_input": true }
+    {
+      "id": "route",
+      "label": "Route",
+      "hide_chat_input": true
+    },
+    {
+      "id": "construction",
+      "label": "Construction",
+      "hide_chat_input": true
+    },
+    {
+      "id": "blueprints",
+      "label": "Blueprints",
+      "hide_chat_input": true
+    }
   ],
   "hud_tab_aliases": {
-    "chat": ["hud chat", "overlay chat"],
-    "construction": ["hud construction", "overlay construction"],
-    "blueprints": ["hud blueprint", "hud blueprints", "overlay blueprint", "overlay blueprints"],
-    "route": ["hud route", "overlay route", "hud plotter", "overlay plotter"]
+    "chat": [
+      "hud chat",
+      "overlay chat"
+    ],
+    "construction": [
+      "hud construction",
+      "overlay construction"
+    ],
+    "blueprints": [
+      "hud blueprint",
+      "hud blueprints",
+      "overlay blueprint",
+      "overlay blueprints"
+    ],
+    "route": [
+      "hud route",
+      "overlay route",
+      "hud plotter",
+      "overlay plotter"
+    ]
   },
   "description": "Live journal and status telemetry, XML keybind scanner, Spansh/Inara/EDSM intel, voice macros, GalNet news, VR presets, and Companion Deck tabs for Elite Dangerous.",
   "game_ids": [
@@ -48,7 +76,7 @@
       "vr_x": 0.32,
       "vr_y": -0.26,
       "vr_depth": 1.45,
-      "vr_scale": 0.80,
+      "vr_scale": 0.8,
       "vr_opacity": 0.72,
       "vr_curvature": 0.08,
       "vr_yaw": -12.0,
@@ -62,8 +90,8 @@
       "vr_anchor": "cockpit",
       "vr_x": 0.0,
       "vr_y": -0.14,
-      "vr_depth": 1.30,
-      "vr_scale": 1.00,
+      "vr_depth": 1.3,
+      "vr_scale": 1.0,
       "vr_opacity": 0.92,
       "vr_curvature": 0.12,
       "vr_yaw": 0.0,
@@ -78,7 +106,7 @@
       "vr_x": 0.0,
       "vr_y": -0.06,
       "vr_depth": 1.05,
-      "vr_scale": 1.20,
+      "vr_scale": 1.2,
       "vr_opacity": 0.98,
       "vr_curvature": 0.16,
       "vr_yaw": 0.0,
@@ -91,9 +119,9 @@
       "hud_mode": "normal",
       "vr_anchor": "wrist_left",
       "vr_x": 0.0,
-      "vr_y": -0.10,
+      "vr_y": -0.1,
       "vr_depth": 1.15,
-      "vr_scale": 0.90,
+      "vr_scale": 0.9,
       "vr_opacity": 0.88,
       "vr_curvature": 0.0,
       "vr_yaw": 0.0,
@@ -110,7 +138,12 @@
       "voice": "Sulafat",
       "accent": "british",
       "misc": "Primary bridge companion. Witty, observant, and steady under pressure.",
-      "triggers": ["general", "docking", "station", "mission"],
+      "triggers": [
+        "general",
+        "docking",
+        "station",
+        "mission"
+      ],
       "is_primary": true,
       "enabled": true
     },
@@ -121,7 +154,14 @@
       "voice": "Achernar",
       "accent": "default",
       "misc": "Astrogation and route specialist. Crisp, precise jump and fuel callouts.",
-      "triggers": ["route", "jump", "plotter", "fuel", "star", "system"],
+      "triggers": [
+        "route",
+        "jump",
+        "plotter",
+        "fuel",
+        "star",
+        "system"
+      ],
       "is_primary": false,
       "enabled": true
     },
@@ -132,7 +172,15 @@
       "voice": "Charon",
       "accent": "irish",
       "misc": "Weapons and defense officer. Calm, sharp threat assessments in combat.",
-      "triggers": ["combat", "shields", "hull", "weapons", "target", "pips", "heat"],
+      "triggers": [
+        "combat",
+        "shields",
+        "hull",
+        "weapons",
+        "target",
+        "pips",
+        "heat"
+      ],
       "is_primary": false,
       "enabled": true
     },
@@ -143,7 +191,14 @@
       "voice": "Despina",
       "accent": "scottish",
       "misc": "Exobiology and planetary scanner specialist. Curious, enthusiastic about discoveries.",
-      "triggers": ["exobiology", "scan", "fss", "dss", "planet", "bio"],
+      "triggers": [
+        "exobiology",
+        "scan",
+        "fss",
+        "dss",
+        "planet",
+        "bio"
+      ],
       "is_primary": false,
       "enabled": true
     }
@@ -168,14 +223,136 @@
           "Soldier": "Mercenary"
         },
         "rank_maps": {
-          "Combat": ["Harmless", "Mostly Harmless", "Novice", "Competent", "Expert", "Master", "Dangerous", "Deadly", "Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V"],
-          "Trade": ["Penniless", "Mostly Penniless", "Peddler", "Dealer", "Merchant", "Broker", "Entrepreneur", "Tycoon", "Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V"],
-          "Explore": ["Aimless", "Mostly Aimless", "Scout", "Surveyor", "Trailblazer", "Pathfinder", "Ranger", "Pioneer", "Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V"],
-          "Exobiologist": ["Directionless", "Mostly Directionless", "Compiler", "Collector", "Cataloguer", "Taxonomist", "Ecologist", "Geneticist", "Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V"],
-          "Soldier": ["Defenceless", "Mostly Defenceless", "Rookie", "Soldier", "Gunslinger", "Warrior", "Gladiator", "Deadeye", "Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V"],
-          "CQC": ["Helpless", "Mostly Helpless", "Amateur", "Semi Professional", "Professional", "Champion", "Hero", "Legend", "Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V"],
-          "Empire": ["None", "Outsider", "Serf", "Master", "Squire", "Knight", "Lord", "Baron", "Viscount", "Count", "Earl", "Marquis", "Duke", "Prince", "King"],
-          "Federation": ["None", "Recruit", "Cadet", "Midshipman", "Petty Officer", "Chief Petty Officer", "Warrant Officer", "Ensign", "Lieutenant", "Lt. Commander", "Post Commander", "Post Captain", "Rear Admiral", "Vice Admiral", "Admiral"]
+          "Combat": [
+            "Harmless",
+            "Mostly Harmless",
+            "Novice",
+            "Competent",
+            "Expert",
+            "Master",
+            "Dangerous",
+            "Deadly",
+            "Elite",
+            "Elite I",
+            "Elite II",
+            "Elite III",
+            "Elite IV",
+            "Elite V"
+          ],
+          "Trade": [
+            "Penniless",
+            "Mostly Penniless",
+            "Peddler",
+            "Dealer",
+            "Merchant",
+            "Broker",
+            "Entrepreneur",
+            "Tycoon",
+            "Elite",
+            "Elite I",
+            "Elite II",
+            "Elite III",
+            "Elite IV",
+            "Elite V"
+          ],
+          "Explore": [
+            "Aimless",
+            "Mostly Aimless",
+            "Scout",
+            "Surveyor",
+            "Trailblazer",
+            "Pathfinder",
+            "Ranger",
+            "Pioneer",
+            "Elite",
+            "Elite I",
+            "Elite II",
+            "Elite III",
+            "Elite IV",
+            "Elite V"
+          ],
+          "Exobiologist": [
+            "Directionless",
+            "Mostly Directionless",
+            "Compiler",
+            "Collector",
+            "Cataloguer",
+            "Taxonomist",
+            "Ecologist",
+            "Geneticist",
+            "Elite",
+            "Elite I",
+            "Elite II",
+            "Elite III",
+            "Elite IV",
+            "Elite V"
+          ],
+          "Soldier": [
+            "Defenceless",
+            "Mostly Defenceless",
+            "Rookie",
+            "Soldier",
+            "Gunslinger",
+            "Warrior",
+            "Gladiator",
+            "Deadeye",
+            "Elite",
+            "Elite I",
+            "Elite II",
+            "Elite III",
+            "Elite IV",
+            "Elite V"
+          ],
+          "CQC": [
+            "Helpless",
+            "Mostly Helpless",
+            "Amateur",
+            "Semi Professional",
+            "Professional",
+            "Champion",
+            "Hero",
+            "Legend",
+            "Elite",
+            "Elite I",
+            "Elite II",
+            "Elite III",
+            "Elite IV",
+            "Elite V"
+          ],
+          "Empire": [
+            "None",
+            "Outsider",
+            "Serf",
+            "Master",
+            "Squire",
+            "Knight",
+            "Lord",
+            "Baron",
+            "Viscount",
+            "Count",
+            "Earl",
+            "Marquis",
+            "Duke",
+            "Prince",
+            "King"
+          ],
+          "Federation": [
+            "None",
+            "Recruit",
+            "Cadet",
+            "Midshipman",
+            "Petty Officer",
+            "Chief Petty Officer",
+            "Warrant Officer",
+            "Ensign",
+            "Lieutenant",
+            "Lt. Commander",
+            "Post Commander",
+            "Post Captain",
+            "Rear Admiral",
+            "Vice Admiral",
+            "Admiral"
+          ]
         }
       },
       {
@@ -191,45 +368,90 @@
     ],
     "collections": {
       "fleet": {
-        "aliases": ["ships", "hangar", "stored_ships", "vessels"],
-        "events": ["LoadGame", "StoredShips"],
+        "aliases": [
+          "ships",
+          "hangar",
+          "stored_ships",
+          "vessels"
+        ],
+        "events": [
+          "LoadGame",
+          "StoredShips"
+        ],
         "single_record_events": {
           "LoadGame": "[ACTIVE SHIP] {Ship_Localised|Ship} \"{ShipName}\" ({ShipIdent})"
         },
-        "list_fields": ["ShipsHere", "ShipsRemote"],
+        "list_fields": [
+          "ShipsHere",
+          "ShipsRemote"
+        ],
         "item_template": "{ShipType_Localised|ShipType} \"{Name}\" — Location: {StarSystem} ({StationName})"
       },
       "engineers": {
-        "aliases": ["engineer", "engineering"],
+        "aliases": [
+          "engineer",
+          "engineering"
+        ],
         "event": "EngineerProgress",
-        "list_fields": ["Engineers"],
+        "list_fields": [
+          "Engineers"
+        ],
         "item_template": "{Engineer}: {Progress} (Grade {Rank})"
       },
       "materials": {
-        "aliases": ["mats", "raw", "manufactured", "encoded", "inventory"],
+        "aliases": [
+          "mats",
+          "raw",
+          "manufactured",
+          "encoded",
+          "inventory"
+        ],
         "event": "Materials",
-        "list_fields": ["Raw", "Manufactured", "Encoded"],
+        "list_fields": [
+          "Raw",
+          "Manufactured",
+          "Encoded"
+        ],
         "item_template": "[{_group}] {Name_Localised|Name}: {Count}"
       },
       "loadout": {
-        "aliases": ["outfitting", "weapons", "hardpoints", "active_modules"],
+        "aliases": [
+          "outfitting",
+          "weapons",
+          "hardpoints",
+          "active_modules"
+        ],
         "event": "Loadout",
-        "list_fields": ["Modules"],
+        "list_fields": [
+          "Modules"
+        ],
         "item_template": "{Slot}: {Item} ({EngineeringSummary})"
       },
       "stored_modules": {
-        "aliases": ["modules", "storage"],
+        "aliases": [
+          "modules",
+          "storage"
+        ],
         "event": "StoredModules",
-        "list_fields": ["Items"],
+        "list_fields": [
+          "Items"
+        ],
         "item_template": "{Name_Localised|Name} — {StarSystem} ({EngineerModifications})"
       },
       "carrier": {
-        "aliases": ["fleet_carrier", "fc"],
+        "aliases": [
+          "fleet_carrier",
+          "fc"
+        ],
         "event": "CarrierStats",
         "template": "{Name} ({Callsign}) — Fuel: {FuelLevel}t, Docking: {DockingAccess}"
       },
       "reputation": {
-        "aliases": ["rep", "superpowers", "factions"],
+        "aliases": [
+          "rep",
+          "superpowers",
+          "factions"
+        ],
         "event": "Reputation"
       }
     }
@@ -641,7 +863,8 @@
     "FighterDestroyed",
     "CarrierJumpRequest",
     "CarrierJump",
-    "Disembark"
+    "Disembark",
+    "PassengerCommsUpdate"
   ],
   "chitchat_lore_topics": [
     "First Thargoid War and Commander John Jameson sacrificing himself to deliver the Mycoid Virus",
@@ -662,7 +885,7 @@
     "Federal political clash between Shadow President Felicia Winters and President Jerome Archer",
     "Alliance Prime Minister Edmund Mahon, Lakon Spaceways trade ties, and Alliance cooperative politics",
     "Powerplay heavyweights Nakato Kaine, Pranav Antal's Utopia, and Yuri Grom's EG Pilots",
-    "Shipyard rivalries between Faulcon DeLacy, Gutamaya elegance, Lakon utility canopies, and Core Dynamics armor",
+    "How Faulcon DeLacy absorbed historic shipwright Cowell & MgRath while Zorgon Peterson grew from racing roots into frontier haulers",
     "Imperial vs Federal legal culture — Imperial slavery debates vs Federal corporate bans on narcotics and tobacco",
     "Deep-space milestones at Sagittarius A*, Explorer's Anchorage, and the far edge at Beagle Point",
     "Thargoid Witchspace hyperdictions and why pilots still flinch when a jump tunnel flickers green",
@@ -718,7 +941,42 @@
     "The Starship One disappearance and President Jasmina Halsey's baffling claims of visions in witchspace",
     "CQC Championship arenas where pilots fly stripped-down fighters through dizzying orbital stations for fame",
     "Universal Cartographics quietly cataloging billions of stars while never explaining who pays for ice balls",
-    "The Pilots Federation permit-locked regions rumored to hide future secrets far beyond ordinary beacons"
+    "The Pilots Federation permit-locked regions rumored to hide future secrets far beyond ordinary beacons",
+    "The First Great Expedition and early corporate terraforming wars that forged the Core Systems",
+    "The discovery of the Thargoid Titan Cocijo hovering above Earth during the Siege of Sol",
+    "How Aegis reverse-engineered Caustic Sink Launchers and Thargoid Pulse Neutralisers under wartime pressure",
+    "The silent fate of the Zurara and Rebecca Weston's haunting Dynasty logs out past the Heart & Soul nebulae",
+    "The Guardians' catastrophic split between traditionalists and the synth-obsessed construct faction",
+    "The Colonia Council's struggle to build an independent civilization 22,000 light-years away from superpower meddling",
+    "Trailblazers colonization beacons opening thousands of newly claimed systems along the galactic frontier",
+    "Brewer Corporation's System Colonisation Ships reshaping frontier trade lanes and construction economies",
+    "Elite Dangerous 4.5's Criminal Sectors and Record Cleaner stations operating outside lawful jurisdiction",
+    "Pilots' Federation Bounties (PFBs) tracking rogue commanders across superpower borders",
+    "How Alliance systems like Alioth maintained fierce corporate-free democracy inside the Bubble's trade core",
+    "The Imperial Senate's patronage contract debates that keep traditionalists and reformists perpetually locked",
+    "Federal President Jerome Archer's hawkish security policies contrasting with Shadow President Felicia Winters' welfare push",
+    "Nakato Kaine rallying Alliance traditionalists against Edmund Mahon's cozy Lakon Spaceways trade pacts",
+    "Pranav Antal's technocratic Utopia enclave in Polevnic promising digital enlightenment through Sim-Archive nodes",
+    "Yuri Grom's EG Pilots carving an independent dictator-run strongbox in Clayakarma out of sheer player persistence",
+    "Denton Patreus's debt-driven privateer fleets bankrolling luxury shipyards across Imperial borderworlds",
+    "Zemina Torval's Mastopolos Mining empire fighting to stay relevant in a galaxy of modern core miners",
+    "Archon Delaine's Kumo Burgers stunt and ruthless black-market expansion across the Pegasi Pirate War",
+    "The bizarre story of the Starship One investigation and the secretive Core Dynamics defense contracts behind it",
+    "Halsey's visionary broadcasts claiming peaceful non-human architects waited beyond the edge of witchspace",
+    "Project Equinox and Cassandra Lockhart's ignored early warnings about Thargoid activity in the Pleiades",
+    "The Mycoid vaccine's long-term mutation and how Thargoids adapted over two centuries between wars",
+    "Ancient Guardian monolith sites broadcasting harmonic geometry across barren worlds in the Synuefe sectors",
+    "The Orion Spur's permit-locked Col 70 and Horsehead sectors guarded by unexplained Pilots Federation locks",
+    "Marlinist colonies fleeing Imperial persecution to settle their own fragile democratic systems",
+    "The Neo-Marlinist Liberation Army bombing campaigns that rattled the Imperial Senate and sparked galactic raids",
+    "The eccentric heritage of Jaques, the cyborg bartender who spent centuries tending a traveling starport",
+    "The Federal Navy's secret Black Flight wing operating unmarked vessels near Pleiades research outposts",
+    "How the Cobra Mk V and Mandalay modernized small and medium exploration hulls for the SCO drive era",
+    "The Type-8 Transporter reclaiming medium-pad hauling supremacy from the aging Python",
+    "The Panther Clipper's mythical heavy-lift silhouette haunting bulk haulers for over a century",
+    "Sothis and Ceos transforming from dusty frontier outposts into legendarily lucrative long-range courier hubs",
+    "The ancient Odyssey settlement power grid architecture keeping isolated lunar colonies lit in vacuum",
+    "Vista Genomics' obsession with Stratum Tectonicas colonies clinging to thin CO2 worlds"
   ],
   "chitchat_realworld_trivia_topics": [
     "Apollo 11 lunar landing and Margaret Hamilton's Apollo Guidance Computer priority-scheduling software saving the 1202 alarm",
@@ -775,7 +1033,52 @@
     "The Drake Equation framing the probabilities of alien life and sparking decades of SETI radio listening",
     "Tycho Brahe recording astonishingly accurate naked-eye planetary tables before telescopes existed",
     "Vera Rubin measuring flat galaxy rotation curves and uncovering the strongest early evidence for dark matter",
-    "Edmond Halley recognizing that comets appearing 76 years apart were actually the same icy traveler returning"
+    "Edmond Halley recognizing that comets appearing 76 years apart were actually the same icy traveler returning",
+    "Hypatia of Alexandria preserving and advancing classical astronomy and astrolabe mathematics in the 4th century",
+    "Alhazen (Ibn al-Haytham) revolutionizing optics and the scientific method centuries before the first telescope",
+    "Ulugh Beg constructing a giant underground marble sextant in Samarkand to catalog nearly a thousand stars",
+    "Galileo Galilei sketching Jupiter's four largest moons in 1610 and shattering the idea that everything orbited Earth",
+    "Nicolaus Copernicus quietly reordering the cosmos by placing the Sun near the center of planetary orbits",
+    "Caroline Herschel sweeping the night sky to discover eight comets while meticulously mapping deep-sky nebulae",
+    "Henrietta Swan Leavitt unlocking the cosmic distance ladder through Cepheid variable stars' rhythmic brightness",
+    "Annie Jump Cannon classifying over 350,000 stars by hand and inventing the O-B-A-F-G-K-M spectral system we still use",
+    "Edwin Hubble proving the hazy 'spiral nebulae' were actually entire galaxies stretching far beyond the Milky Way",
+    "Mary Jackson fighting to earn her engineering credentials and becoming NASA's first Black female aerospace engineer",
+    "Dorothy Vaughan teaching herself and her team of human computers Fortran before IBM mainframes took over Langley",
+    "Gene Kranz's crisp Apollo Mission Control motto that failure was never an option when Apollo 13 lost its oxygen tank",
+    "Wernher von Braun and the brutal engineering leap from early V-series liquid rockets to the towering Saturn V",
+    "Robert Goddard launching the world's first liquid-fueled rocket in a snowy Massachusetts cabbage patch in 1926",
+    "Konstantin Tsiolkovsky deriving the tyrannical rocket equation by hand in a quiet Russian schoolteacher's cottage",
+    "Hermann Oberth writing early mathematical blueprints for orbital stations, staging, and space-suited EVAs",
+    "Michael Collins orbiting the Moon completely alone while Armstrong and Aldrin walked below in the Sea of Tranquility",
+    "Apollo 12 surviving twin lightning strikes on liftoff thanks to John Aaron's calm call: 'Flight, try SCE to Aux'",
+    "Apollo 17's Harrison Schmitt being the only trained geologist to crack open lunar rocks on the Moon's surface",
+    "NASA's Gemini program mastering orbital rendezvous, docking, and multi-day space endurance before Apollo could launch",
+    "The Mercury Seven astronauts convincing engineers to put a window and manual override controls inside the capsule",
+    "Space Shuttle Columbia and the Reusable Thermal Protection System tiles that turned hypersonic reentry into a routine glide",
+    "Hubble's famous 1993 servicing mission fixing its slightly flawed mirror with corrective optics like cosmic eyeglasses",
+    "Perseverance and Curiosity analyzing ancient Martian river deltas with laser spectroscopy and nuclear RTG batteries",
+    "Spirit and Opportunity lasting years beyond their planned 90-day warranties while dodging Martian dust storms",
+    "Viking 1 and 2 transmitting the very first crisp surface panoramas from the rust-red plains of Mars in 1976",
+    "Mariner 4 snapping the first grainy close-up photo of another planet's cratered horizon in 1965",
+    "Mariner 10 pulling off the first multi-planet gravity-assist slingshot past Venus to buzz Mercury three times",
+    "Messenger becoming the first spacecraft to orbit Mercury and confirming water ice hidden inside polar craters",
+    "BepiColombo navigating nine complex gravity-assist flybys to settle safely into Mercury's scorching orbit",
+    "Magellan peering straight through Venus's sulfuric cloud deck with radar to map thousands of ancient volcanoes",
+    "Venera 13 surviving crushing pressure and oven heat on Venus long enough to snap surreal yellow-lit surface photos",
+    "Artemis I sending an uncrewed Orion capsule on a distant retrograde loop far past the Moon's far side",
+    "Kepler and TESS discovering thousands of exoplanets by watching tiny dips when distant worlds cross their stars",
+    "Kip Thorne advising on realistic black-hole ray-tracing equations that revealed glowing accretion disks bending overhead",
+    "Carl Sagan championing the Voyager Golden Record and explaining cosmic evolution to millions of curious listeners",
+    "Maria Mitchell discovering 'Miss Mitchell's Comet' from a Nantucket rooftop and becoming America's first female astronomer",
+    "William Herschel accidentally discovering Uranus in 1781 and initially thinking it was a sluggish comet",
+    "Clyde Tombaugh tirelessly blinking glass photographic plates by hand at Lowell Observatory to catch Pluto moving",
+    "Fritz Zwicky noticing galaxies in the Coma Cluster moved far too fast and coining the term 'dark matter'",
+    "Georges Lemaître first proposing the expanding 'primeval atom' universe years before the Big Bang got its nickname",
+    "Allan Sandage and Arno Penzias & Robert Wilson famously clearing pigeon droppings before realizing their antenna static was the Big Bang echo",
+    "Chien-Shiung Wu overturning a cherished law of physics by proving mirror-symmetry fails in weak radioactive decay",
+    "The icy blue dust tail and curving golden ion tail of a comet always pointing away from the Sun's solar wind",
+    "White dwarf stars crystallizing into colossal diamond-like cores as they quietly cool over billions of years"
   ],
   "chitchat_joke_topics": [
     "giving completely unconvincing excuses to system security during a cargo scan",
@@ -785,7 +1088,6 @@
     "having to call the Fuel Rats because someone forgot KGBFOAM until the tank hit fumes",
     "overconfident pirates demanding a devastating ransom of 1 ton of biowaste or limpets",
     "Beluga cruise liners broadcasting 'this liner is in the top 1% of all liners' while wedged sideways in the mail slot",
-    "Gutamaya pilots polishing chrome hull plating while Core Dynamics pilots just bolt on more steel bricks",
     "quirky cockpit coffee makers, rattling cargo hatch actuators, or over-caffeinated flight controllers",
     "hoarding 400 units of obscure engineering materials 'just in case' and never using half of them",
     "confusing high-G planetary braking with accidental lithobraking",
@@ -822,7 +1124,53 @@
     "trying to pronounce procedural sector names like 'Outotz' or 'Byoomi' over serious radio traffic",
     "carrying one accidental stolen data canister and suddenly becoming Public Enemy Number One",
     "the satisfaction of selling exploration data from forty untouched worlds for slightly less than one bounty kill",
-    "checking 'just one more signal source' at 2 AM and somehow ending up in a full wing ambush"
+    "checking 'just one more signal source' at 2 AM and somehow ending up in a full wing ambush",
+    "naming your brand-new flagship something terrifying only to immediately get stuck inside a docking cage",
+    "buying a massive cargo ship for maximum profit and spending the first ten minutes fighting the mailbox clearance",
+    "swearing 'this is the last jump before bed' roughly forty-seven light-years before actually going to bed",
+    "tuning your ship's paint job for tactical stealth while parking under giant neon starport floodlights",
+    "accidentally firing a heatsink right inside the hangar deck while fumbling for the external lights",
+    "watching a local wingman heroically ram straight into your tail right after you saved their bounty kill",
+    "setting your route planner to 'Economical' once by mistake and discovering a 180-jump tour of local brown dwarfs",
+    "parking your ship slightly crooked on a planetary settlement and sliding gracefully sideways like a greased brick",
+    "spending millions upgrading thrusters purely so you can arrive at the same boring bulletin board two seconds faster",
+    "trusting a shady mission giver who promises 'minimal opposition' right before three angry gunships drop on your nose",
+    "reading an in-game tourist beacon complaining about hotel noise while hovering over an erupting volcano",
+    "naming a Fleet Carrier after a noble warship and using it mainly as a floating garage for half-finished projects",
+    "trying to remember which cockpit fire group deploys the scanner instead of accidentally lighting up system security",
+    "spending twenty minutes carefully plotting a neutron route only to hit a non-scoopable star on fumes",
+    "watching an unmanned limpet controller stubbornly announce 'Programming limpet drone' right as the hull shakes",
+    "paying a massive carrier transfer fee solely because you were too lazy to make six jumps in your own jumper",
+    "bringing a full combat shield booster stack to a peaceful botanical survey 'just in case the moss looks aggressive'",
+    "hitting silent running to look like a master smuggler and immediately forgetting the ice-cold rule about heat sinks",
+    "squinting at a microscopic landing pad hologram trying to tell if your nose is pointing forward or backward",
+    "carrying 500 tons of precious construction steel while still politely yielding right-of-way to a tiny Adder",
+    "reading a pirate demand for 'all your tasty cargo' when the hold contains literally nothing except empty air",
+    "taking three sharp turns inside an asteroid field only to discover your collector limpet brought back a rock fragment",
+    "convincing yourself a 40-million-credit engineered scoop is a practical budget purchase because it saves four seconds",
+    "trying to dock gracefully in front of other commanders and accidentally drifting backwards past the control tower",
+    "listening to your ship AI politely report 'Landing gear retracted' half a second after bouncing off a moon at 80 m/s",
+    "spending hours min-maxing shield resistances only to lose half your hull forgetting to slow down on a high-G world",
+    "discovering an untouched ringed Earth-like world and immediately failing to find a decent camera angle without a glare",
+    "admiring how realistic zero-G inertia feels until you miss a station exit vector by four hundred meters",
+    "switching to an open cockpit ship in VR and spending the first ten minutes staring straight down at your own boots",
+    "blaming 'solar flare interference' every single time you overshoot a planetary glide slope into normal space",
+    "keeping a spreadsheet open purely to haul digital apples and machine parts more efficiently than the neighbors",
+    "running out of fuel one jump shy of a KGBFOAM star and staring intensely at the orange line on the fuel gauge",
+    "accidentally opening the Galaxy Map during a dogfight and casually browsing trade routes under laser fire",
+    "taking a lucrative assassination contract only to realize the target flies a tankier brick than you brought",
+    "celebrating a flawless zero-damage mining run right before clipping the very last spinning chunk on the way out",
+    "rebuilding an entire power plant priority list at 1 AM because one single shield booster pushed usage to 101%",
+    "wondering why the station bar still refuses to sell actual coffee after a thousand years of interstellar travel",
+    "claiming your ship runs 'ice cold' while the canopy cracks softly behind a blazing orange scoop arc",
+    "discovering a gorgeous undiscovered system and realizing you forgot to turn on the Honk scanner keybind",
+    "watching a proud luxury liner wedge itself diagonally across the entrance and declare it is still in the top 1%",
+    "spending twenty minutes hunting a surface settlement landing pad that turns out to be facing the exact opposite canyon",
+    "hoarding three dozen half-engineered hardpoints 'for a future build' that has been pending since last year",
+    "turning flight assist off for ten heroic seconds before frantically flipping it back on like a panicked cat",
+    "getting fined 200 credits for bumping an empty pad at walking speed while pirates blow up cargo right outside",
+    "celebrating a massive mission payout before remembering the 10% slice owed to the crew member napping in the lounge",
+    "swearing this next ship will be a clean multi-role build and immediately stripping every weapon for one extra light-year"
   ],
   "chitchat_pop_culture_topics": [
     "The Expanse (Rocinante, Belter slang, Epstein drives, hard-burn physics)",
@@ -852,7 +1200,7 @@
     "Futurama (Planet Express delivery disasters, 'good news everyone', expendable crew contracts)",
     "Spaceballs (Ludicrous Speed, absurd radar jamming, questionable merchandise)",
     "Guardians of the Galaxy (mixtape energy, ragtag misfits arguing mid-firefight)",
-    "Star Wars (scruffy smuggling pride, cantina rumors, trash-compactor odds — skip the Kessel Run cliché)",
+    "Star Wars (cantina spacers, cranky astromech droids, Rebel briefing room bravado, Outer Rim mechanics)",
     "Doctor Who (bigger-on-the-inside optimism, sonic-screwdriver fixes, weird temporal anomalies)",
     "Moon (solitary lunar mining monotony and talking to a dry-humored helper bot)",
     "Sunshine (staring way too close at a blinding star while checking heat shields)",
@@ -874,7 +1222,51 @@
     "The Orville (relatable workplace bickering disguised as heroic starship command)",
     "Project Hail Mary (enthusiastic alien science troubleshooting, jazz hands, orbital math on the fly)",
     "Three-Body Problem (cosmic paranoia of the dark forest and broadcasting your coordinates carelessly)",
-    "Titanfall (trusting your mech/gear loadout and witty drop-in banter)"
+    "Titanfall (trusting your mech/gear loadout and witty drop-in banter)",
+    "Mobile Suit Gundam (ace-pilot rivalry, colonies spinning in L-points, dramatically painting hulls red)",
+    "Legend of the Galactic Heroes (sleepy tea-drinking tacticians, grand fleet formations, aristocratic naval etiquette)",
+    "Macross / Robotech (transforming variable fighters, idol music over tense comms, massive colony carriers)",
+    "Deep Rock Galactic (grumpy dispatcher banter, dwarf mining pride, leaving no crewmate behind, rock and stone)",
+    "Kerbal Space Program (strapping on more boosters, chaotic struts, celebrating accidentally achieving orbit)",
+    "FTL: Faster Than Light (putting out engine fires, venting oxygen to stop boarders, scraping past sector rebels)",
+    "No Man's Sky (surreal pastel skies, bizarre flora scanning, lonely derelict freighter mystery)",
+    "Subnautica: Below Zero (frozen alien vistas, shivering exploration pods, ping-echo dread)",
+    "System Shock (chilling sarcastic station AI, eerie silent decks, scrounging scraps to survive)",
+    "Dead Space 2 (industrial plasma cutters, paranoid ventilation checks, haunted sprawl stations)",
+    "X4 / X-Universe (empire-building trade spreadsheets, frantic xenon border skirmishes, bustling station lanes)",
+    "Eve Online (spreadsheet warfare, legendary multi-fleet ambushes, ruthless market barons)",
+    "Descent: FreeSpace (tactical capital-ship beams, tense wingman callouts, mysterious alien juggernauts)",
+    "Star Fox (barrel rolls, chatty wingmates nagging you to save their tail, cheesy heroic briefings)",
+    "Metroid (solitary moody alien ruins, atmospheric scan logs, visor curiosity on silent worlds)",
+    "Alien: Isolation (industrial cassette-futurism switches, creaking airlocks, sneaking quietly past motion sensors)",
+    "Blade Runner 2049 (haunting minimalist vistas, rainy neon solitude, quiet identity reflections)",
+    "Ex Machina (suspiciously polite intelligence tests, glass-walled isolation, tense philosophical banter)",
+    "District 9 / Elysium (stark contrasts between gleaming orbital rings and gritty industrial ports)",
+    "Silent Running (lonely orbital greenhouses, caring for stubborn little maintenance drones in deep space)",
+    "Outland (gritty blue-collar marshal energy on a lawless mining station with corrupt brass)",
+    "Enemy Mine (unlikely rivals marooned together on a brutal moon learning to trust each other)",
+    "The Last Starfighter (ordinary arcade kid suddenly drafted into defending the frontier)",
+    "Buck Rogers / Flash Gordon (campy retro-futurist swagger, chrome fins, dramatic radio cliffhangers)",
+    "Forbidden Planet / Robby the Robot (courteous vintage automatons casually brewing impossible luxuries)",
+    "Planetes (hard-scrabble orbital debris collectors arguing over overtime pay and junked satellites)",
+    "Cowboy Bebop: Knockin' on Heaven's Door (lazy afternoon drifting, chasing clues through dusty colonial markets)",
+    "Outlaw Star (wild frontier space-outlaw energy, eccentric ship AIs, racing rival bounty crews)",
+    "Trigun (tumbleweed frontier humor hiding serious stakes, dodging absurd property-damage bills)",
+    "Space Dandy (pompadour swagger, oblivious alien-hunting luck, groovy retro diner stops)",
+    "Killjoys (snarky trio of warrant agents dodging corrupt corporate houses in a gritty quad)",
+    "Dark Matter (waking up aboard a rogue freighter with wiped memories and suspiciously well-stocked lockers)",
+    "The Mandela Catalogue / Annihilation (shimmering uncanny frontiers where sensors stop making neat sense)",
+    "Rendezvous with Rama (awestruck silence drifting inside a colossal mysterious hollow alien cylinder)",
+    "Ringworld (dizzying mega-engineering scale that makes a Coriolis starport look like a speck of dust)",
+    "The Forever War (time dilation grief returning to a society that moved centuries ahead while you blinked)",
+    "Hyperion (pilgrim storytelling across distant portal worlds, enigmatic Shrike rumors, poetic mystery)",
+    "Culture novels by Iain M. Banks (wry hyper-intelligent ship Minds giving themselves absurdly cheeky vessel names)",
+    "Becky Chambers' Wayfarers (cozy found-family tunnel-boring crews sharing weird snacks on long hauls)",
+    "The Murderbot Diaries (reluctant sarcastic security construct who would rather binge soaps than talk to VIP clients)",
+    "Bobiverse (cheerful self-replicating space probes naming star systems after beloved sci-fi references)",
+    "Star Trek: Deep Space Nine (bustling frontier station politics, sly bar-room trades, overworked maintenance chiefs)",
+    "Star Trek: The Next Generation (philosophical bridge debates, Earl Grey hot, calm diplomatic curiosity)",
+    "Star Trek: Lower Decks (exhausted ensigns celebrating mundane repairs while heroic chaos explodes outside)"
   ],
   "chitchat_context_decks": {
     "on_foot": {
@@ -951,6 +1343,76 @@
         "driving a Scorpion tank purely for the peace of mind of never spinning out on a stray gravel patch again",
         "blaming the bouncy low-G suspension every time the cockpit camera rattles like a paint mixer",
         "honking the metaphorical horn at a lone geological vent after driving forty minutes to scan it"
+      ]
+    },
+    "combat": {
+      "banter": [
+        "calling out crisp shield-pip discipline while keeping eyes on the target's bearing",
+        "noting the hum of weapons capacitors draining fast and recommending a clean firing window",
+        "tracking enemy vector reversals and reminding the Commander to stay tight in their blind spot",
+        "checking hull pressure and keeping thumbs ready on heat sinks or shield cell timing",
+        "keeping eyes sharp for incoming missile lock tones or secondary hostile reinforcements",
+        "admiring a slick boost-turn maneuver that kept guns squarely on target",
+        "monitoring thermal spikes on high-draw beam or plasma volleys during sustained fire",
+        "reminding the Commander to target the power plant or drives if the hostile hull feels stubborn",
+        "calling out tight fighter-bay coordination and wingman cover spacing during the furball",
+        "noting clean distributor rhythm between engines for turns and weapons for finishing shots",
+        "staying calm on comms while sparks bounce off the shields and lasers light up the canopy",
+        "watching the hostile's shield rings flicker thin and urging one disciplined final burst",
+        "calling out clean evasive rolling when hostile turrets swing around for a bead",
+        "checking sensor silhouettes for whether the target is boosting out to jump away",
+        "keeping track of point-defence chatter and stray flak bursts lighting up the fight",
+        "encouraging steady trigger discipline so heat stays manageable through the next pass",
+        "praising a razor-sharp jousting turn without clipping shields on the hostile nose",
+        "confirming all non-essential chatter is parked until weapons are stowed and the grid goes green"
+      ],
+      "jokes": [
+        "reminding the Commander not to accidentally hit cargo scoop mid-dogfight unless we're trying to drift like a tractor",
+        "noting that enemy pilots always announce 'you're going to regret this' right before losing shields in two seconds",
+        "complimenting the hostile's bold strategy of flying directly into our guns in a perfectly straight line",
+        "joking that our cooling vents are currently doubling as a high-speed waffle iron",
+        "asking whether the enemy pilot remembers paying their insurance rebuy this morning",
+        "observing that nothing improves cockpit posture faster than a sudden plasma bolt grazing the canopy",
+        "teasing that a shield ring flickering down to one bar is the ship's way of saying 'wrap it up please'",
+        "quipping that whoever picked a fight with our armed bridge probably misread the sensor profile",
+        "noting that our weapon distributor is working overtime while the coffee cup tries desperately to escape the dash",
+        "joking that we're generously converting the hostile's fancy paint job into free orbital confetti",
+        "asking if we should bill the local security patrol for doing half their paperwork right here",
+        "noting that flight-assist off makes you look like a legendary ace — right up until the spin turns sideways"
+      ]
+    },
+    "passengers": {
+      "banter": [
+        "checking in on our clean tourist passengers happily snapping photos from the observation cabins",
+        "reminding the Commander to feather the landing thrusters softly so our VIP guests don't spill their champagne",
+        "keeping a nervous eye on security patrols because our wanted passenger would turn a casual scan into station lasers",
+        "whispering to stay ice-cold and slip smoothly into the dock while carrying secretive outlaw travelers",
+        "eyeing the cabin intercom warily in case our high-maintenance VIP invents another mid-trip shopping detour",
+        "admiring the patience required to chauffeur picky dignitaries without politely offering them an escape pod",
+        "noting how peaceful a clean bulk charter run feels compared to juggling fugitive manifests and heat sinks",
+        "monitoring sightseeing beacon distances and lining up a smooth orbital sweep for scenic cabin views",
+        "joking about how a quiet passenger manifest suddenly doubles the crew's stress the second a scan alert chimes",
+        "checking environmental cabin comfort settings while our guests argue over window-seat views",
+        "watching the clock closely on our passenger schedule so nobody throws a diva fit over a two-minute delay",
+        "noting that discreet VIP transport pays remarkably well as long as nobody asks too many questions at customs",
+        "keeping one hand on the heatsink switch while approaching lawful security with wanted cabins aboard",
+        "wondering whether the passenger complaining about turbulence has ever tried landing on a 2G crater port",
+        "celebrating how cleanly the charter is going — no diversions, no angry messages, and smooth cruising",
+        "checking whether our secretive passengers brought their own false transponders or expect us to outrun authority scans"
+      ],
+      "jokes": [
+        "a VIP passenger politely demanding two tons of luxury appliances mid-jump to survive a twelve-minute flight",
+        "trying to explain to a panicking billionaire tourist that bumping the pad at 2 m/s is NOT a structural emergency",
+        "reminding a wanted criminal hiding in cabin 2B that maybe yelling on public comms isn't great stealth strategy",
+        "wondering why passengers always refuse to sit still when there's a perfectly good scenic star right outside",
+        "the eternal cabin mystery of how twelve economy commuters fit comfortably with zero legroom complaints while one VIP breaks down",
+        "a diva dignitary threatening zero payout over a tiny hull scrape after paying us to dodge three bounty hunters",
+        "putting up a tiny imaginary 'No Scans, No Refunds' sign outside the passenger boarding hatch",
+        "watching a passenger beg to stop off at a distant outpost for coffee right as we reach the destination pad",
+        "realizing the polite quiet bulk tourists actually tip better in peace of mind than the demanding celebrity cabins",
+        "joking that the ship's airlock ejection button suddenly starts glowing prettier every time a VIP pings the comms",
+        "flying a secretive fugitive like a ghost through customs only for them to leave a lukewarm review about cabin lighting",
+        "listening to a rich sightseer ask if we can 'park closer to the blazing star' for a slightly warmer selfie"
       ]
     }
   },
@@ -4208,7 +4670,12 @@
       "docked",
       "supercruise",
       "shields_up",
-      "on_foot"
+      "on_foot",
+      "hardpoints_deployed",
+      "analysis_mode",
+      "is_in_danger",
+      "in_fighter",
+      "in_srv"
     ],
     "status_fields": {
       "fuel_main": "Fuel.FuelMain",
@@ -4218,7 +4685,10 @@
       },
       "gui_focus": "GuiFocus",
       "destination_name": {
-        "path": "Destination.Name",
+        "path": [
+          "Destination.Name_Localised",
+          "Destination.Name"
+        ],
         "allow_none": true
       },
       "latitude": {
@@ -4243,6 +4713,10 @@
       },
       "status_body_name": {
         "path": "BodyName",
+        "allow_none": true
+      },
+      "legal_state": {
+        "path": "LegalState",
         "allow_none": true
       }
     },
@@ -4411,6 +4885,58 @@
             "contains_any": [
               "int_silentrunning_mkii"
             ]
+          },
+          "has_weapons": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "hpt_pulselaser",
+              "hpt_beamlaser",
+              "hpt_burstlaser",
+              "hpt_multicannon",
+              "hpt_cannon",
+              "hpt_fragcannon",
+              "hpt_railgun",
+              "hpt_plasmaaccelerator",
+              "hpt_slugshot",
+              "hpt_dumbfiremissilerack",
+              "hpt_basicmissilerack",
+              "hpt_drunkmissilerack",
+              "hpt_advancedtorppylon",
+              "hpt_minelauncher",
+              "hpt_flakmortar",
+              "hpt_atdumbfiremissile",
+              "hpt_atmulticannon",
+              "hpt_guardian_gausscannon",
+              "hpt_guardian_plasmalauncher",
+              "hpt_guardian_shardcannon",
+              "hpt_plasmashockcannon",
+              "hpt_plasmacharger",
+              "hpt_advmissile",
+              "hpt_causticlauncher"
+            ]
+          },
+          "has_mining_tools": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "hpt_mininglaser",
+              "hpt_mining_abrblstr",
+              "hpt_mining_seismchrgwarhead",
+              "hpt_mining_subsurfdispmisle",
+              "mininglaser",
+              "abrblstr",
+              "seismchrg",
+              "subsurf"
+            ]
+          },
+          "has_passenger_cabin": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "int_passengercabin",
+              "passengercabin"
+            ]
           }
         }
       },
@@ -4547,7 +5073,8 @@
           "commander_name": "Commander",
           "credits": "Credits",
           "ship_type": "Ship",
-          "ship_name": "ShipName"
+          "ship_name": "ShipName",
+          "ship_id": "ShipID"
         },
         "derived_rules": [
           {
@@ -5026,7 +5553,8 @@
           "unladen_mass": "UnladenMass",
           "max_jump_range": "MaxJumpRange",
           "fuel_capacity": "FuelCapacity.Main",
-          "fuel_reserve_capacity": "FuelCapacity.Reserve"
+          "fuel_reserve_capacity": "FuelCapacity.Reserve",
+          "ship_id": "ShipID"
         },
         "derived_rules": [
           {
@@ -5438,6 +5966,39 @@
           "target_subsystem",
           "target_subsystem_health"
         ]
+      },
+      {
+        "events": [
+          "PayBounties",
+          "ClearImpound"
+        ],
+        "constants": {
+          "notoriety": 0,
+          "station_wanted": false
+        }
+      },
+      {
+        "events": [
+          "ShipyardSwap"
+        ],
+        "set_state": {
+          "ship_type": "ShipType",
+          "ship_id": "ShipID"
+        },
+        "constants": {
+          "station_wanted": false,
+          "station_active_fine": false
+        }
+      },
+      {
+        "events": [
+          "Died",
+          "Resurrect"
+        ],
+        "constants": {
+          "station_wanted": false,
+          "station_active_fine": false
+        }
       }
     ],
     "poi_trackers": [
@@ -5693,7 +6254,8 @@
         "has_emissions_sink_stabiliser": "Emissions Sink Stabiliser",
         "has_dss": "Surface Scanner",
         "has_collector_limpets": "Collector Limpets",
-        "has_weapons": "Weapons"
+        "has_weapons": "Weapons",
+        "has_passenger_cabin": "Passenger Cabins"
       },
       "telemetry_notes": "Hull % updates in 20% steps (80/60/40/20%); 100% means 81-100%, so trust the Commander if they report a minor hull scrape. FSD neutron boost multiplier: ships equipped with an FSD Mk II Overcharge (overchargebooster_mkii, such as the Caspian Explorer) get a 6x (6-fold / +500%) neutron jump boost; standard FSDs get 4x (4-fold / +300%). Never cite 4x/4-fold when the ship has an Mk II Overcharge FSD or Caspian Explorer."
     },
@@ -5881,7 +6443,7 @@
   "news_feed": {
     "label": "GalNet News",
     "format": "drupal_jsonapi",
-    "url": "https://cms.zaonce.net/en-GB/jsonapi/node/galnet_article?sort=-published_at&page[limit]=8"
+    "url": "https://cms.zaonce.net/en-GB/jsonapi/node/galnet_article?sort=-published_at&page[limit]=20"
   },
   "stt_corrections": {
     "engaged super cruise": "engage supercruise",
@@ -5895,48 +6457,180 @@
     "heat sink": "heatsink"
   },
   "companion_tabs": [
-    { "id": "controls", "label": "Controls", "icon": "🎛️", "widget": "controls", "source": "quick_controls" },
-    { "id": "inventory", "label": "Inventory", "icon": "📦", "widget": "inventory", "source": "cargo" },
-    { "id": "plotter", "label": "Route Planner", "icon": "🗺️", "widget": "plotter", "source": "ed_plotter" },
-    { "id": "projects", "label": "Construction", "icon": "🏗️", "widget": "projects", "source": "construction_sites" },
-    { "id": "piracy", "label": "Piracy" },
-    { "id": "career", "label": "Career" }
+    {
+      "id": "controls",
+      "label": "Controls",
+      "icon": "🎛️",
+      "widget": "controls",
+      "source": "quick_controls"
+    },
+    {
+      "id": "inventory",
+      "label": "Inventory",
+      "icon": "📦",
+      "widget": "inventory",
+      "source": "cargo"
+    },
+    {
+      "id": "plotter",
+      "label": "Route Planner",
+      "icon": "🗺️",
+      "widget": "plotter",
+      "source": "ed_plotter"
+    },
+    {
+      "id": "projects",
+      "label": "Construction",
+      "icon": "🏗️",
+      "widget": "projects",
+      "source": "construction_sites"
+    },
+    {
+      "id": "piracy",
+      "label": "Piracy"
+    },
+    {
+      "id": "career",
+      "label": "Career"
+    }
   ],
   "panel_tab_aliases": {
-    "bgs": ["bgs_pp", "BGS & Powerplay"],
-    "bgs_pp": ["bgs_pp", "BGS & Powerplay"],
-    "powerplay": ["bgs_pp", "BGS & Powerplay"],
-    "power play": ["bgs_pp", "BGS & Powerplay"],
-    "factions": ["bgs_pp", "BGS & Powerplay"],
-    "shopping": ["shopping", "Shopping List"],
-    "wishlist": ["shopping", "Shopping List"],
-    "shopping list": ["shopping", "Shopping List"],
-    "cart": ["shopping", "Shopping List"],
-    "career": ["career", "Career"],
-    "commander": ["career", "Career"],
-    "cmdr": ["career", "Career"],
-    "history": ["career", "Career"],
-    "stats": ["career", "Career"],
-    "missions": ["missions", "Missions"],
-    "mission": ["missions", "Missions"],
-    "contracts": ["missions", "Missions"],
-    "massacre": ["missions", "Missions"],
-    "community goal": ["missions", "Missions"],
-    "community goals": ["missions", "Missions"],
-    "cg": ["missions", "Missions"],
-    "cgs": ["missions", "Missions"],
-    "reputation": ["career", "Career"],
-    "ranks": ["career", "Career"],
-    "codex": ["career", "Career"],
-    "piracy": ["piracy", "Piracy"],
-    "smuggling": ["piracy", "Piracy"],
-    "underworld": ["piracy", "Piracy"],
-    "contraband": ["piracy", "Piracy"],
-    "black market": ["piracy", "Piracy"],
-    "black markets": ["piracy", "Piracy"],
-    "record cleaner": ["piracy", "Piracy"],
-    "record cleaners": ["piracy", "Piracy"],
-    "criminal": ["piracy", "Piracy"]
+    "bgs": [
+      "bgs_pp",
+      "BGS & Powerplay"
+    ],
+    "bgs_pp": [
+      "bgs_pp",
+      "BGS & Powerplay"
+    ],
+    "powerplay": [
+      "bgs_pp",
+      "BGS & Powerplay"
+    ],
+    "power play": [
+      "bgs_pp",
+      "BGS & Powerplay"
+    ],
+    "factions": [
+      "bgs_pp",
+      "BGS & Powerplay"
+    ],
+    "shopping": [
+      "shopping",
+      "Shopping List"
+    ],
+    "wishlist": [
+      "shopping",
+      "Shopping List"
+    ],
+    "shopping list": [
+      "shopping",
+      "Shopping List"
+    ],
+    "cart": [
+      "shopping",
+      "Shopping List"
+    ],
+    "career": [
+      "career",
+      "Career"
+    ],
+    "commander": [
+      "career",
+      "Career"
+    ],
+    "cmdr": [
+      "career",
+      "Career"
+    ],
+    "history": [
+      "career",
+      "Career"
+    ],
+    "stats": [
+      "career",
+      "Career"
+    ],
+    "missions": [
+      "missions",
+      "Missions"
+    ],
+    "mission": [
+      "missions",
+      "Missions"
+    ],
+    "contracts": [
+      "missions",
+      "Missions"
+    ],
+    "massacre": [
+      "missions",
+      "Missions"
+    ],
+    "community goal": [
+      "missions",
+      "Missions"
+    ],
+    "community goals": [
+      "missions",
+      "Missions"
+    ],
+    "cg": [
+      "missions",
+      "Missions"
+    ],
+    "cgs": [
+      "missions",
+      "Missions"
+    ],
+    "reputation": [
+      "career",
+      "Career"
+    ],
+    "ranks": [
+      "career",
+      "Career"
+    ],
+    "codex": [
+      "career",
+      "Career"
+    ],
+    "piracy": [
+      "piracy",
+      "Piracy"
+    ],
+    "smuggling": [
+      "piracy",
+      "Piracy"
+    ],
+    "underworld": [
+      "piracy",
+      "Piracy"
+    ],
+    "contraband": [
+      "piracy",
+      "Piracy"
+    ],
+    "black market": [
+      "piracy",
+      "Piracy"
+    ],
+    "black markets": [
+      "piracy",
+      "Piracy"
+    ],
+    "record cleaner": [
+      "piracy",
+      "Piracy"
+    ],
+    "record cleaners": [
+      "piracy",
+      "Piracy"
+    ],
+    "criminal": [
+      "piracy",
+      "Piracy"
+    ]
   },
   "companion_quick_controls": [
     {
@@ -6129,5 +6823,119 @@
       "capability_flag": "has_fighter_bay",
       "icon": "🛸"
     }
+  ],
+  "chitchat_community_topics": [
+    "The Fuel Rats' legendary 'We have fuel. You don't. Any questions?' rescues reaching beyond Beagle Point",
+    "The Fuel Rats' Operation Beyond the Abyss rescuing a commander stranded past Oevasy SG-Y d0 on fumes",
+    "The Hull Seals repairing shattered canopies and paper-thin hulls thousands of light-years from any dock",
+    "Distant Worlds 1 launching over a thousand explorers into the black back when engineers barely existed",
+    "Distant Worlds 2 assembling more than ten thousand commanders to build Explorer's Anchorage near Sagittarius A*",
+    "The DSSA (Deep Space Support Array) parking volunteer Fleet Carriers permanently across all 42 galactic regions",
+    "Trailblazers community colonization bridges chaining player-built outposts across vast empty gaps toward nebulae",
+    "Player-organized Colonia colonization highway efforts turning a lonely 22,000-LY trek into a living string of ports",
+    "Unofficial community goals organized by squadrons to haul Tritium, clear pirates, or build frontier research hubs",
+    "Official GalNet Community Goals uniting thousands of rival commanders in sudden bursts of hauling and combat",
+    "Canonn Interstellar Research Group treating every weird spectrogram, barnacle, and alien hum like a PhD thesis",
+    "The Anti-Xeno Initiative turning terrifying Thargoid Interceptor fights into disciplined cold-orbiting art",
+    "Operation Ida hauling millions of tons of repair supplies so damaged starports could blink back to life",
+    "The Hutton Orbital Truckers Cooperative turning a 90-minute supercruise meme into one of the warmest radio communities",
+    "Pilots Trade Network (PTN) coordinating carrier trade chains and the wildly chaotic Booze Cruise at Rackham's Peak",
+    "Fleet Carrier Owners Club (FCOC) publishing regular shuttle timetables between the Bubble, Colonia, and Sagittarius A*",
+    "The Buckyball Racing Club shaving seconds off station-to-station speedruns with reckless gravity braking",
+    "Sagittarius Eye and independent player magazines documenting galactic politics and explorer legends",
+    "The EDSM (Elite Dangerous Star Market) and EDDN crowd-sourced network mapping hundreds of millions of stars",
+    "Spansh's neutron highway plotter saving explorers countless hours jumping along the spinning cones of dead stars",
+    "The Road to Riches community route turning brand-new Sidewinders into funded exploration rigs overnight",
+    "The Distant Stars expedition boldly jumping one-way into Anaconda Graveyard with zero return route",
+    "The Enigma Expedition hauling thousands of tons of medicines toward Colonia to honor a fellow commander",
+    "Small Worlds Expeditions proving you do not need an Anaconda to see the galaxy in a humble Eagle or Hauler",
+    "The Perseus Reach Expedition charting the far outer rim in lightweight jumps barely clearing 30 light-years",
+    "The Icy Ringers and mining collectives mapping overlapping Platinum hotspots down to the exact asteroid",
+    "The Code and classic player piracy groups enforcing theatrical 'honor among thieves' cargo tolls in open space",
+    "Mobius and cooperative player groups keeping peaceful exploration and community wing nights thriving",
+    "Squadron BGS architects quietly flipping system governments through spreadsheets, courier missions, and patience",
+    "Powerplay 2.0 community discords coordinating massive weekly fortification pushes and undermining raids",
+    "Lave Radio broadcasting over a decade of dry British humor, lore debates, and Hutton Mug confessions",
+    "Radio Sidewinder keeping long-haul truckers awake across sleepless neutron highways with smooth tunes and adverts",
+    "Hutton Helper and community telemetry tools helping thousands of pilots track rare runs and colonization sites",
+    "The 'Never Fly Without a Rebuy' golden rule forged by a million tearful forum posts after ambitious combat runs",
+    "Exobiology community surveys mapping high-value Stratum Tectonicas belts across dusty outer arms",
+    "The Great Annihilator and Explorer's Anchorage becoming bustling player gathering spots on major galactic milestones",
+    "Rescue Rangers and AX evacuation fleets braving caustic burning stations to haul refugees out of Thargoid warzones",
+    "The Guardian Ruins sightseeing convoys guiding rookies through glowing blue obelisks for their first FSD Booster",
+    "The SRV circumnavigation clubs spending real-world weeks driving buggies completely around entire moons",
+    "The Planetary Rally racing series carving canyon-sprint courses through treacherous low-G mountain valleys",
+    "Elite Racers threading Coriolis station superstructures at terrifying boost speeds without scratching the shields",
+    "The Galactic Mapping Project naming unofficial nebulae, canyons, and scenic beacons across the Milky Way",
+    "Community charity livestreams turning marathon Colonia runs and SRV derbies into real-world hospital fundraisers",
+    "The New Pilots Initiative mentoring brand-new commanders through their very first dockings and engineering unlocks",
+    "The Elite Miners collective refining laser-efficiency math and Prospector limpet habits into an exact science",
+    "The Starlight Lounge and exploration meetup nights gathering commanders on scenic moons to watch double eclipses",
+    "The Colonia Bridge Project megaship chain built jointly by Frontier CGs and stubborn community haulers",
+    "The Titan Killer wings coordinating nanite torpedoes, core vents, and frantic thermal boosts to bring down Cocijo",
+    "The Independent Pilots Consortium tracking market booms and rare-good bottlenecks across the Bubble",
+    "Community-led asteroid base hunts checking obscure planetary nebulae for hidden outlaw hangouts",
+    "The Formidine Rift Patrol spending years scanning empty black sectors for every scrap of Dynasty expedition wreckage",
+    "The Deep Space Network of carrier bartenders quietly keeping stranded explorers supplied with Odyssey suit upgrades",
+    "The Bubble-to-Beagle Point speedrun records falling from weeks of grinding down to single marathon days",
+    "Player-founded colonization hubs acting as unofficial rest stops with Shipyard, Cartographics, and Vista Genomics",
+    "The sheer madness of thousands of commanders flying 22,000 LY just to park together for one group screenshot"
+  ],
+  "chitchat_earth_history_topics": [
+    "John Harrison solving the deadly longitude crisis by building the H4 marine chronometer after forty years of clockmaking",
+    "Polynesian wayfinders crossing thousands of miles of open Pacific using only star paths, ocean swells, and bird flights",
+    "Ernest Shackleton navigating a tiny wooden lifeboat 800 miles across Antarctic gales to rescue every stranded crewman",
+    "The Antikythera mechanism — an ancient Greek bronze geared computer tracking eclipses and planetary cycles in 100 BCE",
+    "The Library of Alexandria attempting to copy every ship's scroll entering harbor to catalog the known world's wisdom",
+    "The Silk Road chaining dusty oasis stations, caravan guilds, and guarded passes across Eurasia for centuries",
+    "The Wright brothers testing handmade airfoils in a homemade wind tunnel before twelve seconds of flight at Kitty Hawk",
+    "Chuck Yeager quietly breaking the sound barrier in the orange Bell X-1 just days after cracking two ribs riding a horse",
+    "Amelia Earhart pioneering solo transatlantic navigation with dead-reckoning math, paper charts, and fragile vacuum-tube radios",
+    "Jacques Piccard and Don Walsh descending seven miles down to Challenger Deep inside the bathyscaphe Trieste",
+    "Viking navigators rumored to track the hidden Sun through thick Arctic fog using polarizing calcite sunstones",
+    "The golden age of maritime radio operators flashing Morse SOS across icy seas during stormy North Atlantic crossings",
+    "The painstaking work of lonely lighthouse keepers hauling oil lamps up spiral stairs through century-old hurricanes",
+    "The first transatlantic telegraph cable snapping in mid-ocean and taking engineers nearly a decade of retries to link two continents",
+    "The Panama and Suez canals shaving entire continents off global trade routes — like ancient colonization highways",
+    "Johannes Gutenberg's movable type printing press turning rare chained manuscripts into an explosion of shared knowledge",
+    "Roald Amundsen beating Robert Scott to the South Pole through ruthless preparation, sled dogs, and careful supply depots",
+    "Roald Amundsen's Northwest Passage expedition patiently wintering in the ice for three years to learn Inuit survival craft",
+    "Ferdinand Magellan's Victoria completing the first circumnavigation of Earth with a battered crew and a cargo of cloves",
+    "Zheng He's colossal Ming treasure fleets charting monsoon trade routes across the Indian Ocean with nine-masted junks",
+    "James Cook's Endeavour voyaging with astronomers to observe the 1769 Transit of Venus and measure Earth's distance to the Sun",
+    "Eratosthenes calculating Earth's circumference within a few percent using a vertical stick, a shadow, and a deep well in Egypt",
+    "The ancient Phoenicians steering by the North Star and sailing beyond the Pillars of Hercules without magnetic compasses",
+    "The invention of the sextant turning shaky wooden sailing decks into remarkably accurate astronomical observatories",
+    "The Pony Express relay stations swapping exhausted riders every ten miles to sprint mail across the American frontier",
+    "The Transcontinental Railroad driving the golden spike at Promontory Summit and shrinking a six-month wagon trek to days",
+    "The daring stunt pilots of early airmail flying canvas biplanes through midnight fog guided only by glowing concrete arrows",
+    "Charles Lindbergh spending 33 sleepless hours flying the Spirit of St. Louis solo across the Atlantic using only a compass",
+    "Grace Hopper debugging the Harvard Mark II and inventing the compiler that made human-readable code possible",
+    "Ada Lovelace writing the first published algorithm for Babbage's Analytical Engine a century before electronic computers",
+    "Alan Turing and the Bletchley Park cryptographers building electromechanical Bombe machines to shorten a global war",
+    "Nikola Tesla dreaming up alternating current power grids and wireless radio telemetry inside his Colorado Springs lab",
+    "Michael Faraday discovering electromagnetic induction with coiled copper wire and a magnet — powering every modern generator",
+    "Marie Curie carrying glowing tubes of radium in her pockets and becoming the only person to win Nobels in two sciences",
+    "Rosalind Franklin's razor-sharp Photo 51 X-ray diffraction image unlocking the double-helix secret of DNA",
+    "Alexander Fleming noticing a stray mold spore killing bacteria in a messy petri dish and stumbling onto penicillin",
+    "John Snow mapping London cholera deaths by hand in 1854 and pulling the handle off the Broad Street water pump",
+    "The Royal Observatory at Greenwich drawing the Prime Meridian line across the world so every ship shared one clock",
+    "The humble shipping container invented by Malcom McLean in 1956 revolutionizing global trade more quietly than any jet",
+    "The medieval Hanseatic League building a fiercely independent merchant-guild trading network across the Baltic Sea",
+    "The ancient spice traders navigating predictable seasonal monsoon winds so tightly they treated oceans like highways",
+    "The building of the Hoover Dam diverting an entire river canyon to wire electricity across the glowing Southwest desert",
+    "The construction of the Channel Tunnel boring twin rail tubes blindly from both coasts and meeting within centimeters",
+    "The daring smokejumpers and bush pilots delivering vital mail and medicine across roadless Alaskan mountain glaciers",
+    "The Apollo mission patches and quirky flight-controller callsigns turning stiff government rooms into a legendarily human team",
+    "Bessie Coleman moving to France just to earn her pilot's license when no flight school in America would teach her",
+    "Jacqueline Cochran breaking countless speed records and training over a thousand women to ferry wartime bombers",
+    "The early deep-sea cable ships dredging broken copper lines blindly off three-mile-deep ocean floors in pitch darkness",
+    "The dramatic rescue of the SS Andrea Doria passengers proving modern radio coordination could save hundreds at night",
+    "The invention of the chronometer watchmaker's tourbillon fighting gravity itself to keep ticking accurately in rough seas",
+    "The ancient Roman network of paved stone roads and relay inns carrying dispatches faster than Europe saw again for 1,200 years",
+    "The heroic Sherpa climbers of the Himalayas hauling oxygen tanks and ladders through shifting icefalls on Everest",
+    "The brave meteorologists wintering inside Antarctica's McMurdo and Vostok stations in minus-seventy polar darkness",
+    "The early weather balloonists risking thin stratospheric cold just to measure jet streams high above storm clouds",
+    "The first photograph of Earth taken by a captured V-2 rocket in 1946 revealing the fragile thin curve of our atmosphere"
   ]
 }

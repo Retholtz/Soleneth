@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import glob
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -189,6 +190,11 @@ class MissionTracker:
                     kill_count INTEGER DEFAULT 0,
                     kills_done INTEGER DEFAULT 0,
                     passenger_count INTEGER DEFAULT 0,
+                    passenger_vips INTEGER DEFAULT 0,
+                    passenger_wanted INTEGER DEFAULT 0,
+                    passenger_type TEXT DEFAULT '',
+                    passenger_high_maintenance INTEGER DEFAULT 0,
+                    passenger_notes TEXT DEFAULT '',
                     reward_cr INTEGER DEFAULT 0,
                     influence TEXT DEFAULT '',
                     reputation TEXT DEFAULT '',
@@ -204,6 +210,24 @@ class MissionTracker:
                 """
             )
             conn.commit()
+            existing_cols = {
+                str(r["name"]).strip().lower()
+                for r in conn.execute("PRAGMA table_info(active_missions)").fetchall()
+            }
+            migrations = (
+                ("passenger_vips", "INTEGER DEFAULT 0"),
+                ("passenger_wanted", "INTEGER DEFAULT 0"),
+                ("passenger_type", "TEXT DEFAULT ''"),
+                ("passenger_high_maintenance", "INTEGER DEFAULT 0"),
+                ("passenger_notes", "TEXT DEFAULT ''"),
+            )
+            migrated = False
+            for col_name, col_def in migrations:
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE active_missions ADD COLUMN {col_name} {col_def}")
+                    migrated = True
+            if migrated:
+                conn.commit()
             self._initialized_paths.add(abs_p)
         return conn
 
@@ -357,6 +381,27 @@ class MissionTracker:
         commodity_count = max(0, _safe_int(ev.get("Count"), 0))
         kill_count = max(0, _safe_int(ev.get("KillCount"), 0))
         passenger_count = max(0, _safe_int(ev.get("PassengerCount"), 0))
+        passenger_vips = 1 if bool(ev.get("PassengerVIPs")) else 0
+        passenger_wanted = 1 if bool(ev.get("PassengerWanted")) else 0
+        passenger_type = str(ev.get("PassengerType") or "").strip()
+        p_type_low = passenger_type.lower()
+        name_low = f"{name} {loc_name}".lower()
+        hm_tokens = (
+            "celebrity", "richtourist", "politician", "headofstate",
+            "vip", "criminal", "rebel", "terrorist",
+        )
+        passenger_high_maintenance = (
+            1
+            if (
+                passenger_vips == 1
+                and (
+                    any(tok in p_type_low for tok in hm_tokens)
+                    or "vip" in name_low
+                    or "sightseeing" in name_low
+                )
+            )
+            else 0
+        )
         reward_cr = max(0, _safe_int(ev.get("Reward"), 0))
         influence = str(ev.get("Influence") or "").strip()
         reputation = str(ev.get("Reputation") or "").strip()
@@ -370,10 +415,12 @@ class MissionTracker:
                 mission_id, name, localised_name, category, issuing_faction,
                 target_faction, target_name, destination_system, destination_station,
                 destination_settlement, commodity, commodity_count, delivered_count,
-                kill_count, kills_done, passenger_count, reward_cr, influence,
+                kill_count, kills_done, passenger_count, passenger_vips,
+                passenger_wanted, passenger_type, passenger_high_maintenance,
+                passenger_notes, reward_cr, influence,
                 reputation, is_wing, is_redirected, is_complete_ready, is_failed,
                 expiry_iso, expiry_ts, accepted_ts, updated_ts
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?)
             ON CONFLICT(mission_id) DO UPDATE SET
                 name = excluded.name,
                 localised_name = excluded.localised_name,
@@ -388,6 +435,10 @@ class MissionTracker:
                 commodity_count = excluded.commodity_count,
                 kill_count = excluded.kill_count,
                 passenger_count = excluded.passenger_count,
+                passenger_vips = excluded.passenger_vips,
+                passenger_wanted = excluded.passenger_wanted,
+                passenger_type = excluded.passenger_type,
+                passenger_high_maintenance = MAX(active_missions.passenger_high_maintenance, excluded.passenger_high_maintenance),
                 reward_cr = excluded.reward_cr,
                 influence = excluded.influence,
                 reputation = excluded.reputation,
@@ -400,8 +451,9 @@ class MissionTracker:
             (
                 mid, name, loc_name, cat, issuing, target_faction, target_name,
                 dest_sys, dest_stn, dest_settle, commodity, commodity_count,
-                kill_count, passenger_count, reward_cr, influence, reputation,
-                is_wing, expiry_iso, expiry_ts, ev_ts, ev_ts,
+                kill_count, passenger_count, passenger_vips, passenger_wanted,
+                passenger_type, passenger_high_maintenance, reward_cr, influence,
+                reputation, is_wing, expiry_iso, expiry_ts, ev_ts, ev_ts,
             ),
         )
         conn.commit()
@@ -659,6 +711,11 @@ class MissionTracker:
                 "kill_count": kill_count,
                 "kills_done": kills_done,
                 "passenger_count": max(0, _safe_int(r.get("passenger_count"))),
+                "passenger_vips": bool(r.get("passenger_vips")),
+                "passenger_wanted": bool(r.get("passenger_wanted")),
+                "passenger_type": str(r.get("passenger_type") or ""),
+                "passenger_high_maintenance": bool(r.get("passenger_high_maintenance")),
+                "passenger_notes": str(r.get("passenger_notes") or ""),
                 "reward_cr": reward_cr,
                 "influence": str(r.get("influence") or ""),
                 "reputation": str(r.get("reputation") or ""),
@@ -701,6 +758,134 @@ class MissionTracker:
                 "total_remaining_tons": total_remaining_tons,
                 "by_category": by_category,
             },
+        }
+
+    def handle_passenger_comms(self, raw_event: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """
+        Detects passenger `ReceiveText` demands, complaints, scan panics, hostile warnings,
+        or sightseeing beacon updates while passenger missions are active, persisting
+        high-maintenance flags and notes in SQLite.
+        """
+        if not isinstance(raw_event, dict):
+            return None
+        if str(raw_event.get("event") or "").strip().lower() not in ("receivetext", ""):
+            return None
+        summary = self.get_active_passenger_summary()
+        if not summary:
+            return None
+
+        sender_raw = str(raw_event.get("From") or "").strip()
+        sender_loc = str(raw_event.get("From_Localised") or sender_raw).strip()
+        msg_raw = str(raw_event.get("Message") or "").strip()
+        msg_loc = str(raw_event.get("Message_Localised") or msg_raw).strip()
+        blob = f"{sender_raw} {sender_loc} {msg_raw} {msg_loc}".lower()
+        if not blob.strip():
+            return None
+
+        active_pax = summary["missions"]
+        sender_low = f"{sender_raw} {sender_loc}".lower()
+        matched_ids: List[int] = []
+        for pm in active_pax:
+            tname = str(pm.get("target_name") or "").strip().lower()
+            ifac = str(pm.get("issuing_faction") or "").strip().lower()
+            if (tname and tname in sender_low) or (ifac and len(ifac) >= 4 and ifac in sender_low):
+                matched_ids.append(int(pm["mission_id"]))
+
+        is_pax_token = ("$passenger" in blob) or ("passenger" in sender_low) or bool(matched_ids)
+        demand_kw = ("demand", "divert", "detour", "luxury", "domestic appliances", "wine", "consumer technology", "pick up", "stop off")
+        complaint_kw = ("unhappy", "miserable", "eject", "disappointed", "outraged", "fed up", "delay", "rough", "hull damage", "taking too long")
+        scan_kw = ("scanned", "authorities", "security scan", "do not get scanned", "police", "watch out for scans")
+        hostile_kw = ("assassins", "hostile", "coming for me", "after us", "sent ships", "bounty hunter")
+        beacon_kw = ("beacon", "sightseeing", "tourist", "lovely view", "take us home", "return to", "next destination")
+
+        kind = ""
+        if any(k in blob for k in scan_kw):
+            kind = "scan_panic"
+        elif any(k in blob for k in demand_kw):
+            kind = "demand"
+        elif any(k in blob for k in complaint_kw):
+            kind = "complaint"
+        elif any(k in blob for k in hostile_kw):
+            kind = "hostile_warning"
+        elif any(k in blob for k in beacon_kw):
+            kind = "beacon_update"
+
+        if not kind:
+            return None
+        if not is_pax_token and kind not in ("demand", "complaint", "beacon_update"):
+            return None
+        if not is_pax_token and str(raw_event.get("Channel") or "").strip().lower() not in ("npc", "player", ""):
+            return None
+
+        target_ids = matched_ids or [int(m["mission_id"]) for m in active_pax]
+        note_snippet = (msg_loc or msg_raw)[:140].strip()
+        if kind in ("demand", "complaint", "scan_panic"):
+            ev_ts = _parse_event_ts(raw_event, self._clock)
+            with self._lock:
+                conn = self._open_conn()
+                try:
+                    for mid in target_ids:
+                        conn.execute(
+                            """
+                            UPDATE active_missions
+                            SET passenger_high_maintenance = 1,
+                                passenger_notes = ?,
+                                updated_ts = ?
+                            WHERE mission_id = ?
+                            """,
+                            (f"{kind}: {note_snippet}"[:180], ev_ts, mid),
+                        )
+                    conn.commit()
+                finally:
+                    conn.close()
+            summary = self.get_active_passenger_summary() or summary
+
+        return {
+            "kind": kind,
+            "sender": sender_loc or "Passenger",
+            "message": note_snippet,
+            "total_passengers": summary["total_passengers"],
+            "has_wanted": summary["has_wanted"],
+            "has_vips": summary["has_vips"],
+            "has_high_maintenance": summary["has_high_maintenance"],
+            "passenger_types": summary["passenger_types"],
+        }
+
+    def get_active_passenger_summary(self) -> Optional[Dict[str, Any]]:
+        """Returns a compact summary of all active (non-failed, non-expired) passenger missions, or None."""
+        snap = self.build_snapshot()
+        pax = [
+            m for m in (snap.get("missions") or [])
+            if m.get("category") == "passenger"
+            and not m.get("is_failed")
+            and not m.get("is_expired")
+        ]
+        if not pax:
+            return None
+        total_pax = sum(max(0, int(m.get("passenger_count") or 0)) for m in pax)
+        has_wanted = any(bool(m.get("passenger_wanted")) for m in pax)
+        has_vips = any(bool(m.get("passenger_vips")) for m in pax)
+        has_hm = any(bool(m.get("passenger_high_maintenance")) for m in pax)
+        p_types = list(dict.fromkeys(str(m.get("passenger_type") or "").strip() for m in pax if str(m.get("passenger_type") or "").strip()))
+        notes = list(dict.fromkeys(str(m.get("passenger_notes") or "").strip() for m in pax if str(m.get("passenger_notes") or "").strip()))
+        dests = list(dict.fromkeys(
+            f"{m.get('destination_station')} ({m.get('destination_system')})"
+            if m.get("destination_station") and m.get("destination_system")
+            else str(m.get("destination_system") or m.get("destination_station") or "").strip()
+            for m in pax
+            if (m.get("destination_system") or m.get("destination_station"))
+        ))
+        return {
+            "mission_count": len(pax),
+            "total_passengers": total_pax,
+            "has_wanted": has_wanted,
+            "has_vips": has_vips,
+            "has_high_maintenance": has_hm,
+            "clean_only": not has_wanted,
+            "passenger_types": p_types,
+            "notes": notes[:4],
+            "destinations": dests[:4],
+            "missions": pax,
         }
 
     def format_active_missions_for_prompt(
@@ -750,6 +935,19 @@ class MissionTracker:
             head = f"{title} {' '.join(tags)}".strip() if tags else title
 
             bits: List[str] = []
+            if m.get("category") == "passenger":
+                p_cnt = max(0, int(m.get("passenger_count") or 0))
+                p_flags: List[str] = []
+                if m.get("passenger_vips"):
+                    p_flags.append("VIP")
+                p_flags.append("WANTED/ILLEGAL" if m.get("passenger_wanted") else "clean")
+                p_type = str(m.get("passenger_type") or "").strip()
+                p_desc = f"{p_cnt}x {' '.join(p_flags)}" if p_cnt > 0 else " ".join(p_flags)
+                if p_type:
+                    p_desc += f" {p_type}"
+                if m.get("passenger_high_maintenance"):
+                    p_desc += " [high-maintenance]"
+                bits.append(p_desc)
             target_name = str(m.get("target_name") or "").strip()
             target_fac = str(m.get("target_faction") or "").strip()
             if target_name and target_name.lower() not in title.lower():
@@ -795,3 +993,113 @@ class MissionTracker:
 
         more = f" (+{len(active) - limit} more)" if len(active) > limit else ""
         return f"ACTIVE MISSIONS ({len(active)}): " + "; ".join(formatted) + more
+
+    def get_next_mission_target(
+        self,
+        current_system: str = "",
+        current_station: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Selects the best next active mission destination for course plotting,
+        prioritizing off-system destinations over the Commander's current system,
+        then ready-for-turn-in missions, then earliest expiry.
+        """
+        snap = self.build_snapshot()
+        active = [
+            m for m in (snap.get("missions") or [])
+            if not m.get("is_failed")
+            and not m.get("is_expired")
+            and str(m.get("destination_system") or "").strip()
+        ]
+        if not active:
+            return None
+
+        cur_sys_low = str(current_system or "").strip().lower()
+
+        def _plot_key(m: Dict[str, Any]) -> Tuple[int, int, float, float, int]:
+            d_sys = str(m.get("destination_system") or "").strip()
+            off_system = (d_sys.lower() != cur_sys_low) if cur_sys_low else True
+            exp_ts = float(m.get("expiry_ts") or 0.0)
+            return (
+                0 if off_system else 1,
+                0 if m.get("ready") else 1,
+                exp_ts if exp_ts > 0.0 else float("inf"),
+                -float(m.get("updated_ts") or 0.0),
+                int(m["mission_id"]),
+            )
+
+        active.sort(key=_plot_key)
+        best = active[0]
+        best_sys = str(best.get("destination_system") or "").strip()
+        best_off_system = (best_sys.lower() != cur_sys_low) if cur_sys_low else True
+        all_target_systems: List[str] = []
+        seen_sys = set()
+        for m in active:
+            ds = str(m.get("destination_system") or "").strip()
+            if ds and ds.lower() not in seen_sys:
+                seen_sys.add(ds.lower())
+                all_target_systems.append(ds)
+        return {
+            "destination_system": best_sys,
+            "destination_station": str(best.get("destination_station") or best.get("destination_settlement") or "").strip(),
+            "mission_id": int(best["mission_id"]),
+            "title": str(best.get("title") or "Mission").strip(),
+            "ready": bool(best.get("ready")),
+            "off_system": bool(best_off_system),
+            "all_target_systems": all_target_systems,
+        }
+
+    def resolve_destination_query(
+        self,
+        query: str,
+        current_system: str = "",
+        current_station: str = "",
+    ) -> Optional[Tuple[str, Optional[str]]]:
+        """
+        Resolves a routing query directly against active MissionTracker rows:
+        1. Exact active mission destination_system (prevents POI/log hijack).
+        2. Exact active mission destination_station / destination_settlement.
+        3. Generic 'next mission target' phrases.
+        """
+        q = str(query or "").strip().lower()
+        if not q:
+            return None
+        snap = self.build_snapshot()
+        active = [
+            m for m in (snap.get("missions") or [])
+            if not m.get("is_failed")
+            and not m.get("is_expired")
+            and str(m.get("destination_system") or "").strip()
+        ]
+        if not active:
+            return None
+
+        # 1. Exact active mission destination system
+        for m in active:
+            d_sys = str(m.get("destination_system") or "").strip()
+            if d_sys.lower() == q:
+                return d_sys, None
+
+        # 2. Exact active mission destination station / settlement
+        for m in active:
+            d_sys = str(m.get("destination_system") or "").strip()
+            d_stn = str(m.get("destination_station") or "").strip()
+            d_set = str(m.get("destination_settlement") or "").strip()
+            if d_stn and d_stn.lower() == q:
+                return d_sys, d_stn
+            if d_set and d_set.lower() == q:
+                return d_sys, d_set
+
+        # 3. Generic "next mission target" phrase
+        if re.fullmatch(
+            r"(?:the\s+|our\s+|my\s+)?(?:next|current|active)?\s*missions?(?:\s+(?:target|destination|system|waypoint|objective|stop|leg))?",
+            q,
+        ):
+            nxt = self.get_next_mission_target(
+                current_system=current_system,
+                current_station=current_station,
+            )
+            if nxt and nxt.get("destination_system"):
+                return str(nxt["destination_system"]), f"Mission: {nxt['title']}"
+
+        return None

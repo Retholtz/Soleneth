@@ -734,5 +734,370 @@ class TestBackpackTelemetryAndStationProtocolFilter(unittest.TestCase):
             self.assertEqual(len(dispatched), 2)
 
 
+class TestCombatCargoSuppressionAndExpandedKnowledgeDecks(unittest.TestCase):
+    def test_combat_weapons_deployed_suppresses_cargo_but_mining_allows_it(self):
+        from core.game_extensions import load_bundled_submodule
+
+        ext_mod = load_bundled_submodule("elite_dangerous", "extension")
+        ext = load_bundled_extension("elite_dangerous")
+
+        # Pure combat loadout
+        c_cls = ext_mod.classify_ship_hardpoints([
+            {"Slot": "LargeHardpoint1", "Item": "hpt_multicannon_gimbal_large"},
+            {"Slot": "TinyHardpoint1", "Item": "hpt_heatsinklauncher_turret_tiny"},
+            {"Slot": "Slot04_Size5", "Item": "int_passengercabin_size5_class2"},
+        ])
+        self.assertTrue(c_cls["has_weapons"])
+        self.assertFalse(c_cls["has_mining_tools"])
+        self.assertTrue(c_cls["has_passenger_cabin"])
+
+        # Mining-only loadout
+        m_cls = ext_mod.classify_ship_hardpoints([
+            {"Slot": "MediumHardpoint1", "Item": "hpt_mininglaser_fixed_medium"},
+            {"Slot": "MediumHardpoint2", "Item": "hpt_mining_abrblstr_fixed_medium"},
+        ])
+        self.assertFalse(m_cls["has_weapons"])
+        self.assertTrue(m_cls["has_mining_tools"])
+
+        # Combat ship with hardpoints deployed in normal space -> combat mode + suppress cargo
+        combat_st = {
+            "star_system": "Lave",
+            "hardpoints_deployed": True,
+            "analysis_mode": False,
+            "has_weapons": True,
+            "has_mining_tools": False,
+            "docked": False,
+            "supercruise": False,
+            "on_foot": False,
+            "in_srv": False,
+            "cargo_count": 20,
+            "cargo_items": [{"name": "Gold", "count": 20}],
+        }
+        self.assertTrue(ext.is_combat_weapons_deployed(combat_st))
+        c_ctx = ext.describe_chitchat_context(combat_st)
+        self.assertEqual(c_ctx["context_mode"], "combat")
+        self.assertTrue(c_ctx["suppress_cargo_grounding"])
+        self.assertTrue(c_ctx["suppress_route_grounding"])
+
+        gm = MagicMock()
+        gm.get_profile.return_value = {"display_name": "Elite Dangerous", "chitchat_history": [], "chitchat_deck_usage": {}}
+        gm.get_callsign.return_value = "Commander"
+        gm.get_chitchat_deck_usage.return_value = {}
+        gm.is_character_roster_enabled.return_value = False
+        gm.get_ship_pet_settings.return_value = {"enabled": False}
+        gm.active_extensions = {"elite_dangerous": ext}
+        gm.active_telemetry_adapter = None
+
+        mgr = CompanionChitChatManager(gm, engine=None)
+        mgr.stop()
+        prompt = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Weapons HOT",
+            {
+                "frequency": "occasional",
+                "allow_profanity": False,
+                "emotive_voice": False,
+                "topic_jokes": False,
+                "topic_facts": False,
+                "topic_relevant": True,
+                "topic_pop_culture": False,
+            },
+            banter_angle="goal_checkin",
+            state_snapshot=combat_st,
+            ext_ctx=c_ctx,
+        )
+        self.assertIn("ACTIVE COMBAT / WEAPONS DEPLOYED RULE", prompt)
+        self.assertNotIn("LIVE CARGO HOLD", prompt)
+        self.assertNotIn("Gold x20", prompt)
+
+        # Mining-only ship with hardpoints deployed -> NOT combat mode
+        mining_st = dict(combat_st, has_weapons=False, has_mining_tools=True)
+        self.assertFalse(ext.is_combat_weapons_deployed(mining_st))
+
+        # Dual-role ship in Analysis Mode -> NOT combat mode; in Combat Mode -> combat mode
+        dual_analysis = dict(combat_st, has_weapons=True, has_mining_tools=True, analysis_mode=True)
+        dual_combat = dict(dual_analysis, analysis_mode=False)
+        self.assertFalse(ext.is_combat_weapons_deployed(dual_analysis))
+        self.assertTrue(ext.is_combat_weapons_deployed(dual_combat))
+
+    def test_expanded_decks_rotate_all_four_fact_buckets_and_avoid_cliches(self):
+        mod_path = pathlib.Path("assets/game_modules/elite_dangerous/module.json")
+        raw_txt = mod_path.read_text(encoding="utf-8")
+        self.assertNotIn("polishing chrome", raw_txt.lower())
+        self.assertNotIn("kessel run", raw_txt.lower())
+        ok, sanitized, msg = validate_game_module(json.loads(raw_txt))
+        self.assertTrue(ok, msg)
+        self.assertGreaterEqual(len(sanitized["chitchat_lore_topics"]), 100)
+        self.assertGreaterEqual(len(sanitized["chitchat_community_topics"]), 50)
+        self.assertGreaterEqual(len(sanitized["chitchat_realworld_trivia_topics"]), 90)
+        self.assertGreaterEqual(len(sanitized["chitchat_earth_history_topics"]), 50)
+        self.assertGreaterEqual(len(sanitized["chitchat_joke_topics"]), 85)
+        self.assertGreaterEqual(len(sanitized["chitchat_pop_culture_topics"]), 85)
+        self.assertIn("combat", sanitized["chitchat_context_decks"])
+        self.assertIn("passengers", sanitized["chitchat_context_decks"])
+
+        # Verify 4-way fact sub-deck rotation covers all 4 tags in 4 consecutive draws
+        fake_mod = {
+            "chitchat_lore_topics": ["L1"],
+            "chitchat_community_topics": ["C1"],
+            "chitchat_realworld_trivia_topics": ["R1"],
+            "chitchat_earth_history_topics": ["E1"],
+        }
+        gm = GameManager.__new__(GameManager)
+        gm._lock = threading.RLock()
+        gm.data = {"active_profile": "elite_dangerous_64", "profiles": {"elite_dangerous_64": {"chitchat_history": [], "chitchat_deck_usage": {}}}}
+        gm._save_profiles = lambda data, target_game_id=None: None
+        mgr = CompanionChitChatManager(gm, engine=None)
+        mgr.stop()
+        settings = {
+            "frequency": "occasional",
+            "allow_profanity": False,
+            "emotive_voice": False,
+            "topic_jokes": False,
+            "topic_facts": True,
+            "topic_relevant": False,
+            "topic_pop_culture": False,
+        }
+        tags = set()
+        with patch("core.game_modules.get_module_for_game", return_value=fake_mod):
+            for _ in range(5):
+                ang, seed = mgr._pick_idle_banter_angle(settings, game_id="elite_dangerous_64")
+                self.assertEqual(ang, "fact")
+                tags.add(seed.split("]", 1)[0] + "]")
+        self.assertEqual(
+            tags,
+            {"[LORE]", "[COMMUNITY & GALAXY]", "[REAL-WORLD SPACE/SCIENCE]", "[OLD EARTH HISTORY]", "[FREE-ROAM]"},
+        )
+
+        # Verify semantic keyword overlap deprioritizes recently discussed topics
+        picked_first = []
+        with mgr._lock:
+            picked_first.append(
+                mgr._draw_from_deck_locked(
+                    "elite_dangerous_64",
+                    "semtest",
+                    [
+                        "Thargoid Titans attacking Sol defenses",
+                        "Ancient Polynesian celestial wayfinding across Pacific swells",
+                    ],
+                    avoid_blob="we just talked about thargoid titans invading defenses last hour",
+                    deck_usage={},
+                )
+            )
+        self.assertIn("Polynesian", picked_first[0])
+
+    def test_locked_nav_destination_grounding_and_supercruise_station_guard(self):
+        from core.telemetry.declarative import DeclarativeFileTelemetryAdapter
+
+        mod_data = json.loads(pathlib.Path("assets/game_modules/elite_dangerous/module.json").read_text(encoding="utf-8"))
+        # 1. DeclarativeTelemetryAdapter reads Destination.Name_Localised -> Destination.Name and surfaces it in summary
+        with tempfile.TemporaryDirectory() as tmp:
+            status_path = pathlib.Path(tmp) / "Status.json"
+            status_path.write_text(json.dumps({
+                "Flags": 16,  # supercruise
+                "Destination": {"System": 12345, "Body": 2, "Name": "Robigo Mines"},
+            }), encoding="utf-8")
+            with patch("core.game_modules.get_module_for_game", return_value=mod_data):
+                adp = DeclarativeFileTelemetryAdapter(
+                    "elite_dangerous_64",
+                    {"display_name": "Elite Dangerous", "module_id": "elite_dangerous"},
+                    journal_dir=tmp,
+                )
+            adp.telemetry_dir = tmp
+            adp.status_file_path = str(status_path)
+            adp._poll_status_file()
+            st = adp.get_state()
+            self.assertEqual(st.get("destination_name"), "Robigo Mines")
+            summary = adp.get_summary_prompt_context()
+            self.assertIn("- Locked Destination: Robigo Mines", summary)
+
+            # Prefer Name_Localised when present
+            status_path.write_text(json.dumps({
+                "Flags": 16,
+                "Destination": {"System": 12345, "Body": 2, "Name": "$STATION_RAW;", "Name_Localised": "Robigo Mines"},
+            }), encoding="utf-8")
+            adp._poll_status_file()
+            self.assertEqual(adp.get_state().get("destination_name"), "Robigo Mines")
+
+        # 2. CompanionChitChatManager surfaces Robigo Mines in route grounding, event context, and prompt (no screen peek)
+        ext = load_bundled_extension("elite_dangerous")
+        gm = MagicMock()
+        gm.get_profile.return_value = {"display_name": "Elite Dangerous", "chitchat_history": [], "chitchat_deck_usage": {}}
+        gm.get_callsign.return_value = "Commander"
+        gm.get_chitchat_deck_usage.return_value = {}
+        gm.is_character_roster_enabled.return_value = False
+        gm.get_ship_pet_settings.return_value = {"enabled": False}
+        gm.ed_plotter = None
+        gm.active_extensions = {"elite_dangerous": ext}
+        gm.active_telemetry_adapter = None
+
+        mgr = CompanionChitChatManager(gm, engine=None)
+        mgr.stop()
+        sc_state = {
+            "star_system": "Robigo",
+            "supercruise": True,
+            "docked": False,
+            "destination_name": "Robigo Mines",
+            "route_destination": None,
+            "route_jumps": 0,
+        }
+        route_g = mgr._format_live_route_grounding(sc_state)
+        self.assertIn("Locked Nav Destination (Status.json): Robigo Mines", route_g)
+        self.assertIn("STRICT DESTINATION ACCURACY", route_g)
+        self.assertIn("Robigo Mines", route_g)
+
+        ev_ctx = mgr._enrich_event_context("FSDJump", {"StarSystem": "Robigo"}, sc_state)
+        self.assertIn("LockedDestination=Robigo Mines", ev_ctx)
+
+        prompt = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Cruising through supercruise in Robigo toward locked destination Robigo Mines",
+            {
+                "frequency": "occasional",
+                "allow_profanity": False,
+                "emotive_voice": False,
+                "topic_jokes": False,
+                "topic_facts": False,
+                "topic_relevant": True,
+                "topic_pop_culture": False,
+            },
+            banter_angle="goal_checkin",
+            state_snapshot=sc_state,
+        )
+        self.assertIn("Locked Nav Destination (Status.json): Robigo Mines", prompt)
+        self.assertIn("LOCKED NAV DESTINATION: Robigo Mines", prompt)
+
+        # 3. extension._resolve_live_station_context ignores stale ambient_radio station while in supercruise
+        prev_radio = ext.ambient_radio
+        try:
+            ext.ambient_radio = SimpleNamespace(
+                _lock=threading.RLock(),
+                _ctx={"station_name": "Hauser's Reach", "station_type": "Coriolis"},
+            )
+            st_name, st_type = ext._resolve_live_station_context({"supercruise": True, "station": "", "station_type": ""})
+            self.assertEqual((st_name, st_type), ("", ""))
+            ext_g = ext.describe_chitchat_grounding(sc_state)
+            self.assertIn("LOCKED NAV DESTINATION: Robigo Mines", ext_g)
+            self.assertNotIn("Hauser's Reach", ext_g)
+        finally:
+            ext.ambient_radio = prev_radio
+
+    def test_free_roam_and_batched_web_discovery_settings_cache_dedup_and_ui(self):
+        from core.gui_bridge import GuiBridge
+
+        # 1. Settings persistence (default True, toggleable to False, preserved across pause/resume)
+        profile_store = {"display_name": "Elite Dangerous", "chitchat_history": [], "chitchat_deck_usage": {}}
+        gm = GameManager.__new__(GameManager)
+        gm._lock = threading.RLock()
+        gm.data = {"active_profile": "elite_dangerous_64", "profiles": {"elite_dangerous_64": profile_store}}
+        gm._save_profiles = lambda data, target_game_id=None: None
+
+        self.assertTrue(gm.get_chitchat_settings("elite_dangerous_64")["topic_web_discovery"])
+        gm.set_chitchat_settings("elite_dangerous_64", frequency="occasional", topic_web_discovery=False)
+        self.assertFalse(gm.get_chitchat_settings("elite_dangerous_64")["topic_web_discovery"])
+        gm.set_chitchat_paused("elite_dangerous_64", True)
+        self.assertFalse(gm.get_chitchat_settings("elite_dangerous_64")["topic_web_discovery"])
+        gm.set_chitchat_paused("elite_dangerous_64", False)
+        self.assertFalse(gm.get_chitchat_settings("elite_dangerous_64")["topic_web_discovery"])
+
+        # Companion bridge update_chatter_settings accepts topic_web_discovery
+        gb = GuiBridge.__new__(GuiBridge)
+        gb.game_mgr = gm
+        gb._engine = None
+        gb._companion_server = None
+        gb._is_shutting_down = False
+        gb._js_event_queue = SimpleNamespace(put_nowait=lambda x: None)
+        gb._ensure_js_dispatcher = lambda: None
+        gb._get_active_extension_for_game = lambda gid: None
+        gb._broadcast_quick_controls_update = lambda gid: None
+        gb._on_engine_event = lambda *a, **kw: None
+        gb.get_game_callout_toggles = lambda gid: []
+        gb.get_game_ambient_radio_settings = lambda gid: {"frequency": "off"}
+        gb._collect_chatter_settings_snapshot = lambda gid: {"ok": True, "chitchat": gm.get_chitchat_settings(gid)}
+        upd = gb._handle_companion_action(
+            "update_chatter_settings",
+            {"game_id": "elite_dangerous_64", "chitchat": {"topic_web_discovery": True}},
+        )
+        self.assertTrue(upd["ok"])
+        self.assertTrue(upd["chitchat"]["topic_web_discovery"])
+
+        # 2. JSON parser handles fenced/plain arrays and drops malformed entries
+        parsed_fenced = CompanionChitChatManager._parse_web_discovery_json(
+            '```json\n[{"category":"space_news","headline":"JWST spots rogue world","detail":"Astronomers imaged a cold drifting planet."},{"headline":"Missing detail"}]\n```'
+        )
+        self.assertEqual(len(parsed_fenced), 1)
+        self.assertEqual(parsed_fenced[0]["headline"], "JWST spots rogue world")
+        self.assertEqual(CompanionChitChatManager._parse_web_discovery_json("not json at all"), [])
+
+        # 3. Batched cache: 1 fetch serves multiple unseen items, dedupes against history, respects toggle off
+        fetch_calls = []
+        batch_data = [
+            {"category": "community", "headline": "Trailblazers Bridge Opens", "detail": "Commanders finished a new outpost link."},
+            {"category": "on_this_day", "headline": "Apollo 8 Lunar Orbit", "detail": "Humans orbited the Moon on Christmas Eve."},
+            {"category": "space_news", "headline": "Solar Probe Record Pass", "detail": "Parker Solar Probe set a new speed mark."},
+        ]
+
+        def _fake_fetcher(gid, prof):
+            fetch_calls.append(gid)
+            return list(batch_data)
+
+        mgr = CompanionChitChatManager(gm, engine=None, web_discovery_fetcher=_fake_fetcher)
+        mgr.stop()
+        st_off = {"frequency": "occasional", "topic_web_discovery": False}
+        self.assertIsNone(mgr._fetch_web_discovery_item("elite_dangerous_64", st_off))
+        self.assertEqual(len(fetch_calls), 0)
+
+        st_on = {"frequency": "occasional", "topic_web_discovery": True}
+        item1 = mgr._fetch_web_discovery_item("elite_dangerous_64", st_on)
+        self.assertEqual(item1["headline"], "Trailblazers Bridge Opens")
+        self.assertEqual(len(fetch_calls), 1)
+        gm.record_chitchat_history("elite_dangerous_64", f"web_discovery: {item1['headline']}")
+
+        item2 = mgr._fetch_web_discovery_item("elite_dangerous_64", st_on)
+        self.assertEqual(item2["headline"], "Apollo 8 Lunar Orbit")
+        self.assertEqual(len(fetch_calls), 1)  # served from cache!
+
+        # Error backoff returns None cleanly without raising
+        def _boom_fetcher(gid, prof):
+            raise RuntimeError("offline")
+
+        mgr_err = CompanionChitChatManager(gm, engine=None, web_discovery_fetcher=_boom_fetcher)
+        mgr_err.stop()
+        self.assertIsNone(mgr_err._fetch_web_discovery_item("elite_dangerous_64", st_on))
+
+        # 4. Prompt formatting for OPEN-ENDED CREATIVE FLEX and LIVE WEB DISCOVERY
+        gm.active_extensions = {}
+        gm.active_telemetry_adapter = None
+        full_settings = gm.get_chitchat_settings("elite_dangerous_64")
+        p_free = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Cruising",
+            full_settings,
+            banter_angle="fact",
+            theme_seed="[FREE-ROAM] an obscure NASA mission save",
+            state_snapshot={},
+        )
+        self.assertIn("OPEN-ENDED CREATIVE FLEX", p_free)
+        self.assertIn("obscure NASA mission save", p_free)
+
+        p_web = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Cruising",
+            full_settings,
+            banter_angle="web_discovery",
+            web_item=item2,
+            state_snapshot={},
+        )
+        self.assertIn("LIVE WEB DISCOVERY", p_web)
+        self.assertIn("Apollo 8 Lunar Orbit", p_web)
+        self.assertIn("NEVER say 'I searched the web'", p_web)
+
+        # 5. UI parity markers
+        self.assertIn('id="chk-game-chitchat-web-discovery"', pathlib.Path("ui/static/index.html").read_text(encoding="utf-8"))
+        self.assertIn("chk-game-chitchat-web-discovery", pathlib.Path("ui/static/games_tab.js").read_text(encoding="utf-8"))
+        self.assertIn("chitchat_topic_web_discovery", pathlib.Path("ui/static/games_tab.js").read_text(encoding="utf-8"))
+        self.assertIn("['topic_web_discovery', '🌐 Web Discovery']", pathlib.Path("assets/game_modules/elite_dangerous/companion.html").read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

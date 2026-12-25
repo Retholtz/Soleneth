@@ -947,6 +947,176 @@
       display: none !important;
     }
 
+    /* Native HUD Notes Tab (Checkable Bullet Notes) */
+    .hud-notes-pane {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      margin-top: 6px;
+      flex-direction: column;
+      gap: 6px;
+      overflow: hidden;
+    }
+
+    body.hud-tab-notes.mode-normal .normal-exchange-pane,
+    body.hud-tab-notes.mode-max .transcript-pane,
+    body.hud-tab-notes.mode-normal .hud-module-pane,
+    body.hud-tab-notes.mode-max .hud-module-pane,
+    body.hud-tab-notes.mode-max .hud-chat-form {
+      display: none !important;
+    }
+
+    body.hud-tab-notes.mode-normal .hud-notes-pane,
+    body.hud-tab-notes.mode-max .hud-notes-pane {
+      display: flex;
+    }
+
+    .hud-notes-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 0 2px;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .hud-notes-header-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+
+    .hud-notes-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .hud-notes-act-btn {
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-secondary);
+      border-radius: 4px;
+      padding: 1px 6px;
+      font-size: 9.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .hud-notes-act-btn:hover {
+      background: rgba(255, 255, 255, 0.12);
+      color: var(--text-main);
+    }
+
+    .hud-notes-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-right: 2px;
+    }
+
+    .hud-note-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 11px;
+      line-height: 1.3;
+      color: var(--text-main);
+    }
+
+    .hud-note-item.checked .hud-note-text {
+      text-decoration: line-through;
+      color: var(--text-muted);
+      opacity: 0.7;
+    }
+
+    .hud-note-chk {
+      margin-top: 2px;
+      accent-color: var(--accent, #00d2ff);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .hud-note-text {
+      flex: 1;
+      word-break: break-word;
+    }
+
+    .hud-note-del {
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11px;
+      cursor: pointer;
+      padding: 0 2px;
+      line-height: 1;
+      opacity: 0.65;
+    }
+
+    .hud-note-del:hover {
+      opacity: 1;
+      color: #ef476f;
+    }
+
+    .hud-notes-empty {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      text-align: center;
+      padding: 14px 8px;
+      opacity: 0.8;
+    }
+
+    .hud-note-add-form {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    .hud-note-input {
+      flex: 1;
+      min-width: 0;
+      border-radius: 5px;
+      border: 1px solid var(--border-input, rgba(255, 255, 255, 0.14));
+      background: var(--bg-input, rgba(0, 0, 0, 0.25));
+      color: var(--text-main);
+      padding: 4px 7px;
+      font-size: 11px;
+      outline: none;
+    }
+
+    .hud-note-input:focus {
+      border-color: var(--accent, #00d2ff);
+    }
+
+    .hud-note-add-btn {
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text-main);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 3px 9px;
+      cursor: pointer;
+    }
+
+    .hud-note-add-btn:hover {
+      background: var(--accent, #00d2ff);
+      color: #0b101b;
+    }
+
     .hud-tab-bar {
       display: none;
       align-items: center;
@@ -1089,6 +1259,27 @@
     <!-- Agnostic Sandboxed Module HUD Pane (Normal & Max Modes when custom HUD tab active) -->
     <div class="hud-module-pane no-drag" id="hudModulePane">
       <iframe id="hudModuleFrame" class="hud-module-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" allowtransparency="true"></iframe>
+    </div>
+
+    <!-- Native HUD Notes Tab (Checkable Bullet Notes synced with voice scratchpad) -->
+    <div class="hud-notes-pane no-drag" id="hudNotesPane">
+      <div class="hud-notes-header">
+        <div class="hud-notes-header-left">
+          <span>📝 NOTES</span>
+          <span id="hudNotesCount" style="font-weight:500;color:var(--text-muted);"></span>
+        </div>
+        <div class="hud-notes-actions">
+          <button type="button" class="hud-notes-act-btn" id="hudNotesClearDoneBtn" title="Remove checked notes">Clear Done</button>
+          <button type="button" class="hud-notes-act-btn" id="hudNotesClearAllBtn" title="Clear all notes">Clear</button>
+        </div>
+      </div>
+      <div class="hud-notes-list" id="hudNotesList">
+        <div class="hud-notes-empty">No notes yet. Ask Soleneth to jot something down or add one below.</div>
+      </div>
+      <form class="hud-note-add-form" id="hudNoteForm">
+        <input type="text" class="hud-note-input" id="hudNoteInput" placeholder="Add bullet note..." autocomplete="off" />
+        <button type="submit" class="hud-note-add-btn" title="Add note">+</button>
+      </form>
     </div>
 
     <!-- Max Mode: Chat Text Input Form (Large HUD Only, above HUD Tab Bar) -->
@@ -1991,6 +2182,16 @@
         if (userPrompt && state !== "speaking") {
           updateNormalUserText(userPrompt, state);
         }
+
+        // Only display "Thinking..." in Normal mode once the LLM is actually invoked
+        if (state === "thinking" && normalTurnState === "listening" && !normalAgentHasChunk && normalAgentText) {
+          normalAgentText.innerHTML = renderMarkdown("Thinking...");
+        } else if ((state === "standby" || state === "listening") && normalTurnState === "listening" && !normalAgentHasChunk) {
+          if (normalAgentText && normalAgentText.innerText.trim() === "Thinking...") {
+            normalAgentText.innerHTML = "";
+          }
+          normalTurnState = "done";
+        }
       }
 
       // =========================================================================
@@ -2028,7 +2229,7 @@
           normalUserText.innerText = cleanUser ? `"${cleanUser}"` : '"Listening for speech..."';
         }
         if (normalAgentText) {
-          normalAgentText.innerHTML = renderMarkdown("Thinking...");
+          normalAgentText.innerHTML = "";
           normalAgentText.classList.remove("interrupted");
           normalAgentText.scrollTop = 0;
         }
@@ -2402,6 +2603,7 @@
           mountedHudGameId &&
           hudTabsMeta.length > 0 &&
           activeHudTab !== "chat" &&
+          activeHudTab !== "notes" &&
           (currentMode === "normal" || currentMode === "max")
         );
         if (!shouldPoll) {
@@ -2420,14 +2622,118 @@
         if (chatBtn) chatBtn.classList.add("has-unread");
       }
 
+      let hudNotesRaw = "";
+      let hudNotesItems = [];
+
+      function parseHudNotes(rawText) {
+        const lines = String(rawText || "").split(/\r?\n/);
+        const items = [];
+        for (const ln of lines) {
+          const s = ln.trim();
+          if (!s) continue;
+          const m = /^[-*]\s*\[([ xX])\]\s*(.*)$/.exec(s);
+          if (m) {
+            items.push({ checked: m[1].toLowerCase() === "x", text: m[2].trim() });
+          } else {
+            items.push({ checked: false, text: s.replace(/^[-*]\s+/, "").trim() });
+          }
+        }
+        return items.filter((it) => it.text);
+      }
+
+      function serializeHudNotes(items) {
+        return (items || []).map((it) => `- [${it.checked ? "x" : " "}] ${it.text}`).join("\n");
+      }
+
+      function renderHudNotes() {
+        const listEl = document.getElementById("hudNotesList");
+        const countEl = document.getElementById("hudNotesCount");
+        if (!listEl) return;
+        const doneCount = hudNotesItems.filter((it) => it.checked).length;
+        if (countEl) {
+          countEl.textContent = hudNotesItems.length ? `(${doneCount}/${hudNotesItems.length})` : "";
+        }
+        if (!hudNotesItems.length) {
+          listEl.innerHTML = `<div class="hud-notes-empty">No notes yet. Ask Soleneth to jot something down or add one below.</div>`;
+          return;
+        }
+        listEl.innerHTML = "";
+        hudNotesItems.forEach((item, idx) => {
+          const row = document.createElement("div");
+          row.className = "hud-note-item" + (item.checked ? " checked" : "");
+          const chk = document.createElement("input");
+          chk.type = "checkbox";
+          chk.className = "hud-note-chk";
+          chk.checked = Boolean(item.checked);
+          chk.addEventListener("change", () => {
+            hudNotesItems[idx].checked = Boolean(chk.checked);
+            persistHudNotes();
+          });
+          const txt = document.createElement("span");
+          txt.className = "hud-note-text";
+          txt.textContent = item.text;
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "hud-note-del";
+          del.textContent = "✕";
+          del.title = "Delete note";
+          del.addEventListener("click", () => {
+            hudNotesItems.splice(idx, 1);
+            persistHudNotes();
+          });
+          row.appendChild(chk);
+          row.appendChild(txt);
+          row.appendChild(del);
+          listEl.appendChild(row);
+        });
+      }
+
+      async function loadHudNotes() {
+        try {
+          if (window.pywebview?.api?.get_hud_notes) {
+            const res = await window.pywebview.api.get_hud_notes(mountedHudGameId || gameModeState.game_id || "");
+            if (res && res.success) {
+              hudNotesRaw = String(res.scratchpad || "");
+              hudNotesItems = parseHudNotes(hudNotesRaw);
+              renderHudNotes();
+            }
+          }
+        } catch (err) {
+          console.debug("[HUD NOTES] load error:", err);
+        }
+      }
+
+      async function persistHudNotes() {
+        hudNotesRaw = serializeHudNotes(hudNotesItems);
+        renderHudNotes();
+        try {
+          if (window.pywebview?.api?.save_hud_notes) {
+            await window.pywebview.api.save_hud_notes(mountedHudGameId || gameModeState.game_id || "", hudNotesRaw);
+          }
+        } catch (err) {
+          console.debug("[HUD NOTES] save error:", err);
+        }
+      }
+
+      function markNotesTabUnread() {
+        if (activeHudTab === "notes" || !hudTabBar) return;
+        const nBtn = hudTabBar.querySelector('[data-hud-tab="notes"]');
+        if (nBtn) nBtn.classList.add("has-unread");
+      }
+
       function renderHudTabBarButtons() {
         if (!hudTabBar) return;
         hudTabBar.innerHTML = "";
-        if (!hudTabsMeta.length) {
+        const hasGame = Boolean(hudTabsMeta.length || gameModeState.game_id);
+        if (!hasGame) {
           document.body.classList.remove("has-hud-tabs");
           return;
         }
-        const allTabs = [{ id: "chat", label: "Chat", hide_chat_input: false }, ...hudTabsMeta];
+        const allTabs = [
+          { id: "chat", label: "Chat", hide_chat_input: false },
+          ...hudTabsMeta,
+          { id: "notes", label: "Notes", hide_chat_input: true },
+        ];
         allTabs.forEach((tab) => {
           const btn = document.createElement("button");
           btn.type = "button";
@@ -2436,7 +2742,7 @@
           btn.setAttribute("role", "tab");
           btn.setAttribute("aria-selected", tab.id === activeHudTab ? "true" : "false");
           btn.textContent = tab.label;
-          if (tab.id === "chat") {
+          if (tab.id === "chat" || tab.id === "notes") {
             const dot = document.createElement("span");
             dot.className = "hud-tab-unread-dot";
             btn.appendChild(dot);
@@ -2452,15 +2758,17 @@
 
       function setActiveHudTab(tabId) {
         const target = String(tabId || "chat").trim().toLowerCase();
-        const valid = target === "chat" || hudTabsMeta.some((t) => t.id === target);
+        const valid = target === "chat" || target === "notes" || hudTabsMeta.some((t) => t.id === target);
         const resolved = valid ? target : "chat";
         activeHudTab = resolved;
 
-        const isCustom = resolved !== "chat";
+        const isNotes = resolved === "notes";
+        const isCustom = resolved !== "chat" && !isNotes;
+        document.body.classList.toggle("hud-tab-notes", isNotes);
         document.body.classList.toggle("hud-tab-custom", isCustom);
 
         const tabMeta = hudTabsMeta.find((t) => t.id === resolved);
-        const hideInput = Boolean(isCustom && tabMeta && tabMeta.hide_chat_input);
+        const hideInput = isNotes || Boolean(isCustom && tabMeta && tabMeta.hide_chat_input);
         document.body.classList.toggle("hud-hide-chat-input", hideInput);
         if (hideInput) {
           const chatIn = document.getElementById("hudChatInput");
@@ -2478,13 +2786,15 @@
             const isAct = tid === resolved;
             btn.classList.toggle("active", isAct);
             btn.setAttribute("aria-selected", isAct ? "true" : "false");
-            if (tid === "chat" && isAct) {
+            if ((tid === "chat" || tid === "notes") && isAct) {
               btn.classList.remove("has-unread");
             }
           });
         }
 
-        if (hudModuleFrame && hudModuleFrame.contentWindow && hudPanelLoaded) {
+        if (isNotes) {
+          loadHudNotes();
+        } else if (hudModuleFrame && hudModuleFrame.contentWindow && hudPanelLoaded) {
           try {
             hudModuleFrame.contentWindow.postMessage({
               type: "soleneth:switch_hud_tab",
@@ -2498,8 +2808,9 @@
 
       function cycleHudTab() {
         if (currentMode !== "normal" && currentMode !== "max") return;
-        if (!mountedHudGameId || !hudTabsMeta.length) return;
-        const order = ["chat", ...hudTabsMeta.map((t) => t.id)];
+        const hasGame = Boolean(mountedHudGameId || hudTabsMeta.length || gameModeState.game_id);
+        if (!hasGame) return;
+        const order = ["chat", ...hudTabsMeta.map((t) => t.id), "notes"];
         const idx = order.indexOf(activeHudTab);
         const nextId = order[(idx + 1) % order.length];
         setActiveHudTab(nextId);
@@ -2512,7 +2823,7 @@
         hudTabsMeta = [];
         pendingHudSwitchTab = "";
         activeHudTab = "chat";
-        document.body.classList.remove("has-hud-tabs", "hud-tab-custom", "hud-hide-chat-input");
+        document.body.classList.remove("has-hud-tabs", "hud-tab-custom", "hud-tab-notes", "hud-hide-chat-input");
         if (hudTabBar) hudTabBar.innerHTML = "";
         if (hudModuleFrame) {
           try {
@@ -2717,7 +3028,16 @@
               setNormalAgentResponse(formatted, speakerLabel, isContinuation);
               setMaxAgentResponse(formatted, speakerLabel, true);
               markChatTabUnread();
+            } else if (data.type === "system" || data.type === "tool") {
+              if (data.content && normalTurnState === "listening" && !normalAgentHasChunk) {
+                completeNormalTurn(data.content);
+              }
             }
+          } else if (type === "scratchpad_updated") {
+            hudNotesRaw = String(data.scratchpad || "");
+            hudNotesItems = parseHudNotes(hudNotesRaw);
+            renderHudNotes();
+            markNotesTabUnread();
           } else if (type === "user_speech_stream") {
             if (data.text) {
               updateNormalUserText(data.text);
@@ -2776,6 +3096,52 @@
       // Max Mode Chat Input Form & Focus Handlers
       const hudChatForm = document.getElementById("hudChatForm");
       const hudChatInput = document.getElementById("hudChatInput");
+
+      // Native HUD Notes Form & Focus Handlers
+      const hudNoteForm = document.getElementById("hudNoteForm");
+      const hudNoteInput = document.getElementById("hudNoteInput");
+      const hudNotesClearDoneBtn = document.getElementById("hudNotesClearDoneBtn");
+      const hudNotesClearAllBtn = document.getElementById("hudNotesClearAllBtn");
+
+      if (hudNoteForm) {
+        hudNoteForm.addEventListener("submit", async function(e) {
+          e.preventDefault();
+          e.stopPropagation();
+          const txt = hudNoteInput ? hudNoteInput.value.trim() : "";
+          if (!txt) return;
+          if (hudNoteInput) hudNoteInput.value = "";
+          hudNotesItems.push({ checked: false, text: txt });
+          await persistHudNotes();
+        });
+      }
+      if (hudNoteInput) {
+        hudNoteInput.addEventListener("focus", function() {
+          if (window.pywebview?.api?.set_input_focused) window.pywebview.api.set_input_focused(true);
+        });
+        hudNoteInput.addEventListener("blur", function() {
+          if (window.pywebview?.api?.set_input_focused) window.pywebview.api.set_input_focused(false);
+        });
+        hudNoteInput.addEventListener("keydown", function(e) {
+          if (e.key === "Escape") {
+            hudNoteInput.blur();
+            if (window.pywebview?.api?.set_input_focused) window.pywebview.api.set_input_focused(false);
+          }
+        });
+      }
+      if (hudNotesClearDoneBtn) {
+        hudNotesClearDoneBtn.addEventListener("click", async function(e) {
+          e.stopPropagation();
+          hudNotesItems = hudNotesItems.filter((it) => !it.checked);
+          await persistHudNotes();
+        });
+      }
+      if (hudNotesClearAllBtn) {
+        hudNotesClearAllBtn.addEventListener("click", async function(e) {
+          e.stopPropagation();
+          hudNotesItems = [];
+          await persistHudNotes();
+        });
+      }
 
       if (hudChatForm) {
         hudChatForm.addEventListener("submit", async function(e) {

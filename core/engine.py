@@ -4304,9 +4304,17 @@ class SolenethEngine:
             return
 
         urgent = self._is_urgent_tactical_alert(clean_prompt)
+        is_sfx_reaction = any(
+            tag in clean_prompt
+            for tag in (
+                "[COMPANION CHIT-CHAT — SHIP PET REACTION]",
+                "[COMPANION CHIT-CHAT — SFX REACTION]",
+                "[COMPANION CHIT-CHAT — AMBIENT REACTION]",
+            )
+        )
         tts_mgr = getattr(self, "tts_manager", None)
         if not urgent and tts_mgr is not None and hasattr(tts_mgr, "has_ambient_activity"):
-            if tts_mgr.has_ambient_activity(recent_grace_sec=8.0):
+            if tts_mgr.has_ambient_activity(recent_grace_sec=0.0 if is_sfx_reaction else 8.0):
                 logger.info("[TELEMETRY] Canceled routine proactive callout (ambient audio already active/queued/recent).")
                 return
 
@@ -4410,8 +4418,15 @@ class SolenethEngine:
                 from core.api_telemetry import api_feature_context
                 fast_model = self._get_tier1_fast_model(prefer_fast=True)
                 is_ensemble = ("3-SPEAKER" in llm_prompt) or ("4-SPEAKER" in llm_prompt)
+                is_creative_banter = (
+                    "[COMPANION CHIT-CHAT]" in llm_prompt
+                    and any(
+                        tok in llm_prompt
+                        for tok in ("OPEN-ENDED CREATIVE FLEX", "POP CULTURE", "LIVE WEB DISCOVERY")
+                    )
+                )
                 cfg_kwargs: Dict[str, Any] = {
-                    "temperature": 0.7,
+                    "temperature": 0.95 if is_creative_banter else 0.7,
                     "max_output_tokens": 380 if is_ensemble else (300 if banter_enabled else 250),
                 }
                 if hasattr(types, "ThinkingConfig"):
@@ -4489,7 +4504,7 @@ class SolenethEngine:
 
                 combined_clean = "\n".join(seg_t for _, seg_t, _ in segments if seg_t).strip()
                 if not urgent and tts_mgr is not None and hasattr(tts_mgr, "has_ambient_activity"):
-                    if tts_mgr.has_ambient_activity(recent_grace_sec=2.0):
+                    if tts_mgr.has_ambient_activity(recent_grace_sec=0.0 if is_sfx_reaction else 2.0):
                         logger.info("[TELEMETRY] Canceled routine proactive callout after generation (ambient audio claimed floor).")
                         return
                 self._last_proactive_callout = (time.time(), combined_clean or str(callout_text).strip())
@@ -7607,7 +7622,10 @@ class SolenethEngine:
                         if intercept.skip_llm:
                             self._clear_transcribing_state()
                             self._in_active_turn = False
-                            if not is_wake_idle:
+                            is_ptt = bool(self.audio and getattr(self.audio, "mode", "") == "ptt")
+                            if is_ptt:
+                                self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
+                            elif not is_wake_idle:
                                 self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
                             continue
                         if getattr(intercept, "llm_prompt_context", ""):
@@ -9199,7 +9217,10 @@ class SolenethEngine:
             "copy_game_text_to_clipboard",
             "clear_plotter_route",
             "get_bgs_powerplay_status",
+            "get_active_missions",
             "get_massacre_stack_status",
+            "plot_custom_route",
+            "plot_material_trader_loop",
             "get_material_trader_plan",
             "get_trade_profit_summary",
             "manage_active_route",
@@ -9245,17 +9266,22 @@ class SolenethEngine:
         general_excluded.discard("toggle_game_mode")
         return [d for d in declarations if d.get("name") not in general_excluded]
 
-    GAME_MODE_MAX_HISTORY_TURNS: int = 16
+    GAME_MODE_MAX_HISTORY_TURNS: int = 24
 
     @staticmethod
-    def _trim_game_mode_chat_history(chat_obj: Any, max_turns: int = 16) -> int:
+    def _trim_game_mode_chat_history(chat_obj: Any, max_turns: Optional[int] = None) -> int:
         """
-        Caps retained Game Mode conversation history at `max_turns` entries on a clean
-        non-function-response user turn boundary so live voice copilot turns stay low-latency.
+        Caps retained Game Mode conversation history at `max_turns // 2` clean user exchanges
+        so multi-chunk streamed model responses and tool-call loops never wipe recent context.
         """
         if chat_obj is None:
             return 0
-        cap = max(2, int(max_turns or 16))
+        cap = (
+            SolenethEngine.GAME_MODE_MAX_HISTORY_TURNS
+            if max_turns is None
+            else max(2, int(max_turns))
+        )
+        max_exchanges = max(1, cap // 2)
         trimmed_total = 0
 
         def _is_clean_user_turn(entry: Any) -> bool:
@@ -9275,18 +9301,12 @@ class SolenethEngine:
 
         for attr in ("_curated_history", "_comprehensive_history", "history"):
             hist = getattr(chat_obj, attr, None)
-            if not isinstance(hist, list) or len(hist) <= cap:
+            if not isinstance(hist, list) or not hist:
                 continue
-            start_min = max(0, len(hist) - cap)
-            cut_idx = start_min
-            while cut_idx < len(hist) and not _is_clean_user_turn(hist[cut_idx]):
-                cut_idx += 1
-            if cut_idx >= len(hist):
-                # Look backward from start_min to avoid splitting a function call/response pair
-                back_idx = start_min
-                while back_idx > 0 and not _is_clean_user_turn(hist[back_idx]):
-                    back_idx -= 1
-                cut_idx = back_idx if _is_clean_user_turn(hist[back_idx]) else start_min
+            user_indices = [i for i, entry in enumerate(hist) if _is_clean_user_turn(entry)]
+            if len(user_indices) <= max_exchanges:
+                continue
+            cut_idx = user_indices[-max_exchanges]
             if cut_idx > 0:
                 trimmed_total += cut_idx
                 del hist[:cut_idx]
@@ -9524,7 +9544,12 @@ class SolenethEngine:
             def _pump_stream():
                 from core.api_telemetry import api_feature_context, scrub_chat_history_images
                 feat_tag = _resolve_chat_feature_tag()
-                if feat_tag == "game_ptt_copilot":
+                is_tool_resp_msg = isinstance(message, list) and any(
+                    (isinstance(p, dict) and bool(p.get("function_response")))
+                    or bool(getattr(p, "function_response", None))
+                    for p in message
+                )
+                if feat_tag == "game_ptt_copilot" and not is_tool_resp_msg:
                     self._trim_game_mode_chat_history(chat)
                 try:
                     with api_feature_context(feat_tag, "chat_stream", keep_latest_images=1):

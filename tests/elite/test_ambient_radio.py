@@ -2787,6 +2787,230 @@ class TestAmbientRadio(unittest.TestCase):
         finally:
             radio.stop()
 
+    def test_clean_standing_after_pay_bounties_ship_swap_and_docked_omits_wanted(self):
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng)
+        radio = AmbientRadioEngine(
+            self.gm,
+            engine=fake_eng,
+            tts_manager=tts_mgr,
+            llm_generator=lambda p, m: "Copy, Commander.",
+            tts_synthesizer=lambda t, v, a, p: _make_pcm_sine(900.0, 0.05),
+            start_loop=False,
+        )
+        try:
+            # 1. Commit a ship crime in Ship A (ShipID=1), then swap to clean Ship B (ShipID=2)
+            radio.handle_telemetry_event("elite_dangerous_64", "LoadGame", {"event": "LoadGame", "Commander": "Retholtz", "ShipID": 1})
+            radio.handle_telemetry_event("elite_dangerous_64", "CommitCrime", {"event": "CommitCrime", "CrimeType": "murder", "Faction": "Hauser Syndicate", "Bounty": 10000})
+            radio.handle_telemetry_event("elite_dangerous_64", "ShipyardSwap", {"event": "ShipyardSwap", "ShipType": "anaconda", "ShipID": 2})
+
+            st_clean_swap = radio.build_station_standing_context(
+                "elite_dangerous_64",
+                raw_event={"event": "Docked", "StationName": "Hauser's Reach", "StationType": "Coriolis", "StationFaction": {"Name": "Robigo Cartel"}},
+                state_snapshot={"legal_state": "Clean", "notoriety": 0},
+            )
+            self.assertEqual(st_clean_swap["external_bounties_total"], 0)
+            self.assertFalse(st_clean_swap["local_wanted"])
+
+            # Swapping back to hot Ship A restores its ship-scoped bounty
+            radio.handle_telemetry_event("elite_dangerous_64", "ShipyardSwap", {"event": "ShipyardSwap", "ShipType": "python", "ShipID": 1})
+            st_hot_back = radio.build_station_standing_context(
+                "elite_dangerous_64",
+                raw_event={"event": "Docked", "StationName": "Hauser's Reach", "StationType": "Coriolis", "StationFaction": {"Name": "Robigo Cartel"}},
+                state_snapshot={"legal_state": "Clean"},
+            )
+            self.assertEqual(st_hot_back["external_bounties_total"], 10000)
+
+            # 2. PayBounties clears bounty AND resets notoriety even if state_snapshot carries stale notoriety=3
+            radio.handle_telemetry_event("elite_dangerous_64", "PayBounties", {"event": "PayBounties", "Faction": "Hauser Syndicate", "AllFines": True})
+            st_after_pay = radio.build_station_standing_context(
+                "elite_dangerous_64",
+                raw_event={"event": "Docked", "StationName": "Hauser's Reach", "StationType": "Coriolis", "StationFaction": {"Name": "Robigo Cartel"}},
+                state_snapshot={"legal_state": "Clean", "notoriety": 3, "station_wanted": True},
+            )
+            self.assertEqual(st_after_pay["notoriety"], 0)
+            self.assertEqual(st_after_pay["external_bounties_total"], 0)
+            self.assertFalse(st_after_pay["has_external_criminal_record"])
+            self.assertFalse(st_after_pay["local_wanted"])
+
+            # 3. On-foot crime stays commander-scoped across ship swaps until paid
+            radio.handle_telemetry_event("elite_dangerous_64", "CommitCrime", {"event": "CommitCrime", "CrimeType": "onFoot_assault", "Faction": "Local Guard", "Bounty": 2500})
+            radio.handle_telemetry_event("elite_dangerous_64", "ShipyardSwap", {"event": "ShipyardSwap", "ShipType": "anaconda", "ShipID": 2})
+            st_foot = radio.build_station_standing_context(
+                "elite_dangerous_64",
+                raw_event={"event": "Docked", "StationName": "Safe Port", "StationType": "Orbis", "StationFaction": {"Name": "Other Faction"}},
+                state_snapshot={"legal_state": "Clean"},
+            )
+            self.assertEqual(st_foot["external_bounties_total"], 2500)
+
+            # 4. Docking clean at a lawful station with Wanted omitted prunes stale local bounty
+            st_lawful = radio.build_station_standing_context(
+                "elite_dangerous_64",
+                raw_event={"event": "Docked", "StationName": "Guard Post", "StationType": "Orbis", "StationFaction": {"Name": "Local Guard"}},
+                state_snapshot={"legal_state": "Clean", "station_wanted": True},
+            )
+            self.assertFalse(st_lawful["local_wanted"])
+            self.assertEqual(st_lawful["external_bounties_total"], 0)
+        finally:
+            tts_mgr.stop()
+
+    def test_pop_culture_cameo_rotation_persists_and_avoids_han_solo_priming(self):
+        self.assertGreaterEqual(len(AmbientRadioEngine.POP_CULTURE_CAMEO_ROSTER), 80)
+        p_default = AmbientRadioEngine.build_pop_culture_cameo_prompt({"star_system": "Sol", "known_facilities": []})
+        self.assertNotIn("Han Solo", p_default)
+        self.assertNotIn("Kessel", p_default)
+
+        deck_usage = {}
+        hist_entries = []
+        self.gm.get_chitchat_deck_usage = lambda _gid: deck_usage
+        self.gm.record_chitchat_deck_usage = lambda _gid, dn, lbl: deck_usage.setdefault(dn, {}).__setitem__(
+            lbl[:80].strip().lower(), {"ts": time.time(), "label": lbl}
+        )
+        self.gm.record_chitchat_history = lambda _gid, entry: hist_entries.append(entry)
+        self.gm.set_ambient_radio_settings("elite_dangerous_64", frequency="moderate", station_enabled=True, npc_enabled=True, bandpass_filter=False)
+        self.gm.set_chitchat_settings("elite_dangerous_64", topic_pop_culture=True)
+
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng)
+        tts_mgr.enqueue_ambient = lambda *a, **kw: True
+        seen_names = set()
+        for _ in range(3):
+            # Simulate fresh AmbientRadioEngine restart each time
+            radio = AmbientRadioEngine(
+                game_manager=self.gm,
+                engine=fake_eng,
+                tts_manager=tts_mgr,
+                llm_generator=lambda p, m: json.dumps({
+                    "speaker_name": p.split("Voice '", 1)[1].split("'", 1)[0] if "Voice '" in p else "Spock",
+                    "gender": "male",
+                    "accent": "american",
+                    "line": "Cruising cleanly past the arrival beacon.",
+                }),
+                tts_synthesizer=lambda t, v, a, p: _make_pcm_sine(440.0, 0.05),
+                start_loop=False,
+            )
+            radio._pop_culture_cameo_prob = 1.0
+            radio._pop_culture_cameo_cooldown_sec = 0.0
+            radio.handle_telemetry_event("elite_dangerous_64", "Location", {"event": "Location", "StarSystem": "Sol"})
+            try:
+                res = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+                self.assertTrue(res.get("pop_culture_cameo"))
+                seen_names.add(res["sender"])
+            finally:
+                radio.stop()
+        self.assertEqual(len(seen_names), 3)
+        self.assertEqual(len(deck_usage.get("radio_cameo", {})), 3)
+        self.assertEqual(len(hist_entries), 3)
+
+    def test_is_surface_facility_distinguishes_orbital_outpost_from_surface_settlement(self):
+        is_surface = _ambient_mod.is_surface_facility
+        # Orbital facilities -> False
+        for st_type, st_name in (
+            ("Outpost", "Robigo Mines"),
+            ("Coriolis", "Jameson Memorial"),
+            ("Orbis", "Abraham Lincoln"),
+            ("Ocellus", "Titan's Daughter"),
+            ("FleetCarrier", "UEE Nostromo"),
+            ("MegaShip", "Rescue Ship"),
+            ("AsteroidBase", "Freeholm"),
+        ):
+            self.assertFalse(is_surface(st_type, st_name), f"{st_type} / {st_name} should be orbital")
+        # Surface facilities -> True
+        for st_type, st_name in (
+            ("OnFootSettlement", "Chua's Serenity"),
+            ("CraterOutpost", "Farseer Inc"),
+            ("CraterPort", "Darnielle's Progress"),
+            ("PlanetaryPort", "Newholm Station"),
+            ("PlanetaryOutpost", "Kepler Base"),
+            ("SurfaceStation", "Kippax Dock"),
+        ):
+            self.assertTrue(is_surface(st_type, st_name), f"{st_type} / {st_name} should be surface")
+        # Unknown station_type falls back to live state snapshot
+        self.assertTrue(is_surface("", "", state_snapshot={"landed": True}))
+        self.assertTrue(is_surface("", "", state_snapshot={"in_srv": True}))
+        self.assertFalse(is_surface("", "", state_snapshot={"docked": True}))
+
+    def test_orbital_station_prompts_forbid_surface_winds_and_descent(self):
+        p_outpost = AmbientRadioEngine.build_station_chatter_prompt({
+            "station_name": "Robigo Mines",
+            "station_type": "Outpost",
+            "allegiance": "Independent",
+            "star_system": "Robigo",
+        })
+        self.assertIn("ZERO-ATMOSPHERE VACUUM", p_outpost)
+        self.assertIn("NEVER mention surface winds", p_outpost)
+
+        p_trans = AmbientRadioEngine.build_station_transition_prompt("docked", {
+            "station_name": "Robigo Mines",
+            "station_type": "Outpost",
+            "facility_kind": "station",
+            "allegiance": "Independent",
+        })
+        self.assertIn("ZERO-ATMOSPHERE VACUUM", p_trans)
+        self.assertIn("NEVER mention surface winds", p_trans)
+
+        p_carrier = AmbientRadioEngine.build_carrier_storytelling_prompt(
+            "fleet_carrier",
+            {"name": "Deck Chief", "position": "Flight Control"},
+            "UEE Nostromo",
+            {},
+        )
+        self.assertIn("zero-atmosphere vacuum", p_carrier)
+        self.assertIn("NEVER mention surface winds", p_carrier)
+
+        p_carrier_dep = AmbientRadioEngine.build_carrier_storytelling_prompt(
+            "fleet_carrier",
+            {"name": "Deck Chief", "position": "Flight Control"},
+            "UEE Nostromo",
+            {},
+            is_departure=True,
+        )
+        self.assertIn("zero-atmosphere vacuum", p_carrier_dep)
+
+        p_surface = AmbientRadioEngine.build_station_chatter_prompt({
+            "station_name": "Chua's Serenity",
+            "station_type": "OnFootSettlement",
+            "allegiance": "Independent",
+            "star_system": "Los",
+        })
+        self.assertNotIn("ZERO-ATMOSPHERE VACUUM", p_surface)
+        self.assertIn("planetary surface facility", p_surface)
+
+    def test_sanitize_surface_weather_references_rewrites_orbital_only(self):
+        san = _ambient_mod.sanitize_surface_weather_references
+        raw = "Incoming vessels, watch your descent due to surface winds on pad 2."
+        fixed = san(raw, station_type="Outpost", station_name="Robigo Mines")
+        self.assertNotIn("surface winds", fixed.lower())
+        self.assertNotIn("watch your descent", fixed.lower())
+        self.assertIn("approach vector", fixed.lower())
+        self.assertIn("thruster wash", fixed.lower())
+
+        # Surface settlement line stays untouched
+        kept = san(raw, station_type="OnFootSettlement", station_name="Chua's Serenity")
+        self.assertEqual(kept, raw)
+
+        # Extension grounding + sanitizer also enforce orbital vacuum guard at Robigo Mines
+        ext = load_bundled_extension("elite_dangerous")
+        grounding = ext.describe_chitchat_grounding({
+            "star_system": "Robigo",
+            "station": "Robigo Mines",
+            "station_type": "Outpost",
+            "docked": True,
+        })
+        self.assertIn("ORBITAL SPACE FACILITY (VACUUM)", grounding)
+        self.assertIn("NEVER mention surface winds", grounding)
+        callout = ext.sanitize_proactive_callout(
+            raw,
+            state_snapshot={
+                "star_system": "Robigo",
+                "station": "Robigo Mines",
+                "station_type": "Outpost",
+                "docked": True,
+            },
+        )
+        self.assertNotIn("surface winds", callout.lower())
+        self.assertNotIn("watch your descent", callout.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1661,6 +1661,10 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                     if bp_parts:
                         lines.append("- Suit Backpack: " + " | ".join(bp_parts))
 
+            dest_name = str(st.get("destination_name") or "").strip()
+            if dest_name and not (dest_name.startswith("$") and dest_name.endswith(";")):
+                lines.append(f"- Locked Destination: {dest_name}")
+
             if st.get("route_destination") and int(st.get("route_jumps") or 0) > 0:
                 lines.append(f"- Plotted Route: {st['route_destination']} ({int(st['route_jumps'])} jumps remaining)")
 

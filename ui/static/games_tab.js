@@ -1112,6 +1112,7 @@ function renderActiveGameDetail() {
     const ccFacts = document.getElementById('chk-game-chitchat-facts');
     const ccRelevant = document.getElementById('chk-game-chitchat-relevant');
     const ccPopCulture = document.getElementById('chk-game-chitchat-pop-culture');
+    const ccWebDisc = document.getElementById('chk-game-chitchat-web-discovery');
     const ccChatLocal = document.getElementById('chk-game-chat-local');
     const ccChatSystem = document.getElementById('chk-game-chat-system');
     const ccChatNpc = document.getElementById('chk-game-chat-npc');
@@ -1127,6 +1128,7 @@ function renderActiveGameDetail() {
     if (ccFacts) ccFacts.checked = profile.chitchat_topic_facts !== false;
     if (ccRelevant) ccRelevant.checked = profile.chitchat_topic_relevant !== false;
     if (ccPopCulture) ccPopCulture.checked = Boolean(profile.chitchat_topic_pop_culture);
+    if (ccWebDisc) ccWebDisc.checked = profile.chitchat_topic_web_discovery !== false;
     if (ccChatLocal) ccChatLocal.checked = Boolean(profile.chitchat_chat_local);
     if (ccChatSystem) ccChatSystem.checked = Boolean(profile.chitchat_chat_system);
     if (ccChatNpc) ccChatNpc.checked = Boolean(profile.chitchat_chat_npc);
@@ -3814,6 +3816,7 @@ function initGamesTabEvents() {
         const cSquadEl = document.getElementById('chk-game-chat-squadron');
         const cPlayerEl = document.getElementById('chk-game-chat-player');
         const cTransEl = document.getElementById('chk-game-chat-translate');
+        const webDiscEl = document.getElementById('chk-game-chitchat-web-discovery');
         const stEl = document.getElementById('chitchat-save-status');
         try {
             const res = await window.pywebview.api.set_game_chitchat_settings(
@@ -3832,6 +3835,7 @@ function initGamesTabEvents() {
                 cTransEl ? Boolean(cTransEl.checked) : true,
                 Boolean(cShipScanEl && cShipScanEl.checked),
                 Boolean(popEl && popEl.checked),
+                webDiscEl ? Boolean(webDiscEl.checked) : true,
             );
             if (res && res.success) {
                 const prof = currentGamesData?.profiles?.[activeGameId];
@@ -3843,6 +3847,7 @@ function initGamesTabEvents() {
                     prof.chitchat_topic_facts = res.topic_facts;
                     prof.chitchat_topic_relevant = res.topic_relevant;
                     prof.chitchat_topic_pop_culture = res.topic_pop_culture;
+                    prof.chitchat_topic_web_discovery = res.topic_web_discovery;
                     prof.chitchat_chat_local = res.chat_local;
                     prof.chitchat_chat_system = res.chat_system;
                     prof.chitchat_chat_npc = res.chat_npc;
@@ -3867,6 +3872,7 @@ function initGamesTabEvents() {
     document.getElementById('chk-game-chitchat-facts')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chitchat-relevant')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chitchat-pop-culture')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-chitchat-web-discovery')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chat-local')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chat-system')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chat-npc')?.addEventListener('change', persistChitChat);

@@ -22,7 +22,7 @@
     standby: { label: 'Standby', colorKey: 'standby' },
     listening: { label: 'Listening', colorKey: 'listening' },
     hearing: { label: 'Listening', colorKey: 'listening' },
-    transcribing: { label: 'Thinking', colorKey: 'thinking' },
+    transcribing: { label: 'Transcribing', colorKey: 'thinking' },
     thinking: { label: 'Thinking', colorKey: 'thinking' },
     executing: { label: 'Executing', colorKey: 'executing' },
     tool: { label: 'Executing', colorKey: 'executing' },
@@ -1550,7 +1550,8 @@
       hopsEl.innerHTML = hops
         .map((h, idx) => {
           const cls = idx < curIdx ? 'passed' : idx === curIdx ? 'current' : '';
-          const detail = h.station ? `${h.station}` : h.body ? `${h.body}` : (h.neutron ? 'Neutron boost' : '');
+          const detailParts = [h.station || '', h.label || '', h.notes || '', h.body || '', h.neutron ? 'Neutron boost' : ''].filter(Boolean);
+          const detail = detailParts.join(' • ');
           const dist = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)} ly` : '';
           return `
             <div class="hop-row ${cls}">

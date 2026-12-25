@@ -718,7 +718,7 @@ class ShipPetManager:
                 if self.reaction_delay_sec > 0.0:
                     time.sleep(self.reaction_delay_sec)
                 try:
-                    self.chitchat_manager.dispatch_ship_pet_reaction(
+                    ok_react = bool(self.chitchat_manager.dispatch_ship_pet_reaction(
                         game_id,
                         pet_name=pet_name,
                         pet_type=pet_type,
@@ -727,6 +727,12 @@ class ShipPetManager:
                         preferred_roles=b_prof["preferred_roles"],
                         event_context=event_context,
                         state_snapshot=st,
+                    ))
+                    logger.info(
+                        "[SHIP_PETS] Dispatching crew reaction for %s (behavior=%s, dispatched=%s).",
+                        sender_lbl,
+                        behavior_key,
+                        ok_react,
                     )
                 except Exception as exc:
                     logger.debug("[SHIP_PETS] Crew reaction dispatch error: %s", exc)
@@ -740,7 +746,7 @@ class ShipPetManager:
                     name="ShipPetCrewReaction",
                 ).start()
 
-        return bool(
+        queued = bool(
             tts.enqueue_audio_file(
                 clip_path,
                 apply_bandpass=False,
@@ -753,6 +759,16 @@ class ShipPetManager:
                 on_play_complete=_on_done,
             )
         )
+        if queued:
+            logger.info(
+                "[SHIP_PETS] Queued %s clip '%s' (behavior=%s, reaction_prob=%.2f, event=%s).",
+                sender_lbl,
+                os.path.basename(clip_path),
+                behavior_key,
+                b_prof["reaction_prob"],
+                event_context or "ambient",
+            )
+        return queued
 
     def play_test_sound(self, game_id: str, pet_type: Optional[str] = None) -> Dict[str, Any]:
         """Plays a random clip for the UI Test button (works whether engine is running or stopped)."""

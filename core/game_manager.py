@@ -5342,6 +5342,7 @@ class GameManager:
                 "topic_facts": True,
                 "topic_relevant": True,
                 "topic_pop_culture": False,
+                "topic_web_discovery": True,
                 "chat_local": False,
                 "chat_system": False,
                 "chat_npc": False,
@@ -5361,6 +5362,7 @@ class GameManager:
             "topic_facts": bool(profile.get("chitchat_topic_facts", True)),
             "topic_relevant": bool(profile.get("chitchat_topic_relevant", True)),
             "topic_pop_culture": bool(profile.get("chitchat_topic_pop_culture", False)),
+            "topic_web_discovery": bool(profile.get("chitchat_topic_web_discovery", True)),
             "chat_local": bool(profile.get("chitchat_chat_local", False)),
             "chat_system": bool(profile.get("chitchat_chat_system", False)),
             "chat_npc": bool(profile.get("chitchat_chat_npc", False)),
@@ -5387,6 +5389,7 @@ class GameManager:
         chat_translate: bool = True,
         ship_scan: bool = False,
         topic_pop_culture: bool = False,
+        topic_web_discovery: bool = True,
     ) -> Dict[str, Any]:
         profile = self.get_profile(game_id)
         if not profile:
@@ -5402,6 +5405,7 @@ class GameManager:
         profile["chitchat_topic_facts"] = bool(topic_facts)
         profile["chitchat_topic_relevant"] = bool(topic_relevant)
         profile["chitchat_topic_pop_culture"] = bool(topic_pop_culture)
+        profile["chitchat_topic_web_discovery"] = bool(topic_web_discovery)
         profile["chitchat_chat_local"] = bool(chat_local)
         profile["chitchat_chat_system"] = bool(chat_system)
         profile["chitchat_chat_npc"] = bool(chat_npc)
@@ -5419,6 +5423,7 @@ class GameManager:
             "topic_facts": bool(topic_facts),
             "topic_relevant": bool(topic_relevant),
             "topic_pop_culture": bool(topic_pop_culture),
+            "topic_web_discovery": bool(topic_web_discovery),
             "chat_local": bool(chat_local),
             "chat_system": bool(chat_system),
             "chat_npc": bool(chat_npc),
@@ -5467,6 +5472,7 @@ class GameManager:
             chat_translate=cur_settings["chat_translate"],
             ship_scan=cur_settings["ship_scan"],
             topic_pop_culture=cur_settings.get("topic_pop_culture", False),
+            topic_web_discovery=cur_settings.get("topic_web_discovery", True),
         )
         res["paused"] = bool(paused)
         res["game_id"] = gid

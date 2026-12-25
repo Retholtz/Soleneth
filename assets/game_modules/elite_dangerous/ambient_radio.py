@@ -234,6 +234,69 @@ _OPEN_PAD_STATION_TOKENS: Tuple[str, ...] = (
     "construction",
 )
 
+_SURFACE_FACILITY_TOKENS: Tuple[str, ...] = (
+    "onfootsettlement",
+    "planetarysettlement",
+    "settlement",
+    "crateroutpost",
+    "craterport",
+    "surfacestation",
+    "planetaryport",
+    "planetaryoutpost",
+    "planetaryconstructiondepot",
+    "surfaceconstruction",
+    "surfaceport",
+    "surfaceoutpost",
+)
+
+_ORBITAL_FACILITY_TOKENS: Tuple[str, ...] = (
+    "coriolis",
+    "orbis",
+    "ocellus",
+    "bernal",
+    "dodecahedron",
+    "asteroidbase",
+    "asteroid base",
+    "fleetcarrier",
+    "squadroncarrier",
+    "carrier",
+    "megaship",
+    "orbital",
+    "spaceconstruction",
+)
+
+_RE_SURFACE_WIND_REASON = re.compile(
+    r"\b(?:due\s+to|because\s+of|amid|in|from)\s+"
+    r"(?:heavy\s+|high\s+|strong\s+|gusting\s+|shifting\s+|localized\s+|severe\s+)?"
+    r"(?:(?:surface|ground|cross[\s-]*|atmospheric|canyon)\s*(?:winds?|gusts?|wind\s+shear|dust\s+storms?|sand\s+storms?|squalls?)"
+    r"|wind\s+shear|dust\s+storms?|sand\s+storms?|winds|gusts)\b",
+    re.IGNORECASE,
+)
+_RE_SURFACE_WEATHER_NOUN = re.compile(
+    r"\b(?:heavy\s+|high\s+|strong\s+|gusting\s+|shifting\s+|localized\s+|severe\s+)?"
+    r"(?:surface\s+winds?|ground\s+winds?|cross[\s-]*winds?|wind\s+shear|"
+    r"atmospheric\s+(?:winds?|turbulence|drag|weather)|dust\s+storms?|sand\s+storms?|"
+    r"canyon\s+winds?|heavy\s+gusts?|surface\s+weather|"
+    r"weather\s+(?:front|advisory|warning|conditions?))\b",
+    re.IGNORECASE,
+)
+_RE_ATMOSPHERIC_ENTRY = re.compile(
+    r"\b(?:atmospheric\s+(?:entry|re[\s-]*entry|descent)|planetary\s+(?:descent|approach|touchdown)|surface\s+(?:descent|approach|landing))\b",
+    re.IGNORECASE,
+)
+_RE_WATCH_DESCENT = re.compile(
+    r"\b(watch|mind|steady|check|adjust|monitor)\s+(your|their|its|the)\s+descent\b",
+    re.IGNORECASE,
+)
+_RE_DESCENT_NOUN = re.compile(
+    r"\bdescent\s+(vector|path|angle|rate|corridor|profile)\b",
+    re.IGNORECASE,
+)
+_RE_SURFACE_GRAV_TERRAIN = re.compile(
+    r"\b(?:surface\s+gravity|high[\s-]*g\s+(?:descent|approach|landing)|ground\s+terrain|crater\s+rim)\b",
+    re.IGNORECASE,
+)
+
 _RE_MAIL_SLOT_PHRASE_THROUGH = re.compile(
     r"\b(?:through|into)\s+the\s+(?:mail[\s-]*slot|orbital\s+slot|docking\s+slot|station\s+slot|access\s+corridor|toast[\s-]*rack)\b",
     re.IGNORECASE,
@@ -666,6 +729,67 @@ def sanitize_mail_slot_references(
     out = _RE_MAIL_SLOT_NOUN.sub("landing pad", out)
     out = _RE_ACCESS_CORRIDOR.sub("approach lane", out)
     return out
+
+
+def is_surface_facility(
+    station_type: Any,
+    station_name: Any = "",
+    state_snapshot: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """
+    Returns True ONLY for planetary surface settlements/ports/outposts (or when
+    station_type is unknown and live state shows the player landed/in SRV/on a planet).
+    Orbital Outposts (e.g. Robigo Mines), Starports, Carriers, and Megaships return False.
+    """
+    st = str(station_type or "").strip().lower()
+    if st:
+        if any(tok in st for tok in _SURFACE_FACILITY_TOKENS):
+            return True
+        if any(tok in st for tok in _ORBITAL_FACILITY_TOKENS) or st in (
+            "outpost",
+            "starport",
+            "station",
+            "installation",
+            "dockable",
+            "spaceport",
+        ):
+            return False
+        return False
+    if isinstance(state_snapshot, dict):
+        return bool(
+            state_snapshot.get("landed")
+            or state_snapshot.get("in_srv")
+            or state_snapshot.get("on_foot_on_planet")
+            or state_snapshot.get("near_surface")
+        )
+    return False
+
+
+def sanitize_surface_weather_references(
+    text: str,
+    station_type: Any = "",
+    station_name: Any = "",
+    state_snapshot: Optional[Dict[str, Any]] = None,
+) -> str:
+    """
+    Rewrites planetary surface-wind / weather / atmospheric-descent phrasing when
+    operating at an orbital zero-atmosphere facility (e.g. orbital Outpost, Starport, Carrier).
+    """
+    raw = str(text or "")
+    if not raw or is_surface_facility(station_type, station_name, state_snapshot=state_snapshot):
+        return raw
+    out = _replace_preserving_sentence_case(_RE_SURFACE_WIND_REASON, "due to local thruster wash", raw)
+    out = _replace_preserving_sentence_case(_RE_SURFACE_WEATHER_NOUN, "local thruster wash", out)
+    out = _replace_preserving_sentence_case(_RE_ATMOSPHERIC_ENTRY, "final approach", out)
+    out = _RE_WATCH_DESCENT.sub(r"\1 \2 approach vector", out)
+    out = _RE_DESCENT_NOUN.sub(
+        lambda m: (
+            ("Approach " if m.group(0)[0].isupper() else "approach ") + m.group(1)
+        ),
+        out,
+    )
+    out = _replace_preserving_sentence_case(_RE_SURFACE_GRAV_TERRAIN, "pad alignment", out)
+    return re.sub(r" {2,}", " ", out)
 
 
 _RE_AN_NPC_ROLE = re.compile(r"\b(an?)\s+NPC[\s-]+([A-Za-z][A-Za-z'-]*)\b", re.IGNORECASE)
@@ -1153,7 +1277,8 @@ class AmbientRadioEngine:
         self._pop_culture_cameo_prob: float = POP_CULTURE_CAMEO_PROB
         self._pop_culture_cameo_cooldown_sec: float = POP_CULTURE_CAMEO_COOLDOWN_SEC
         self._last_pop_culture_cameo_ts: float = 0.0
-        self._recent_pop_culture_cameos: Deque[str] = collections.deque(maxlen=15)
+        self._recent_pop_culture_cameos: Deque[str] = collections.deque(maxlen=40)
+        self._recent_radio_lines: Deque[str] = collections.deque(maxlen=30)
         self._running = True
         self._loop_thread: Optional[threading.Thread] = None
 
@@ -1307,6 +1432,11 @@ class AmbientRadioEngine:
                     "notoriety": 0,
                     "notoriety_updated_ts": 0.0,
                     "last_statistics_ts": "",
+                    "current_ship_id": None,
+                    "ship_bounties_by_ship": {},
+                    "ship_fines_by_ship": {},
+                    "commander_bounties_by_faction": {},
+                    "commander_fines_by_faction": {},
                     "active_bounties_by_faction": {},
                     "active_fines_by_faction": {},
                     "last_docked_station": None,
@@ -2161,6 +2291,12 @@ class AmbientRadioEngine:
             if cmdr_name
             else ""
         )
+        recent_lines = [str(l).strip() for l in (system_ctx.get("recent_radio_lines") or []) if str(l).strip()]
+        avoid_radio = (
+            f"Do NOT repeat or paraphrase any of these recent transmissions: {' | '.join(recent_lines[-8:])}. "
+            if recent_lines
+            else ""
+        )
         return (
             f"Write ONE realistic, original 1-2 sentence over-the-air ship-to-ship or traffic-control radio transmission "
             f"spoken by pilot '{pilot}' flying a {ship} ({faction}{status_hint}) in Elite Dangerous system {system_name} "
@@ -2170,6 +2306,7 @@ class AmbientRadioEngine:
             f"{facility_rule} "
             f"{body_rule}"
             f"{cmdr_rule}"
+            f"{avoid_radio}"
             f"Do NOT quote canned game lines, and NEVER use the term 'NPC' or 'NPCs' — refer to everyone in-universe (pilots, pirates, traders, security, locals). "
             f"Output ONLY the spoken radio dialogue (no stage directions or quotes)."
         )
@@ -2205,10 +2342,158 @@ class AmbientRadioEngine:
                 body_rule = f"{formatted_bodies} "
         return facility_rule, body_rule
 
+    POP_CULTURE_CAMEO_ROSTER: Tuple[Tuple[str, str, str, str, str], ...] = (
+        ("James Holden", "The Expanse", "male", "american", "earnest gunship captain griping about coffee and righteous detours"),
+        ("Amos Burton", "The Expanse", "male", "american", "deadpan mechanic who treats hull breaches like a Tuesday chore"),
+        ("Chrisjen Avasarala", "The Expanse", "female", "default", "razor-sharp UN strategist irritated by reckless pilots"),
+        ("Camina Drummer", "The Expanse", "female", "default", "tough Belter station commander demanding respect on the lane"),
+        ("Alex Kamal", "The Expanse", "male", "american", "folksy Martian pilot talking up a tight gravity-assist burn"),
+        ("Naomi Nagata", "The Expanse", "female", "british", "brilliant chief engineer recalibrating reactor baffles"),
+        ("Malcolm Reynolds", "Firefly", "male", "american", "scrappy outer-rim captain dodging alliance patrols with patchwork repairs"),
+        ("Kaylee Frye", "Firefly", "female", "american", "cheerful mechanic sweet-talking a temperamental engine manifold"),
+        ("Hoban Washburne", "Firefly", "male", "american", "playful helmsman bragging about threading asteroids like a leaf on the wind"),
+        ("Zoe Washburne", "Firefly", "female", "american", "calm, stoic first mate checking tactical vectors"),
+        ("Kara Thrace", "Battlestar Galactica", "female", "american", "cocky ace pilot pushing thrusters past redline"),
+        ("William Adama", "Battlestar Galactica", "male", "american", "gravelly old-school carrier commander keeping watch on dradis"),
+        ("Lee Adama", "Battlestar Galactica", "male", "american", "by-the-book wing leader coordinating patrol spacing"),
+        ("Gaius Baltar", "Battlestar Galactica", "male", "british", "nervous genius blaming his own sensor glitches on cosmic rays"),
+        ("Spike Spiegel", "Cowboy Bebop", "male", "american", "laid-back broke bounty hunter chasing a disappointingly small payout"),
+        ("Jet Black", "Cowboy Bebop", "male", "american", "grumpy ex-cop mechanic nursing a bonsai and checking repair bills"),
+        ("Faye Valentine", "Cowboy Bebop", "female", "american", "slick opportunistic pilot eyeing fuel costs and easy credits"),
+        ("Ed Wong", "Cowboy Bebop", "female", "american", "quirky hyperactive hacker humming over noisy comms"),
+        ("Commander Shepard", "Mass Effect", "male", "american", "veteran N7 spectre giving a clipped endorsement of a local port"),
+        ("Garrus Vakarian", "Mass Effect", "male", "american", "dry sniper-officer forever stuck in the middle of calibrations"),
+        ("Tali'Zorah", "Mass Effect", "female", "default", "enthusiastic flotilla engineer nerding out over ship coolant"),
+        ("Joker Moreau", "Mass Effect", "male", "american", "sarcastic helmsman warning traffic not to scrape his paint"),
+        ("EDI", "Mass Effect", "female", "american", "polite dry-humored ship AI making an unsettlingly literal joke"),
+        ("Liara T'Soni", "Mass Effect", "female", "american", "thoughtful xenobiologist cataloging ancient planetary ruins"),
+        ("Arnold Rimmer", "Red Dwarf", "male", "british", "pedantic hologram obsessed with obscure Space Corps directives"),
+        ("Dave Lister", "Red Dwarf", "male", "british", "relaxed deep-space technician wondering where the nearest curry house is"),
+        ("Holly", "Red Dwarf", "male", "british", "bored senile ship computer delivering terribly unhelpful nav advice"),
+        ("Kryten", "Red Dwarf", "male", "british", "fussy overly polite service droid apologizing for orbital turbulence"),
+        ("John Sheridan", "Babylon 5", "male", "american", "diplomatic station captain mediating a noisy dockyard argument"),
+        ("Susan Ivanova", "Babylon 5", "female", "default", "no-nonsense command officer declaring her own patience offline"),
+        ("G'Kar", "Babylon 5", "male", "default", "theatrical philosopher finding poetic omens in jump telemetry"),
+        ("Londo Mollari", "Babylon 5", "male", "default", "pompous aristocratic envoy complaining about local hospitality"),
+        ("Jack O'Neill", "Stargate SG-1", "male", "american", "deadpan colonel mocking overly complicated science jargon"),
+        ("Samantha Carter", "Stargate SG-1", "female", "american", "brilliant astrophysicist casually rewriting orbital math on the fly"),
+        ("Teal'c", "Stargate SG-1", "male", "american", "calm stoic warrior delivering a solemn one-word affirmation"),
+        ("Daniel Jackson", "Stargate SG-1", "male", "american", "curious archaeologist getting way too excited about alien beacons"),
+        ("John Crichton", "Farscape", "male", "american", "pop-culture-quoting lost astronaut baffled by bizarre local customs"),
+        ("Aeryn Sun", "Farscape", "female", "australian", "tough disciplined pilot impatient with sloppy approach lanes"),
+        ("Jason Nesmith", "Galaxy Quest", "male", "american", "dramatic captain bluffing his way past a tense traffic scan"),
+        ("Gwen DeMarco", "Galaxy Quest", "female", "american", "sarcastic comms officer repeating the computer's obvious warning"),
+        ("Alexander Dane", "Galaxy Quest", "male", "british", "weary Shakespearean officer muttering his catchphrase with disdain"),
+        ("Arthur Dent", "Hitchhiker's Guide", "male", "british", "bemused traveler desperately hunting for a decent cup of tea"),
+        ("Ford Prefect", "Hitchhiker's Guide", "male", "british", "breezy field researcher checking where his towel is"),
+        ("Marvin", "Hitchhiker's Guide", "male", "british", "deeply depressed genius droid sighing about planetary orbits"),
+        ("Zaphod Beeblebrox", "Hitchhiker's Guide", "male", "american", "flashy rogue joyriding a wildly impractical cruiser"),
+        ("Philip J. Fry", "Futurama", "male", "american", "cheerfully clueless courier amazed by routine jump gates"),
+        ("Turanga Leela", "Futurama", "female", "american", "exasperated one-eyed captain dodging delivery disasters"),
+        ("Bender", "Futurama", "male", "american", "brash greedy robot mocking organic pilots and demanding shiny loot"),
+        ("Mark Watney", "The Martian", "male", "american", "irreverent botanist bragging about duct-taping life support together"),
+        ("Ryland Grace", "Project Hail Mary", "male", "american", "enthusiastic science teacher celebrating a clever fuel-scoop calculation"),
+        ("Joseph Cooper", "Interstellar", "male", "american", "gritty ex-test pilot sweating a high-G slingshot maneuver"),
+        ("Amelia Brand", "Interstellar", "female", "american", "thoughtful mission scientist weighing orbital time dilation"),
+        ("Ellen Ripley", "Alien", "female", "american", "level-headed warrant officer warning everyone not to touch weird beacons"),
+        ("Dallas", "Alien", "male", "american", "weary space trucker annoyed by corporate rerouting orders"),
+        ("Rick Deckard", "Blade Runner", "male", "american", "world-weary noir investigator drifting through gritty port traffic"),
+        ("Paul Atreides", "Dune", "male", "american", "intense desert navigator commenting on long dry supercruise stretches"),
+        ("Duncan Idaho", "Dune", "male", "american", "loyal swordmaster-pilot running clean escort sweeps"),
+        ("Cortana", "Halo", "female", "american", "sharp tactical AI offering dry commentary on slipspace drift"),
+        ("Sergeant Johnson", "Halo", "male", "american", "booming cigar-chomping veteran delivering a punchy morale check"),
+        ("GLaDOS", "Portal", "female", "american", "passive-aggressive AI complimenting basic flying with backhanded science"),
+        ("Wheatley", "Portal", "male", "british", "panicked bumbling sphere insisting he plotted a brilliant detour"),
+        ("The Doctor", "Doctor Who", "male", "british", "fast-talking eccentric traveler marveling at local stellar physics"),
+        ("River Song", "Doctor Who", "female", "british", "flirtatious time-hopping archaeologist dropping a cryptic warning"),
+        ("Montgomery Scott", "Star Trek", "male", "scottish", "chief engineer swearing the drive coils cannot take much more"),
+        ("Data", "Star Trek", "male", "american", "literal android officer delivering an absurdly precise probability"),
+        ("Geordi La Forge", "Star Trek", "male", "american", "warm optimistic engineer tuning plasma conduits on approach"),
+        ("Miles O'Brien", "Star Trek", "male", "irish", "overworked station chief muttering about jammed docking clamps"),
+        ("Quark", "Star Trek DS9", "male", "american", "scheming bartender pitching dubious rare-goods margins over comms"),
+        ("Garak", "Star Trek DS9", "male", "british", "polite mysterious tailor dropping a suspiciously informed rumor"),
+        ("Wedge Antilles", "Star Wars", "male", "scottish", "steady veteran squadron leader checking wingman approach speed"),
+        ("Lando Calrissian", "Star Wars", "male", "american", "smooth charming station baron keeping his cool near customs"),
+        ("Ahsoka Tano", "Star Wars", "female", "american", "sharp resourceful pilot spotting a quiet back-channel lane"),
+        ("Hera Syndulla", "Star Wars", "female", "american", "calm ace freighter captain disciplining rowdy traffic"),
+        ("Cassian Andor", "Star Wars", "male", "default", "quiet pragmatic operative keeping transponder chatter minimal"),
+        ("Lone Starr", "Spaceballs", "male", "american", "goofy broke space bum complaining about running on fumes"),
+        ("Barf", "Spaceballs", "male", "american", "loyal mopey co-pilot sniffing out snacks at the nearest outpost"),
+        ("Peter Quill", "Guardians of the Galaxy", "male", "american", "mixtape-blasting outlaw complaining the local radio lacks classics"),
+        ("Rocket Raccoon", "Guardians of the Galaxy", "male", "american", "snarky tinkerer admiring someone else's overpowered thrusters"),
+        ("Korben Dallas", "The Fifth Element", "male", "american", "cynical cab pilot grousing about congested station traffic lanes"),
+        ("Ed Mercer", "The Orville", "male", "american", "relatable bridge captain dealing with mundane office drama in orbit"),
+        ("Gordon Malloy", "The Orville", "male", "american", "wisecracking helmsman bragging about flying with zero finesse"),
+        ("Hari Seldon", "Foundation", "male", "british", "calm mathematician noting the system's economic cycle right on cue"),
+        ("Blair", "Wing Commander", "male", "american", "veteran carrier fighter jockey logging a clean patrol circuit"),
+        ("Edison Trent", "Freelancer", "male", "american", "laid-back sector freelancer hunting his next trade contract"),
+        ("Slate", "Outer Wilds", "male", "american", "cozy campfire tinkerer reminding pilots to watch their retro-thrusters"),
+        ("Johnny Rico", "Starship Troopers", "male", "american", "over-eager trooper shouting an absurdly upbeat recruitment line"),
+        ("John Silver", "Treasure Planet", "male", "scottish", "warm roguish cyborg offering salty wisdom from the rigging"),
+        ("Riddick", "Pitch Black", "male", "american", "low gravelly drifter uneasy about dark unlit planetary rings"),
+        ("GERTY", "Moon", "male", "american", "gentle slightly eerie helper AI offering overly soothing maintenance notes"),
+        ("Ellie Arroway", "Contact", "female", "american", "awestruck radio astronomer savoring faint deep-space carrier waves"),
+        ("Char Aznable", "Mobile Suit Gundam", "male", "default", "dramatic rival ace boasting about painting his hull for triple speed"),
+        ("Yang Wen-li", "Legend of the Galactic Heroes", "male", "default", "sleepy tea-loving strategist wishing he could retire to a calm port"),
+        ("Mission Control", "Deep Rock Galactic", "male", "british", "grumpy gruff dispatcher reminding miners not to lose their drones"),
+    )
+
+    def _pick_pop_culture_cameo_seed(self, game_id: str) -> Tuple[Optional[Tuple[str, str, str, str, str]], List[str]]:
+        """Picks the least-recently-used cameo character from POP_CULTURE_CAMEO_ROSTER across restarts."""
+        persisted: Dict[str, Any] = {}
+        if self.game_manager is not None and hasattr(self.game_manager, "get_chitchat_deck_usage"):
+            try:
+                all_u = self.game_manager.get_chitchat_deck_usage(game_id) or {}
+                if isinstance(all_u.get("radio_cameo"), dict):
+                    persisted = all_u["radio_cameo"]
+            except Exception:
+                persisted = {}
+        with self._lock:
+            recent_list = list(self._recent_pop_culture_cameos)
+        recent_low = {s.strip().lower() for s in recent_list if s}
+        persisted_recent: List[Tuple[float, str]] = []
+        for pk, pv in persisted.items():
+            if not isinstance(pv, dict):
+                continue
+            lbl = str(pv.get("label") or pk).split("(", 1)[0].strip()
+            try:
+                ts_v = float(pv.get("ts") or 0.0)
+            except (TypeError, ValueError):
+                ts_v = 0.0
+            if lbl:
+                persisted_recent.append((ts_v, lbl))
+        persisted_recent.sort(key=lambda t: t[0], reverse=True)
+        ban_names = list(dict.fromkeys([lbl for _, lbl in persisted_recent[:35]] + recent_list))[:40]
+
+        unseen: List[Tuple[str, str, str, str, str]] = []
+        seen_rows: List[Tuple[float, float, Tuple[str, str, str, str, str]]] = []
+        for entry in self.POP_CULTURE_CAMEO_ROSTER:
+            sp_name, franchise = entry[0], entry[1]
+            norm_key = f"{sp_name} ({franchise})"[:80].strip().lower()
+            rec = persisted.get(norm_key)
+            if sp_name.strip().lower() in recent_low:
+                ts_v = time.time()
+                seen_rows.append((ts_v, random.random(), entry))
+            elif isinstance(rec, dict):
+                try:
+                    ts_v = float(rec.get("ts") or 0.0)
+                except (TypeError, ValueError):
+                    ts_v = 0.0
+                seen_rows.append((ts_v, random.random(), entry))
+            else:
+                unseen.append(entry)
+        if unseen:
+            return random.choice(unseen), ban_names
+        if seen_rows:
+            seen_rows.sort(key=lambda t: (t[0], t[1]))
+            return seen_rows[0][2], ban_names
+        return None, ban_names
+
     @staticmethod
     def build_pop_culture_cameo_prompt(
         system_ctx: Dict[str, Any],
         recent_cameos: Optional[List[str]] = None,
+        assigned_cameo: Optional[Tuple[str, str, str, str, str]] = None,
     ) -> str:
         system_name = system_ctx.get("star_system") or "this system"
         allegiance = system_ctx.get("allegiance") or "Independent"
@@ -2223,13 +2508,25 @@ class AmbientRadioEngine:
             if cmdr_name
             else ""
         )
+        if assigned_cameo and len(assigned_cameo) >= 5:
+            c_name, c_fran, c_gender, c_accent, c_flavor = assigned_cameo[:5]
+            cast_clause = (
+                f"FEATURED CAMEO: Voice '{c_name}' (from {c_fran}; gender: {c_gender}; accent: {c_accent}) — "
+                f"vibe: {c_flavor}. Tie their fresh, original remark naturally to flying/cruising in {system_name}. "
+                f"Set speaker_name to '{c_name}', gender to '{c_gender}', and accent to '{c_accent}'. "
+            )
+        else:
+            cast_clause = (
+                f"You have full creative freedom to choose ANY fresh, unexpected sci-fi/space-opera character, commander, pilot, or AI "
+                f"(never fantasy/medieval characters, and skip tired parsec-record or smuggling-run clichés). "
+                f"Tie their remark naturally to flying/cruising in {system_name}. "
+            )
         return (
             f"Create ONE entertaining, sci-fi/space-opera POP CULTURE Easter-egg over-the-air radio transmission "
             f"occurring in Elite Dangerous system {system_name} "
             f"(allegiance: {allegiance}, economy: {economy}, security: {security}). "
-            f"You have full creative freedom to choose ANY iconic sci-fi/space-opera character, commander, pilot, or AI "
-            f"(either a direct cameo like Elite Dangerous's classic 4th-wall joke pilot callsigns or a playful winking homage — "
-            f"never fantasy/medieval characters). Tie their remark naturally to flying/cruising in {system_name}. "
+            f"{cast_clause}"
+            f"Keep the joke original and specific to the moment — NEVER recycle overused parsec/smuggling-record lines or generic catchphrase spam. "
             f"NEVER use the term 'NPC' or 'NPCs'.{avoid_clause} "
             f"{facility_rule} "
             f"{body_rule}"
@@ -2239,8 +2536,8 @@ class AmbientRadioEngine:
             f'"accent": "default"|"american"|"british"|"scottish"|"irish"|"australian"|"canadian", '
             f'"line": "1-2 sentence spoken radio transmission (no quotes or stage directions)"}}. '
             f'CRITICAL GENDER RULE: "gender" MUST be strictly "male" or "female" matching the character\'s canonical voice '
-            f'presentation (for both humans and droids/AIs/non-humans — e.g., Kirk, Spock, Han Solo, Obi-Wan, C-3PO, HAL 9000 -> "male"; '
-            f'Princess Leia, Ellen Ripley, Uhura, GLaDOS, EDI -> "female").'
+            f'presentation (for both humans and droids/AIs/non-humans — e.g., Spock, Mal Reynolds, Data, HAL 9000 -> "male"; '
+            f'Ellen Ripley, Samantha Carter, GLaDOS, EDI -> "female").'
         )
 
     @staticmethod
@@ -2337,11 +2634,24 @@ class AmbientRadioEngine:
             if AmbientRadioEngine and station_has_mail_slot(st_type, station)
             else " This facility has exposed open exterior landing pads — NEVER mention a mail slot, mailslot, or enclosed docking corridor."
         )
+        surface_fac = is_surface_facility(st_type, station)
+        env_rule = (
+            " ENVIRONMENT: This is a planetary surface facility."
+            if surface_fac
+            else " ENVIRONMENT: This is an ORBITAL SPACE FACILITY IN ZERO-ATMOSPHERE VACUUM (NOT on a planet). NEVER mention surface winds, crosswinds, weather, storms, dust, atmosphere, terrain, surface gravity, or planetary descent — refer only to vacuum/orbital approach vectors, thrusters, and docking pads."
+        )
+        recent_lines = [str(l).strip() for l in (system_ctx.get("recent_radio_lines") or []) if str(l).strip()]
+        avoid_radio = (
+            f"Do NOT repeat or paraphrase any of these recent transmissions: {' | '.join(recent_lines[-6:])}. "
+            if recent_lines
+            else ""
+        )
         return (
             f"Write ONE crisp, immersive 1-2 sentence ambient station radio broadcast from {station} "
             f"({st_type}, {allegiance} allegiance in {system_name}) covering a {angle}. "
             f"Valid landing pads at this facility are Pads {lo}-{hi} "
-            f"(if mentioning a pad, use Pad {pad_num} or another pad strictly within {lo}-{hi}; NEVER mention a pad outside {lo}-{hi}).{slot_rule} "
+            f"(if mentioning a pad, use Pad {pad_num} or another pad strictly within {lo}-{hi}; NEVER mention a pad outside {lo}-{hi}).{slot_rule}{env_rule} "
+            f"{avoid_radio}"
             f"NEVER refer to pilots, ships, or visitors as 'NPC' or 'NPCs'. "
             f"Sound like authentic flight deck / ATC chatter. Output ONLY the spoken radio line."
         )
@@ -2449,6 +2759,7 @@ class AmbientRadioEngine:
                 f"Address the pilot as '{addr}'. "
                 f"Do NOT welcome them aboard or confirm touchdown — they are departing now. "
                 f"Carriers have exposed open flight-deck pads — NEVER mention a mail slot or enclosed docking corridor. "
+                f"Carriers operate in zero-atmosphere vacuum — NEVER mention surface winds, weather, or planetary descent. "
                 f"NEVER refer to pilots, visitors, or crew as 'NPC' or 'NPCs'. "
                 f"Output ONLY the spoken radio transmission."
             )
@@ -2463,6 +2774,7 @@ class AmbientRadioEngine:
             f"{lead_action}, inventing a light, varied slice-of-life carrier update fitting your role about {slice_topic}.{telem_clause} "
             f"Address the pilot as '{addr}'. "
             f"Carriers have exposed open flight-deck pads — NEVER mention a mail slot or enclosed docking corridor. "
+            f"Carriers operate in zero-atmosphere vacuum — NEVER mention surface winds, weather, or planetary descent. "
             f"NEVER refer to pilots, visitors, or crew as 'NPC' or 'NPCs'. "
             f"Do NOT use canned boilerplate; sound warm and in-character. Output ONLY the spoken radio transmission."
         )
@@ -2495,10 +2807,14 @@ class AmbientRadioEngine:
         ext_factions = [str(f).strip() for f in (standing.get("external_bounty_factions") or []) if str(f).strip()]
         has_ext_record = bool(standing.get("has_external_criminal_record") or notoriety >= 1 or ext_bounties > 0)
 
+        surface_fac = (
+            facility_kind == "settlement"
+            or (facility_kind != "visiting_carrier" and is_surface_facility(station_type, station_name))
+        )
         fac_label = (
             "independent Fleet Carrier deck control"
             if facility_kind == "visiting_carrier"
-            else ("surface settlement flight control" if facility_kind == "settlement" else f"{station_type} traffic control")
+            else ("planetary surface flight control" if surface_fac else f"{station_type} traffic control")
         )
         owner_clause = f" operated by {faction_name}" if faction_name else ""
         gov_clause = f", {government}" if government else ""
@@ -2606,6 +2922,11 @@ class AmbientRadioEngine:
             if (facility_kind != "visiting_carrier" and station_has_mail_slot(station_type, station_name))
             else " This facility has exposed open exterior landing pads — NEVER mention a mail slot, mailslot, or enclosed docking corridor."
         )
+        env_rule = (
+            ""
+            if surface_fac
+            else " ENVIRONMENT: This is an ORBITAL SPACE FACILITY IN ZERO-ATMOSPHERE VACUUM (NOT on a planet). NEVER mention surface winds, crosswinds, weather, storms, dust, atmosphere, terrain, surface gravity, or planetary descent — refer only to vacuum/orbital approach vectors, thrusters, and docking pads."
+        )
 
         if is_depart:
             phase_rule = (
@@ -2624,7 +2945,7 @@ class AmbientRadioEngine:
         return (
             f"You are {fac_label} at '{station_name}'{owner_clause} ({allegiance}{gov_clause}). "
             f"Address the pilot explicitly as '{addr}'. "
-            f"{phase_rule} {tone_directive}{bgs_clause}{slot_rule} "
+            f"{phase_rule} {tone_directive}{bgs_clause}{slot_rule}{env_rule} "
             f"NEVER refer to pilots, ships, or visitors as 'NPC' or 'NPCs'. "
             f"Output ONLY the spoken ATC radio line."
         )
@@ -2902,11 +3223,11 @@ class AmbientRadioEngine:
             snap_legal = _pick_field(state_snapshot, "legal_state", "legal_status")
             if snap_legal:
                 ctx["legal_state"] = snap_legal
-            if state_snapshot.get("notoriety") is not None:
+            if state_snapshot.get("notoriety") is not None and float(ctx.get("notoriety_updated_ts") or 0.0) <= 0.0:
                 try:
                     snap_noto = max(0, min(10, int(state_snapshot.get("notoriety") or 0)))
-                    if snap_noto > 0 or not ctx.get("notoriety"):
-                        ctx["notoriety"] = snap_noto
+                    ctx["notoriety"] = snap_noto
+                    ctx["notoriety_updated_ts"] = time.time()
                 except (TypeError, ValueError):
                     pass
 
@@ -2937,7 +3258,12 @@ class AmbientRadioEngine:
                 return {"action": "settlement_raid_updated", "event": ev_low, "power_regulator_pulled": True}
             return None
 
-        if ev_low in ("loadgame", "commander", "statistics", "commitcrime", "paybounties", "payfines", "died", "resurrect", "reputation"):
+        if ev_low in (
+            "loadgame", "loadout", "shipyardswap", "shipyardbuy",
+            "commander", "statistics", "commitcrime", "paybounties",
+            "payfines", "paylegacyfines", "clearimpound", "died",
+            "resurrect", "reputation",
+        ):
             if ev_low == "commitcrime":
                 on_foot_flag = bool(isinstance(state_snapshot, dict) and state_snapshot.get("on_foot"))
                 ctype = str(raw_event.get("CrimeType") or "").strip().lower()
@@ -3689,8 +4015,41 @@ class AmbientRadioEngine:
                     pass
         return ""
 
+    @staticmethod
+    def _sync_active_crime_ledgers(ctx: Dict[str, Any]) -> None:
+        """Merges active ship's bounties/fines with commander-wide (on-foot) bounties/fines."""
+        ship_id = ctx.get("current_ship_id")
+        ship_key = str(ship_id) if ship_id is not None else "_default"
+        ship_b_map = ctx.setdefault("ship_bounties_by_ship", {})
+        ship_f_map = ctx.setdefault("ship_fines_by_ship", {})
+        cmdr_b = ctx.setdefault("commander_bounties_by_faction", {})
+        cmdr_f = ctx.setdefault("commander_fines_by_faction", {})
+
+        merged_b: Dict[str, int] = {}
+        for src in (ship_b_map.get(ship_key) or {}, cmdr_b):
+            if isinstance(src, dict):
+                for fac, amt in src.items():
+                    val = int(amt or 0)
+                    if val > 0:
+                        merged_b[str(fac)] = int(merged_b.get(str(fac), 0)) + val
+        ctx["active_bounties_by_faction"] = merged_b
+
+        merged_f: Dict[str, int] = {}
+        for src in (ship_f_map.get(ship_key) or {}, cmdr_f):
+            if isinstance(src, dict):
+                for fac, amt in src.items():
+                    val = int(amt or 0)
+                    if val > 0:
+                        merged_f[str(fac)] = int(merged_f.get(str(fac), 0)) + val
+        ctx["active_fines_by_faction"] = merged_f
+
+    @staticmethod
+    def _clear_faction_from_map(ledger: Dict[str, int], fac_low: str) -> None:
+        for k in [k for k in ledger if str(k).strip().lower() == fac_low]:
+            ledger.pop(k, None)
+
     def _ingest_commander_crime_event(self, ctx: Dict[str, Any], ev_low: str, raw_event: Dict[str, Any]) -> None:
-        """Updates Commander Name, Notoriety, active bounties/fines ledger, and superpower rep."""
+        """Updates Commander Name, Notoriety, ship-scoped & commander bounties/fines ledgers, and superpower rep."""
         with self._lock:
             if ev_low == "loadgame":
                 cmdr = format_commander_name(raw_event.get("Commander"))
@@ -3699,6 +4058,32 @@ class AmbientRadioEngine:
                     self.traffic_buffer.remove_matching(
                         lambda e, _c=cmdr: is_cmdr_or_player_crew_pilot(e.get("pilot_name"), commander_name=_c)
                     )
+                if raw_event.get("ShipID") is not None:
+                    new_sid = str(raw_event.get("ShipID")).strip()
+                    prev_sid = ctx.get("current_ship_id")
+                    if new_sid and prev_sid is not None and str(prev_sid) != new_sid:
+                        ctx["station_wanted"] = False
+                        ctx["station_active_fine"] = False
+                    if new_sid:
+                        ctx["current_ship_id"] = new_sid
+                        self._sync_active_crime_ledgers(ctx)
+                return
+            if ev_low in ("loadout", "shipyardswap", "shipyardbuy"):
+                raw_sid = raw_event.get("ShipID")
+                if ev_low == "shipyardswap" and raw_sid is None:
+                    raw_sid = raw_event.get("StoreShipID")
+                if raw_sid is not None:
+                    new_sid = str(raw_sid).strip()
+                    prev_sid = ctx.get("current_ship_id")
+                    if ev_low in ("shipyardswap", "shipyardbuy") or (prev_sid is not None and str(prev_sid) != new_sid):
+                        ctx["station_wanted"] = False
+                        ctx["station_active_fine"] = False
+                    if new_sid:
+                        ctx["current_ship_id"] = new_sid
+                        self._sync_active_crime_ledgers(ctx)
+                elif ev_low in ("shipyardswap", "shipyardbuy"):
+                    ctx["station_wanted"] = False
+                    ctx["station_active_fine"] = False
                 return
             if ev_low == "commander":
                 cmdr = format_commander_name(raw_event.get("Name"))
@@ -3722,8 +4107,15 @@ class AmbientRadioEngine:
                     ctx["last_statistics_ts"] = ts
                 return
             if ev_low == "commitcrime":
-                bounties = ctx.setdefault("active_bounties_by_faction", {})
-                fines = ctx.setdefault("active_fines_by_faction", {})
+                ctype = str(raw_event.get("CrimeType") or "").strip().lower()
+                is_on_foot_crime = "onfoot" in ctype
+                ship_key = str(ctx.get("current_ship_id")) if ctx.get("current_ship_id") is not None else "_default"
+                if is_on_foot_crime:
+                    target_b = ctx.setdefault("commander_bounties_by_faction", {})
+                    target_f = ctx.setdefault("commander_fines_by_faction", {})
+                else:
+                    target_b = ctx.setdefault("ship_bounties_by_ship", {}).setdefault(ship_key, {})
+                    target_f = ctx.setdefault("ship_fines_by_ship", {}).setdefault(ship_key, {})
                 fallback_fac = str(ctx.get("controlling_faction") or "").strip() or "Local Authority"
                 jurisdictions = raw_event.get("Jurisdictions")
                 any_confirmed = False
@@ -3746,9 +4138,9 @@ class AmbientRadioEngine:
                         except (TypeError, ValueError):
                             f_val = 0
                         if b_val > 0:
-                            bounties[fac] = int(bounties.get(fac, 0)) + b_val
+                            target_b[fac] = int(target_b.get(fac, 0)) + b_val
                         if f_val > 0:
-                            fines[fac] = int(fines.get(fac, 0)) + f_val
+                            target_f[fac] = int(target_f.get(fac, 0)) + f_val
                 else:
                     # Legacy flat CommitCrime format
                     if raw_event.get("Confirmed") is False:
@@ -3764,41 +4156,80 @@ class AmbientRadioEngine:
                     except (TypeError, ValueError):
                         f_val = 0
                     if b_val > 0:
-                        bounties[fac] = int(bounties.get(fac, 0)) + b_val
+                        target_b[fac] = int(target_b.get(fac, 0)) + b_val
                     if f_val > 0:
-                        fines[fac] = int(fines.get(fac, 0)) + f_val
+                        target_f[fac] = int(target_f.get(fac, 0)) + f_val
 
                 if any_confirmed:
-                    ctype = str(raw_event.get("CrimeType") or "").strip().lower()
+                    self._sync_active_crime_ledgers(ctx)
                     if "murder" in ctype:
                         cur_n = _compute_effective_notoriety(ctx)
                         ctx["notoriety"] = min(10, cur_n + 1)
                         ev_sec = _parse_iso_timestamp_sec(raw_event.get("timestamp"))
                         ctx["notoriety_updated_ts"] = ev_sec if ev_sec is not None else time.time()
                 return
-            if ev_low == "paybounties":
-                bounties = ctx.setdefault("active_bounties_by_faction", {})
-                ev_fac = _pick_field(raw_event, "Faction")
-                if raw_event.get("AllFines") or raw_event.get("BrokerPercentage") is not None or not ev_fac:
-                    bounties.clear()
+            if ev_low in ("paybounties", "clearimpound"):
+                ev_fac = _pick_field(raw_event, "Faction_Localised", "Faction")
+                ship_key = str(ctx.get("current_ship_id")) if ctx.get("current_ship_id") is not None else "_default"
+                ship_b_map = ctx.setdefault("ship_bounties_by_ship", {})
+                cur_ship_b = ship_b_map.setdefault(ship_key, {})
+                cmdr_b = ctx.setdefault("commander_bounties_by_faction", {})
+                active_b = ctx.setdefault("active_bounties_by_faction", {})
+                clear_all = (
+                    ev_low == "clearimpound"
+                    or bool(raw_event.get("AllFines"))
+                    or raw_event.get("BrokerPercentage") is not None
+                    or not ev_fac
+                )
+                if clear_all:
+                    cur_ship_b.clear()
+                    cmdr_b.clear()
+                    active_b.clear()
                 else:
                     fac_low = ev_fac.lower()
-                    for k in [k for k in bounties if k.lower() == fac_low]:
-                        bounties.pop(k, None)
+                    self._clear_faction_from_map(cur_ship_b, fac_low)
+                    self._clear_faction_from_map(cmdr_b, fac_low)
+                    self._clear_faction_from_map(active_b, fac_low)
+                ctx["notoriety"] = 0
+                ev_sec = _parse_iso_timestamp_sec(raw_event.get("timestamp"))
+                ctx["notoriety_updated_ts"] = ev_sec if ev_sec is not None else time.time()
+                ctx["station_wanted"] = False
+                self._sync_active_crime_ledgers(ctx)
                 return
-            if ev_low == "payfines":
-                fines = ctx.setdefault("active_fines_by_faction", {})
-                ev_fac = _pick_field(raw_event, "Faction")
-                if raw_event.get("AllFines") or raw_event.get("BrokerPercentage") is not None or not ev_fac:
-                    fines.clear()
+            if ev_low in ("payfines", "paylegacyfines"):
+                ev_fac = _pick_field(raw_event, "Faction_Localised", "Faction")
+                ship_key = str(ctx.get("current_ship_id")) if ctx.get("current_ship_id") is not None else "_default"
+                ship_f_map = ctx.setdefault("ship_fines_by_ship", {})
+                cur_ship_f = ship_f_map.setdefault(ship_key, {})
+                cmdr_f = ctx.setdefault("commander_fines_by_faction", {})
+                active_f = ctx.setdefault("active_fines_by_faction", {})
+                clear_all = (
+                    bool(raw_event.get("AllFines"))
+                    or raw_event.get("BrokerPercentage") is not None
+                    or not ev_fac
+                )
+                if clear_all:
+                    cur_ship_f.clear()
+                    cmdr_f.clear()
+                    active_f.clear()
                 else:
                     fac_low = ev_fac.lower()
-                    for k in [k for k in fines if k.lower() == fac_low]:
-                        fines.pop(k, None)
+                    self._clear_faction_from_map(cur_ship_f, fac_low)
+                    self._clear_faction_from_map(cmdr_f, fac_low)
+                    self._clear_faction_from_map(active_f, fac_low)
+                ctx["station_active_fine"] = False
+                self._sync_active_crime_ledgers(ctx)
                 return
             if ev_low in ("died", "resurrect"):
+                ship_key = str(ctx.get("current_ship_id")) if ctx.get("current_ship_id") is not None else "_default"
+                ctx.setdefault("ship_bounties_by_ship", {}).pop(ship_key, None)
+                ctx.setdefault("ship_fines_by_ship", {}).pop(ship_key, None)
+                ctx["commander_bounties_by_faction"] = {}
+                ctx["commander_fines_by_faction"] = {}
                 ctx["active_bounties_by_faction"] = {}
                 ctx["active_fines_by_faction"] = {}
+                ctx["station_wanted"] = False
+                ctx["station_active_fine"] = False
                 return
             if ev_low == "reputation":
                 rep_map = ctx.setdefault("superpower_reputation", {})
@@ -3831,7 +4262,9 @@ class AmbientRadioEngine:
         ctx = self._get_ctx(game_id)
         persistent_events = frozenset({"loadgame", "commander", "reputation"})
         session_crime_events = frozenset({
-            "statistics", "commitcrime", "paybounties", "payfines", "died", "resurrect",
+            "statistics", "loadout", "shipyardswap", "shipyardbuy",
+            "commitcrime", "paybounties", "payfines", "paylegacyfines",
+            "clearimpound", "died", "resurrect",
         })
         recent_files = files[-3:]
         latest_file = recent_files[-1]
@@ -3920,9 +4353,9 @@ class AmbientRadioEngine:
             cmdr = format_commander_name(st.get("commander_name") or ctx.get("commander_name") or "")
             legal_state = _pick_field(st, "legal_state", "legal_status") or str(ctx.get("legal_state") or "Clean")
             notoriety = _compute_effective_notoriety(ctx)
-            if st.get("notoriety") is not None:
+            if st.get("notoriety") is not None and float(ctx.get("notoriety_updated_ts") or 0.0) <= 0.0:
                 try:
-                    notoriety = max(notoriety, max(0, min(10, int(st.get("notoriety") or 0))))
+                    notoriety = max(0, min(10, int(st.get("notoriety") or 0)))
                 except (TypeError, ValueError):
                     pass
             bounties_map = {str(k): int(v) for k, v in (ctx.get("active_bounties_by_faction") or {}).items() if int(v or 0) > 0}
@@ -4018,12 +4451,14 @@ class AmbientRadioEngine:
         external_bounties_total = sum(v for _, v in ext_bounty_items)
         external_bounty_factions = [k for k, _ in ext_bounty_items]
 
-        ev_wanted = bool(ev.get("Wanted", src.get("station_wanted", st.get("station_wanted", ctx_st_wanted))))
-        ev_fine = bool(ev.get("ActiveFine", src.get("station_active_fine", st.get("station_active_fine", ctx_st_fine))))
-        local_wanted = bool(ev_wanted or legal_low in ("wanted", "warrant") or local_bounty_cr > 0)
-        local_hostile = bool(reputation_tier == "Hostile" or legal_low == "hostile")
-        local_active_fine = bool(ev_fine or local_fine_cr > 0)
-        has_external_criminal_record = bool(notoriety >= 1 or external_bounties_total > 0)
+        ev_name_low = str(ev.get("event") or "").strip().lower()
+        is_docked_ev = ev_name_low == "docked"
+        if is_docked_ev:
+            ev_wanted = bool(ev.get("Wanted", False))
+            ev_fine = bool(ev.get("ActiveFine", False))
+        else:
+            ev_wanted = bool(ev.get("Wanted", src.get("station_wanted", st.get("station_wanted", ctx_st_wanted))))
+            ev_fine = bool(ev.get("ActiveFine", src.get("station_active_fine", st.get("station_active_fine", ctx_st_fine))))
 
         owned_kind = self.match_owned_carrier(prof, station_name, market_id, station_type)
         if owned_kind:
@@ -4038,6 +4473,23 @@ class AmbientRadioEngine:
         else:
             facility_kind = "station"
             is_crim = is_criminal_port(security, station_government, station_type)
+
+        # Docking clean at a lawful station with no Wanted flag prunes any stale local bounty entry
+        if is_docked_ev and (not is_crim) and (not ev_wanted) and station_fac_low and legal_low in ("", "clean", "speeding", "allied"):
+            if local_bounty_cr > 0:
+                with self._lock:
+                    ship_key = str(ctx.get("current_ship_id")) if ctx.get("current_ship_id") is not None else "_default"
+                    self._clear_faction_from_map(ctx.setdefault("ship_bounties_by_ship", {}).setdefault(ship_key, {}), station_fac_low)
+                    self._clear_faction_from_map(ctx.setdefault("commander_bounties_by_faction", {}), station_fac_low)
+                    self._clear_faction_from_map(ctx.setdefault("active_bounties_by_faction", {}), station_fac_low)
+                    self._sync_active_crime_ledgers(ctx)
+                bounties_map = {k: v for k, v in bounties_map.items() if k.lower() != station_fac_low}
+                local_bounty_cr = 0
+
+        local_wanted = bool(ev_wanted or legal_low in ("wanted", "warrant") or local_bounty_cr > 0)
+        local_hostile = bool(reputation_tier == "Hostile" or legal_low == "hostile")
+        local_active_fine = bool(ev_fine or local_fine_cr > 0)
+        has_external_criminal_record = bool(notoriety >= 1 or external_bounties_total > 0)
 
         is_elevated_atc = bool(
             reputation_tier == "Allied"
@@ -4118,6 +4570,7 @@ class AmbientRadioEngine:
                         line = sanitize_docked_callout(line)
                     st_type_san = "FleetCarrier" if facility_kind == "visiting_carrier" else station_type
                     line = sanitize_mail_slot_references(line, station_type=st_type_san, station_name=sender)
+                    line = sanitize_surface_weather_references(line, station_type=st_type_san, station_name=sender)
                     line = sanitize_npc_meta_terms(line)
                     line = sanitize_anarchy_terms(line)
                 if not line:
@@ -4200,6 +4653,7 @@ class AmbientRadioEngine:
                 line = self._generate_radio_line(prompt, max_tokens=220)
                 if line:
                     line = sanitize_mail_slot_references(line, station_type="FleetCarrier", station_name=carrier_name)
+                    line = sanitize_surface_weather_references(line, station_type="FleetCarrier", station_name=carrier_name)
                     line = sanitize_npc_meta_terms(line)
                     line = sanitize_anarchy_terms(line)
                 if not line:
@@ -4289,6 +4743,7 @@ class AmbientRadioEngine:
                 line = self._generate_radio_line(prompt, max_tokens=300)
                 if line:
                     line = sanitize_mail_slot_references(line, station_type="FleetCarrier", station_name=carrier_name)
+                    line = sanitize_surface_weather_references(line, station_type="FleetCarrier", station_name=carrier_name)
                     line = sanitize_npc_meta_terms(line)
                     line = sanitize_anarchy_terms(line)
                 if not line:
@@ -4398,6 +4853,7 @@ class AmbientRadioEngine:
                 with self._lock:
                     pad_num = self._pick_valid_pad(station_type_hint, sender, exclude_pad=self._last_chatter_pad)
                     self._last_chatter_pad = pad_num
+                    ctx["recent_radio_lines"] = list(self._recent_radio_lines)
                 ctx["pad_num"] = pad_num
                 prompt = self.build_station_chatter_prompt(ctx)
                 voice_name, accent = self.tts_manager.voice_selector.select_voice(sender, allegiance=allegiance)
@@ -4419,14 +4875,20 @@ class AmbientRadioEngine:
             now_ts = time.time()
             with self._lock:
                 cameo_cd_ok = (now_ts - self._last_pop_culture_cameo_ts) >= self._pop_culture_cameo_cooldown_sec
-                recent_cameos = list(self._recent_pop_culture_cameos)
+                ctx["recent_radio_lines"] = list(self._recent_radio_lines)
             try_pop_culture_cameo = (
                 self._is_pop_culture_enabled(game_id)
                 and cameo_cd_ok
                 and (random.random() < self._pop_culture_cameo_prob)
             )
+            assigned_cameo: Optional[Tuple[str, str, str, str, str]] = None
             if try_pop_culture_cameo:
-                cameo_prompt = self.build_pop_culture_cameo_prompt(ctx, recent_cameos=recent_cameos)
+                assigned_cameo, recent_cameos = self._pick_pop_culture_cameo_seed(game_id)
+                cameo_prompt = self.build_pop_culture_cameo_prompt(
+                    ctx,
+                    recent_cameos=recent_cameos,
+                    assigned_cameo=assigned_cameo,
+                )
             vessel = self.traffic_buffer.pick_vessel(
                 star_system=ctx.get("star_system") or "",
                 exclude_fn=lambda name, _c=cmdr_name: (
@@ -4488,6 +4950,12 @@ class AmbientRadioEngine:
                         station_type=st_type_for_line,
                         station_name=ctx.get("station_name") or "",
                     )
+                    if mode == "station":
+                        line = sanitize_surface_weather_references(
+                            line,
+                            station_type=st_type_for_line,
+                            station_name=ctx.get("station_name") or "",
+                        )
                     line = sanitize_npc_meta_terms(line)
                     line = sanitize_anarchy_terms(line)
                 if mode == "npc" and line:
@@ -4518,6 +4986,23 @@ class AmbientRadioEngine:
                     with self._lock:
                         self._last_pop_culture_cameo_ts = time.time()
                         self._recent_pop_culture_cameos.append(cameo_meta["speaker_name"])
+                    if self.game_manager is not None:
+                        cameo_label = cameo_meta["speaker_name"]
+                        if assigned_cameo and assigned_cameo[0].strip().lower() == cameo_label.strip().lower():
+                            cameo_label = f"{assigned_cameo[0]} ({assigned_cameo[1]})"
+                        if hasattr(self.game_manager, "record_chitchat_deck_usage"):
+                            try:
+                                self.game_manager.record_chitchat_deck_usage(game_id, "radio_cameo", cameo_label)
+                            except Exception:
+                                pass
+                        if hasattr(self.game_manager, "record_chitchat_history"):
+                            try:
+                                self.game_manager.record_chitchat_history(
+                                    game_id,
+                                    f"radio_cameo: {cameo_meta['speaker_name']} - {line[:120]}",
+                                )
+                            except Exception:
+                                pass
                     pref_acc = cameo_meta["accent"] if cameo_meta["accent"] != "default" else None
                     try:
                         voice_name, accent = self.tts_manager.voice_selector.select_voice(
@@ -4531,6 +5016,8 @@ class AmbientRadioEngine:
                             cameo_meta["speaker_name"],
                             allegiance=allegiance,
                         )
+                with self._lock:
+                    self._recent_radio_lines.append(line[:140])
                 queued = self._speak_ambient(
                     game_id=game_id,
                     text=line,

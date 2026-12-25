@@ -20,9 +20,11 @@ from core.logger import get_logger
 
 from .ambient_radio import (
     AmbientRadioEngine,
+    is_surface_facility,
     sanitize_anarchy_terms,
     sanitize_mail_slot_references,
     sanitize_npc_meta_terms,
+    sanitize_surface_weather_references,
     station_has_mail_slot,
 )
 from .bgs_powerplay import BgsPowerplayTracker
@@ -78,6 +80,72 @@ _SCAN_SENDER_TOKENS = (
     "bountyhunter",
     "bounty hunter",
 )
+
+
+_MINING_TOOL_TOKENS = (
+    "mining",
+    "abrblstr",
+    "seismchrg",
+    "subsurf",
+    "extraction",
+)
+_NON_WEAPON_HPT_TOKENS = (
+    "scanner",
+    "neutraliser",
+    "jammer",
+    "chaff",
+    "heatsink",
+    "pointdefence",
+    "ecm",
+    "electroniccountermeasure",
+    "shieldbooster",
+    "causticsink",
+    "shutdownfield",
+)
+
+
+def classify_ship_hardpoints(modules: Any) -> Dict[str, bool]:
+    """
+    Classifies installed ship modules into combat weapon hardpoints, mining tools,
+    and passenger cabins. Strictly excludes mining lasers/blasters and utility mounts
+    from `has_weapons`.
+    """
+    has_weapons = False
+    has_mining_tools = False
+    has_passenger_cabin = False
+    if not isinstance(modules, (list, tuple)):
+        return {
+            "has_weapons": False,
+            "has_mining_tools": False,
+            "has_passenger_cabin": False,
+        }
+    for mod in modules:
+        if not isinstance(mod, dict):
+            continue
+        item_low = str(mod.get("Item") or mod.get("item") or "").strip().lower()
+        slot_low = str(mod.get("Slot") or mod.get("slot") or "").strip().lower()
+        if not item_low:
+            continue
+        if "passengercabin" in item_low:
+            has_passenger_cabin = True
+        if any(tok in item_low for tok in _MINING_TOOL_TOKENS):
+            has_mining_tools = True
+            continue
+        if "tinyhardpoint" in slot_low or "utility" in slot_low:
+            continue
+        is_weapon_slot = any(
+            slot_low.startswith(pref)
+            for pref in ("smallhardpoint", "mediumhardpoint", "largehardpoint", "hugehardpoint")
+        )
+        is_hpt_item = item_low.startswith("hpt_")
+        if (is_weapon_slot or (not slot_low and is_hpt_item)) and is_hpt_item:
+            if not any(tok in item_low for tok in _NON_WEAPON_HPT_TOKENS):
+                has_weapons = True
+    return {
+        "has_weapons": has_weapons,
+        "has_mining_tools": has_mining_tools,
+        "has_passenger_cabin": has_passenger_cabin,
+    }
 
 
 def is_manifest_scan_hail(raw_event: Any) -> bool:
@@ -500,6 +568,8 @@ class EliteDangerousExtension(GameExtension):
         st = state_snapshot if isinstance(state_snapshot, dict) else {}
         st_name = str(st.get("station") or st.get("station_name") or "").strip()
         st_type = str(st.get("station_type") or "").strip()
+        if bool(st.get("supercruise")):
+            return st_name, st_type
         radio = getattr(self, "ambient_radio", None)
         if radio is not None:
             try:
@@ -536,6 +606,92 @@ class EliteDangerousExtension(GameExtension):
                 "include_chirps": True,
             }
         return None
+
+    def is_combat_weapons_deployed(
+        self,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        modules: Any = None,
+    ) -> bool:
+        """
+        Returns True when the Commander is actively in combat or has combat weapon
+        hardpoints deployed in normal space (excluding docked, supercruise, on-foot,
+        SRV, and mining-only analysis mode).
+        """
+        st = state_snapshot if isinstance(state_snapshot, dict) else {}
+        if (
+            bool(st.get("docked"))
+            or bool(st.get("supercruise"))
+            or bool(st.get("on_foot"))
+            or bool(st.get("in_srv"))
+        ):
+            return False
+        if bool(st.get("in_combat")) or bool(st.get("is_in_danger")) or bool(st.get("in_fighter")):
+            return True
+        if not bool(st.get("hardpoints_deployed")):
+            return False
+
+        has_weapons: Optional[bool] = st.get("has_weapons") if isinstance(st.get("has_weapons"), bool) else None
+        has_mining: Optional[bool] = st.get("has_mining_tools") if isinstance(st.get("has_mining_tools"), bool) else None
+        if modules is not None:
+            cls = classify_ship_hardpoints(modules)
+            if has_weapons is None:
+                has_weapons = cls["has_weapons"]
+            if has_mining is None:
+                has_mining = cls["has_mining_tools"]
+        elif has_weapons is None or has_mining is None:
+            live_mods = self._live_loadout_modules
+            if live_mods:
+                cls = classify_ship_hardpoints(live_mods)
+                if has_weapons is None:
+                    has_weapons = cls["has_weapons"]
+                if has_mining is None:
+                    has_mining = cls["has_mining_tools"]
+            if has_weapons is None or has_mining is None:
+                caps = self._read_modules_info_capabilities(game_manager=self.game_manager)
+                if has_weapons is None:
+                    has_weapons = bool(caps.get("has_weapons", False))
+                if has_mining is None:
+                    has_mining = bool(caps.get("has_mining_tools", False))
+
+        if not has_weapons:
+            return False
+        if bool(st.get("analysis_mode")) and bool(has_mining):
+            return False
+        return True
+
+    def format_passenger_grounding(
+        self,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Builds concise ground-truth passenger manifest context for crew chatter."""
+        tracker = self.mission_tracker
+        if tracker is None or not hasattr(tracker, "get_active_passenger_summary"):
+            return ""
+        try:
+            pax = tracker.get_active_passenger_summary()
+        except Exception:
+            return ""
+        if not pax:
+            return ""
+        cnt = int(pax.get("total_passengers") or 0)
+        types_str = ", ".join(pax.get("passenger_types") or []) or "passengers"
+        dests_str = ", ".join(pax.get("destinations") or [])
+        dest_clause = f" bound for {dests_str}" if dests_str else ""
+        tags: List[str] = []
+        if pax.get("has_wanted"):
+            tags.append("ILLEGAL / WANTED (avoid starport security scans — run cool/silent!)")
+        else:
+            tags.append("CLEAN (legitimate charter)")
+        if pax.get("has_high_maintenance"):
+            tags.append("VIP / HIGH-MAINTENANCE (watch for demands, complaints, and smooth docking)")
+        elif pax.get("has_vips"):
+            tags.append("VIP charter")
+        notes = pax.get("notes") or []
+        note_clause = f" Recent passenger comms: {'; '.join(notes[:2])}." if notes else ""
+        return (
+            f"PASSENGERS ONBOARD ({cnt}x {types_str}{dest_clause}; {'; '.join(tags)}).{note_clause} "
+            f"You may naturally comment on our passengers' temperament, legality/stealth needs, or cabin comfort."
+        )
 
     def describe_chitchat_context(
         self,
@@ -690,6 +846,44 @@ class EliteDangerousExtension(GameExtension):
                 "prefer_screen_peek": False,
             }
 
+        if self.is_combat_weapons_deployed(st):
+            t_ship = str(st.get("target_ship") or "").strip() if st.get("target_locked") else ""
+            if t_ship:
+                phase_ovr = f"Weapons HOT in combat with {t_ship} in {star_sys or 'normal space'}"
+            else:
+                phase_ovr = f"Weapons HOT — combat hardpoints deployed in {star_sys or 'normal space'}"
+            return {
+                "context_mode": "combat",
+                "phase_override": phase_ovr,
+                "grounding": (
+                    "ACTIVE COMBAT / WEAPONS DEPLOYED RULE: Combat weapon hardpoints are deployed / combat is active. "
+                    "DO NOT mention cargo holds, commodities, trade margins, hauling routes, or empty cargo bays. "
+                    "Focus strictly on tactical combat awareness, target status, shields/hull, pips, weapon heat, "
+                    "maneuvering, and sharp wingman battle comms."
+                ),
+                "suppress_cargo_grounding": True,
+                "suppress_route_grounding": True,
+                "suppress_ship_status_context": False,
+                "prefer_screen_peek": False,
+            }
+
+        tracker = self.mission_tracker
+        if tracker is not None and hasattr(tracker, "get_active_passenger_summary"):
+            try:
+                pax = tracker.get_active_passenger_summary()
+            except Exception:
+                pax = None
+            if pax:
+                pax_grounding = self.format_passenger_grounding(st)
+                return {
+                    "context_mode": "passengers",
+                    "grounding": pax_grounding,
+                    "suppress_cargo_grounding": False,
+                    "suppress_route_grounding": False,
+                    "suppress_ship_status_context": False,
+                    "prefer_screen_peek": False,
+                }
+
         return None
 
     def describe_chitchat_grounding(
@@ -731,6 +925,24 @@ class EliteDangerousExtension(GameExtension):
                     "Settlements, Planetary Ports, Outposts, Fleet Carriers, Squadron Carriers, and Megaships have "
                     "open exterior pads with NO mail slot."
                 )
+            if (st_name or st_type) and not is_surface_facility(st_type, st_name, state_snapshot=st_chk):
+                dock_rule += (
+                    " ORBITAL SPACE FACILITY (VACUUM): This facility is in space with NO atmosphere or surface — "
+                    "NEVER mention surface winds, crosswinds, weather, storms, dust, terrain, or planetary descent."
+                )
+
+        dest_grounding = ""
+        if not remote_mode and not bool(st_chk.get("docked")):
+            dest_name = str(st_chk.get("destination_name") or "").strip()
+            if dest_name and not (dest_name.startswith("$") and dest_name.endswith(";")):
+                dest_grounding = (
+                    f"LOCKED NAV DESTINATION: {dest_name} (ground truth — do NOT claim any other station or body "
+                    f"is dead ahead or our destination)."
+                )
+
+        pax_grounding = ""
+        if not remote_mode and not self.is_combat_weapons_deployed(st_chk):
+            pax_grounding = self.format_passenger_grounding(st_chk)
 
         star_sys = str(st_chk.get("star_system") or "").strip()
         if star_sys and star_sys.lower() not in ("unknown", "—", "none"):
@@ -759,9 +971,9 @@ class EliteDangerousExtension(GameExtension):
                 except Exception:
                     body_grounding = ""
             if body_grounding:
-                return f"{dock_rule} {body_grounding} {raid_grounding}".strip()
+                return f"{dock_rule} {dest_grounding} {body_grounding} {raid_grounding} {pax_grounding}".strip()
 
-        return f"{dock_rule} {raid_grounding}".strip()
+        return f"{dock_rule} {dest_grounding} {raid_grounding} {pax_grounding}".strip()
 
     def describe_live_telemetry_context(
         self,
@@ -788,7 +1000,7 @@ class EliteDangerousExtension(GameExtension):
                 m_txt = str(tracker.format_active_missions_for_prompt(
                     current_system=cur_sys,
                     current_station=cur_stn,
-                    max_items=4,
+                    max_items=6,
                 ) or "").strip()
                 if m_txt:
                     parts.append(m_txt)
@@ -873,6 +1085,27 @@ class EliteDangerousExtension(GameExtension):
                                             if cb_tgts:
                                                 line += f" Current body ({cur_body}) plotted targets: {cb_tgts}."
                             parts.append(line)
+                        elif active_rt == "custom":
+                            c_title = str(route.get("title") or "Custom Route").strip()
+                            rem_hops = [
+                                h for h in hops
+                                if isinstance(h, dict) and str(h.get("status") or "").lower() not in ("completed", "passed")
+                            ]
+                            cur_sys_lbl = str(cur_hop.get("system") or "").strip()
+                            cur_stn_lbl = str(cur_hop.get("station") or "").strip()
+                            cur_role = str(cur_hop.get("label") or "").strip()
+                            cur_desc = f"{cur_sys_lbl}" + (f" ({cur_stn_lbl})" if cur_stn_lbl else "") + (f" [{cur_role}]" if cur_role else "")
+                            rem_preview = " -> ".join(
+                                (
+                                    str(h.get("system") or "")
+                                    + (f" [{h.get('label')}]" if h.get("label") else "")
+                                ).strip()
+                                for h in rem_hops[:6]
+                            )
+                            parts.append(
+                                f"Active Custom Route '{c_title}': Stop {done_cnt + 1}/{total_cnt} -> {cur_desc}. "
+                                f"Remaining itinerary: {rem_preview}."
+                            )
                         else:
                             rem_cnt = max(0, total_cnt - done_cnt)
                             rem_ly = float(route.get("remaining_ly") or 0.0)
@@ -922,6 +1155,13 @@ class EliteDangerousExtension(GameExtension):
     ) -> str:
         st_name, st_type = self._resolve_live_station_context(state_snapshot)
         out = sanitize_mail_slot_references(text, station_type=st_type, station_name=st_name)
+        if (st_name or st_type) and not is_surface_facility(st_type, st_name, state_snapshot=state_snapshot):
+            out = sanitize_surface_weather_references(
+                out,
+                station_type=st_type,
+                station_name=st_name,
+                state_snapshot=state_snapshot,
+            )
         out = sanitize_npc_meta_terms(out)
         return sanitize_anarchy_terms(out)
 
@@ -1150,6 +1390,7 @@ class EliteDangerousExtension(GameExtension):
             ("hpt_manifestscanneutraliser" in it or "manifestscanneutraliser" in it)
             for it in items_low
         )
+        hpt_caps = classify_ship_hardpoints(modules)
         caps = {
             "has_scan_neutraliser": has_neut,
             "has_manifest_scan_neutraliser": has_neut,
@@ -1158,6 +1399,9 @@ class EliteDangerousExtension(GameExtension):
             "has_chaff": any("chafflauncher" in it for it in items_low),
             "has_fighter_bay": any("fighterbay" in it for it in items_low),
             "has_ecm": any("electroniccountermeasure" in it for it in items_low),
+            "has_weapons": hpt_caps["has_weapons"],
+            "has_mining_tools": hpt_caps["has_mining_tools"],
+            "has_passenger_cabin": hpt_caps["has_passenger_cabin"],
         }
         self._modules_info_cache = (mpath, st_stat.st_mtime_ns, dict(caps))
         return caps
@@ -1182,6 +1426,11 @@ class EliteDangerousExtension(GameExtension):
             self.mission_tracker = MissionTracker(db_path=target_db)
         elif target_db and os.path.abspath(target_db) != os.path.abspath(self.mission_tracker.db_path):
             self.mission_tracker.rebind_db(target_db)
+        if gm is not None:
+            try:
+                setattr(gm, "ed_mission_tracker", self.mission_tracker)
+            except Exception:
+                pass
         return self.mission_tracker
 
     def _ensure_underworld(self, game_manager: Any = None) -> UnderworldManager:
@@ -1301,6 +1550,15 @@ class EliteDangerousExtension(GameExtension):
                 self._live_loadout_event = dict(raw_event)
                 if isinstance(raw_event.get("Modules"), list):
                     self._live_loadout_modules = list(raw_event.get("Modules") or [])
+                    hpt_caps = classify_ship_hardpoints(self._live_loadout_modules)
+                    if isinstance(state_snapshot, dict):
+                        state_snapshot.update(hpt_caps)
+                    adapter = getattr(self.game_manager, "active_telemetry_adapter", None) if self.game_manager is not None else None
+                    if adapter is not None and hasattr(adapter, "update_derived_fields"):
+                        try:
+                            adapter.update_derived_fields(hpt_caps)
+                        except Exception:
+                            pass
             elif ev_name == "CarrierStats":
                 parsed_fc = _format_carrier_stats_payload(raw_event, current_system=self._live_carrier_system)
                 if parsed_fc is not None:
@@ -1386,16 +1644,28 @@ class EliteDangerousExtension(GameExtension):
                             self._copy_system_to_clipboard(adv["next_system"], self.game_manager)
                     except Exception as exc:
                         logger.debug("[ED_EXT] underworld handle_live_event Docked error: %s", exc)
-            elif ev_name == "ReceiveText" and is_manifest_scan_hail(raw_event):
-                synth_ev = {
-                    "event": "ManifestScanDetected",
-                    "timestamp": str(raw_event.get("timestamp") or ""),
-                    "from": str(raw_event.get("From_Localised") or raw_event.get("From") or "").strip(),
-                    "from_raw": str(raw_event.get("From") or "").strip(),
-                    "message": str(raw_event.get("Message") or "").strip(),
-                    "message_localised": str(raw_event.get("Message_Localised") or "").strip(),
-                }
-                self._emit_synthetic_event(game_id, "ManifestScanDetected", synth_ev, state_snapshot)
+            elif ev_name == "ReceiveText":
+                if is_manifest_scan_hail(raw_event):
+                    synth_ev = {
+                        "event": "ManifestScanDetected",
+                        "timestamp": str(raw_event.get("timestamp") or ""),
+                        "from": str(raw_event.get("From_Localised") or raw_event.get("From") or "").strip(),
+                        "from_raw": str(raw_event.get("From") or "").strip(),
+                        "message": str(raw_event.get("Message") or "").strip(),
+                        "message_localised": str(raw_event.get("Message_Localised") or "").strip(),
+                    }
+                    self._emit_synthetic_event(game_id, "ManifestScanDetected", synth_ev, state_snapshot)
+                try:
+                    pax_ev = self._ensure_mission_tracker(self.game_manager).handle_passenger_comms(raw_event)
+                    if isinstance(pax_ev, dict):
+                        synth_pax = {
+                            "event": "PassengerCommsUpdate",
+                            "timestamp": str(raw_event.get("timestamp") or ""),
+                            **pax_ev,
+                        }
+                        self._emit_synthetic_event(game_id, "PassengerCommsUpdate", synth_pax, state_snapshot)
+                except Exception as exc:
+                    logger.debug("[ED_EXT] handle_passenger_comms error: %s", exc)
             elif ev_name == "Scan":
                 scan_sys = str(raw_event.get("StarSystem") or (state_snapshot or {}).get("star_system") or "").strip()
                 scan_addr = raw_event.get("SystemAddress")
@@ -2239,16 +2509,20 @@ class EliteDangerousExtension(GameExtension):
             "   - For Neutron Superhighway, Cargo Vector trade routes (both A↔B trade loops and multi-hop trade runs), or Xeno-Survey exobiology routes, call `plot_neutron_route`, `plot_cargo_vector`, or `plot_xeno_survey` (they automatically use live ship/system telemetry and populate the Plotter tab & next-hop clipboard; omit `jump_range` unless the Commander explicitly states a custom jump range number). Use `clear_plotter_route` to remove/clear an active or named plotter route.\n"
             "   - **20,000 LY Galaxy Map Cap Rule:** Elite's in-game Galaxy Map router (`search_and_route_destination`) cannot plot courses longer than 20,000 LY. Whenever the Commander asks to plot a course to a system, Engineer, station, or POI more than 20,000 LY from their current location (e.g. Bubble <-> Colonia / Sagittarius A* / Beagle Point), use `plot_neutron_route` (Neutron Superhighway) instead of `search_and_route_destination`, and tell the Commander you plotted a Neutron Superhighway due to Elite's 20,000 LY in-game Galaxy Map limit.\n"
             "   - For Fleet Carrier Tritium routing or Cartography Run (formerly Road to Riches) exploration plotting (with optional `max_results` stops 1–100 and `max_ls`), call `plot_carrier_route` or `plot_road_to_riches`.\n"
-            "   - For active plotter status (including an active Shadow Run in the plotter/HUD), copying the next hop, skipping/advancing a hop, or toggling Cargo Vector `loop`/`multi_hop` mode, call `manage_active_route`.\n"
+            "   - For a 3-Material-Trader loop/circuit (Raw, Manufactured, Encoded), ALWAYS call `plot_material_trader_loop` to load the loop into the Route Planner's Custom tab. For any other custom multi-stop tour or loop (Engineers, waypoints, errands), call `plot_custom_route`.\n"
+            "   - For active plotter status (including an active Shadow Run or Custom Route in the plotter/HUD), copying the next hop, skipping/advancing a hop, or toggling Cargo Vector `loop`/`multi_hop` mode, call `manage_active_route`.\n"
             "   - For star system bodies/stations/biomes/exobiology worth-scanning questions or nearest Horizons Material Traders, call `query_system_intel`. **Direct System Intel Rule:** `query_system_intel` already merges EDSM, Spansh (EDDN), local Journal scans, and local exobiology species/payout predictions (`bio_summary` and per-body `bio_value_estimate`) — answer directly from its results; do NOT run `execute_game_data_script` to re-query Spansh for the same system or web-search exobiology payouts.\n"
             "   - For Piracy/Underworld overview, Criminal systems (`criminal_systems`), Lawful Black Markets (`black_markets`), Record Cleaners (`record_cleaners`), Smuggling Runs (`corridors` / `start_corridor`), Shadow Runs (`shadow_run` / `start_shadow_run`), and active run control (`run_status` / `advance_run` / `continue_shadow_run` / `clear_run`), call `query_underworld`.\n"
             "   - For active Massacre mission stack counts, lowest-faction Grab Next hints, or stack payout/Cr-per-hour, call `get_massacre_stack_status`.\n"
+            "   - For active missions, passenger objectives, or plotting a course to the next mission target, ALWAYS call `get_active_missions` first to read the authoritative Mission Tracker (the exact same mission log shown on the Companion app), use `next_target.destination_system` (or the requested mission's `destination_system`), and pass that exact star system name to `search_and_route_destination`.\n"
             "   - For Horizons Material Trader swaps/downgrades needed to cover Engineering Shopping List shortfalls, call `get_material_trader_plan`.\n"
             "   - For Frontier Codex lifetime totals, Pilot's Federation/Navy ranks, monthly session summaries, visited systems, docked stations, encountered/destroyed NPCs, ships, or exobiology scans, call "
             "`query_commander_history`.\n"
             "   - Docking accuracy rule: ONLY mention a 'mail slot' / enclosed docking corridor for Large Starports "
             "(Coriolis, Orbis, Ocellus, Bernal, Dodecahedron) and Asteroid Bases — NEVER for Settlements, Planetary Ports, "
-            "Outposts, Fleet Carriers, Squadron Carriers, or Megaships."
+            "Outposts, Fleet Carriers, Squadron Carriers, or Megaships. NEVER mention surface winds, weather, storms, terrain, "
+            "or planetary descent unless at a planetary surface settlement or planetary port (orbital Outposts like Robigo Mines, "
+            "Starports, and Carriers are in zero-atmosphere space)."
         )
 
     def register_tools(self, dispatcher: Any, game_manager: Any, engine: Any = None) -> List[str]:
@@ -2702,8 +2976,25 @@ class EliteDangerousExtension(GameExtension):
             },
         )
         def get_active_missions() -> Dict[str, Any]:
-            snap = ext._ensure_mission_tracker(game_manager).build_snapshot()
-            return {"success": True, **snap}
+            tracker = ext._ensure_mission_tracker(game_manager)
+            snap = tracker.build_snapshot()
+            cur_sys = ""
+            cur_stn = ""
+            adapter = getattr(game_manager, "active_telemetry_adapter", None) if game_manager is not None else None
+            if adapter is not None and hasattr(adapter, "get_state"):
+                try:
+                    st = adapter.get_state() or {}
+                    if isinstance(st, dict):
+                        cur_sys = str(st.get("star_system") or "").strip()
+                        cur_stn = str(st.get("station") or st.get("settlement") or "").strip()
+                except Exception:
+                    pass
+            next_target = (
+                tracker.get_next_mission_target(current_system=cur_sys, current_station=cur_stn)
+                if hasattr(tracker, "get_next_mission_target")
+                else None
+            )
+            return {"success": True, "next_target": next_target, **snap}
 
         @dispatcher.register(
             name="get_material_trader_plan",
@@ -3217,7 +3508,7 @@ class EliteDangerousExtension(GameExtension):
                     },
                     "route_type": {
                         "type": "string",
-                        "description": "Optional route type override ('neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow').",
+                        "description": "Optional route type override ('neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'custom').",
                     },
                     "cargo_route_mode": {
                         "type": "string",
@@ -3639,17 +3930,153 @@ class EliteDangerousExtension(GameExtension):
             }
 
         @dispatcher.register(
+            name="plot_material_trader_loop",
+            description=(
+                "Finds the nearest Raw, Manufactured, and Encoded Material Traders from the Commander's "
+                "current (or specified) system, orders them into a compact circuit (optionally returning "
+                "to origin), attaches any active Engineering Shopping List trades, and loads the loop "
+                "into the Route Planner's Custom slot."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "source_system": {
+                        "type": "string",
+                        "description": "Optional starting star system (defaults to live telemetry star system).",
+                    },
+                    "include_return": {
+                        "type": "boolean",
+                        "description": "If true (default), appends the origin system/station as the final return stop.",
+                    },
+                    "trader_types": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["raw", "manufactured", "encoded"]},
+                        "description": "Optional subset of trader types (defaults to all three).",
+                    },
+                    "large_pad_only": {
+                        "type": "boolean",
+                        "description": "Optional override to require Large landing pads (defaults to True when flying a Large ship).",
+                    },
+                },
+            },
+        )
+        def plot_material_trader_loop(
+            source_system: str = "",
+            include_return: bool = True,
+            trader_types: Optional[List[str]] = None,
+            large_pad_only: Optional[bool] = None,
+        ) -> Dict[str, Any]:
+            return ext._plan_material_trader_loop(
+                game_manager,
+                source_system=source_system,
+                include_return=bool(include_return),
+                trader_types=trader_types,
+                large_pad_only=large_pad_only,
+            )
+
+        @dispatcher.register(
+            name="plot_custom_route",
+            description=(
+                "Loads any user-defined multi-stop tour or loop (e.g. Engineers, sightseeing stops, "
+                "or errands) into the Route Planner's Custom slot with optional return to origin."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "stops": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "system": {"type": "string", "description": "Star system name."},
+                                "station": {"type": "string", "description": "Optional station/settlement name."},
+                                "label": {"type": "string", "description": "Optional role/badge label."},
+                                "notes": {"type": "string", "description": "Optional action or trade notes."},
+                                "pad_size": {"type": "string", "description": "Optional landing pad size (L/M/S)."},
+                                "distance_ls": {"type": "number", "description": "Optional arrival distance in Ls."},
+                                "distance_ly": {"type": "number", "description": "Optional leg distance in LY."},
+                            },
+                            "required": ["system"],
+                        },
+                        "description": "Ordered list of stops for the custom route.",
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Short display title for the custom route (default 'Custom Route').",
+                    },
+                    "is_loop": {
+                        "type": "boolean",
+                        "description": "True if this route represents a closed loop.",
+                    },
+                    "return_to_origin": {
+                        "type": "boolean",
+                        "description": "If true, appends the Commander's current system/station as the final stop.",
+                    },
+                },
+                "required": ["stops"],
+            },
+        )
+        def plot_custom_route(
+            stops: List[Dict[str, Any]],
+            title: str = "Custom Route",
+            is_loop: bool = False,
+            return_to_origin: bool = False,
+        ) -> Dict[str, Any]:
+            plotter, err = _get_synced_plotter()
+            if err:
+                return {"success": False, "error": err}
+            norm_stops = [dict(s) if isinstance(s, dict) else {"system": str(s)} for s in (stops or [])]
+            origin_sys = ""
+            origin_stn = ""
+            adapter = getattr(game_manager, "active_telemetry_adapter", None) if game_manager is not None else None
+            if adapter is not None and hasattr(adapter, "get_state"):
+                try:
+                    st = adapter.get_state() or {}
+                    if isinstance(st, dict):
+                        origin_sys = str(st.get("star_system") or "").strip()
+                        origin_stn = str(st.get("station") or st.get("settlement") or "").strip()
+                except Exception:
+                    pass
+            if not origin_sys:
+                origin_sys = str((getattr(plotter, "telemetry", None) or {}).get("star_system") or "").strip()
+            loop_flag = bool(is_loop or return_to_origin)
+            if return_to_origin and origin_sys:
+                last_sys = str((norm_stops[-1].get("system") if norm_stops else "") or "").strip().lower()
+                if last_sys != origin_sys.lower():
+                    norm_stops.append({
+                        "system": origin_sys,
+                        "station": origin_stn,
+                        "label": "Return Origin",
+                        "notes": "Loop complete — return to start",
+                        "is_return_leg": True,
+                    })
+            res = plotter.set_custom_route(
+                norm_stops,
+                title=title or "Custom Route",
+                is_loop=loop_flag,
+                start_system=origin_sys,
+                set_active=True,
+            )
+            ge = getattr(game_manager, "_game_engine", None)
+            if res.get("success") and ge and callable(getattr(ge, "on_notify", None)):
+                try:
+                    ge.on_notify("ed_plotter_update", res)
+                except Exception:
+                    pass
+            return res
+
+        @dispatcher.register(
             name="clear_plotter_route",
             description=(
                 "Removes/clears an active or specific Elite Dangerous Plotter route "
-                "(neutron, cargo, xeno, carrier, riches, shadow, or 'all')."
+                "(neutron, cargo, xeno, carrier, riches, shadow, custom, or 'all')."
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "route_type": {
                         "type": "string",
-                        "description": "Optional route to clear: 'neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'all', or empty for the active route.",
+                        "description": "Optional route to clear: 'neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'custom', 'all', or empty for the active route.",
                     },
                 },
                 "required": [],
@@ -3661,7 +4088,7 @@ class EliteDangerousExtension(GameExtension):
                 return {"status": "error", "message": err}
             rt = str(route_type or "").strip().lower()
             if rt == "all":
-                for k in ("neutron", "cargo", "xeno", "carrier", "riches", "shadow"):
+                for k in ("neutron", "cargo", "xeno", "carrier", "riches", "shadow", "custom"):
                     plotter.clear_route(k)
                 snap = plotter.get_snapshot()
                 ge = getattr(game_manager, "_game_engine", None)
@@ -3710,8 +4137,168 @@ class EliteDangerousExtension(GameExtension):
             "plot_neutron_route",
             "plot_cargo_vector",
             "plot_xeno_survey",
+            "plot_custom_route",
+            "plot_material_trader_loop",
             "clear_plotter_route",
         ]
+
+    def _plan_material_trader_loop(
+        self,
+        game_manager: Any,
+        *,
+        source_system: str = "",
+        include_return: bool = True,
+        trader_types: Optional[List[str]] = None,
+        large_pad_only: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        gm = game_manager or self.game_manager
+        plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+        if plotter is None:
+            return {"success": False, "error": "Plotter is not initialized."}
+        try:
+            self._sync_plotter_from_telemetry(plotter, gm)
+        except Exception:
+            pass
+
+        src_sys = str(source_system or "").strip()
+        cur_stn = ""
+        ship_pad = ""
+        adapter = getattr(gm, "active_telemetry_adapter", None) if gm is not None else None
+        if adapter is not None and hasattr(adapter, "get_state"):
+            try:
+                st = adapter.get_state() or {}
+                if isinstance(st, dict):
+                    if not src_sys:
+                        src_sys = str(st.get("star_system") or "").strip()
+                    cur_stn = str(st.get("station") or st.get("settlement") or "").strip()
+                    ship_pad = str(st.get("ship_pad_size") or "").strip().upper()
+            except Exception:
+                pass
+        p_tel = getattr(plotter, "telemetry", None) or {}
+        if not src_sys:
+            src_sys = str(p_tel.get("star_system") or "").strip()
+        if not cur_stn:
+            cur_stn = str(p_tel.get("station") or "").strip()
+        if not ship_pad:
+            ship_pad = str(p_tel.get("ship_pad_size") or "").strip().upper()
+        if not src_sys:
+            return {"success": False, "error": "Unable to determine current star system."}
+
+        from .system_intel import get_ed_system_intel_manager
+        intel_mgr = get_ed_system_intel_manager()
+        res_traders = intel_mgr.build_material_traders_sync(src_sys)
+        raw_traders = list((res_traders or {}).get("traders") or [])
+        if not raw_traders:
+            return {"success": False, "error": f"No Material Traders found near {src_sys}."}
+
+        desired = [
+            str(t).strip().lower()
+            for t in (trader_types or ["raw", "manufactured", "encoded"])
+            if str(t).strip().lower() in ("raw", "manufactured", "encoded")
+        ]
+        if not desired:
+            desired = ["raw", "manufactured", "encoded"]
+        desired = list(dict.fromkeys(desired))
+
+        require_large = bool(large_pad_only) if large_pad_only is not None else (ship_pad == "L")
+
+        trade_hints_by_type: Dict[str, str] = {}
+        try:
+            shop = self._build_shopping_list_payload(gm)
+            plan = self._compute_material_trades_payload(shop)
+            by_tr = (plan or {}).get("by_trader") if isinstance(plan, dict) else {}
+            if isinstance(by_tr, dict):
+                for tk in ("raw", "manufactured", "encoded"):
+                    t_list = by_tr.get(tk) or []
+                    if t_list:
+                        trade_hints_by_type[tk] = f"{len(t_list)} planned trade(s)"
+        except Exception:
+            pass
+
+        selected: List[Dict[str, Any]] = []
+        warnings: List[str] = []
+        for tk in desired:
+            matches = [tr for tr in raw_traders if str(tr.get("trader_type") or "").strip().lower() == tk]
+            if not matches:
+                warnings.append(f"No {tk.title()} Material Trader found nearby.")
+                continue
+            pad_warn = ""
+            if require_large:
+                large_matches = [tr for tr in matches if str(tr.get("max_pad") or "").strip().upper() == "L"]
+                if large_matches:
+                    chosen = large_matches[0]
+                else:
+                    chosen = matches[0]
+                    pad_warn = f"⚠️ {str(chosen.get('max_pad') or 'M').upper()} pad only"
+                    warnings.append(f"{chosen.get('name')} ({chosen.get('system')}) has only a {chosen.get('max_pad') or 'M'} pad.")
+            else:
+                chosen = matches[0]
+
+            t_sys = str(chosen.get("system") or "").strip()
+            t_stn = str(chosen.get("name") or "").strip()
+            t_pad = str(chosen.get("max_pad") or "").strip().upper()
+            t_ls = chosen.get("distance_ls")
+            t_ly = chosen.get("distance_ly")
+            notes_parts: List[str] = []
+            if t_sys.lower() == src_sys.lower() and (not cur_stn or t_stn.lower() == cur_stn.lower()):
+                notes_parts.append("Docked here — trade now")
+            if tk in trade_hints_by_type:
+                notes_parts.append(trade_hints_by_type[tk])
+            if pad_warn:
+                notes_parts.append(pad_warn)
+            selected.append({
+                "system": t_sys,
+                "station": t_stn,
+                "label": f"{tk.title()} Trader",
+                "notes": " · ".join(notes_parts),
+                "pad_size": t_pad,
+                "distance_ls": t_ls,
+                "distance_ly": float(t_ly) if isinstance(t_ly, (int, float)) else None,
+                "_is_here": (t_sys.lower() == src_sys.lower()),
+            })
+
+        if not selected:
+            return {"success": False, "error": f"No matching Material Traders found near {src_sys}.", "warnings": warnings}
+
+        selected.sort(key=lambda s: (0 if s.get("_is_here") else 1, float(s.get("distance_ly") or 0.0)))
+        for s in selected:
+            s.pop("_is_here", None)
+
+        if include_return and src_sys:
+            last_s = selected[-1]
+            if not (
+                str(last_s.get("system") or "").lower() == src_sys.lower()
+                and (not cur_stn or str(last_s.get("station") or "").lower() == cur_stn.lower())
+            ):
+                selected.append({
+                    "system": src_sys,
+                    "station": cur_stn,
+                    "label": "Return Origin",
+                    "notes": "Loop complete — return to start",
+                    "is_return_leg": True,
+                })
+
+        title = "Material Trader Loop" if include_return else "Material Trader Run"
+        route_res = plotter.set_custom_route(
+            selected,
+            title=title,
+            is_loop=include_return,
+            start_system=src_sys,
+            set_active=True,
+        )
+        ge = getattr(gm, "_game_engine", None)
+        if route_res.get("success") and ge and callable(getattr(ge, "on_notify", None)):
+            try:
+                ge.on_notify("ed_plotter_update", route_res)
+            except Exception:
+                pass
+        return {
+            **route_res,
+            "title": title,
+            "is_loop": bool(include_return),
+            "stops": selected,
+            "warnings": warnings,
+        }
 
     def _copy_system_to_clipboard(self, sys_name: str, game_manager: Any = None) -> bool:
         clean = str(sys_name or "").strip()
@@ -4349,6 +4936,49 @@ class EliteDangerousExtension(GameExtension):
                     "plotter": p_snap,
                     "broadcast_event": "ed_plotter_update",
                 }
+            elif rt == "custom":
+                preset = str(data.get("preset") or "").strip().lower()
+                if preset == "material_traders":
+                    res = self._plan_material_trader_loop(
+                        gm,
+                        source_system=str(data.get("source") or data.get("source_system") or "").strip(),
+                        include_return=bool(data.get("include_return", True)),
+                    )
+                    return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
+                raw_stops = data.get("stops")
+                parsed_stops: List[Dict[str, Any]] = []
+                if isinstance(raw_stops, list):
+                    for s in raw_stops:
+                        if isinstance(s, dict):
+                            parsed_stops.append(s)
+                        elif str(s or "").strip():
+                            parsed_stops.append({"system": str(s).strip()})
+                elif isinstance(raw_stops, str):
+                    for raw_line in re.split(r"[\r\n,]+", raw_stops):
+                        line = raw_line.strip()
+                        if not line:
+                            continue
+                        if "|" in line:
+                            segs = [x.strip() for x in line.split("|")]
+                            parsed_stops.append({
+                                "system": segs[0],
+                                "station": segs[1] if len(segs) > 1 else "",
+                                "notes": segs[2] if len(segs) > 2 else "",
+                            })
+                        elif "/" in line:
+                            sys_p, stn_p = [x.strip() for x in line.split("/", 1)]
+                            parsed_stops.append({"system": sys_p, "station": stn_p})
+                        else:
+                            parsed_stops.append({"system": line})
+                is_loop_val = bool(data.get("is_loop", False))
+                title_val = str(data.get("title") or "Custom Route").strip() or "Custom Route"
+                res = plotter.set_custom_route(
+                    parsed_stops,
+                    title=title_val,
+                    is_loop=is_loop_val,
+                    set_active=True,
+                )
+                return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
             else:
                 res = {"success": False, "error": f"Unsupported route_type '{rt}'."}
             return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
@@ -4766,6 +5396,56 @@ class EliteDangerousExtension(GameExtension):
                 async_run=async_run,
             )
             return {**res, "ext_action": action}
+
+        if action == "get_notes":
+            gid = str(
+                data.get("game_id")
+                or ((gm.data.get("active_profile") if isinstance(getattr(gm, "data", None), dict) else "") if gm else "")
+                or ""
+            ).strip()
+            prof = gm.get_profile(gid) if (gm and gid and hasattr(gm, "get_profile")) else None
+            return {
+                "success": True,
+                "ok": True,
+                "ext_action": action,
+                "game_id": gid,
+                "scratchpad": str((prof or {}).get("scratchpad_raw") or ""),
+            }
+
+        if action == "save_notes":
+            gid = str(
+                data.get("game_id")
+                or ((gm.data.get("active_profile") if isinstance(getattr(gm, "data", None), dict) else "") if gm else "")
+                or ""
+            ).strip()
+            prof = gm.get_profile(gid) if (gm and gid and hasattr(gm, "get_profile")) else None
+            if not isinstance(prof, dict):
+                return {
+                    "success": False,
+                    "ok": False,
+                    "ext_action": action,
+                    "error": "Active game profile not found.",
+                }
+            txt = str(data.get("scratchpad") or "")
+            prof["scratchpad_raw"] = txt
+            if gm is not None and hasattr(gm, "_save_profiles"):
+                try:
+                    gm._save_profiles(gm.data)
+                except Exception:
+                    pass
+            eng = engine or self.engine or (getattr(gm, "engine", None) if gm is not None else None)
+            if eng is not None and hasattr(eng, "notify"):
+                try:
+                    eng.notify("scratchpad_updated", {"game_id": gid, "scratchpad": txt})
+                except Exception:
+                    pass
+            return {
+                "success": True,
+                "ok": True,
+                "ext_action": action,
+                "game_id": gid,
+                "scratchpad": txt,
+            }
 
         return None
 

@@ -402,6 +402,98 @@
     }
     /* === END PIRACY TAB === */
 
+    /* === NOTES TAB === */
+    .phone-note-add-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .phone-note-add-row input {
+      flex: 1;
+      min-width: 0;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--inset);
+      color: var(--text);
+      font-size: 0.85rem;
+      outline: none;
+    }
+    .phone-note-add-row input:focus {
+      border-color: var(--cyan);
+    }
+    .phone-note-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--inset);
+      margin-bottom: 6px;
+    }
+    .phone-note-row.checked .phone-note-text {
+      text-decoration: line-through;
+      color: var(--dim);
+      opacity: 0.72;
+    }
+    .phone-note-chk {
+      width: 18px;
+      height: 18px;
+      margin-top: 1px;
+      accent-color: var(--cyan);
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .phone-note-text {
+      flex: 1;
+      min-width: 0;
+      font-size: 0.86rem;
+      line-height: 1.35;
+      color: var(--text);
+      word-break: break-word;
+      cursor: pointer;
+    }
+    .phone-note-edit-input {
+      flex: 1;
+      min-width: 0;
+      padding: 5px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--cyan);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.86rem;
+      outline: none;
+    }
+    .phone-note-btn {
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--dim);
+      border-radius: 6px;
+      padding: 3px 7px;
+      font-size: 0.78rem;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .phone-note-btn.del:hover {
+      color: var(--crimson);
+      border-color: var(--crimson);
+    }
+    #txtPhoneNotesRaw {
+      width: 100%;
+      box-sizing: border-box;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--inset);
+      color: var(--text);
+      padding: 8px;
+      font-size: 0.82rem;
+      line-height: 1.4;
+      resize: vertical;
+    }
+    /* === END NOTES TAB === */
+
     .ctrl-grid {
       flex: 1 1 auto;
       display: grid;
@@ -1446,6 +1538,7 @@
       <button type="button" class="subtab-btn" data-subtab="bgs_pp">⚔️ BGS / PP</button>
       <button type="button" class="subtab-btn" data-subtab="missions">📋 Missions</button>
       <button type="button" class="subtab-btn" data-subtab="piracy">🏴‍☠️ Piracy</button>
+      <button type="button" class="subtab-btn" data-subtab="notes">📝 Notes</button>
       <button type="button" class="subtab-btn" data-subtab="career">🏅 Career</button>
       <button type="button" class="subtab-btn" data-subtab="chatter">🎙️ Chatter</button>
     </nav>
@@ -1910,6 +2003,41 @@
     </section>
     <!-- === END MISSIONS TAB === -->
 
+    <!-- === NOTES TAB === -->
+    <section id="pane-notes" class="deck-pane hidden">
+      <div class="card">
+        <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="card-title" style="margin:0;">📝 Notes &amp; Checklist</span>
+            <span id="phoneNotesCountPill" class="sys-mini-tag">0</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button type="button" id="btnPhoneNotesRefresh" class="btn-sm">Refresh</button>
+            <button type="button" id="btnPhoneNotesClearDone" class="btn-sm">Clear Done</button>
+            <button type="button" id="btnPhoneNotesClearAll" class="btn-sm">Clear</button>
+          </div>
+        </div>
+        <form id="phoneNoteAddForm" class="phone-note-add-row">
+          <input type="text" id="inpPhoneNoteAdd" placeholder="Add a bullet note..." autocomplete="off" />
+          <button type="submit" class="btn-sm">Add</button>
+        </form>
+        <div id="phoneNotesList" class="item-list">
+          <div class="empty-msg">No notes yet. Tap Add above or ask Soleneth to jot something down.</div>
+        </div>
+      </div>
+
+      <details id="phoneNotesRawDetails" class="card phone-accordion" style="margin-top:8px;">
+        <summary style="cursor:pointer;font-weight:700;font-size:0.82rem;color:var(--amber);">Raw Notes Editor</summary>
+        <div class="phone-acc-body" style="margin-top:8px;">
+          <textarea id="txtPhoneNotesRaw" rows="6" placeholder="- [ ] Example note"></textarea>
+          <div style="display:flex;justify-content:flex-end;margin-top:6px;">
+            <button type="button" id="btnPhoneNotesSaveRaw" class="btn-sm">Save Raw Notes</button>
+          </div>
+        </div>
+      </details>
+    </section>
+    <!-- === END NOTES TAB === -->
+
     <!-- === CAREER TAB === -->
     <section id="pane-career" class="deck-pane hidden">
       <div class="card" id="phoneCareerStatsCard">
@@ -2170,6 +2298,10 @@
         ranks: 'career',
         codex: 'career',
         piracy: 'piracy',
+        notes: 'notes',
+        notepad: 'notes',
+        scratchpad: 'notes',
+        checklist: 'notes',
         smuggling: 'piracy',
         underworld: 'piracy',
         contraband: 'piracy',
@@ -2205,6 +2337,9 @@
         bookmarksLoaded: false,
         chatterSettings: null,
         chatterRequested: false,
+        notesRaw: '',
+        notesItems: [],
+        editingNoteIdx: -1,
         bmFolder: 'all',
         bmSearch: '',
         autoSwitchEnabled: false,
@@ -2271,7 +2406,7 @@
         } catch (_) {}
       }
 
-      const SUBTAB_ORDER = ['controls', 'ship', 'cargo', 'system', 'route', 'construction', 'shopping', 'bgs_pp', 'missions', 'piracy', 'career', 'chatter'];
+      const SUBTAB_ORDER = ['controls', 'ship', 'cargo', 'system', 'route', 'construction', 'shopping', 'bgs_pp', 'missions', 'piracy', 'notes', 'career', 'chatter'];
 
       function requestPhonePiracyOverview() {
         const gid = deckState.latestMsg.game_id || 'elite_dangerous';
@@ -2320,7 +2455,10 @@
         if (key === 'piracy' && !deckState.piracyOverviewRequested) {
           requestPhonePiracyOverview();
         }
-        renderActiveTab();
+        if (key === 'notes') {
+          requestPhoneNotes();
+        }
+      renderActiveTab();
       }
 
       function renderHeader() {
@@ -4327,8 +4465,141 @@
         else if (deckState.activeTab === 'missions') renderMissions();
         else if (deckState.activeTab === 'career') renderCareer();
         else if (deckState.activeTab === 'piracy') renderPiracy();
+        else if (deckState.activeTab === 'notes') renderNotes();
         else if (deckState.activeTab === 'chatter') renderChatter();
       }
+
+      /* === NOTES TAB === */
+      function parsePhoneNotes(rawText) {
+        const lines = String(rawText || '').split(/\r?\n/);
+        const items = [];
+        for (const ln of lines) {
+          const s = ln.trim();
+          if (!s) continue;
+          const m = /^[-*]\s*\[([ xX])\]\s*(.*)$/.exec(s);
+          if (m) {
+            items.push({ checked: m[1].toLowerCase() === 'x', text: m[2].trim() });
+          } else {
+            items.push({ checked: false, text: s.replace(/^[-*]\s+/, '').trim() });
+          }
+        }
+        return items.filter((it) => it.text);
+      }
+
+      function serializePhoneNotes(items) {
+        return (items || []).map((it) => `- [${it.checked ? 'x' : ' '}] ${it.text}`).join('\n');
+      }
+
+      function requestPhoneNotes() {
+        const gid = (deckState.latestMsg && deckState.latestMsg.game_id) || 'elite_dangerous';
+        sendAction('extension_action', { game_id: gid, ext_action: 'get_notes', data: { game_id: gid } });
+      }
+
+      function savePhoneNotes(rawText) {
+        const gid = (deckState.latestMsg && deckState.latestMsg.game_id) || 'elite_dangerous';
+        deckState.notesRaw = String(rawText || '');
+        deckState.notesItems = parsePhoneNotes(deckState.notesRaw);
+        renderNotes();
+        sendAction('extension_action', {
+          game_id: gid,
+          ext_action: 'save_notes',
+          data: { game_id: gid, scratchpad: deckState.notesRaw },
+        });
+      }
+
+      function renderNotes() {
+        const listEl = document.getElementById('phoneNotesList');
+        const pillEl = document.getElementById('phoneNotesCountPill');
+        const rawEl = document.getElementById('txtPhoneNotesRaw');
+        const items = Array.isArray(deckState.notesItems) ? deckState.notesItems : [];
+        const doneCount = items.filter((it) => it.checked).length;
+        if (pillEl) {
+          pillEl.textContent = items.length ? `${doneCount}/${items.length}` : '0';
+        }
+        if (rawEl && document.activeElement !== rawEl) {
+          rawEl.value = deckState.notesRaw || '';
+        }
+        if (!listEl) return;
+        if (!items.length) {
+          listEl.innerHTML = '<div class="empty-msg">No notes yet. Tap Add above or ask Soleneth to jot something down.</div>';
+          return;
+        }
+        listEl.innerHTML = '';
+        items.forEach((item, idx) => {
+          const row = document.createElement('div');
+          row.className = 'phone-note-row' + (item.checked ? ' checked' : '');
+
+          const chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.className = 'phone-note-chk';
+          chk.checked = Boolean(item.checked);
+          chk.setAttribute('data-note-toggle', String(idx));
+          row.appendChild(chk);
+
+          if (deckState.editingNoteIdx === idx) {
+            const inp = document.createElement('input');
+            inp.type = 'text';
+            inp.className = 'phone-note-edit-input';
+            inp.value = item.text;
+            let settled = false;
+            const commit = () => {
+              if (settled) return;
+              settled = true;
+              const nextTxt = inp.value.trim();
+              deckState.editingNoteIdx = -1;
+              if (nextTxt) {
+                deckState.notesItems[idx].text = nextTxt;
+                savePhoneNotes(serializePhoneNotes(deckState.notesItems));
+              } else {
+                renderNotes();
+              }
+            };
+            const cancel = () => {
+              if (settled) return;
+              settled = true;
+              deckState.editingNoteIdx = -1;
+              renderNotes();
+            };
+            inp.addEventListener('keydown', (e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commit();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                cancel();
+              }
+            });
+            inp.addEventListener('blur', commit);
+            row.appendChild(inp);
+            setTimeout(() => { try { inp.focus(); inp.select(); } catch (_) {} }, 0);
+          } else {
+            const txt = document.createElement('span');
+            txt.className = 'phone-note-text';
+            txt.textContent = item.text;
+            txt.setAttribute('data-note-edit', String(idx));
+            row.appendChild(txt);
+
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'phone-note-btn';
+            editBtn.textContent = '✎';
+            editBtn.title = 'Edit note';
+            editBtn.setAttribute('data-note-edit', String(idx));
+            row.appendChild(editBtn);
+          }
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'phone-note-btn del';
+          delBtn.textContent = '✕';
+          delBtn.title = 'Delete note';
+          delBtn.setAttribute('data-note-del', String(idx));
+          row.appendChild(delBtn);
+
+          listEl.appendChild(row);
+        });
+      }
+      /* === END NOTES TAB === */
 
       /* === PIRACY TAB === */
       function updatePhonePiracyRefBadge(refSys) {
@@ -4688,6 +4959,7 @@
           ['topic_facts', '📚 Facts'],
           ['topic_relevant', '🧭 Relevant'],
           ['topic_pop_culture', '🎬 Pop Culture'],
+          ['topic_web_discovery', '🌐 Web Discovery'],
         ];
         const ccChats = [
           ['chat_player', '👤 Player'],
@@ -5610,7 +5882,7 @@
           const chkPhoneAuto = document.getElementById('chkPhoneAutoSwitch');
           if (chkPhoneAuto) chkPhoneAuto.checked = Boolean(deckState.autoSwitchEnabled);
           evaluatePhoneAutoTabSwitch(msg);
-          renderActiveTab();
+      renderActiveTab();
         } else if (msg.type === 'soleneth:switch_panel_tab') {
           if (msg.tab) switchSubTab(msg.tab, { manual: false });
         } else if (msg.type === 'soleneth:chatter_settings') {
@@ -5632,7 +5904,7 @@
                 paused: Boolean(res.paused),
                 frequency: String(res.frequency || (res.paused ? 'off' : 'occasional')),
               };
-              renderActiveTab();
+      renderActiveTab();
             }
           }
           const extAct = String(res.ext_action || '');
@@ -5734,6 +6006,14 @@
             if (stEl) {
               stEl.textContent = res.message || res.error || '';
               stEl.classList.toggle('hidden', !stEl.textContent);
+            }
+          } else if (extAct === 'get_notes' || extAct === 'save_notes') {
+            const rBtn = document.getElementById('btnPhoneNotesRefresh');
+            if (rBtn) { rBtn.disabled = false; rBtn.textContent = 'Refresh'; }
+            if ('scratchpad' in res) {
+              deckState.notesRaw = String(res.scratchpad || '');
+              deckState.notesItems = parsePhoneNotes(deckState.notesRaw);
+              if (deckState.activeTab === 'notes') renderNotes();
             }
           } else if (extAct === 'piracy_get_overview' && res.success) {
             deckState.piracyOverview = res;
@@ -5965,6 +6245,63 @@
         copyBtn.textContent = 'Copied!';
         setTimeout(() => { copyBtn.textContent = prev; }, 1200);
       });
+
+      /* === NOTES TAB CONTROLS === */
+      document.getElementById('btnPhoneNotesRefresh')?.addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        if (btn) { btn.disabled = true; btn.textContent = 'Syncing...'; }
+        requestPhoneNotes();
+      });
+      document.getElementById('btnPhoneNotesClearDone')?.addEventListener('click', () => {
+        const kept = (deckState.notesItems || []).filter((it) => !it.checked);
+        deckState.editingNoteIdx = -1;
+        savePhoneNotes(serializePhoneNotes(kept));
+      });
+      document.getElementById('btnPhoneNotesClearAll')?.addEventListener('click', () => {
+        deckState.editingNoteIdx = -1;
+        savePhoneNotes('');
+      });
+      document.getElementById('phoneNoteAddForm')?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const inp = document.getElementById('inpPhoneNoteAdd');
+        const txt = inp ? inp.value.trim() : '';
+        if (!txt) return;
+        if (inp) inp.value = '';
+        const nextItems = [...(deckState.notesItems || []), { checked: false, text: txt }];
+        savePhoneNotes(serializePhoneNotes(nextItems));
+      });
+      document.getElementById('btnPhoneNotesSaveRaw')?.addEventListener('click', () => {
+        const rawEl = document.getElementById('txtPhoneNotesRaw');
+        deckState.editingNoteIdx = -1;
+        savePhoneNotes(rawEl ? rawEl.value : '');
+      });
+      document.getElementById('phoneNotesList')?.addEventListener('change', (e) => {
+        const chk = e.target && e.target.closest ? e.target.closest('[data-note-toggle]') : null;
+        if (!chk) return;
+        const idx = Number(chk.getAttribute('data-note-toggle'));
+        if (!Number.isFinite(idx) || !deckState.notesItems[idx]) return;
+        deckState.notesItems[idx].checked = Boolean(chk.checked);
+        savePhoneNotes(serializePhoneNotes(deckState.notesItems));
+      });
+      document.getElementById('phoneNotesList')?.addEventListener('click', (e) => {
+        const delBtn = e.target && e.target.closest ? e.target.closest('[data-note-del]') : null;
+        if (delBtn) {
+          const idx = Number(delBtn.getAttribute('data-note-del'));
+          if (!Number.isFinite(idx) || !deckState.notesItems[idx]) return;
+          deckState.editingNoteIdx = -1;
+          deckState.notesItems.splice(idx, 1);
+          savePhoneNotes(serializePhoneNotes(deckState.notesItems));
+          return;
+        }
+        const editEl = e.target && e.target.closest ? e.target.closest('[data-note-edit]') : null;
+        if (editEl) {
+          const idx = Number(editEl.getAttribute('data-note-edit'));
+          if (!Number.isFinite(idx) || !deckState.notesItems[idx]) return;
+          deckState.editingNoteIdx = idx;
+          renderNotes();
+        }
+      });
+      /* === END NOTES TAB CONTROLS === */
 
       renderActiveTab();
     })();

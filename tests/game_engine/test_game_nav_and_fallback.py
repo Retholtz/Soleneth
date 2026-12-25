@@ -854,6 +854,33 @@ class TestGameEngineCoreAndBridgeCRUD(unittest.TestCase):
             self.assertTrue(tool_res["do_not_retry"])
             self.assertIn("Do NOT retry", tool_res["message"])
 
+    def test_trim_game_mode_chat_history_preserves_streamed_multi_chunk_turns(self):
+        from core.engine import SolenethEngine as Engine
+
+        # Simulate 4 user exchanges where each streamed model answer produced 12 separate Content chunks
+        # (52 raw entries total — well above old raw-entry cap of 16, yet only 4 exchanges!)
+        streamed_hist = []
+        for i in range(4):
+            streamed_hist.append({"role": "user", "parts": [{"text": f"turn {i} material trader loop"}]})
+            for c in range(12):
+                streamed_hist.append({"role": "model", "parts": [{"text": f"chunk {i}-{c}"}]})
+        fake_chat = MagicMock(_curated_history=list(streamed_hist), _comprehensive_history=list(streamed_hist))
+        removed = Engine._trim_game_mode_chat_history(fake_chat)
+        self.assertEqual(removed, 0)
+        self.assertEqual(len(fake_chat._curated_history), 52)
+        self.assertEqual(fake_chat._curated_history[0]["parts"][0]["text"], "turn 0 material trader loop")
+
+        # When 15 exchanges exist (above default 12 exchanges), keeps the latest 12 cleanly on a user boundary
+        long_hist = []
+        for i in range(15):
+            long_hist.append({"role": "user", "parts": [{"text": f"u{i}"}]})
+            long_hist.append({"role": "model", "parts": [{"text": f"m{i}a"}]})
+            long_hist.append({"role": "model", "parts": [{"text": f"m{i}b"}]})
+        long_chat = MagicMock(_curated_history=list(long_hist), _comprehensive_history=list(long_hist))
+        Engine._trim_game_mode_chat_history(long_chat)
+        self.assertEqual(long_chat._curated_history[0]["role"], "user")
+        self.assertEqual(long_chat._curated_history[0]["parts"][0]["text"], "u3")
+
 
 if __name__ == "__main__":
     unittest.main()
