@@ -1267,6 +1267,286 @@
                     </table>
                   </div>
                 </section>
+
+                <!-- Section H: MINING PLOTTER -->
+                <section class="game-card plotter-accordion" id="plotter-card-mining" data-plotter-section="mining" style="margin-top: 14px;">
+                  <div class="plotter-accordion-header" id="plotter-header-mining" role="button" tabindex="0" aria-expanded="true">
+                    <div class="plotter-header-left">
+                      <span class="plotter-accordion-chevron" id="plotter-chevron-mining">▾</span>
+                      <div>
+                        <div class="plotter-title-row">
+                          <h3>⛏️ MINING PLOTTER</h3>
+                          <span class="plotter-subtitle">Mining for Profit &amp; Powerplay 2.0 Merits</span>
+                        </div>
+                        <div class="plotter-summary-pill hidden" id="plotter-summary-mining"></div>
+                      </div>
+                    </div>
+                    <div class="plotter-header-actions" id="plotter-actions-mining">
+                      <span class="plotter-active-badge hidden" id="plotter-badge-active-mining">ACTIVE ROUTE</span>
+                      <button type="button" class="btn-secondary-sm hidden" id="btn-set-active-mining">Set Active</button>
+                      <button type="button" class="btn-danger-sm hidden" id="btn-clear-mining">Clear</button>
+                    </div>
+                  </div>
+                  <div class="plotter-accordion-body" id="plotter-body-mining">
+                    <div class="plotter-toolbar" id="settings-toolbar-mining" style="flex-direction:column;align-items:stretch;gap:8px;">
+                      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                        <div style="display:inline-flex;align-items:center;gap:6px;">
+                          <span style="font-size:0.75rem;color:var(--text-muted);font-weight:600;">Mode</span>
+                          <div class="plotter-segmented-group" id="settings-mining-mode-group">
+                            <button type="button" class="plotter-seg-btn" data-settings-mining-mode="profit">Mining for Profit</button>
+                            <button type="button" class="plotter-seg-btn active" data-settings-mining-mode="merits">Mining for Merits</button>
+                          </div>
+                        </div>
+                        <div id="settings-mining-goal-wrap" style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                          <div class="plotter-segmented-group" id="settings-mining-goal-group">
+                            <button type="button" class="plotter-seg-btn active" data-settings-mining-goal="reinforce">Reinforce</button>
+                            <button type="button" class="plotter-seg-btn" data-settings-mining-goal="acquire">Acquire</button>
+                            <button type="button" class="plotter-seg-btn" data-settings-mining-goal="undermine">Undermine</button>
+                          </div>
+                          <span style="font-size:0.72rem;color:#fbbf24;background:rgba(251,191,36,0.12);border:1px solid rgba(251,191,36,0.3);border-radius:4px;padding:2px 6px;" title="Fleet Carrier sales award 0 Powerplay merits.">No Carriers (0 merits)</span>
+                        </div>
+                      </div>
+
+                      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Ref System
+                          <input type="text" id="inp-settings-mining-src" placeholder="Current system" style="width:140px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Distance LY
+                          <input type="number" step="10" min="10" max="1000" id="inp-settings-mining-radius" value="200" style="width:66px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Mineral
+                          <select id="sel-settings-mining-mineral" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;">
+                            <optgroup label="Hotspot Metals &amp; Minerals">
+                              <option value="Platinum" selected>Platinum (PLA)</option>
+                              <option value="Painite">Painite (PAI)</option>
+                              <option value="Osmium">Osmium (OSM)</option>
+                              <option value="Monazite">Monazite (MON)</option>
+                              <option value="Musgravite">Musgravite (MUS)</option>
+                              <option value="Rhodplumsite">Rhodplumsite (RHO)</option>
+                              <option value="Serendibite">Serendibite (SER)</option>
+                              <option value="Benitoite">Benitoite (BEN)</option>
+                              <option value="Grandidierite">Grandidierite (GRA)</option>
+                              <option value="Alexandrite">Alexandrite (ALE)</option>
+                              <option value="Void Opal">Void Opal (VOP)</option>
+                              <option value="Low Temperature Diamonds">Low Temperature Diamonds (LTD)</option>
+                              <option value="Bromellite">Bromellite (BRO)</option>
+                              <option value="Tritium">Tritium (TRI)</option>
+                            </optgroup>
+                            <optgroup label="Minerals">
+                              <option value="Bauxite">Bauxite</option>
+                              <option value="Bertrandite">Bertrandite</option>
+                              <option value="Coltan">Coltan</option>
+                              <option value="Cryolite">Cryolite</option>
+                              <option value="Gallite">Gallite</option>
+                              <option value="Goslarite">Goslarite</option>
+                              <option value="Indite">Indite</option>
+                              <option value="Jadeite">Jadeite</option>
+                              <option value="Lepidolite">Lepidolite</option>
+                              <option value="Lithium Hydroxide">Lithium Hydroxide</option>
+                              <option value="Methane Clathrate">Methane Clathrate</option>
+                              <option value="Methanol Monohydrate Crystals">Methanol Monohydrate Crystals</option>
+                              <option value="Moissanite">Moissanite</option>
+                              <option value="Pyrophyllite">Pyrophyllite</option>
+                              <option value="Rutile">Rutile</option>
+                              <option value="Taaffeite">Taaffeite</option>
+                              <option value="Uraninite">Uraninite</option>
+                            </optgroup>
+                            <optgroup label="Metals">
+                              <option value="Aluminium">Aluminium</option>
+                              <option value="Beryllium">Beryllium</option>
+                              <option value="Bismuth">Bismuth</option>
+                              <option value="Cobalt">Cobalt</option>
+                              <option value="Copper">Copper</option>
+                              <option value="Gallium">Gallium</option>
+                              <option value="Gold">Gold</option>
+                              <option value="Hafnium 178">Hafnium 178</option>
+                              <option value="Indium">Indium</option>
+                              <option value="Lanthanum">Lanthanum</option>
+                              <option value="Lithium">Lithium</option>
+                              <option value="Palladium">Palladium</option>
+                              <option value="Praseodymium">Praseodymium</option>
+                              <option value="Samarium">Samarium</option>
+                              <option value="Silver">Silver</option>
+                              <option value="Tantalum">Tantalum</option>
+                              <option value="Thallium">Thallium</option>
+                              <option value="Thorium">Thorium</option>
+                              <option value="Titanium">Titanium</option>
+                              <option value="Uranium">Uranium</option>
+                            </optgroup>
+                          </select>
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Style
+                          <select id="sel-settings-mining-style" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;">
+                            <option value="auto" selected>Auto (Safe)</option>
+                            <option value="laser">Laser</option>
+                            <option value="core">Core</option>
+                            <option value="all">All</option>
+                          </select>
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Ring
+                          <select id="sel-settings-mining-ring" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;">
+                            <option value="hotspots" selected>Hotspots Only</option>
+                            <option value="all">All Rings</option>
+                            <option value="without_hotspots">Without Hotspots</option>
+                            <option value="Metallic">Metallic</option>
+                            <option value="Metal Rich">Metal Rich</option>
+                            <option value="Rocky">Rocky</option>
+                            <option value="Icy">Icy</option>
+                          </select>
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Reserve
+                          <select id="sel-settings-mining-reserve" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;">
+                            <option value="all" selected>All</option>
+                            <option value="Pristine">Pristine</option>
+                            <option value="Major">Major</option>
+                            <option value="Common">Common</option>
+                            <option value="Low">Low</option>
+                            <option value="Depleted">Depleted</option>
+                          </select>
+                        </label>
+                        <label id="settings-mining-power-wrap" style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Your Power
+                          <select id="sel-settings-mining-power" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;">
+                            <option value="">— Auto from pledge —</option>
+                            <option value="Aisling Duval">Aisling Duval</option>
+                            <option value="Archon Delaine">Archon Delaine</option>
+                            <option value="Arissa Lavigny-Duval">Arissa Lavigny-Duval</option>
+                            <option value="Denton Patreus">Denton Patreus</option>
+                            <option value="Edmund Mahon">Edmund Mahon</option>
+                            <option value="Felicia Winters">Felicia Winters</option>
+                            <option value="Jerome Archer">Jerome Archer</option>
+                            <option value="Li Yong-Rui">Li Yong-Rui</option>
+                            <option value="Nakato Kaine">Nakato Kaine</option>
+                            <option value="Pranav Antal">Pranav Antal</option>
+                            <option value="Yuri Grom">Yuri Grom</option>
+                            <option value="Zemina Torval">Zemina Torval</option>
+                          </select>
+                        </label>
+                        <label id="settings-mining-opp-wrap" class="hidden" style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Opposing
+                          <select id="sel-settings-mining-opp-power" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;">
+                            <option value="Any" selected>Any</option>
+                            <option value="Aisling Duval">Aisling Duval</option>
+                            <option value="Archon Delaine">Archon Delaine</option>
+                            <option value="Arissa Lavigny-Duval">Arissa Lavigny-Duval</option>
+                            <option value="Denton Patreus">Denton Patreus</option>
+                            <option value="Edmund Mahon">Edmund Mahon</option>
+                            <option value="Felicia Winters">Felicia Winters</option>
+                            <option value="Jerome Archer">Jerome Archer</option>
+                            <option value="Li Yong-Rui">Li Yong-Rui</option>
+                            <option value="Nakato Kaine">Nakato Kaine</option>
+                            <option value="Pranav Antal">Pranav Antal</option>
+                            <option value="Yuri Grom">Yuri Grom</option>
+                            <option value="Zemina Torval">Zemina Torval</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Pad
+                          <select id="sel-settings-mining-pad" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;">
+                            <option value="auto" selected>Auto (Ship)</option>
+                            <option value="Any">Any</option>
+                            <option value="S">S</option>
+                            <option value="M">M</option>
+                            <option value="L">L</option>
+                          </select>
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Min Dem
+                          <input type="number" step="50" min="0" id="inp-settings-mining-min-demand" placeholder="Auto (4× cargo)" style="width:94px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Max Dem
+                          <input type="number" step="500" min="0" id="inp-settings-mining-max-demand" value="90000" style="width:76px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">
+                          <input type="checkbox" id="chk-settings-mining-max-age" checked /> Max Age (h)
+                          <input type="number" step="6" min="1" max="8760" id="inp-settings-mining-max-age" value="48" style="width:54px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Max Ls
+                          <input type="number" step="500" min="0" id="inp-settings-mining-max-ls" placeholder="Any" style="width:68px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">BGS State
+                          <select id="sel-settings-mining-bgs" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;">
+                            <option value="Any" selected>Any</option>
+                            <option value="Boom">Boom</option>
+                            <option value="Investment">Investment</option>
+                            <option value="Civil Liberty">Civil Liberty</option>
+                            <option value="Public Holiday">Public Holiday</option>
+                            <option value="Expansion">Expansion</option>
+                            <option value="None">None</option>
+                            <option value="Civil Unrest">Civil Unrest</option>
+                            <option value="Bust">Bust</option>
+                            <option value="Famine">Famine</option>
+                            <option value="Outbreak">Outbreak</option>
+                            <option value="War">War</option>
+                            <option value="Civil War">Civil War</option>
+                            <option value="Election">Election</option>
+                            <option value="Pirate Attack">Pirate Attack</option>
+                            <option value="Infrastructure Failure">Infrastructure Failure</option>
+                          </select>
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Special Rings
+                          <select id="sel-settings-mining-curated" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;">
+                            <option value="all" selected>All Rings</option>
+                            <option value="res_overlap">RES Overlaps Only</option>
+                            <option value="high_yield">High-Yield / Double Overlaps</option>
+                          </select>
+                        </label>
+                        <label id="settings-mining-max-sell-wrap" class="hidden" style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Max Sell LY
+                          <input type="number" step="10" min="10" max="500" id="inp-settings-mining-max-sell" value="80" style="width:62px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                      </div>
+
+                      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;">
+                        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+                          <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                            <input type="checkbox" id="chk-settings-mining-exclude-permit" checked /> Skip permit-locked systems
+                          </label>
+                          <label id="lbl-settings-mining-fc" class="hidden" style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                            <input type="checkbox" id="chk-settings-mining-fc" /> Include Fleet Carriers (Profit only)
+                          </label>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                          <span id="status-settings-plot-mining" style="font-size:0.74rem;color:var(--text-muted);"></span>
+                          <button type="button" class="btn-secondary-sm" id="btn-settings-search-mining">Search Spots</button>
+                          <button type="button" class="btn-primary-sm" id="btn-settings-plot-mining">Plot Best</button>
+                          <button type="button" class="btn-secondary-sm" id="btn-settings-reset-mining">Reset</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div id="settings-mining-results-wrap" class="hidden" style="margin:8px 0;max-height:260px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:6px;">
+                      <table class="game-table plotter-table" style="margin:0;">
+                        <thead>
+                          <tr>
+                            <th>Mine System &amp; Ring</th>
+                            <th>Sell Station &amp; Price</th>
+                            <th>Other Comm.</th>
+                            <th>State / Power</th>
+                            <th style="width:74px;">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody id="tbody-settings-mining-results"></tbody>
+                      </table>
+                    </div>
+
+                    <div class="plotter-meta-strip" id="plotter-meta-mining">
+                      <span>No Mining Route plotted. Ask Soleneth: <em>"Start a mining for merits near me"</em> or use Search Spots / Plot Best above.</span>
+                    </div>
+                    <table class="game-table plotter-table" id="table-plotter-mining">
+                      <thead>
+                        <tr>
+                          <th style="width: 82px;">Status</th>
+                          <th>System / Location</th>
+                          <th style="width: 210px;">Role &amp; Ring / Station</th>
+                          <th>Yield / Market Details</th>
+                          <th style="width: 95px;">Dist (LY)</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-plotter-mining">
+                        <tr><td colspan="5" class="plotter-empty-cell">No Mining Route plotted yet.</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
               </div>
 
               <!-- ========================================================= -->

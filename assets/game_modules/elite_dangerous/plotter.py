@@ -50,7 +50,7 @@ _KGBFOAM_SPANSH_SUBTYPES = [
     "K (Yellow-Orange) Star",
     "M (Red dwarf) Star",
 ]
-VALID_ROUTE_TYPES = ("neutron", "cargo", "xeno", "carrier", "riches", "shadow", "custom")
+VALID_ROUTE_TYPES = ("neutron", "cargo", "xeno", "carrier", "riches", "shadow", "mining", "custom")
 VALID_CARGO_FILTERS = ("ports_only", "ports_and_settlements", "settlements_only")
 VALID_CARGO_ROUTE_MODES = ("loop", "multi_hop")
 ROUTE_LABELS = {
@@ -60,6 +60,7 @@ ROUTE_LABELS = {
     "carrier": "Fleet Carrier Router",
     "riches": "Cartography Run",
     "shadow": "Shadow Run",
+    "mining": "Mining Route",
     "custom": "Custom",
 }
 
@@ -503,7 +504,7 @@ class ElitePlotterManager:
         return {
             "active_route_type": None,
             "ui_state": {
-                "collapsed": {"neutron": False, "cargo": False, "xeno": False, "carrier": False, "riches": False, "shadow": False, "custom": False},
+                "collapsed": {"neutron": False, "cargo": False, "xeno": False, "carrier": False, "riches": False, "shadow": False, "mining": False, "custom": False},
                 "cargo_facility_filter": "ports_and_settlements",
                 "cargo_route_mode": "multi_hop",
                 "cargo_max_hops": 10,
@@ -515,6 +516,13 @@ class ElitePlotterManager:
                 "riches_min_value": 500_000,
                 "shadow_hops": 5,
                 "shadow_max_leg_ly": 45,
+                "mining_mode": "merits",
+                "mining_merit_goal": "reinforce",
+                "mining_mineral": "Platinum",
+                "mining_radius_ly": 200,
+                "mining_max_sell_ly": 80,
+                "mining_max_age_hours": 48,
+                "mining_include_fleet_carriers": False,
             },
             "telemetry": {
                 "star_system": None,
@@ -549,6 +557,7 @@ class ElitePlotterManager:
                 "carrier": None,
                 "riches": None,
                 "shadow": None,
+                "mining": None,
                 "custom": None,
             },
         }
@@ -579,6 +588,9 @@ class ElitePlotterManager:
                             ("riches_min_value", 0, 10_000_000),
                             ("shadow_hops", 2, 20),
                             ("shadow_max_leg_ly", 10, 180),
+                            ("mining_radius_ly", 10, 1000),
+                            ("mining_max_sell_ly", 10, 500),
+                            ("mining_max_age_hours", 0, 8760),
                         ):
                             k_name, lo, hi = key_clamp
                             if ui.get(k_name) is not None:
@@ -586,6 +598,14 @@ class ElitePlotterManager:
                                     base["ui_state"][k_name] = max(lo, min(hi, int(ui[k_name])))
                                 except (TypeError, ValueError):
                                     pass
+                        if ui.get("mining_mode") in ("merits", "profit"):
+                            base["ui_state"]["mining_mode"] = str(ui["mining_mode"])
+                        if ui.get("mining_merit_goal") in ("reinforce", "acquire", "undermine"):
+                            base["ui_state"]["mining_merit_goal"] = str(ui["mining_merit_goal"])
+                        if ui.get("mining_mineral"):
+                            base["ui_state"]["mining_mineral"] = str(ui["mining_mineral"]).strip()
+                        if "mining_include_fleet_carriers" in ui:
+                            base["ui_state"]["mining_include_fleet_carriers"] = bool(ui["mining_include_fleet_carriers"])
                         if "xeno_high_payout_only" in ui:
                             base["ui_state"]["xeno_high_payout_only"] = bool(ui["xeno_high_payout_only"])
                         if ui.get("xeno_min_payout_cr") is not None:
@@ -3635,6 +3655,21 @@ class ElitePlotterManager:
                             changed = True
                             advanced_types.append("custom")
 
+                # Advance Mining Route Hop 1 (mine) -> Hop 2 (sell) when arriving in a different sell system
+                if ev_name in ("FSDJump", "Location", "CarrierJump") and ev_sys:
+                    m_route = self._state["routes"].get("mining")
+                    if isinstance(m_route, dict) and len(m_route.get("hops") or []) >= 2:
+                        h0 = m_route["hops"][0]
+                        h1 = m_route["hops"][1]
+                        h0_sys = str(h0.get("system") or "").strip().lower()
+                        h1_sys = str(h1.get("system") or "").strip().lower()
+                        ev_sys_low = ev_sys.lower()
+                        if h0.get("status") != "completed" and h1_sys and h1_sys != h0_sys and ev_sys_low == h1_sys:
+                            h0["status"] = "completed"
+                            self._recompute_route_progress(m_route)
+                            changed = True
+                            advanced_types.append("mining")
+
             elif ev_name == "Docked":
                 tel["docked"] = True
                 if ev_sys:
@@ -3715,6 +3750,42 @@ class ElitePlotterManager:
                         self._recompute_route_progress(cu_route)
                         changed = True
                         advanced_types.append("custom")
+
+                # Advance Mining Route on matching Docked sell station
+                m_route = self._state["routes"].get("mining")
+                if isinstance(m_route, dict) and m_route.get("hops") and ev_sys:
+                    ev_sys_low = ev_sys.lower()
+                    ev_stn_low = ev_stn.lower()
+                    matched_idx = None
+                    for idx, h in enumerate(m_route["hops"]):
+                        if h.get("status") == "completed":
+                            continue
+                        if str(h.get("role") or "") != "sell":
+                            continue
+                        h_sys = str(h.get("system") or "").strip().lower()
+                        h_stn = str(h.get("station") or "").strip().lower()
+                        if h_sys == ev_sys_low and (not h_stn or not ev_stn_low or h_stn == ev_stn_low):
+                            matched_idx = idx
+                            break
+                    if matched_idx is not None:
+                        for i in range(matched_idx + 1):
+                            m_route["hops"][i]["status"] = "completed"
+                        self._recompute_route_progress(m_route)
+                        changed = True
+                        advanced_types.append("mining")
+
+            elif ev_name in ("ProspectedAsteroid", "MiningRefined"):
+                m_route = self._state["routes"].get("mining")
+                if isinstance(m_route, dict) and m_route.get("hops"):
+                    h0 = m_route["hops"][0]
+                    if h0.get("status") != "completed" and str(h0.get("role") or "") == "mine":
+                        cur_sys_low = str(ev_sys or tel.get("star_system") or "").strip().lower()
+                        h0_sys_low = str(h0.get("system") or "").strip().lower()
+                        if not cur_sys_low or not h0_sys_low or cur_sys_low == h0_sys_low:
+                            h0["status"] = "completed"
+                            self._recompute_route_progress(m_route)
+                            changed = True
+                            advanced_types.append("mining")
 
             elif ev_name == "JetConeBoost":
                 tel["is_supercharged"] = True
@@ -4061,12 +4132,23 @@ class ElitePlotterManager:
                 ("riches_min_value", 0, 10_000_000),
                 ("shadow_hops", 2, 20),
                 ("shadow_max_leg_ly", 10, 180),
+                ("mining_radius_ly", 10, 1000),
+                ("mining_max_sell_ly", 10, 500),
+                ("mining_max_age_hours", 0, 8760),
             ):
                 if prefs.get(k_name) not in (None, ""):
                     try:
                         ui[k_name] = max(lo, min(hi, int(round(float(prefs[k_name])))))
                     except (TypeError, ValueError):
                         pass
+            if prefs.get("mining_mode") in ("merits", "profit"):
+                ui["mining_mode"] = str(prefs["mining_mode"]).strip().lower()
+            if prefs.get("mining_merit_goal") in ("reinforce", "acquire", "undermine"):
+                ui["mining_merit_goal"] = str(prefs["mining_merit_goal"]).strip().lower()
+            if prefs.get("mining_mineral"):
+                ui["mining_mineral"] = str(prefs["mining_mineral"]).strip()
+            if "mining_include_fleet_carriers" in prefs and prefs["mining_include_fleet_carriers"] is not None:
+                ui["mining_include_fleet_carriers"] = bool(prefs["mining_include_fleet_carriers"])
             if "xeno_high_payout_only" in prefs and prefs["xeno_high_payout_only"] is not None:
                 hp = bool(prefs["xeno_high_payout_only"])
                 if hp != bool(ui.get("xeno_high_payout_only", True)):
@@ -4191,6 +4273,66 @@ class ElitePlotterManager:
             self._save_state()
         copied = self._push_hop_to_clipboard("shadow")
         return {"success": True, "clipboard_copied": copied, **self.get_snapshot()}
+
+    def set_mining_route(self, candidate: Dict[str, Any], set_active: bool = True) -> Dict[str, Any]:
+        """Stores a 2-hop Mining Route (Hop 1: Mine ring -> Hop 2: Sell station) in the 'mining' plotter slot."""
+        if not isinstance(candidate, dict):
+            return {"success": False, "error": "Invalid mining candidate."}
+        # Support either a pre-built route snapshot (with 'hops') or a search candidate dict
+        if isinstance(candidate.get("hops"), list) and candidate["hops"]:
+            route_obj = copy.deepcopy(candidate)
+            route_obj["route_type"] = "mining"
+        else:
+            try:
+                from .mining_plotter import build_mining_route_snapshot
+            except ImportError:
+                from mining_plotter import build_mining_route_snapshot  # type: ignore[no-redef]
+            with self._lock:
+                start_sys = str(self._state["telemetry"].get("star_system") or "")
+                cargo_cap = int(self._state["telemetry"].get("cargo_capacity") or 0)
+            route_obj = build_mining_route_snapshot(candidate, start_system=start_sys, cargo_capacity=cargo_cap)
+
+        hops = route_obj.get("hops") or []
+        if not hops:
+            return {"success": False, "error": "Mining route contains no navigable stops."}
+
+        # Ensure Hop 1 is current, Hop 2 is pending
+        for idx, h in enumerate(hops):
+            if not isinstance(h, dict):
+                continue
+            h["index"] = idx + 1
+            h["status"] = "current" if idx == 0 else "pending"
+
+        self._recompute_route_progress(route_obj)
+        with self._lock:
+            self._state["routes"]["mining"] = route_obj
+            if route_obj.get("mining_mode") in ("merits", "profit"):
+                self._state["ui_state"]["mining_mode"] = route_obj["mining_mode"]
+            if route_obj.get("merit_goal") in ("reinforce", "acquire", "undermine"):
+                self._state["ui_state"]["mining_merit_goal"] = route_obj["merit_goal"]
+            if route_obj.get("mineral"):
+                self._state["ui_state"]["mining_mineral"] = str(route_obj["mineral"])
+            if set_active:
+                self._state["active_route_type"] = "mining"
+            self._save_state()
+
+        copied = self._push_hop_to_clipboard("mining")
+        snap = self.get_snapshot()
+        cb = self._on_route_updated
+        if callable(cb):
+            try:
+                cb(snap)
+            except Exception:
+                pass
+        first_sys = str(hops[0].get("system") or "").strip()
+        return {
+            "success": True,
+            "clipboard_copied": copied,
+            "route_type": "mining",
+            "total_hops": len(hops),
+            "next_hop": first_sys,
+            **snap,
+        }
 
     def set_custom_route(
         self,

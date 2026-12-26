@@ -2486,6 +2486,7 @@
         <button type="button" class="sys-filter-pill hidden" id="btnBridgeRouteCarrier" data-bridge-route="carrier">Carrier</button>
         <button type="button" class="sys-filter-pill" data-bridge-route="riches">Cartography</button>
         <button type="button" class="sys-filter-pill" id="btnBridgeRouteShadow" data-bridge-route="shadow">Shadow</button>
+        <button type="button" class="sys-filter-pill" id="btnBridgeRouteMining" data-bridge-route="mining">Mining</button>
         <button type="button" class="sys-filter-pill" id="btnBridgeRouteCustom" data-bridge-route="custom">Custom</button>
       </div>
 
@@ -2670,6 +2671,265 @@
             </div>
             <div class="plot-field" style="justify-content:flex-end;">
               <button type="button" class="plotter-btn amber" data-inline-plot-btn="shadow">Plan &amp; Start Shadow Run</button>
+            </div>
+          </div>
+
+          <div class="hidden" data-inline-plot-mode="mining">
+            <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-size:0.72rem;color:var(--text-dim);font-weight:600;text-transform:uppercase;letter-spacing:0.04em;">Mining</span>
+                <div id="plotFormMiningModeToggle" style="display:flex;gap:4px;">
+                  <button type="button" class="pir-pill-btn" data-mining-mode="profit">Mining for Profit</button>
+                  <button type="button" class="pir-pill-btn active" data-mining-mode="merits">Mining for Merits</button>
+                </div>
+              </div>
+              <div id="plotFormMiningMeritBar" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div id="plotFormMiningGoalToggle" style="display:flex;gap:4px;">
+                  <button type="button" class="pir-pill-btn active" data-mining-goal="reinforce">Reinforce</button>
+                  <button type="button" class="pir-pill-btn" data-mining-goal="acquire">Acquire</button>
+                  <button type="button" class="pir-pill-btn" data-mining-goal="undermine">Undermine</button>
+                </div>
+                <span class="sys-mini-tag" style="color:var(--amber-bright);" title="Fleet Carrier sales award 0 Powerplay merits.">No Carriers (0 merits)</span>
+              </div>
+            </div>
+
+            <div class="plot-form-grid" style="margin-bottom:6px;">
+              <div class="plot-field">
+                <label for="plotFormMiningSource">Reference System</label>
+                <input id="plotFormMiningSource" type="text" placeholder="Current system" />
+              </div>
+              <div class="plot-field">
+                <label for="plotFormMiningRadius">Distance (LY)</label>
+                <input id="plotFormMiningRadius" type="number" step="10" min="10" max="1000" value="200" />
+              </div>
+              <div class="plot-field">
+                <label for="plotFormMiningMineral">Mineral / Metal</label>
+                <select id="plotFormMiningMineral">
+                  <optgroup label="Hotspot Metals &amp; Minerals">
+                    <option value="Platinum" selected>Platinum (PLA)</option>
+                    <option value="Painite">Painite (PAI)</option>
+                    <option value="Osmium">Osmium (OSM)</option>
+                    <option value="Monazite">Monazite (MON)</option>
+                    <option value="Musgravite">Musgravite (MUS)</option>
+                    <option value="Rhodplumsite">Rhodplumsite (RHO)</option>
+                    <option value="Serendibite">Serendibite (SER)</option>
+                    <option value="Benitoite">Benitoite (BEN)</option>
+                    <option value="Grandidierite">Grandidierite (GRA)</option>
+                    <option value="Alexandrite">Alexandrite (ALE)</option>
+                    <option value="Void Opal">Void Opal (VOP)</option>
+                    <option value="Low Temperature Diamonds">Low Temperature Diamonds (LTD)</option>
+                    <option value="Bromellite">Bromellite (BRO)</option>
+                    <option value="Tritium">Tritium (TRI)</option>
+                  </optgroup>
+                  <optgroup label="Minerals">
+                    <option value="Bauxite">Bauxite</option>
+                    <option value="Bertrandite">Bertrandite</option>
+                    <option value="Coltan">Coltan</option>
+                    <option value="Cryolite">Cryolite</option>
+                    <option value="Gallite">Gallite</option>
+                    <option value="Goslarite">Goslarite</option>
+                    <option value="Indite">Indite</option>
+                    <option value="Jadeite">Jadeite</option>
+                    <option value="Lepidolite">Lepidolite</option>
+                    <option value="Lithium Hydroxide">Lithium Hydroxide</option>
+                    <option value="Methane Clathrate">Methane Clathrate</option>
+                    <option value="Methanol Monohydrate Crystals">Methanol Monohydrate Crystals</option>
+                    <option value="Moissanite">Moissanite</option>
+                    <option value="Pyrophyllite">Pyrophyllite</option>
+                    <option value="Rutile">Rutile</option>
+                    <option value="Taaffeite">Taaffeite</option>
+                    <option value="Uraninite">Uraninite</option>
+                  </optgroup>
+                  <optgroup label="Metals">
+                    <option value="Aluminium">Aluminium</option>
+                    <option value="Beryllium">Beryllium</option>
+                    <option value="Bismuth">Bismuth</option>
+                    <option value="Cobalt">Cobalt</option>
+                    <option value="Copper">Copper</option>
+                    <option value="Gallium">Gallium</option>
+                    <option value="Gold">Gold</option>
+                    <option value="Hafnium 178">Hafnium 178</option>
+                    <option value="Indium">Indium</option>
+                    <option value="Lanthanum">Lanthanum</option>
+                    <option value="Lithium">Lithium</option>
+                    <option value="Palladium">Palladium</option>
+                    <option value="Praseodymium">Praseodymium</option>
+                    <option value="Samarium">Samarium</option>
+                    <option value="Silver">Silver</option>
+                    <option value="Tantalum">Tantalum</option>
+                    <option value="Thallium">Thallium</option>
+                    <option value="Thorium">Thorium</option>
+                    <option value="Titanium">Titanium</option>
+                    <option value="Uranium">Uranium</option>
+                  </optgroup>
+                </select>
+              </div>
+              <div class="plot-field">
+                <label for="plotFormMiningStyle">Mining Style</label>
+                <select id="plotFormMiningStyle">
+                  <option value="auto" selected>Auto (Safe)</option>
+                  <option value="laser">Laser Mining</option>
+                  <option value="core">Core Mining</option>
+                  <option value="all">All Styles</option>
+                </select>
+              </div>
+              <div class="plot-field">
+                <label for="plotFormMiningRingType">Ring Type</label>
+                <select id="plotFormMiningRingType">
+                  <option value="hotspots" selected>Hotspots Only</option>
+                  <option value="all">All Rings</option>
+                  <option value="without_hotspots">Without Hotspots</option>
+                  <option value="Metallic">Metallic</option>
+                  <option value="Metal Rich">Metal Rich</option>
+                  <option value="Rocky">Rocky</option>
+                  <option value="Icy">Icy</option>
+                </select>
+              </div>
+              <div class="plot-field">
+                <label for="plotFormMiningReserve">Reserve Level</label>
+                <select id="plotFormMiningReserve">
+                  <option value="all" selected>All</option>
+                  <option value="Pristine">Pristine</option>
+                  <option value="Major">Major</option>
+                  <option value="Common">Common</option>
+                  <option value="Low">Low</option>
+                  <option value="Depleted">Depleted</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="plot-form-grid" id="plotFormMiningPowerRow" style="margin-bottom:6px;">
+              <div class="plot-field">
+                <label for="plotFormMiningYourPower">Your Power</label>
+                <select id="plotFormMiningYourPower">
+                  <option value="">— Auto from pledge —</option>
+                  <option value="Aisling Duval">Aisling Duval</option>
+                  <option value="Archon Delaine">Archon Delaine</option>
+                  <option value="Arissa Lavigny-Duval">Arissa Lavigny-Duval</option>
+                  <option value="Denton Patreus">Denton Patreus</option>
+                  <option value="Edmund Mahon">Edmund Mahon</option>
+                  <option value="Felicia Winters">Felicia Winters</option>
+                  <option value="Jerome Archer">Jerome Archer</option>
+                  <option value="Li Yong-Rui">Li Yong-Rui</option>
+                  <option value="Nakato Kaine">Nakato Kaine</option>
+                  <option value="Pranav Antal">Pranav Antal</option>
+                  <option value="Yuri Grom">Yuri Grom</option>
+                  <option value="Zemina Torval">Zemina Torval</option>
+                </select>
+              </div>
+              <div class="plot-field hidden" id="plotFormMiningOppPowerField">
+                <label for="plotFormMiningOppPower">Opposing Power</label>
+                <select id="plotFormMiningOppPower">
+                  <option value="Any" selected>Any</option>
+                  <option value="Aisling Duval">Aisling Duval</option>
+                  <option value="Archon Delaine">Archon Delaine</option>
+                  <option value="Arissa Lavigny-Duval">Arissa Lavigny-Duval</option>
+                  <option value="Denton Patreus">Denton Patreus</option>
+                  <option value="Edmund Mahon">Edmund Mahon</option>
+                  <option value="Felicia Winters">Felicia Winters</option>
+                  <option value="Jerome Archer">Jerome Archer</option>
+                  <option value="Li Yong-Rui">Li Yong-Rui</option>
+                  <option value="Nakato Kaine">Nakato Kaine</option>
+                  <option value="Pranav Antal">Pranav Antal</option>
+                  <option value="Yuri Grom">Yuri Grom</option>
+                  <option value="Zemina Torval">Zemina Torval</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="plot-form-grid" style="margin-bottom:6px;">
+              <div class="plot-field">
+                <label for="plotFormMiningPad">Landing Pad</label>
+                <select id="plotFormMiningPad">
+                  <option value="auto" selected>Auto (Ship)</option>
+                  <option value="Any">Any</option>
+                  <option value="S">S</option>
+                  <option value="M">M</option>
+                  <option value="L">L</option>
+                </select>
+              </div>
+              <div class="plot-field">
+                <label for="plotFormMiningMinDemand">Min Demand</label>
+                <input id="plotFormMiningMinDemand" type="number" step="50" min="0" placeholder="Auto (4× cargo)" />
+              </div>
+              <div class="plot-field">
+                <label for="plotFormMiningMaxDemand">Max Demand</label>
+                <input id="plotFormMiningMaxDemand" type="number" step="500" min="0" value="90000" />
+              </div>
+              <div class="plot-field">
+                <label style="display:flex;align-items:center;gap:5px;" for="plotFormMiningMaxAge">
+                  <input id="chkPlotFormMiningMaxAge" type="checkbox" checked /> Max Age (hrs)
+                </label>
+                <input id="plotFormMiningMaxAge" type="number" step="6" min="1" max="8760" value="48" />
+              </div>
+              <div class="plot-field">
+                <label for="plotFormMiningMaxLs">Max Dist (Ls)</label>
+                <input id="plotFormMiningMaxLs" type="number" step="500" min="0" placeholder="Any" />
+              </div>
+              <div class="plot-field">
+                <label for="plotFormMiningBgsState">System BGS State</label>
+                <select id="plotFormMiningBgsState">
+                  <option value="Any" selected>Any</option>
+                  <option value="Boom">Boom</option>
+                  <option value="Investment">Investment</option>
+                  <option value="Civil Liberty">Civil Liberty</option>
+                  <option value="Public Holiday">Public Holiday</option>
+                  <option value="Expansion">Expansion</option>
+                  <option value="None">None</option>
+                  <option value="Civil Unrest">Civil Unrest</option>
+                  <option value="Bust">Bust</option>
+                  <option value="Famine">Famine</option>
+                  <option value="Outbreak">Outbreak</option>
+                  <option value="War">War</option>
+                  <option value="Civil War">Civil War</option>
+                  <option value="Election">Election</option>
+                  <option value="Pirate Attack">Pirate Attack</option>
+                  <option value="Infrastructure Failure">Infrastructure Failure</option>
+                </select>
+              </div>
+              <div class="plot-field">
+                <label for="plotFormMiningCurated">Special Rings</label>
+                <select id="plotFormMiningCurated">
+                  <option value="all" selected>All Rings</option>
+                  <option value="res_overlap">RES Overlaps Only</option>
+                  <option value="high_yield">High-Yield / Double Overlaps</option>
+                </select>
+              </div>
+              <div class="plot-field hidden" id="plotFormMiningMaxSellField">
+                <label for="plotFormMiningMaxSellLy">Max Sell Dist (LY)</label>
+                <input id="plotFormMiningMaxSellLy" type="number" step="10" min="10" max="500" value="80" />
+              </div>
+            </div>
+
+            <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between;margin-top:6px;">
+              <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+                <label style="display:flex;align-items:center;gap:5px;font-size:0.74rem;color:var(--text-dim);cursor:pointer;">
+                  <input type="checkbox" id="chkPlotFormMiningExcludePermit" checked /> Skip permit-locked systems
+                </label>
+                <label id="lblPlotFormMiningIncludeFC" class="hidden" style="display:flex;align-items:center;gap:5px;font-size:0.74rem;color:var(--text-dim);cursor:pointer;">
+                  <input type="checkbox" id="chkPlotFormMiningIncludeFC" /> Include Fleet Carriers (Profit only)
+                </label>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="plotter-btn" id="btnMiningSearch">Search Spots</button>
+                <button type="button" class="plotter-btn amber" data-inline-plot-btn="mining">Plot Best</button>
+                <button type="button" class="plotter-btn" id="btnMiningReset" style="opacity:0.8;">Reset</button>
+              </div>
+            </div>
+
+            <div id="miningResultsWrap" class="hidden" style="margin-top:8px;max-height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:6px;background:rgba(4,9,18,0.6);">
+              <table class="plotter-table" style="font-size:0.73rem;">
+                <thead>
+                  <tr>
+                    <th>Mine System &amp; Ring</th>
+                    <th>Sell Station &amp; Price</th>
+                    <th>Other Comm.</th>
+                    <th>State / Power</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="miningResultsBody"></tbody>
+              </table>
             </div>
           </div>
 
@@ -3233,6 +3493,9 @@
       let sysSearchText = '';
       let selectedSysEntityId = null;
       let selectedBridgeRouteType = 'user';
+      let miningSearchResultsCache = [];
+      let miningFormMode = 'merits';
+      let miningFormGoal = 'reinforce';
       let bridgeRouteUserPicked = false;
       const expandedProjIds = new Set();
       let cargoSearchText = '';
@@ -4710,6 +4973,7 @@
           carrier: { badge: '🛸 CARRIER', title: '🛸 FLEET CARRIER ROUTER — Tritium & Refuel Planner' },
           riches: { badge: '💎 CARTOGRAPHY', title: '💎 CARTOGRAPHY RUN — High-Value Planet Mapping' },
           shadow: { badge: '🕶️ SHADOW', title: '🕶️ SHADOW RUN — Hybrid Smuggling & Backhaul Circuit' },
+          mining: { badge: '⛏️ MINING', title: '⛏️ MINING PLOTTER — Merits & Profit Routing' },
           custom: { badge: '🗺️ CUSTOM', title: '🗺️ CUSTOM ROUTE — Multi-Stop & Loop Planner' }
         };
 
@@ -4795,6 +5059,13 @@
           } else if (viewType === 'shadow') {
             const estS = route.est_total_profit_label ? `Est. Total Profit: ${route.est_total_profit_label}` : `${hops.length} Stops`;
             bannerEl.textContent = `${route.start_system || sysName} → ${route.destination_system || 'Circuit'} • ${estS}`;
+          } else if (viewType === 'mining') {
+            const mTag = route.mining_mode === 'profit' ? 'PROFIT' : `MERITS: ${String(route.merit_goal || 'reinforce').toUpperCase()}`;
+            const pTxt = Number(route.sell_price || 0) > 0 ? `${Number(route.sell_price).toLocaleString()} Cr/t` : '—';
+            const dTxt = route.demand != null ? `Dem ${Number(route.demand).toLocaleString()}` : '';
+            const holdTxt = Number(route.est_cargo_profit || 0) > 0 ? ` • Hold ~${formatCreditsShort(route.est_cargo_profit)}` : '';
+            const badgeTxt = route.curated_badge ? ` • ${route.curated_badge}` : '';
+            bannerEl.textContent = `${mTag} • ${route.mineral || 'Platinum'} • ${pTxt}${dTxt ? ` (${dTxt})` : ''}${holdTxt}${badgeTxt}`;
           } else {
             const estV = route.est_survey_value != null ? `Est. Survey Value: ${Number(route.est_survey_value).toLocaleString()} Cr` : 'Exobiology Survey';
             bannerEl.textContent = `${route.start_system || sysName} → ${route.destination_system || 'Destination'} • ${estV}`;
@@ -4816,6 +5087,8 @@
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System &amp; Station</th><th>Stop / Role</th><th>Notes</th><th>Dist (LY)</th></tr>');
           } else if (viewType === 'shadow') {
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System &amp; Station</th><th>Buy / Sell Action</th><th>Leg Type &amp; Risk</th><th>Est. Profit</th></tr>');
+          } else if (viewType === 'mining') {
+            setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System &amp; Location</th><th>Role &amp; Ring / Station</th><th>Yield / Market Details</th><th>Dist (LY)</th></tr>');
           } else {
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System</th><th>Planet / Body</th><th>Target Exobiology &amp; Est. Payout</th><th>Samples</th></tr>');
           }
@@ -4911,6 +5184,30 @@
               const riskCell = `${legBadge}${secTxt ? `<div style="font-size:0.66rem;color:var(--text-dim);margin-top:2px;">${esc(secTxt)}</div>` : ''}`;
               const profCell = esc(h.est_profit_label || '—');
               rowsParts.push(`<tr class="${rowCls}"><td>${statusTag}</td><td>${sysStnCell}</td><td>${actionCell}</td><td>${riskCell}</td><td>${profCell}</td></tr>`);
+            } else if (viewType === 'mining') {
+              const isMine = String(h.role || '') === 'mine';
+              const dCell = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)}` : '—';
+              if (isMine) {
+                const bodyTxt = h.short_body || h.body || 'Ring';
+                const sysLoc = `<div>${sysCell}</div><div style="font-size:0.68rem;color:var(--text-dim);">🪐 <strong>${esc(bodyTxt)}</strong>${h.distance_ls != null ? ` · ${Math.round(Number(h.distance_ls)).toLocaleString()} Ls` : ''}</div>`;
+                const badgeCur = h.curated_badge ? ` <span class="sys-mini-tag bio">${esc(h.curated_badge)}</span>` : '';
+                const roleCell = `<span class="pir-tier-pill pir-risk-low">⛏️ MINE</span> ${esc(h.ring_type || '')}${badgeCur}`;
+                const hsTxt = Number(h.hotspot_count || 0) > 0 ? `${esc(h.mineral || '')} ×${h.hotspot_count} HS` : `${esc(h.mineral || '')} (${esc(h.mining_style || 'laser')})`;
+                const resTxt = h.reserve_level ? ` · ${esc(h.reserve_level)}` : '';
+                const pwrTxt = h.power ? ` · ${esc(h.power)}${h.power_state ? ` (${esc(h.power_state)})` : ''}` : '';
+                rowsParts.push(`<tr class="${rowCls}"><td>${statusTag}</td><td>${sysLoc}</td><td>${roleCell}</td><td>${hsTxt}${resTxt}${pwrTxt}</td><td>${dCell}</td></tr>`);
+              } else {
+                const stnTxt = h.station || 'Station';
+                const fcTag = h.is_carrier ? ' <span class="sys-mini-tag">CARRIER</span>' : '';
+                const sysLoc = `<div>${sysCell}</div><div style="font-size:0.68rem;color:var(--text-dim);">🛰️ <strong>${esc(stnTxt)}</strong>${fcTag} · Pad ${esc(h.pad_size || 'M')}${h.distance_ls != null ? ` · ${Math.round(Number(h.distance_ls)).toLocaleString()} Ls` : ''}</div>`;
+                const jumpsTxt = Number(h.laden_jumps || 0) > 0 ? ` · ~${h.laden_jumps}j laden` : '';
+                const roleCell = `<span class="pir-tier-pill pir-risk-high">💰 SELL</span> ${esc(h.mineral || '')}${jumpsTxt}`;
+                const warnTax = h.bulk_tax_warning ? ' <span style="color:var(--amber-bright);" title="Demand < 4× cargo hold (bulk-sale tax risk)">⚠ Bulk Tax</span>' : '';
+                const otherArr = Array.isArray(h.other_commodities) ? h.other_commodities.slice(0, 3) : [];
+                const otherTxt = otherArr.length ? `<div style="font-size:0.66rem;color:var(--text-dim);">Also: ${otherArr.map((o) => `${esc(o.abbr || o.name)} ${Math.round(Number(o.sell_price || 0) / 1000)}k`).join(' · ')}</div>` : '';
+                const mktCell = `<div><strong>${Number(h.sell_price || 0).toLocaleString()} Cr</strong> · Dem ${Number(h.demand || 0).toLocaleString()}${warnTax}${h.market_age_label ? ` · ${esc(h.market_age_label)}` : ''}</div>${otherTxt}`;
+                rowsParts.push(`<tr class="${rowCls}"><td>${statusTag}</td><td>${sysLoc}</td><td>${roleCell}</td><td>${mktCell}</td><td>${dCell}</td></tr>`);
+              }
             } else {
               const ffBadge = h.first_footfall_bonus ? '<span class="sys-mini-tag bio">★ 5x FF</span> ' : '';
               const bodyCell = `${ffBadge}${esc(h.body || '—')}`;
@@ -7280,6 +7577,44 @@
                 : (res.error || 'Waypoint update failed.');
               msgEl.classList.remove('hidden');
             }
+          } else if (extAct === 'mining_search_spots') {
+            const btnS = document.getElementById('btnMiningSearch');
+            if (btnS) { btnS.disabled = false; btnS.textContent = 'Search Spots'; }
+            const stEl = document.getElementById('plotFormStatus');
+            if (res.success) {
+              miningSearchResultsCache = Array.isArray(res.results) ? res.results : [];
+              renderMiningSearchResults(miningSearchResultsCache);
+              if (stEl) stEl.textContent = res.warning || `Found ${res.total_found || miningSearchResultsCache.length} mining spot(s). Click Plot on any row.`;
+            } else {
+              miningSearchResultsCache = [];
+              renderMiningSearchResults([]);
+              if (stEl) stEl.textContent = res.error || 'Mining search failed.';
+            }
+          } else if (extAct === 'mining_plot_candidate' || (extAct === 'plot_spansh_route' && res.route_type === 'mining')) {
+            document.querySelectorAll('#bridgeInlinePlotBar [data-inline-plot-btn]').forEach((b) => {
+              b.disabled = false;
+              if (b.dataset.origText) b.textContent = b.dataset.origText;
+            });
+            const stEl = document.getElementById('plotFormStatus');
+            if (stEl) {
+              stEl.textContent = res.success
+                ? `Mining route active → ${res.next_hop || (res.selected_spot && res.selected_spot.mine_system) || 'Ready'} (copied to clipboard).`
+                : (res.error || res.warning || 'No matching mining spots found.');
+            }
+            if (Array.isArray(res.results)) {
+              miningSearchResultsCache = res.results;
+              renderMiningSearchResults(miningSearchResultsCache);
+            }
+            if (res.plotter) {
+              if (!latestStateMsg) latestStateMsg = { telemetry: {} };
+              if (!latestStateMsg.telemetry) latestStateMsg.telemetry = {};
+              latestStateMsg.telemetry.plotter = res.plotter;
+              if (res.success) {
+                selectedBridgeRouteType = 'mining';
+                bridgeRouteUserPicked = true;
+              }
+              if (activeTab === 'route') renderRouteTab(latestStateMsg.telemetry);
+            }
           } else if (extAct === 'plot_spansh_route' || extAct === 'clear_active_route') {
             document.querySelectorAll('#bridgeInlinePlotBar [data-inline-plot-btn]').forEach((b) => {
               b.disabled = false;
@@ -7447,6 +7782,7 @@
             ['plotFormCargoSource', 'cargo_source'],
             ['plotFormXenoSource', 'xeno_source'],
             ['plotFormRichesSource', 'riches_source'],
+            ['plotFormMiningSource', 'mining_source'],
           ].forEach(([elId, dKey]) => {
             const el = document.getElementById(elId);
             if (el && !plotFormDirty.has(dKey) && document.activeElement !== el) {
@@ -7555,6 +7891,17 @@
         if (rStopsEl && !plotFormDirty.has('riches_stops') && document.activeElement !== rStopsEl) {
           rStopsEl.value = String(rStops);
         }
+        // Sync Mining subsection visibility & pledged power default
+        const ppPledge = (t && t.bgs_powerplay && t.bgs_powerplay.pledge && t.bgs_powerplay.pledge.power) || '';
+        const mPowEl = document.getElementById('plotFormMiningYourPower');
+        if (mPowEl && !plotFormDirty.has('mining_power') && document.activeElement !== mPowEl && ppPledge) {
+          mPowEl.value = String(ppPledge);
+        }
+        const mDemEl = document.getElementById('plotFormMiningMinDemand');
+        if (mDemEl && t && typeof t.cargo_capacity === 'number' && t.cargo_capacity > 0) {
+          mDemEl.placeholder = `Auto (${t.cargo_capacity * 4})`;
+        }
+        syncMiningModeControls();
         document.querySelectorAll('#bridgeInlinePlotBar [data-riches-stops]').forEach((b) => {
           b.classList.toggle('active', Number(b.getAttribute('data-riches-stops')) === rStops);
         });
@@ -7803,9 +8150,147 @@
             payload.title = document.getElementById('plotFormCustomTitle')?.value || 'Custom Route';
             payload.is_loop = Boolean(document.getElementById('chkPlotFormCustomLoop')?.checked);
             payload.stops = document.getElementById('plotFormCustomStops')?.value || '';
+          } else if (mode === 'mining') {
+            Object.assign(payload, collectMiningFormPayload());
           }
           postAction('extension_action', { ext_action: 'plot_spansh_route', data: payload });
         });
+      });
+
+      function syncMiningModeControls() {
+        const isMerits = miningFormMode !== 'profit';
+        document.querySelectorAll('#plotFormMiningModeToggle [data-mining-mode]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-mining-mode') === miningFormMode);
+        });
+        document.querySelectorAll('#plotFormMiningGoalToggle [data-mining-goal]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-mining-goal') === miningFormGoal);
+        });
+        document.getElementById('plotFormMiningMeritBar')?.classList.toggle('hidden', !isMerits);
+        document.getElementById('plotFormMiningPowerRow')?.classList.toggle('hidden', !isMerits);
+        document.getElementById('plotFormMiningOppPowerField')?.classList.toggle('hidden', !(isMerits && miningFormGoal === 'undermine'));
+        document.getElementById('plotFormMiningMaxSellField')?.classList.toggle('hidden', isMerits);
+        const fcLbl = document.getElementById('lblPlotFormMiningIncludeFC');
+        if (fcLbl) fcLbl.classList.toggle('hidden', isMerits);
+        if (isMerits) {
+          const fcChk = document.getElementById('chkPlotFormMiningIncludeFC');
+          if (fcChk) fcChk.checked = false;
+        }
+      }
+
+      function collectMiningFormPayload() {
+        const isMerits = miningFormMode !== 'profit';
+        const minDemRaw = String(document.getElementById('plotFormMiningMinDemand')?.value || '').trim();
+        const maxAgeEnabled = Boolean(document.getElementById('chkPlotFormMiningMaxAge')?.checked);
+        const maxAgeRaw = Number(document.getElementById('plotFormMiningMaxAge')?.value || 48);
+        return {
+          mining_mode: miningFormMode,
+          merit_goal: miningFormGoal,
+          reference_system: String(document.getElementById('plotFormMiningSource')?.value || '').trim(),
+          radius_ly: Number(document.getElementById('plotFormMiningRadius')?.value || 200) || 200,
+          mineral: String(document.getElementById('plotFormMiningMineral')?.value || 'Platinum'),
+          mining_style: String(document.getElementById('plotFormMiningStyle')?.value || 'auto'),
+          ring_type: String(document.getElementById('plotFormMiningRingType')?.value || 'hotspots'),
+          reserve_level: String(document.getElementById('plotFormMiningReserve')?.value || 'all'),
+          your_power: isMerits ? String(document.getElementById('plotFormMiningYourPower')?.value || '').trim() : '',
+          opposing_power: (isMerits && miningFormGoal === 'undermine') ? String(document.getElementById('plotFormMiningOppPower')?.value || 'Any') : 'Any',
+          min_pad: String(document.getElementById('plotFormMiningPad')?.value || 'auto'),
+          min_demand: minDemRaw === '' ? 'auto' : Math.max(0, Number(minDemRaw) || 0),
+          max_demand: Number(document.getElementById('plotFormMiningMaxDemand')?.value || 90000) || 90000,
+          max_age_hours: maxAgeEnabled ? Math.max(1, maxAgeRaw || 48) : 0,
+          max_ls: Math.max(0, Number(document.getElementById('plotFormMiningMaxLs')?.value || 0) || 0),
+          bgs_state: String(document.getElementById('plotFormMiningBgsState')?.value || 'Any'),
+          curated_filter: String(document.getElementById('plotFormMiningCurated')?.value || 'all'),
+          max_sell_ly: Number(document.getElementById('plotFormMiningMaxSellLy')?.value || 80) || 80,
+          exclude_permit: Boolean(document.getElementById('chkPlotFormMiningExcludePermit')?.checked),
+          include_fleet_carriers: isMerits ? false : Boolean(document.getElementById('chkPlotFormMiningIncludeFC')?.checked),
+        };
+      }
+
+      function renderMiningSearchResults(rows) {
+        const wrap = document.getElementById('miningResultsWrap');
+        const body = document.getElementById('miningResultsBody');
+        if (!wrap || !body) return;
+        const list = Array.isArray(rows) ? rows : [];
+        if (!list.length) {
+          wrap.classList.add('hidden');
+          body.innerHTML = '';
+          return;
+        }
+        wrap.classList.remove('hidden');
+        body.innerHTML = list.map((r, idx) => {
+          const pr = r.primary_ring || {};
+          const curBadge = pr.curated_badge ? ` <span class="sys-mini-tag bio">${esc(pr.curated_badge)}</span>` : '';
+          const hsTxt = Number(pr.hotspot_count || 0) > 0 ? `×${pr.hotspot_count} HS` : esc(r.mining_style || '');
+          const mineCell = `<div><strong>${esc(r.mine_system || '')}</strong> <span style="color:var(--text-dim);">(${Number(r.mine_distance_ly || 0).toFixed(1)} LY)</span></div>`
+            + `<div style="font-size:0.68rem;color:var(--text-dim);">🪐 ${esc(pr.short_ring_name || pr.ring_name || '')} · ${esc(pr.ring_type || '')} · ${esc(pr.reserve_level || '')} · ${hsTxt}${curBadge}</div>`;
+          const fcTag = r.sell_is_carrier ? ' <span class="sys-mini-tag">FC</span>' : '';
+          const taxTag = r.bulk_tax_warning ? ' <span style="color:var(--amber-bright);" title="Demand < 4× cargo">⚠</span>' : '';
+          const legTxt = Number(r.sell_leg_ly || 0) > 0 ? ` · +${Number(r.sell_leg_ly).toFixed(1)} LY${r.laden_jumps ? ` (~${r.laden_jumps}j)` : ''}` : ' · Same Sys';
+          const sellCell = `<div><strong>${esc(r.sell_system || '')}</strong> → ${esc(r.sell_station || '')}${fcTag} [${esc(r.sell_pad_size || 'M')}]</div>`
+            + `<div style="font-size:0.68rem;color:var(--text-dim);"><strong style="color:var(--tone-emerald-text);">${Number(r.sell_price || 0).toLocaleString()} Cr</strong> · Dem ${Number(r.demand || 0).toLocaleString()}${taxTag} · ${esc(r.market_age_label || '')}${legTxt}</div>`;
+          const others = Array.isArray(r.other_commodities) ? r.other_commodities.slice(0, 3) : [];
+          const otherCell = others.length
+            ? others.map((o) => `${esc(o.abbr || o.name)} ${Math.round(Number(o.sell_price || 0) / 1000)}k`).join('<br>')
+            : '—';
+          const statePower = `<div>${esc(r.sell_power_state || r.mine_power_state || '—')}</div><div style="font-size:0.67rem;color:var(--text-dim);">${esc(r.sell_bgs_state || r.mine_power || '')}</div>`;
+          return `<tr><td>${mineCell}</td><td>${sellCell}</td><td style="font-size:0.68rem;">${otherCell}</td><td>${statePower}</td><td><button type="button" class="plotter-btn amber" data-mining-plot-idx="${idx}" style="padding:3px 8px;font-size:0.7rem;">Plot</button></td></tr>`;
+        }).join('');
+      }
+
+      document.getElementById('plotFormMiningModeToggle')?.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-mining-mode]') : null;
+        if (!b) return;
+        miningFormMode = b.getAttribute('data-mining-mode') || 'merits';
+        syncMiningModeControls();
+        pushPlotterPrefs({ mining_mode: miningFormMode });
+      });
+      document.getElementById('plotFormMiningGoalToggle')?.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-mining-goal]') : null;
+        if (!b) return;
+        miningFormGoal = b.getAttribute('data-mining-goal') || 'reinforce';
+        syncMiningModeControls();
+        pushPlotterPrefs({ mining_merit_goal: miningFormGoal });
+      });
+      document.getElementById('plotFormMiningYourPower')?.addEventListener('change', () => plotFormDirty.add('mining_power'));
+      document.getElementById('plotFormMiningSource')?.addEventListener('input', () => plotFormDirty.add('mining_source'));
+      document.getElementById('btnMiningSearch')?.addEventListener('click', () => {
+        const btn = document.getElementById('btnMiningSearch');
+        if (btn) { btn.disabled = true; btn.textContent = 'Searching...'; }
+        const stEl = document.getElementById('plotFormStatus');
+        if (stEl) stEl.textContent = 'Searching Spansh mining rings & markets...';
+        postAction('extension_action', { ext_action: 'mining_search_spots', data: collectMiningFormPayload() });
+      });
+      document.getElementById('btnMiningReset')?.addEventListener('click', () => {
+        plotFormDirty.delete('mining_source');
+        plotFormDirty.delete('mining_power');
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        setVal('plotFormMiningRadius', '200');
+        setVal('plotFormMiningMineral', 'Platinum');
+        setVal('plotFormMiningStyle', 'auto');
+        setVal('plotFormMiningRingType', 'hotspots');
+        setVal('plotFormMiningReserve', 'all');
+        setVal('plotFormMiningPad', 'auto');
+        setVal('plotFormMiningMinDemand', '');
+        setVal('plotFormMiningMaxDemand', '90000');
+        setVal('plotFormMiningMaxAge', '48');
+        setVal('plotFormMiningMaxLs', '');
+        setVal('plotFormMiningBgsState', 'Any');
+        setVal('plotFormMiningCurated', 'all');
+        setVal('plotFormMiningMaxSellLy', '80');
+        const ageChk = document.getElementById('chkPlotFormMiningMaxAge'); if (ageChk) ageChk.checked = true;
+        const permChk = document.getElementById('chkPlotFormMiningExcludePermit'); if (permChk) permChk.checked = true;
+        const fcChk = document.getElementById('chkPlotFormMiningIncludeFC'); if (fcChk) fcChk.checked = false;
+        miningSearchResultsCache = [];
+        renderMiningSearchResults([]);
+        const stEl = document.getElementById('plotFormStatus'); if (stEl) stEl.textContent = 'Mining filters reset.';
+      });
+      document.getElementById('miningResultsBody')?.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-mining-plot-idx]') : null;
+        if (!b) return;
+        const idx = parseInt(b.getAttribute('data-mining-plot-idx') || '-1', 10);
+        const cand = miningSearchResultsCache[idx];
+        if (!cand) return;
+        postAction('extension_action', { ext_action: 'mining_plot_candidate', data: { candidate: cand } });
       });
       /* === END SURFACE NAV & ROUTE PLOTTER LISTENERS === */
 

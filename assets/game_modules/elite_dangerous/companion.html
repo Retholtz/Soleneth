@@ -1655,6 +1655,7 @@
         <button type="button" class="route-pill hidden" id="btnPhoneRouteCarrier" data-route="carrier">Carrier</button>
         <button type="button" class="route-pill" data-route="riches">Cartography</button>
         <button type="button" class="route-pill" id="btnPhoneRouteShadow" data-route="shadow">Shadow</button>
+        <button type="button" class="route-pill" id="btnPhoneRouteMining" data-route="mining">Mining</button>
       </div>
       <!-- === ROUTE PLOTTER FORM === -->
       <div id="phoneInlinePlotCard" class="card hidden" style="margin-bottom:8px;">
@@ -1825,6 +1826,71 @@
           </label>
           <div class="plot-field" style="display:flex;align-items:flex-end;justify-content:flex-end;">
             <button type="button" class="btn-action primary" data-phone-inline-plot="shadow">Plan &amp; Start Shadow Run</button>
+          </div>
+        </div>
+
+        <div class="plot-form-grid hidden" data-phone-plot-mode="mining">
+          <div class="plot-field full">
+            <span>Mining</span>
+            <div id="phonePlotMiningModeToggle" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
+              <button type="button" class="pir-pill-btn" data-phone-mining-mode="profit">Mining for Profit</button>
+              <button type="button" class="pir-pill-btn active" data-phone-mining-mode="merits">Mining for Merits</button>
+            </div>
+          </div>
+          <div class="plot-field full" id="phonePlotMiningGoalRow">
+            <span>Merit Goal</span>
+            <div id="phonePlotMiningGoalToggle" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
+              <button type="button" class="pir-pill-btn active" data-phone-mining-goal="reinforce">Reinforce</button>
+              <button type="button" class="pir-pill-btn" data-phone-mining-goal="acquire">Acquire</button>
+              <button type="button" class="pir-pill-btn" data-phone-mining-goal="undermine">Undermine</button>
+            </div>
+          </div>
+          <label class="plot-field">
+            <span>Mineral</span>
+            <select id="phonePlotMiningMineral" class="plot-input">
+              <option value="Platinum" selected>Platinum</option>
+              <option value="Painite">Painite</option>
+              <option value="Osmium">Osmium</option>
+              <option value="Monazite">Monazite</option>
+              <option value="Musgravite">Musgravite</option>
+              <option value="Rhodplumsite">Rhodplumsite</option>
+              <option value="Serendibite">Serendibite</option>
+              <option value="Benitoite">Benitoite</option>
+              <option value="Grandidierite">Grandidierite</option>
+              <option value="Alexandrite">Alexandrite</option>
+              <option value="Void Opal">Void Opal</option>
+              <option value="Low Temperature Diamonds">LTD</option>
+              <option value="Bromellite">Bromellite</option>
+              <option value="Tritium">Tritium</option>
+            </select>
+          </label>
+          <label class="plot-field">
+            <span>Radius (LY)</span>
+            <input type="number" step="10" min="10" max="1000" id="phonePlotMiningRadius" class="plot-input" value="200" />
+          </label>
+          <label class="plot-field">
+            <span>Pad</span>
+            <select id="phonePlotMiningPad" class="plot-input">
+              <option value="auto" selected>Auto</option>
+              <option value="Any">Any</option>
+              <option value="M">M</option>
+              <option value="L">L</option>
+            </select>
+          </label>
+          <label class="plot-field">
+            <span>Special Rings</span>
+            <select id="phonePlotMiningCurated" class="plot-input">
+              <option value="all" selected>All Rings</option>
+              <option value="res_overlap">RES Overlaps</option>
+              <option value="high_yield">High-Yield / Double</option>
+            </select>
+          </label>
+          <label class="plot-field full hidden" id="phonePlotMiningFcRow" style="display:flex;flex-direction:row;align-items:center;gap:6px;">
+            <input type="checkbox" id="chkPhonePlotMiningFC" />
+            <span>Include Fleet Carriers (Profit only)</span>
+          </label>
+          <div class="plot-field full" style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn-action primary" data-phone-inline-plot="mining">Plot Best Mining Route</button>
           </div>
         </div>
 
@@ -3280,10 +3346,12 @@
           sumExtra = ` • ${formatTradeProfitShort(route.est_total_profit)}`;
         } else if (deckState.selectedRouteType === 'shadow' && route.est_total_profit_label) {
           sumExtra = ` • ${route.est_total_profit_label}`;
+        } else if (deckState.selectedRouteType === 'mining') {
+          sumExtra = ` • ${route.mineral || 'Platinum'}${Number(route.sell_price || 0) > 0 ? ` @ ${Math.round(Number(route.sell_price) / 1000)}k` : ''}`;
         } else if (routeStats.isMultiJump) {
           sumExtra = ` • ${routeStats.remWaypoints} waypoints`;
         }
-        const isTradeStopsMode = !isUserMode && (deckState.selectedRouteType === 'cargo' || deckState.selectedRouteType === 'shadow');
+        const isTradeStopsMode = !isUserMode && (deckState.selectedRouteType === 'cargo' || deckState.selectedRouteType === 'shadow' || deckState.selectedRouteType === 'mining');
         const remStops = Math.max(0, hops.length - curIdx);
         if (sumEl) {
           sumEl.textContent = isTradeStopsMode
@@ -3326,6 +3394,17 @@
               const sHints = [nextHop.sell_hint, nextHop.buy_hint].filter(Boolean).join(' • ');
               const sDest = resolveShadowDestination(hops, curIdx);
               tradeActionTxt = sHints + (sDest ? `${sHints ? ' ' : ''}→ ${sDest}` : '');
+            } else if (deckState.selectedRouteType === 'mining') {
+              const isMine = String(nextHop.role || '') === 'mine';
+              if (isMine) {
+                if (nextHop.short_body || nextHop.body) extraMeta.push(nextHop.short_body || nextHop.body);
+                if (nextHop.curated_badge) extraMeta.push(nextHop.curated_badge);
+                tradeActionTxt = `⛏️ MINE ${nextHop.mineral || 'Platinum'} (${nextHop.ring_type || ''})`;
+              } else {
+                extraMeta.push(`Pad ${nextHop.pad_size || 'M'}`);
+                if (nextHop.sell_price) extraMeta.push(`${Number(nextHop.sell_price).toLocaleString()} Cr`);
+                tradeActionTxt = `💰 SELL ${nextHop.mineral || 'Platinum'} • Dem ${Number(nextHop.demand || 0).toLocaleString()}`;
+              }
             }
             const meta = [
               starLbl,
@@ -3449,6 +3528,21 @@
                   </div>
                   <div style="font-size:0.7rem;color:var(--dim);">${legTag}${secTxt ? ` • ${esc(secTxt)}` : ''} • Pad ${esc(padTxt)}${esc(distTxt)}</div>
                   ${hints || destTxt ? `<div style="font-size:0.71rem;color:var(--tone-amber-text);">${hints}${destTxt}</div>` : ''}
+                </div>
+              `);
+            } else if (deckState.selectedRouteType === 'mining') {
+              const stTag = isPast ? '✓ DONE' : (isCur ? '▶ CURRENT' : `#${idx + 1}`);
+              const isMine = String(h.role || '') === 'mine';
+              const roleLine = isMine
+                ? `⛏️ MINE ${esc(h.mineral || '')} • ${esc(h.short_body || h.body || '')}${h.curated_badge ? ` • ${esc(h.curated_badge)}` : ''}`
+                : `💰 SELL ${esc(h.mineral || '')} • ${Number(h.sell_price || 0).toLocaleString()} Cr · Dem ${Number(h.demand || 0).toLocaleString()} · Pad ${esc(h.pad_size || 'M')}`;
+              targetArr.push(`
+                <div class="hop-row ${cls}" style="flex-direction:column;align-items:stretch;gap:3px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span><strong>${stTag}</strong> ${esc(h.system || '')}${h.station ? ` (${esc(h.station)})` : ''}</span>
+                    <button type="button" class="btn-sm" data-pir-copy="${esc(h.system || '')}">Copy</button>
+                  </div>
+                  <div style="font-size:0.71rem;color:var(--tone-amber-text);">${roleLine}</div>
                 </div>
               `);
             } else {
@@ -5386,6 +5480,24 @@
         deckState.plotFormDirty.delete('phonePlotShadowLegInput');
         pushPhonePlotterPrefs({ shadow_max_leg_ly: val });
       });
+      document.getElementById('phonePlotMiningModeToggle')?.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-phone-mining-mode]') : null;
+        if (!b) return;
+        const m = b.getAttribute('data-phone-mining-mode') || 'merits';
+        document.querySelectorAll('#phonePlotMiningModeToggle [data-phone-mining-mode]').forEach((x) => {
+          x.classList.toggle('active', x.getAttribute('data-phone-mining-mode') === m);
+        });
+        document.getElementById('phonePlotMiningGoalRow')?.classList.toggle('hidden', m !== 'merits');
+        document.getElementById('phonePlotMiningFcRow')?.classList.toggle('hidden', m === 'merits');
+      });
+      document.getElementById('phonePlotMiningGoalToggle')?.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-phone-mining-goal]') : null;
+        if (!b) return;
+        const g = b.getAttribute('data-phone-mining-goal') || 'reinforce';
+        document.querySelectorAll('#phonePlotMiningGoalToggle [data-phone-mining-goal]').forEach((x) => {
+          x.classList.toggle('active', x.getAttribute('data-phone-mining-goal') === g);
+        });
+      });
       document.querySelectorAll('#phoneInlinePlotCard [data-phone-inline-plot]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const mode = btn.getAttribute('data-phone-inline-plot') || 'neutron';
@@ -5429,6 +5541,17 @@
           } else if (mode === 'shadow') {
             payload.hops = Math.max(2, Math.min(20, numOrNull('phonePlotShadowHopsInput') || 5));
             payload.max_leg_ly = Math.max(15, Math.min(120, numOrNull('phonePlotShadowLegInput') || 45));
+          } else if (mode === 'mining') {
+            const mModeBtn = document.querySelector('#phonePlotMiningModeToggle [data-phone-mining-mode].active');
+            const mGoalBtn = document.querySelector('#phonePlotMiningGoalToggle [data-phone-mining-goal].active');
+            const mMode = (mModeBtn && mModeBtn.getAttribute('data-phone-mining-mode')) || 'merits';
+            payload.mining_mode = mMode;
+            payload.merit_goal = (mGoalBtn && mGoalBtn.getAttribute('data-phone-mining-goal')) || 'reinforce';
+            payload.mineral = val('phonePlotMiningMineral') || 'Platinum';
+            payload.radius_ly = numOrNull('phonePlotMiningRadius') || 200;
+            payload.min_pad = val('phonePlotMiningPad') || 'auto';
+            payload.curated_filter = val('phonePlotMiningCurated') || 'all';
+            payload.include_fleet_carriers = mMode === 'profit' ? Boolean(document.getElementById('chkPhonePlotMiningFC')?.checked) : false;
           }
           if (!btn.dataset.origText) btn.dataset.origText = btn.textContent;
           if (btn._plotTimeoutId) clearTimeout(btn._plotTimeoutId);
@@ -5961,6 +6084,7 @@
               if (res.success) {
                 if (extAct === 'clear_active_route') pSt.textContent = 'Route cleared.';
                 else if (res.route_type === 'shadow') pSt.textContent = 'Shadow Run planned & active.';
+                else if (res.route_type === 'mining') pSt.textContent = `Mining route active → ${res.next_hop || 'ready'}.`;
                 else pSt.textContent = `Route plotted (${res.total_hops || 0} hops).`;
               } else {
                 pSt.textContent = res.error || 'Plot failed.';

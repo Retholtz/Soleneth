@@ -7519,7 +7519,14 @@ class GuiBridge:
                         ext_extras["user_nav_route"] = enriched["user_nav_route"]
                     if "has_carrier_poi" in enriched:
                         ext_extras["has_carrier_poi"] = bool(enriched["has_carrier_poi"])
+                    bgs_pp = enriched.get("bgs_powerplay")
+                    if isinstance(bgs_pp, dict) and isinstance(bgs_pp.get("pledge"), dict):
+                        pledged = str(bgs_pp["pledge"].get("power") or "").strip()
+                        if pledged:
+                            ext_extras["pledged_power"] = pledged
                     snap_tel = snap.get("telemetry") if isinstance(snap.get("telemetry"), dict) else {}
+                    if ext_extras.get("pledged_power"):
+                        snap_tel["pledged_power"] = ext_extras["pledged_power"]
                     for jr_key in ("current_jump_range", "laden_jump_range", "max_jump_range"):
                         if enriched.get(jr_key) is not None and float(enriched.get(jr_key) or 0) > 0:
                             snap_tel[jr_key] = float(enriched[jr_key])

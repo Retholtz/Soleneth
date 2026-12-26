@@ -1054,6 +1054,7 @@
           carrier: "🛸 Carrier",
           riches: "💎 Cartography",
           shadow: "🕶️ SHADOW RUN",
+          mining: "⛏️ MINING",
           custom: "🗺️ CUSTOM",
         };
 
@@ -1090,8 +1091,9 @@
         const remainingHops = hops.slice(Math.max(0, curIdx));
         const isShadow = isSpansh && activeSpanshType === "shadow";
         const isCargo = isSpansh && activeSpanshType === "cargo";
+        const isMining = isSpansh && activeSpanshType === "mining";
         const isCustom = isSpansh && activeSpanshType === "custom";
-        remPill.textContent = (isShadow || isCargo || isCustom)
+        remPill.textContent = (isShadow || isCargo || isMining || isCustom)
           ? `${remainingHops.length} / ${hops.length} STOPS`
           : `${stats.remJumps} / ${stats.totalJumps} JUMPS`;
         const nextTxt = immediateNext ? `Next: <strong>${esc(immediateNext.system || "")}</strong>` : `<strong>Route Complete</strong>`;
@@ -1115,6 +1117,17 @@
             <span class="summary-metric">Stop: <strong>${esc(curStn)}</strong></span>
             <span class="summary-metric">${instrTxt}</span>
             <span class="summary-metric">${remainingHops.length} stops left • ${nextTxt}</span>
+          `;
+        } else if (isMining && nextHop) {
+          const isMine = String(nextHop.role || "") === "mine";
+          const mLabel = activeRoute.mining_mode === "profit" ? "PROFIT" : String(activeRoute.merit_goal || "reinforce").toUpperCase();
+          const tgtTxt = isMine
+            ? `Mine <strong>${esc(nextHop.mineral || "Platinum")}</strong> @ ${esc(nextHop.short_body || nextHop.body || "Ring")}`
+            : `Sell @ <strong>${esc(nextHop.station || "Station")}</strong> (${Number(nextHop.sell_price || 0).toLocaleString()} Cr)`;
+          stripEl.innerHTML = `
+            <span class="summary-metric"><strong>${esc(mLabel)}</strong></span>
+            <span class="summary-metric">${tgtTxt}</span>
+            <span class="summary-metric">${nextTxt}</span>
           `;
         } else if (isCargo && nextHop) {
           const curStn = nextHop.station ? `${nextHop.system || ""} (${nextHop.station})` : (nextHop.system || "—");
@@ -1193,6 +1206,24 @@
                   <div class="item-sub">${legTag}${instr || dest ? ` <span>${instr}${dest}</span>` : ""}</div>
                 </div>
                 <div class="qty-col">${prof}</div>
+              </div>
+            `);
+          } else if (isMining) {
+            const isMine = String(h.role || "") === "mine";
+            const badge = isMine
+              ? `<span class="badge badge-stock">⛏️ MINE</span>`
+              : `<span class="badge badge-hold">💰 SELL</span>`;
+            const subTxt = isMine
+              ? `${esc(h.short_body || h.body || "")}${h.curated_badge ? ` • ${esc(h.curated_badge)}` : ""}`
+              : `${esc(h.station || "")} • ${Number(h.sell_price || 0).toLocaleString()} Cr (Dem ${Number(h.demand || 0).toLocaleString()})`;
+            const distTxt = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)} ly` : "";
+            htmlParts.push(`
+              <div class="item-row ${rowCls}">
+                <div class="item-left">
+                  <div class="item-title">${prefix} ${esc(h.system || "")}</div>
+                  <div class="item-sub">${badge} <span>${subTxt}</span></div>
+                </div>
+                <div class="qty-col">${esc(distTxt)}</div>
               </div>
             `);
           } else if (isCargo) {

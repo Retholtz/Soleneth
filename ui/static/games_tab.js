@@ -6117,6 +6117,139 @@ function renderShadowTable(route, telemetry, userRoute = null, isActive = false)
     });
 }
 
+let _settingsMiningMode = 'merits';
+let _settingsMiningGoal = 'reinforce';
+let _settingsMiningCandidates = [];
+let _settingsMiningPowerDirty = false;
+let _settingsMiningModeInitialized = false;
+
+function renderMiningTable(route, telemetry, userRoute = null, isActive = false) {
+    const metaEl = document.getElementById('plotter-meta-mining');
+    const tbody = document.getElementById('tbody-plotter-mining');
+    if (!tbody) return;
+    if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
+        if (metaEl) metaEl.innerHTML = '<span>No Mining Route plotted. Ask Soleneth: <em>"Start a mining for merits near me"</em> or use Search Spots / Plot Best above.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No Mining Route plotted yet.</td></tr>';
+        return;
+    }
+    const curLoc = telemetry?.star_system || 'Unknown';
+    const modeTag = route.mining_mode === 'profit'
+        ? 'PROFIT'
+        : `MERITS: ${String(route.merit_goal || 'reinforce').toUpperCase()}`;
+    if (metaEl) {
+        metaEl.innerHTML = `
+            <span class="plotter-meta-item">Mode: <strong>${escapeGameHtml(modeTag)}</strong></span>
+            <span class="plotter-meta-item">Mineral: <strong>${escapeGameHtml(route.mineral || 'Platinum')}</strong></span>
+            ${Number(route.sell_price || 0) > 0 ? `<span class="plotter-meta-item">Sell: <strong>${Number(route.sell_price).toLocaleString()} Cr/t</strong></span>` : ''}
+            ${route.demand != null ? `<span class="plotter-meta-item">Demand: <strong>${Number(route.demand).toLocaleString()}</strong></span>` : ''}
+            ${Number(route.est_cargo_profit || 0) > 0 ? `<span class="plotter-meta-item">Hold Est.: <strong>${escapeGameHtml(formatCreditsShort(route.est_cargo_profit))}</strong></span>` : ''}
+            ${route.curated_badge ? `<span class="plotter-meta-item">Spot: <strong>${escapeGameHtml(route.curated_badge)}</strong></span>` : ''}
+            <span class="plotter-meta-item">Current: <strong>${escapeGameHtml(curLoc)}</strong></span>
+        `;
+    }
+    const curIdx = resolveSettingsRouteCurIdx(route);
+    const matchInfo = userRoute ? matchUserRouteToSpansh(route, curIdx, userRoute) : null;
+    tbody.innerHTML = '';
+    if (isActive && matchInfo && matchInfo.isDetour) {
+        prependDetourSubRows(tbody, matchInfo, 'mining');
+    }
+    route.hops.forEach((hop, idx) => {
+        const tr = document.createElement('tr');
+        const st = hop.status || 'pending';
+        tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
+        const isMine = String(hop.role || '') === 'mine';
+        const distTxt = hop.distance_ly != null ? `${Number(hop.distance_ly).toFixed(1)} LY` : '—';
+        if (isMine) {
+            const bodyTxt = hop.short_body || hop.body || 'Ring';
+            const lsTxt = hop.distance_ls != null ? ` · ${Math.round(Number(hop.distance_ls)).toLocaleString()} Ls` : '';
+            const badgeHtml = hop.curated_badge
+                ? ` <span style="color:#34d399;font-size:0.72rem;font-weight:600;">${escapeGameHtml(hop.curated_badge)}</span>`
+                : '';
+            const hsTxt = Number(hop.hotspot_count || 0) > 0
+                ? `${escapeGameHtml(hop.mineral || '')} ×${hop.hotspot_count} HS`
+                : `${escapeGameHtml(hop.mineral || '')} (${escapeGameHtml(hop.mining_style || 'laser')})`;
+            const resTxt = hop.reserve_level ? ` · ${escapeGameHtml(hop.reserve_level)}` : '';
+            const pwrTxt = hop.power ? ` · ${escapeGameHtml(hop.power)}${hop.power_state ? ` (${escapeGameHtml(hop.power_state)})` : ''}` : '';
+            tr.innerHTML = `
+                <td>${renderStatusCell(hop)}</td>
+                <td class="mining-sys-cell"></td>
+                <td><strong>⛏️ MINE</strong> · ${escapeGameHtml(hop.ring_type || '')}${badgeHtml}</td>
+                <td>${hsTxt}${resTxt}${pwrTxt}</td>
+                <td>${distTxt}</td>
+            `;
+            const sysCell = tr.querySelector('.mining-sys-cell');
+            if (sysCell) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'plotter-copy-btn plotter-target-text';
+                btn.title = 'Click to copy system name';
+                btn.innerHTML = `<span>${escapeGameHtml(hop.system || '')}</span><span style="opacity:0.6;font-size:0.74rem;">📋</span>`;
+                btn.onclick = () => copyTextWithFeedback(hop.system || '', btn);
+                sysCell.appendChild(btn);
+                const sub = document.createElement('div');
+                sub.style.cssText = 'font-size:0.74rem;color:var(--text-muted);margin-top:2px;';
+                sub.textContent = `🪐 ${bodyTxt}${lsTxt}`;
+                sysCell.appendChild(sub);
+            }
+        } else {
+            const stnTxt = hop.station || 'Station';
+            const lsTxt = hop.distance_ls != null ? ` · ${Math.round(Number(hop.distance_ls)).toLocaleString()} Ls` : '';
+            const fcTag = hop.is_carrier ? ' <span style="font-size:0.7rem;color:#fbbf24;">[CARRIER]</span>' : '';
+            const jumpsTxt = Number(hop.laden_jumps || 0) > 0 ? ` · ~${hop.laden_jumps}j laden` : '';
+            const taxWarn = hop.bulk_tax_warning ? ' <span style="color:#fbbf24;" title="Demand < 4× cargo hold (bulk-sale tax risk)">⚠ Bulk Tax</span>' : '';
+            const others = Array.isArray(hop.other_commodities) ? hop.other_commodities.slice(0, 3) : [];
+            const othersHtml = others.length
+                ? `<div style="font-size:0.72rem;color:var(--text-muted);">Also: ${others.map(o => `${escapeGameHtml(o.abbr || o.name)} ${Math.round(Number(o.sell_price || 0) / 1000)}k`).join(' · ')}</div>`
+                : '';
+            tr.innerHTML = `
+                <td>${renderStatusCell(hop)}</td>
+                <td class="mining-sys-cell"></td>
+                <td><strong>💰 SELL</strong> · ${escapeGameHtml(hop.mineral || '')}${jumpsTxt}</td>
+                <td><div><strong>${Number(hop.sell_price || 0).toLocaleString()} Cr</strong> · Dem ${Number(hop.demand || 0).toLocaleString()}${taxWarn}${hop.market_age_label ? ` · ${escapeGameHtml(hop.market_age_label)}` : ''}</div>${othersHtml}</td>
+                <td>${distTxt}</td>
+            `;
+            const sysCell = tr.querySelector('.mining-sys-cell');
+            if (sysCell) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'plotter-copy-btn plotter-target-text';
+                btn.title = 'Click to copy system name';
+                btn.innerHTML = `<span>${escapeGameHtml(hop.system || '')}</span><span style="opacity:0.6;font-size:0.74rem;">📋</span>`;
+                btn.onclick = () => copyTextWithFeedback(hop.system || '', btn);
+                sysCell.appendChild(btn);
+                const sub = document.createElement('div');
+                sub.style.cssText = 'font-size:0.74rem;color:var(--text-muted);margin-top:2px;';
+                sub.innerHTML = `🛰️ ${escapeGameHtml(stnTxt)}${fcTag} · Pad ${escapeGameHtml(hop.pad_size || 'M')}${escapeGameHtml(lsTxt)}`;
+                sysCell.appendChild(sub);
+            }
+        }
+        tbody.appendChild(tr);
+        if (matchInfo && !matchInfo.isDetour && matchInfo.matchedAbsIdx === idx && matchInfo.subHops.length) {
+            appendNestedInGameSubRows(tbody, matchInfo.subHops, 'mining');
+        }
+    });
+}
+
+function syncSettingsMiningControls() {
+    const isMerits = _settingsMiningMode !== 'profit';
+    document.querySelectorAll('#settings-mining-mode-group [data-settings-mining-mode]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.settingsMiningMode === _settingsMiningMode);
+    });
+    document.querySelectorAll('#settings-mining-goal-group [data-settings-mining-goal]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.settingsMiningGoal === _settingsMiningGoal);
+    });
+    document.getElementById('settings-mining-goal-wrap')?.classList.toggle('hidden', !isMerits);
+    document.getElementById('settings-mining-power-wrap')?.classList.toggle('hidden', !isMerits);
+    document.getElementById('settings-mining-opp-wrap')?.classList.toggle('hidden', !(isMerits && _settingsMiningGoal === 'undermine'));
+    document.getElementById('settings-mining-max-sell-wrap')?.classList.toggle('hidden', isMerits);
+    const fcLbl = document.getElementById('lbl-settings-mining-fc');
+    if (fcLbl) fcLbl.classList.toggle('hidden', isMerits);
+    if (isMerits) {
+        const fcChk = document.getElementById('chk-settings-mining-fc');
+        if (fcChk) fcChk.checked = false;
+    }
+}
+
 function syncSettingsPlotterFormInputs(data) {
     const tel = (data && data.telemetry) || {};
     const uiState = (data && data.ui_state) || {};
@@ -6130,7 +6263,7 @@ function syncSettingsPlotterFormInputs(data) {
 
     const sys = tel.star_system || '';
     ['inp-settings-neutron-src', 'inp-settings-cargo-src', 'inp-settings-xeno-src',
-        'inp-settings-riches-src'].forEach(id => setValIfIdle(id, sys, true));
+        'inp-settings-riches-src', 'inp-settings-mining-src'].forEach(id => setValIfIdle(id, sys, true));
 
     const carrierSys = String(tel.carrier_poi_system || (tel.carrier_poi && tel.carrier_poi.system) || '').trim();
     const carrierSrcEl = document.getElementById('inp-settings-carrier-src');
@@ -6216,6 +6349,26 @@ function syncSettingsPlotterFormInputs(data) {
     document.querySelectorAll('#shadow-hops-presets-group [data-settings-shadow-hops]').forEach(btn => {
         btn.classList.toggle('active', Number(btn.dataset.settingsShadowHops) === sHops);
     });
+
+    if (!_settingsMiningModeInitialized) {
+        if (uiState.mining_mode === 'profit' || uiState.mining_mode === 'merits') {
+            _settingsMiningMode = uiState.mining_mode;
+        }
+        if (['reinforce', 'acquire', 'undermine'].includes(uiState.mining_merit_goal)) {
+            _settingsMiningGoal = uiState.mining_merit_goal;
+        }
+        _settingsMiningModeInitialized = true;
+    }
+    const pledgedPower = String((data && data.pledged_power) || tel.pledged_power || '').trim();
+    const mPowEl = document.getElementById('sel-settings-mining-power');
+    if (mPowEl && !_settingsMiningPowerDirty && document.activeElement !== mPowEl && pledgedPower) {
+        mPowEl.value = pledgedPower;
+    }
+    const mDemEl = document.getElementById('inp-settings-mining-min-demand');
+    if (mDemEl && Number(tel.cargo_capacity || 0) > 0) {
+        mDemEl.placeholder = `Auto (${Number(tel.cargo_capacity) * 4})`;
+    }
+    syncSettingsMiningControls();
 }
 
 function renderPlotterNextHopBind(bindData) {
@@ -6246,7 +6399,7 @@ function renderEdPlotterState(data) {
         : null;
     const userRemJumps = userRoute ? Math.max(0, userRoute.hops.length - Math.max(0, Number(userRoute.current_hop_index || 0))) : 0;
     const hasUserRoute = Boolean(userRoute && userRemJumps > 0);
-    const isUserNested = hasUserRoute && ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow'].some(rt => {
+    const isUserNested = hasUserRoute && ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining'].some(rt => {
         const cand = routes[rt];
         if (!cand || !Array.isArray(cand.hops) || !cand.hops.length) return false;
         const m = matchUserRouteToSpansh(cand, resolveSettingsRouteCurIdx(cand), userRoute);
@@ -6300,7 +6453,7 @@ function renderEdPlotterState(data) {
 
     // Apply persisted collapsed states & show/hide Fleet Carrier / In-Game sections dynamically
     const collapsed = uiState.collapsed || {};
-    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'user'].forEach(sec => {
+    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'user'].forEach(sec => {
         const card = document.getElementById(`plotter-card-${sec}`);
         if (card) card.classList.toggle('collapsed', Boolean(collapsed[sec]));
     });
@@ -6367,6 +6520,12 @@ function renderEdPlotterState(data) {
         userRoute
     );
     renderShadowTable(routes.shadow, tel, userRoute, activeRt === 'shadow');
+
+    const miningSum = routes.mining
+        ? [routes.mining.mineral || 'Platinum', Number(routes.mining.sell_price || 0) > 0 ? `${Math.round(Number(routes.mining.sell_price) / 1000)}k` : ''].filter(Boolean).join(' · ')
+        : '';
+    renderEdPlotterAccordionHeader('mining', routes.mining, activeRt, miningSum, userRoute);
+    renderMiningTable(routes.mining, tel, userRoute, activeRt === 'mining');
 }
 
 async function refreshEdPlotterState() {
@@ -6564,7 +6723,7 @@ function initEdPlotterAndEddnEvents() {
     });
 
     // 3. Collapsible Route Accordions + Set Active / Clear buttons
-    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'user'].forEach(sec => {
+    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'user'].forEach(sec => {
         const header = document.getElementById(`plotter-header-${sec}`);
         const card = document.getElementById(`plotter-card-${sec}`);
         const toggleSec = async () => {
@@ -6813,6 +6972,148 @@ function initEdPlotterAndEddnEvents() {
         route_type: 'shadow',
         hops: Math.max(2, Math.min(20, Math.round(numOrNull('inp-settings-shadow-hops') || 5))),
         max_leg_ly: Math.max(15, Math.min(120, Math.round(numOrNull('inp-settings-shadow-leg') || 45))),
+    }));
+
+    const collectSettingsMiningPayload = () => {
+        const isMerits = _settingsMiningMode !== 'profit';
+        const minDemRaw = String(document.getElementById('inp-settings-mining-min-demand')?.value || '').trim();
+        const ageChk = Boolean(document.getElementById('chk-settings-mining-max-age')?.checked);
+        const ageVal = Number(document.getElementById('inp-settings-mining-max-age')?.value || 48);
+        return {
+            mining_mode: _settingsMiningMode,
+            merit_goal: _settingsMiningGoal,
+            reference_system: strOrNull('inp-settings-mining-src') || '',
+            radius_ly: numOrNull('inp-settings-mining-radius') || 200,
+            mineral: String(document.getElementById('sel-settings-mining-mineral')?.value || 'Platinum'),
+            mining_style: String(document.getElementById('sel-settings-mining-style')?.value || 'auto'),
+            ring_type: String(document.getElementById('sel-settings-mining-ring')?.value || 'hotspots'),
+            reserve_level: String(document.getElementById('sel-settings-mining-reserve')?.value || 'all'),
+            your_power: isMerits ? String(document.getElementById('sel-settings-mining-power')?.value || '').trim() : '',
+            opposing_power: (isMerits && _settingsMiningGoal === 'undermine') ? String(document.getElementById('sel-settings-mining-opp-power')?.value || 'Any') : 'Any',
+            min_pad: String(document.getElementById('sel-settings-mining-pad')?.value || 'auto'),
+            min_demand: minDemRaw === '' ? 'auto' : Math.max(0, Number(minDemRaw) || 0),
+            max_demand: numOrNull('inp-settings-mining-max-demand') ?? 90000,
+            max_age_hours: ageChk ? Math.max(1, ageVal || 48) : 0,
+            max_ls: Math.max(0, numOrNull('inp-settings-mining-max-ls') || 0),
+            bgs_state: String(document.getElementById('sel-settings-mining-bgs')?.value || 'Any'),
+            curated_filter: String(document.getElementById('sel-settings-mining-curated')?.value || 'all'),
+            max_sell_ly: numOrNull('inp-settings-mining-max-sell') || 80,
+            exclude_permit: Boolean(document.getElementById('chk-settings-mining-exclude-permit')?.checked),
+            include_fleet_carriers: isMerits ? false : Boolean(document.getElementById('chk-settings-mining-fc')?.checked),
+        };
+    };
+
+    const renderSettingsMiningCandidates = (rows) => {
+        const wrap = document.getElementById('settings-mining-results-wrap');
+        const tbody = document.getElementById('tbody-settings-mining-results');
+        if (!wrap || !tbody) return;
+        const list = Array.isArray(rows) ? rows : [];
+        if (!list.length) {
+            wrap.classList.add('hidden');
+            tbody.innerHTML = '';
+            return;
+        }
+        wrap.classList.remove('hidden');
+        tbody.innerHTML = list.map((r, idx) => {
+            const pr = r.primary_ring || {};
+            const curBadge = pr.curated_badge ? ` <span style="color:#34d399;font-size:0.7rem;font-weight:600;">${escapeGameHtml(pr.curated_badge)}</span>` : '';
+            const hsTxt = Number(pr.hotspot_count || 0) > 0 ? `×${pr.hotspot_count} HS` : escapeGameHtml(r.mining_style || '');
+            const fcTag = r.sell_is_carrier ? ' <span style="font-size:0.68rem;color:#fbbf24;">[FC]</span>' : '';
+            const taxTag = r.bulk_tax_warning ? ' <span style="color:#fbbf24;" title="Demand < 4× cargo">⚠</span>' : '';
+            const legTxt = Number(r.sell_leg_ly || 0) > 0 ? ` · +${Number(r.sell_leg_ly).toFixed(1)} LY${r.laden_jumps ? ` (~${r.laden_jumps}j)` : ''}` : ' · Same Sys';
+            const others = Array.isArray(r.other_commodities) ? r.other_commodities.slice(0, 3) : [];
+            const otherCell = others.length ? others.map(o => `${escapeGameHtml(o.abbr || o.name)} ${Math.round(Number(o.sell_price || 0) / 1000)}k`).join('<br>') : '—';
+            return `<tr>
+                <td><div><strong>${escapeGameHtml(r.mine_system || '')}</strong> <span style="color:var(--text-muted);">(${Number(r.mine_distance_ly || 0).toFixed(1)} LY)</span></div><div style="font-size:0.72rem;color:var(--text-muted);">🪐 ${escapeGameHtml(pr.short_ring_name || pr.ring_name || '')} · ${escapeGameHtml(pr.ring_type || '')} · ${escapeGameHtml(pr.reserve_level || '')} · ${hsTxt}${curBadge}</div></td>
+                <td><div><strong>${escapeGameHtml(r.sell_system || '')}</strong> → ${escapeGameHtml(r.sell_station || '')}${fcTag} [${escapeGameHtml(r.sell_pad_size || 'M')}]</div><div style="font-size:0.72rem;color:var(--text-muted);"><strong style="color:#34d399;">${Number(r.sell_price || 0).toLocaleString()} Cr</strong> · Dem ${Number(r.demand || 0).toLocaleString()}${taxTag} · ${escapeGameHtml(r.market_age_label || '')}${legTxt}</div></td>
+                <td style="font-size:0.72rem;">${otherCell}</td>
+                <td><div>${escapeGameHtml(r.sell_power_state || r.mine_power_state || '—')}</div><div style="font-size:0.71rem;color:var(--text-muted);">${escapeGameHtml(r.sell_bgs_state || r.mine_power || '')}</div></td>
+                <td><button type="button" class="btn-primary-sm" data-settings-mining-plot-idx="${idx}">Plot</button></td>
+            </tr>`;
+        }).join('');
+    };
+
+    document.querySelectorAll('#settings-mining-mode-group [data-settings-mining-mode]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            _settingsMiningMode = btn.dataset.settingsMiningMode || 'merits';
+            syncSettingsMiningControls();
+            await callSettingsPlotterExt('set_plotter_prefs', { mining_mode: _settingsMiningMode });
+        });
+    });
+    document.querySelectorAll('#settings-mining-goal-group [data-settings-mining-goal]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            _settingsMiningGoal = btn.dataset.settingsMiningGoal || 'reinforce';
+            syncSettingsMiningControls();
+            await callSettingsPlotterExt('set_plotter_prefs', { mining_merit_goal: _settingsMiningGoal });
+        });
+    });
+    document.getElementById('sel-settings-mining-power')?.addEventListener('change', () => {
+        _settingsMiningPowerDirty = true;
+    });
+    document.getElementById('btn-settings-search-mining')?.addEventListener('click', async () => {
+        const btn = document.getElementById('btn-settings-search-mining');
+        const stEl = document.getElementById('status-settings-plot-mining');
+        if (btn) { btn.disabled = true; btn.textContent = 'Searching...'; }
+        if (stEl) stEl.textContent = 'Searching Spansh mining rings & markets...';
+        try {
+            const gid = activeGameId || 'elite_dangerous';
+            const res = await window.pywebview.api.dispatch_game_extension_action(gid, 'mining_search_spots', collectSettingsMiningPayload());
+            if (res && res.success) {
+                _settingsMiningCandidates = Array.isArray(res.results) ? res.results : [];
+                renderSettingsMiningCandidates(_settingsMiningCandidates);
+                if (stEl) stEl.textContent = res.warning || `Found ${res.total_found || _settingsMiningCandidates.length} spot(s). Click Plot on any row.`;
+            } else {
+                _settingsMiningCandidates = [];
+                renderSettingsMiningCandidates([]);
+                if (stEl) stEl.textContent = (res && res.error) || 'Mining search failed.';
+            }
+        } catch (err) {
+            if (stEl) stEl.textContent = `Error: ${err?.message || err}`;
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = 'Search Spots'; }
+        }
+    });
+    document.getElementById('btn-settings-reset-mining')?.addEventListener('click', () => {
+        _settingsMiningPowerDirty = false;
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        setVal('inp-settings-mining-radius', '200');
+        setVal('sel-settings-mining-mineral', 'Platinum');
+        setVal('sel-settings-mining-style', 'auto');
+        setVal('sel-settings-mining-ring', 'hotspots');
+        setVal('sel-settings-mining-reserve', 'all');
+        setVal('sel-settings-mining-pad', 'auto');
+        setVal('inp-settings-mining-min-demand', '');
+        setVal('inp-settings-mining-max-demand', '90000');
+        setVal('inp-settings-mining-max-age', '48');
+        setVal('inp-settings-mining-max-ls', '');
+        setVal('sel-settings-mining-bgs', 'Any');
+        setVal('sel-settings-mining-curated', 'all');
+        setVal('inp-settings-mining-max-sell', '80');
+        const ageChk = document.getElementById('chk-settings-mining-max-age'); if (ageChk) ageChk.checked = true;
+        const permChk = document.getElementById('chk-settings-mining-exclude-permit'); if (permChk) permChk.checked = true;
+        const fcChk = document.getElementById('chk-settings-mining-fc'); if (fcChk) fcChk.checked = false;
+        _settingsMiningCandidates = [];
+        renderSettingsMiningCandidates([]);
+        const stEl = document.getElementById('status-settings-plot-mining'); if (stEl) stEl.textContent = 'Filters reset.';
+    });
+    document.getElementById('tbody-settings-mining-results')?.addEventListener('click', async (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-settings-mining-plot-idx]') : null;
+        if (!b) return;
+        const idx = parseInt(b.dataset.settingsMiningPlotIdx || '-1', 10);
+        const cand = _settingsMiningCandidates[idx];
+        if (!cand) return;
+        const stEl = document.getElementById('status-settings-plot-mining');
+        if (stEl) stEl.textContent = 'Loading route...';
+        const res = await callSettingsPlotterExt('mining_plot_candidate', { candidate: cand });
+        if (stEl) {
+            stEl.textContent = (res && res.success)
+                ? `Active → ${cand.mine_system || 'ready'} (copied).`
+                : ((res && res.error) || 'Failed to load candidate.');
+        }
+    });
+    wireSettingsPlanBtn('btn-settings-plot-mining', 'status-settings-plot-mining', () => ({
+        route_type: 'mining',
+        ...collectSettingsMiningPayload(),
     }));
 }
 

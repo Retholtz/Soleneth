@@ -34,6 +34,7 @@ from .eddn_sync import EddnUploaderWorker
 from .engineering_shopping import EngineeringShoppingManager, normalize_shopping_item_input
 from .journal_indexer import JournalIndexer
 from .massacre_tracker import MassacreStackTracker, coerce_valid_db_path
+from .mining_plotter import MiningPlotter
 from .mission_tracker import MissionTracker
 from .material_optimizer import (
     optimize_material_trades,
@@ -423,6 +424,7 @@ class EliteDangerousExtension(GameExtension):
         self.massacre_tracker: Optional[MassacreStackTracker] = None
         self.mission_tracker: Optional[MissionTracker] = None
         self.underworld: Optional[UnderworldManager] = None
+        self.mining_plotter: Optional[MiningPlotter] = None
         self._profile_extras_cache: Dict[str, Any] = {}
         self._live_carrier_stats: Optional[Dict[str, Any]] = None
         self._live_carrier_system: str = ""
@@ -1441,6 +1443,145 @@ class EliteDangerousExtension(GameExtension):
         elif indexer is not None and self.underworld.journal_indexer is not indexer:
             self.underworld.journal_indexer = indexer
         return self.underworld
+
+    def _ensure_mining_plotter(self) -> MiningPlotter:
+        if self.mining_plotter is None:
+            self.mining_plotter = MiningPlotter()
+        return self.mining_plotter
+
+    def _collect_mining_context(self, game_manager: Any = None) -> Dict[str, Any]:
+        gm = game_manager or self.game_manager
+        adapter = None
+        if gm is not None:
+            adapter = getattr(gm, "active_telemetry_adapter", None) or getattr(gm, "ed_watcher", None)
+        live_tel = adapter.get_state() if (adapter is not None and hasattr(adapter, "get_state")) else {}
+        if not isinstance(live_tel, dict):
+            live_tel = {}
+        plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+        p_tel: Dict[str, Any] = {}
+        if plotter is not None:
+            try:
+                if live_tel:
+                    plotter.sync_telemetry_from_state(live_tel)
+                gid_cur = str(getattr(adapter, "game_id", "") or "elite_dangerous")
+                jr_info = self._compute_live_jump_ranges(gid_cur, live_tel, game_manager=gm)
+                if jr_info.get("max_jump_range", 0.0) > 0:
+                    plotter.sync_telemetry_from_state(jr_info)
+                p_tel = dict(plotter.telemetry or {})
+            except Exception:
+                p_tel = {}
+
+        pledged_power = ""
+        try:
+            pledged_power = str(self.bgs_powerplay.get_pledged_power() or "").strip()
+        except Exception:
+            pledged_power = ""
+        if not pledged_power:
+            pp_snap = live_tel.get("bgs_powerplay")
+            if isinstance(pp_snap, dict) and isinstance(pp_snap.get("pledge"), dict):
+                pledged_power = str(pp_snap["pledge"].get("power") or "").strip()
+
+        star_sys = str(live_tel.get("star_system") or p_tel.get("star_system") or "").strip()
+        if star_sys.lower() == "unknown":
+            star_sys = ""
+        star_pos = live_tel.get("star_pos") or p_tel.get("star_pos")
+        pad = str(live_tel.get("ship_pad_size") or p_tel.get("ship_pad_size") or "M").strip().upper()
+        if pad not in ("S", "M", "L"):
+            pad = "M"
+        cargo_cap = int(live_tel.get("cargo_capacity") or p_tel.get("cargo_capacity") or 0)
+        laden_jr = float(p_tel.get("laden_jump_range") or live_tel.get("laden_jump_range") or p_tel.get("current_jump_range") or live_tel.get("max_jump_range") or 0.0)
+        cur_jr = float(p_tel.get("current_jump_range") or live_tel.get("current_jump_range") or laden_jr or 0.0)
+        return {
+            "star_system": star_sys,
+            "star_pos": star_pos if (isinstance(star_pos, list) and len(star_pos) == 3) else None,
+            "pledged_power": pledged_power,
+            "ship_pad_size": pad,
+            "cargo_capacity": max(0, cargo_cap),
+            "laden_jump_range": laden_jr,
+            "current_jump_range": cur_jr,
+        }
+
+    def _run_mining_search(self, data: Dict[str, Any], game_manager: Any = None) -> Dict[str, Any]:
+        mp = self._ensure_mining_plotter()
+        ctx = self._collect_mining_context(game_manager)
+        ref_sys = str(data.get("reference_system") or data.get("source") or data.get("source_system") or ctx["star_system"] or "").strip()
+        mining_mode = str(data.get("mining_mode") or "merits").strip().lower()
+        if mining_mode not in ("merits", "profit"):
+            mining_mode = "merits"
+        merit_goal = str(data.get("merit_goal") or "reinforce").strip().lower()
+        if merit_goal not in ("reinforce", "acquire", "undermine"):
+            merit_goal = "reinforce"
+        your_power = str(data.get("your_power") or ctx["pledged_power"] or "").strip()
+        opposing_power = str(data.get("opposing_power") or "Any").strip()
+        mineral = str(data.get("mineral") or "Platinum").strip() or "Platinum"
+        mining_style = str(data.get("mining_style") or "auto").strip().lower()
+        ring_type = str(data.get("ring_type") or "hotspots").strip()
+        reserve_level = str(data.get("reserve_level") or "all").strip()
+        radius_ly = float(data.get("radius_ly") or data.get("radius") or 200.0)
+        max_sell_ly = float(data.get("max_sell_ly") or 80.0)
+
+        raw_pad = str(data.get("min_pad") or "auto").strip().upper()
+        min_pad = ctx["ship_pad_size"] if raw_pad == "AUTO" else raw_pad
+        if min_pad not in ("ANY", "S", "M", "L"):
+            min_pad = ctx["ship_pad_size"]
+
+        cargo_cap = int(data.get("cargo_capacity") if data.get("cargo_capacity") not in (None, "") else ctx["cargo_capacity"])
+        raw_min_dem = data.get("min_demand")
+        if raw_min_dem is None or raw_min_dem == "" or str(raw_min_dem).strip().lower() == "auto":
+            min_demand = max(0, cargo_cap * 4)
+        else:
+            min_demand = max(0, int(raw_min_dem))
+        raw_max_dem = data.get("max_demand")
+        max_demand = int(raw_max_dem) if raw_max_dem not in (None, "") else 90000
+
+        raw_age = data.get("max_age_hours")
+        if raw_age is None:
+            max_age_hours: Optional[float] = 48.0
+        elif raw_age == "" or raw_age is False:
+            max_age_hours = None
+        else:
+            try:
+                max_age_hours = float(raw_age)
+                if max_age_hours <= 0:
+                    max_age_hours = None
+            except (TypeError, ValueError):
+                max_age_hours = 48.0
+
+        max_ls = max(0, int(data.get("max_ls") or 0))
+        bgs_state = str(data.get("bgs_state") or "Any").strip() or "Any"
+        exclude_permit = bool(data.get("exclude_permit", True))
+        curated_filter = str(data.get("curated_filter") or "all").strip().lower()
+        include_fc = bool(data.get("include_fleet_carriers", False)) if mining_mode == "profit" else False
+        max_results = max(1, min(100, int(data.get("max_results") or 30)))
+        sort_by = str(data.get("sort_by") or "best").strip().lower()
+
+        return mp.search_spots(
+            ref_sys,
+            mining_mode=mining_mode,
+            merit_goal=merit_goal,
+            your_power=your_power,
+            opposing_power=opposing_power,
+            mineral=mineral,
+            mining_style=mining_style,
+            ring_type=ring_type,
+            reserve_level=reserve_level,
+            radius_ly=radius_ly,
+            max_sell_ly=max_sell_ly,
+            min_pad=min_pad,
+            min_demand=min_demand,
+            max_demand=max_demand,
+            max_age_hours=max_age_hours,
+            max_ls=max_ls,
+            bgs_state=bgs_state,
+            exclude_permit=exclude_permit,
+            curated_filter=curated_filter,
+            include_fleet_carriers=include_fc,
+            laden_jump_range_ly=ctx["laden_jump_range"],
+            cargo_capacity=cargo_cap,
+            max_results=max_results,
+            sort_by=sort_by,
+            bypass_cache=bool(data.get("bypass_cache", False)),
+        )
 
     def _emit_synthetic_event(
         self,
@@ -2513,6 +2654,7 @@ class EliteDangerousExtension(GameExtension):
             "   - For active plotter status (including an active Shadow Run or Custom Route in the plotter/HUD), copying the next hop, skipping/advancing a hop, or toggling Cargo Vector `loop`/`multi_hop` mode, call `manage_active_route`.\n"
             "   - For star system bodies/stations/biomes/exobiology worth-scanning questions or nearest Horizons Material Traders, call `query_system_intel`. **Direct System Intel Rule:** `query_system_intel` already merges EDSM, Spansh (EDDN), local Journal scans, and local exobiology species/payout predictions (`bio_summary` and per-body `bio_value_estimate`) — answer directly from its results; do NOT run `execute_game_data_script` to re-query Spansh for the same system or web-search exobiology payouts.\n"
             "   - For Piracy/Underworld overview, Criminal systems (`criminal_systems`), Lawful Black Markets (`black_markets`), Record Cleaners (`record_cleaners`), Smuggling Runs (`corridors` / `start_corridor`), Shadow Runs (`shadow_run` / `start_shadow_run`), and active run control (`run_status` / `advance_run` / `continue_shadow_run` / `clear_run`), call `query_underworld`.\n"
+            "   - For **Mining for Merits** (Powerplay 2.0 Reinforce, Acquire, or Undermine) and **Mining for Profit** (best credits), call `plan_mining_route`. Examples: 'start a mining for merits near me' -> `mining_mode='merits'`, `merit_goal='reinforce'`, `action='start'`; 'plot a Platinum profit mining run' -> `mining_mode='profit'`, `mineral='Platinum'`, `action='start'`; 'find a HazRES Platinum spot' -> `curated_filter='res_overlap'`. Omit `source`, `your_power`, `min_pad`, and `min_demand` unless explicitly stated so live telemetry fills them automatically (with the 4× cargo bulk-sale tax guard). Fleet Carriers are permanently banned in Merit Mining.\n"
             "   - For active Massacre mission stack counts, lowest-faction Grab Next hints, or stack payout/Cr-per-hour, call `get_massacre_stack_status`.\n"
             "   - For active missions, passenger objectives, or plotting a course to the next mission target, ALWAYS call `get_active_missions` first to read the authoritative Mission Tracker (the exact same mission log shown on the Companion app), use `next_target.destination_system` (or the requested mission's `destination_system`), and pass that exact star system name to `search_and_route_destination`.\n"
             "   - For Horizons Material Trader swaps/downgrades needed to cover Engineering Shopping List shortfalls, call `get_material_trader_plan`.\n"
@@ -4066,17 +4208,238 @@ class EliteDangerousExtension(GameExtension):
             return res
 
         @dispatcher.register(
+            name="plan_mining_route",
+            description=(
+                "Searches for or immediately plots an Elite Dangerous mining route for either Powerplay 2.0 Merits "
+                "(Reinforce, Acquire, or Undermine) or Mining for Profit (best credits) via live Spansh data and curated "
+                "RES-overlap / High-Yield ring surveys. Auto-uses live location, pledged Power, landing pad size, and "
+                "cargo hold bulk-tax demand floor (4× cargo capacity). Permanently bans Fleet Carriers for Merit Mining."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "mining_mode": {
+                        "type": "string",
+                        "enum": ["merits", "profit"],
+                        "description": "'merits' for Powerplay 2.0 merit mining (default) or 'profit' for highest credit payout.",
+                    },
+                    "merit_goal": {
+                        "type": "string",
+                        "enum": ["reinforce", "acquire", "undermine"],
+                        "description": "Powerplay goal when mining_mode is 'merits' (default 'reinforce').",
+                    },
+                    "mineral": {
+                        "type": "string",
+                        "description": "Mineral or metal to mine (default 'Platinum'). Supports ~40 laser & core commodities.",
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["start", "search"],
+                        "description": "'start' plots the best match directly into the Route Plotter & clipboard (default); 'search' returns top options without changing the active route.",
+                    },
+                    "source": {
+                        "type": "string",
+                        "description": "Optional reference star system (omit to use live location).",
+                    },
+                    "your_power": {
+                        "type": "string",
+                        "description": "Optional Powerplay 2.0 Power override (omit to use pledged Power).",
+                    },
+                    "opposing_power": {
+                        "type": "string",
+                        "description": "Optional target rival Power for 'undermine' (default 'Any').",
+                    },
+                    "radius_ly": {
+                        "type": "integer",
+                        "description": "Search radius in LY (default 200).",
+                    },
+                    "max_sell_ly": {
+                        "type": "integer",
+                        "description": "Max LY from mining ring to sell station in 'profit' mode (default 80).",
+                    },
+                    "mining_style": {
+                        "type": "string",
+                        "enum": ["auto", "laser", "core", "all"],
+                        "description": "Mining style filter (default 'auto', which enforces Metallic rings for laser Platinum).",
+                    },
+                    "ring_type": {
+                        "type": "string",
+                        "enum": ["hotspots", "all", "without_hotspots", "Metallic", "Metal Rich", "Rocky", "Icy"],
+                        "description": "Ring / hotspot filter (default 'hotspots').",
+                    },
+                    "reserve_level": {
+                        "type": "string",
+                        "enum": ["all", "Pristine", "Major", "Common", "Low", "Depleted"],
+                        "description": "Ring reserve level filter (default 'all').",
+                    },
+                    "curated_filter": {
+                        "type": "string",
+                        "enum": ["all", "res_overlap", "high_yield"],
+                        "description": "Filter by community-verified RES-hotspot overlaps or High-Yield / Double Overlaps (default 'all').",
+                    },
+                    "min_pad": {
+                        "type": "string",
+                        "enum": ["auto", "Any", "S", "M", "L"],
+                        "description": "Minimum landing pad size (default 'auto' from active ship).",
+                    },
+                    "min_demand": {
+                        "type": "integer",
+                        "description": "Optional minimum station demand (omit for automatic 4× cargo_capacity bulk-sale tax guard).",
+                    },
+                    "max_age_hours": {
+                        "type": "integer",
+                        "description": "Max market price age in hours (default 48; 0 disables).",
+                    },
+                    "max_ls": {
+                        "type": "integer",
+                        "description": "Max supercruise distance in Ls (default 0 = unlimited).",
+                    },
+                    "bgs_state": {
+                        "type": "string",
+                        "description": "Optional BGS faction state filter (e.g. 'Boom', 'Investment', default 'Any').",
+                    },
+                    "exclude_permit": {
+                        "type": "boolean",
+                        "description": "Skip permit-locked systems (default true).",
+                    },
+                    "include_fleet_carriers": {
+                        "type": "boolean",
+                        "description": "Include Fleet Carriers in 'profit' mode only (default false; always ignored/banned in 'merits' mode).",
+                    },
+                },
+            },
+        )
+        def plan_mining_route(
+            mining_mode: str = "merits",
+            merit_goal: str = "reinforce",
+            mineral: str = "Platinum",
+            action: str = "start",
+            source: Optional[str] = None,
+            your_power: Optional[str] = None,
+            opposing_power: str = "Any",
+            radius_ly: int = 200,
+            max_sell_ly: int = 80,
+            mining_style: str = "auto",
+            ring_type: str = "hotspots",
+            reserve_level: str = "all",
+            curated_filter: str = "all",
+            min_pad: str = "auto",
+            min_demand: Optional[int] = None,
+            max_age_hours: int = 48,
+            max_ls: int = 0,
+            bgs_state: str = "Any",
+            exclude_permit: bool = True,
+            include_fleet_carriers: bool = False,
+        ) -> Dict[str, Any]:
+            payload: Dict[str, Any] = {
+                "mining_mode": mining_mode,
+                "merit_goal": merit_goal,
+                "mineral": mineral,
+                "source": source,
+                "your_power": your_power,
+                "opposing_power": opposing_power,
+                "radius_ly": radius_ly,
+                "max_sell_ly": max_sell_ly,
+                "mining_style": mining_style,
+                "ring_type": ring_type,
+                "reserve_level": reserve_level,
+                "curated_filter": curated_filter,
+                "min_pad": min_pad,
+                "max_age_hours": max_age_hours,
+                "max_ls": max_ls,
+                "bgs_state": bgs_state,
+                "exclude_permit": exclude_permit,
+                "include_fleet_carriers": include_fleet_carriers,
+            }
+            if min_demand is not None:
+                payload["min_demand"] = min_demand
+
+            act_norm = str(action or "start").strip().lower()
+            if act_norm == "search":
+                res = ext.handle_bridge_action(
+                    "mining_search_spots",
+                    payload,
+                    game_manager=game_manager,
+                    engine=engine,
+                ) or {"success": False, "error": "Mining search unavailable."}
+                top_rows = (res.get("results") or [])[:5]
+                return {
+                    "success": bool(res.get("success")),
+                    "total_found": int(res.get("total_found") or 0),
+                    "warning": res.get("warning") or "",
+                    "error": res.get("error") or "",
+                    "top_candidates": [
+                        {
+                            "mine_system": r.get("mine_system"),
+                            "ring": (r.get("primary_ring") or {}).get("short_ring_name"),
+                            "ring_type": (r.get("primary_ring") or {}).get("ring_type"),
+                            "curated_badge": (r.get("primary_ring") or {}).get("curated_badge"),
+                            "hotspot_count": (r.get("primary_ring") or {}).get("hotspot_count"),
+                            "sell_system": r.get("sell_system"),
+                            "sell_station": r.get("sell_station"),
+                            "pad": r.get("sell_pad_size"),
+                            "sell_price": r.get("sell_price"),
+                            "demand": r.get("demand"),
+                            "mine_distance_ly": r.get("mine_distance_ly"),
+                            "sell_leg_ly": r.get("sell_leg_ly"),
+                            "market_age_label": r.get("market_age_label"),
+                        }
+                        for r in top_rows
+                    ],
+                }
+
+            res = ext.handle_bridge_action(
+                "plot_spansh_route",
+                {"route_type": "mining", **payload},
+                game_manager=game_manager,
+                engine=engine,
+            ) or {"success": False, "error": "Mining route plotter unavailable."}
+            if not res.get("success"):
+                return {
+                    "success": False,
+                    "error": res.get("error") or res.get("warning") or "No matching mining spots found.",
+                    "total_found": int(res.get("total_found") or 0),
+                }
+            spot = res.get("selected_spot") or {}
+            pr = spot.get("primary_ring") or {}
+            return {
+                "success": True,
+                "route_type": "mining",
+                "mining_mode": spot.get("mining_mode"),
+                "merit_goal": spot.get("merit_goal"),
+                "mineral": spot.get("mineral"),
+                "mine_system": spot.get("mine_system"),
+                "ring": pr.get("short_ring_name") or pr.get("ring_name"),
+                "ring_type": pr.get("ring_type"),
+                "reserve_level": pr.get("reserve_level"),
+                "hotspot_count": pr.get("hotspot_count"),
+                "curated_badge": pr.get("curated_badge"),
+                "sell_system": spot.get("sell_system"),
+                "sell_station": spot.get("sell_station"),
+                "sell_pad_size": spot.get("sell_pad_size"),
+                "sell_price": spot.get("sell_price"),
+                "demand": spot.get("demand"),
+                "market_age_label": spot.get("market_age_label"),
+                "mine_distance_ly": spot.get("mine_distance_ly"),
+                "sell_leg_ly": spot.get("sell_leg_ly"),
+                "bulk_tax_warning": bool(spot.get("bulk_tax_warning")),
+                "clipboard_copied": bool(res.get("clipboard_copied")),
+                "next_hop": spot.get("mine_system"),
+                "total_found": int(res.get("total_found") or 1),
+            }
+
+        @dispatcher.register(
             name="clear_plotter_route",
             description=(
                 "Removes/clears an active or specific Elite Dangerous Plotter route "
-                "(neutron, cargo, xeno, carrier, riches, shadow, custom, or 'all')."
+                "(neutron, cargo, xeno, carrier, riches, shadow, mining, custom, or 'all')."
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "route_type": {
                         "type": "string",
-                        "description": "Optional route to clear: 'neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'custom', 'all', or empty for the active route.",
+                        "description": "Optional route to clear: 'neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'custom', 'all', or empty for the active route.",
                     },
                 },
                 "required": [],
@@ -4088,7 +4451,7 @@ class EliteDangerousExtension(GameExtension):
                 return {"status": "error", "message": err}
             rt = str(route_type or "").strip().lower()
             if rt == "all":
-                for k in ("neutron", "cargo", "xeno", "carrier", "riches", "shadow", "custom"):
+                for k in ("neutron", "cargo", "xeno", "carrier", "riches", "shadow", "mining", "custom"):
                     plotter.clear_route(k)
                 snap = plotter.get_snapshot()
                 ge = getattr(game_manager, "_game_engine", None)
@@ -4139,6 +4502,7 @@ class EliteDangerousExtension(GameExtension):
             "plot_xeno_survey",
             "plot_custom_route",
             "plot_material_trader_loop",
+            "plan_mining_route",
             "clear_plotter_route",
         ]
 
@@ -4979,9 +5343,81 @@ class EliteDangerousExtension(GameExtension):
                     set_active=True,
                 )
                 return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
+            elif rt == "mining":
+                search_res = self._run_mining_search(data, game_manager=gm)
+                if not search_res.get("success"):
+                    return {
+                        "success": False,
+                        "ext_action": action,
+                        "route_type": "mining",
+                        "error": search_res.get("error") or "Mining search failed.",
+                        "plotter": plotter.get_snapshot(),
+                    }
+                candidates = search_res.get("results") or []
+                if not candidates:
+                    return {
+                        "success": False,
+                        "ext_action": action,
+                        "route_type": "mining",
+                        "error": search_res.get("warning") or "No matching mining spots found.",
+                        "warning": search_res.get("warning") or "",
+                        "total_found": 0,
+                        "results": [],
+                        "plotter": plotter.get_snapshot(),
+                    }
+                top_spot = candidates[0]
+                set_res = plotter.set_mining_route(top_spot, set_active=True)
+                p_snap = plotter.get_snapshot()
+                first_sys = str(top_spot.get("mine_system") or "").strip()
+                if first_sys:
+                    self._copy_system_to_clipboard(first_sys, gm)
+                return {
+                    **set_res,
+                    "success": bool(set_res.get("success")),
+                    "ext_action": action,
+                    "route_type": "mining",
+                    "selected_spot": top_spot,
+                    "candidates": candidates[:5],
+                    "results": candidates,
+                    "total_found": int(search_res.get("total_found") or len(candidates)),
+                    "query": search_res.get("query") or {},
+                    "plotter": p_snap,
+                    "broadcast_event": "ed_plotter_update",
+                }
             else:
                 res = {"success": False, "error": f"Unsupported route_type '{rt}'."}
             return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
+
+        if action == "mining_search_spots":
+            search_res = self._run_mining_search(data, game_manager=gm)
+            return {**search_res, "ext_action": action}
+
+        if action == "mining_plot_candidate":
+            plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+            if plotter is None:
+                return {"success": False, "ext_action": action, "error": "Plotter unavailable."}
+            cand = data.get("candidate")
+            if not isinstance(cand, dict):
+                return {"success": False, "ext_action": action, "error": "Mining candidate payload is required."}
+            set_res = plotter.set_mining_route(cand, set_active=True)
+            first_sys = str(cand.get("mine_system") or "").strip()
+            if first_sys and set_res.get("success"):
+                self._copy_system_to_clipboard(first_sys, gm)
+            p_snap = plotter.get_snapshot()
+            ge = engine or (getattr(gm, "_game_engine", None) if gm is not None else None)
+            if ge and callable(getattr(ge, "on_notify", None)):
+                try:
+                    ge.on_notify("ed_plotter_update", {"success": True, **p_snap})
+                except Exception:
+                    pass
+            return {
+                **set_res,
+                "ext_action": action,
+                "route_type": "mining",
+                "selected_spot": cand,
+                "plotter": p_snap,
+                "broadcast_event": "ed_plotter_update",
+            }
 
         if action == "set_plotter_prefs":
             plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
