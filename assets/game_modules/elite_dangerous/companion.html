@@ -1648,14 +1648,16 @@
 
     <section id="pane-route" class="deck-pane hidden">
       <div class="route-pills" role="tablist">
-        <button type="button" class="route-pill active" id="btnPhoneRouteUser" data-route="user">In-Game</button>
+        <button type="button" class="route-pill active" id="btnPhoneRouteUser" data-route="user" style="grid-column:1 / -1;">In-Game</button>
         <button type="button" class="route-pill" data-route="neutron">Neutron</button>
         <button type="button" class="route-pill" data-route="cargo">Cargo Vector</button>
         <button type="button" class="route-pill" data-route="xeno">Xeno-Survey</button>
-        <button type="button" class="route-pill hidden" id="btnPhoneRouteCarrier" data-route="carrier">Carrier</button>
+        <button type="button" class="route-pill" id="btnPhoneRouteCarrier" data-route="carrier">Carrier</button>
         <button type="button" class="route-pill" data-route="riches">Cartography</button>
         <button type="button" class="route-pill" id="btnPhoneRouteShadow" data-route="shadow">Shadow</button>
         <button type="button" class="route-pill" id="btnPhoneRouteMining" data-route="mining">Mining</button>
+        <button type="button" class="route-pill" id="btnPhoneRouteConstruction" data-route="construction">Construction</button>
+        <button type="button" class="route-pill" id="btnPhoneRouteCustom" data-route="custom">Custom</button>
       </div>
       <!-- === ROUTE PLOTTER FORM === -->
       <div id="phoneInlinePlotCard" class="card hidden" style="margin-bottom:8px;">
@@ -1891,6 +1893,73 @@
           </label>
           <div class="plot-field full" style="display:flex;justify-content:flex-end;">
             <button type="button" class="btn-action primary" data-phone-inline-plot="mining">Plot Best Mining Route</button>
+          </div>
+        </div>
+
+        <div class="plot-form-grid hidden" data-phone-plot-mode="construction">
+          <div id="phonePlotConstructionMeta" class="plot-field full" style="font-size:0.72rem;color:var(--dim);">
+            Auto-loading active construction project deficits…
+          </div>
+          <div class="plot-field full">
+            <span>Haul Mode</span>
+            <div id="phonePlotConstructionModeToggle" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
+              <button type="button" class="pir-pill-btn active" data-phone-construction-mode="consolidate">Consolidation</button>
+              <button type="button" class="pir-pill-btn" data-phone-construction-mode="focus">Focus Item</button>
+            </div>
+          </div>
+          <label class="plot-field full hidden" id="phonePlotConstructionFocusRow">
+            <span>Focus Commodity</span>
+            <select id="phonePlotConstructionFocus" class="plot-input"></select>
+          </label>
+          <label class="plot-field">
+            <span>Radius (LY)</span>
+            <input type="number" step="5" min="5" max="250" id="phonePlotConstructionRadius" class="plot-input" value="50" />
+          </label>
+          <label class="plot-field">
+            <span>Pad Size</span>
+            <select id="phonePlotConstructionPad" class="plot-input">
+              <option value="auto" selected>Auto</option>
+              <option value="L">L</option>
+              <option value="M">M</option>
+              <option value="S">S</option>
+            </select>
+          </label>
+          <label class="plot-field">
+            <span>Max Station LS</span>
+            <input type="number" step="250" min="100" max="500000" id="phonePlotConstructionMaxLs" class="plot-input" value="5000" />
+          </label>
+          <label class="plot-field" style="display:flex;flex-direction:row;align-items:center;gap:6px;">
+            <input type="checkbox" id="chkPhonePlotConstructionExcludePlanetary" checked />
+            <span>Exclude Planetary</span>
+          </label>
+          <div class="plot-field full" style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn-action primary" data-phone-inline-plot="construction">Plot Construction Route</button>
+          </div>
+        </div>
+
+        <div class="plot-form-grid hidden" data-phone-plot-mode="custom">
+          <div class="plot-field full" style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-action" data-phone-inline-plot="custom_traders">Plan 3-Material-Trader Loop</button>
+            <button type="button" class="btn-action" data-phone-inline-plot="custom_engineer_tour">Engineer Tour (from Cart)</button>
+          </div>
+          <label class="plot-field" style="display:flex;flex-direction:row;align-items:center;gap:6px;">
+            <input type="checkbox" id="chkPhonePlotCustomOptimize" />
+            <span>Optimize Order</span>
+          </label>
+          <label class="plot-field" style="display:flex;flex-direction:row;align-items:center;gap:6px;">
+            <input type="checkbox" id="chkPhonePlotCustomLoop" checked />
+            <span>Return to origin</span>
+          </label>
+          <label class="plot-field full">
+            <span>Route Title</span>
+            <input type="text" id="phonePlotCustomTitle" class="plot-input" placeholder="e.g. Engineer Tour" />
+          </label>
+          <label class="plot-field full">
+            <span>Stops (one per line: System or System / Station)</span>
+            <textarea id="phonePlotCustomStops" rows="3" class="plot-input" placeholder="Deciat / Farseer Inc&#10;Khun / Long Sight Base" style="resize:vertical;"></textarea>
+          </label>
+          <div class="plot-field full" style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn-action primary" data-phone-inline-plot="custom">Load Custom Route</button>
           </div>
         </div>
 
@@ -2386,6 +2455,8 @@
       const deckState = {
         activeTab: 'controls',
         selectedRouteType: 'user',
+        selectedConstructionProjectId: '',
+        constructionHaulMode: 'consolidate',
         cargoSearch: '',
         cargoSortByCount: true,
         storedModSearch: '',
@@ -2988,6 +3059,7 @@
         const html = rows.length
           ? rows.map((bm) => {
               const loc = [bm.system_name, bm.body_or_station].filter(Boolean).join(' • ');
+              const stopTxt = bm.body_or_station ? `${bm.system_name} / ${bm.body_or_station}` : String(bm.system_name || '');
               return `
                 <div class="bm-row">
                   <div style="min-width:0;flex:1;">
@@ -2995,6 +3067,7 @@
                     <div style="font-size:0.70rem;color:var(--dim);">${esc(loc)}</div>
                   </div>
                   <div style="display:flex;gap:5px;flex-shrink:0;">
+                    <button type="button" class="btn-sm" data-phone-bm-append="${esc(stopTxt)}" title="Append to Custom Stops">+ Add</button>
                     <button type="button" class="btn-sm" data-phone-bm-plot="${Number(bm.id)}" data-phone-bm-sys="${esc(bm.system_name || '')}">Copy / Plot</button>
                     <button type="button" class="shop-rm-btn" data-phone-bm-del="${Number(bm.id)}" title="Delete bookmark">✕</button>
                   </div>
@@ -3255,18 +3328,13 @@
         const userRoute = (t && t.user_nav_route && Array.isArray(t.user_nav_route.hops) && t.user_nav_route.hops.length)
           ? t.user_nav_route
           : null;
-        const hasCarrierRoute = Boolean(routes.carrier && Array.isArray(routes.carrier.hops) && routes.carrier.hops.length);
-        const showCarrier = Boolean((t && t.has_carrier_poi) || hasCarrierRoute);
         const carrierPill = document.getElementById('btnPhoneRouteCarrier');
-        if (carrierPill) carrierPill.classList.toggle('hidden', !showCarrier);
-        if (!showCarrier && deckState.selectedRouteType === 'carrier') {
-          deckState.selectedRouteType = 'neutron';
-        }
+        if (carrierPill) carrierPill.classList.remove('hidden');
 
         const activeType = plotter.active_route_type || null;
         const routeOrder = [];
         if (activeType) routeOrder.push(activeType);
-        ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow'].forEach((rt) => {
+        ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'construction', 'custom'].forEach((rt) => {
           if (!routeOrder.includes(rt)) routeOrder.push(rt);
         });
         let matchedSpanshType = null;
@@ -3348,10 +3416,14 @@
           sumExtra = ` • ${route.est_total_profit_label}`;
         } else if (deckState.selectedRouteType === 'mining') {
           sumExtra = ` • ${route.mineral || 'Platinum'}${Number(route.sell_price || 0) > 0 ? ` @ ${Math.round(Number(route.sell_price) / 1000)}k` : ''}`;
+        } else if (deckState.selectedRouteType === 'construction') {
+          sumExtra = ` • ${Number(route.total_hauled_tonnage || 0).toLocaleString()} / ${Number(route.cargo_capacity || 0).toLocaleString()}t`;
+        } else if (deckState.selectedRouteType === 'custom') {
+          sumExtra = ` • ${route.title || 'Custom Route'}${route.optimized ? ' • Opt' : ''}`;
         } else if (routeStats.isMultiJump) {
           sumExtra = ` • ${routeStats.remWaypoints} waypoints`;
         }
-        const isTradeStopsMode = !isUserMode && (deckState.selectedRouteType === 'cargo' || deckState.selectedRouteType === 'shadow' || deckState.selectedRouteType === 'mining');
+        const isTradeStopsMode = !isUserMode && (deckState.selectedRouteType === 'cargo' || deckState.selectedRouteType === 'shadow' || deckState.selectedRouteType === 'mining' || deckState.selectedRouteType === 'construction' || deckState.selectedRouteType === 'custom');
         const remStops = Math.max(0, hops.length - curIdx);
         if (sumEl) {
           sumEl.textContent = isTradeStopsMode
@@ -3405,6 +3477,22 @@
                 if (nextHop.sell_price) extraMeta.push(`${Number(nextHop.sell_price).toLocaleString()} Cr`);
                 tradeActionTxt = `💰 SELL ${nextHop.mineral || 'Platinum'} • Dem ${Number(nextHop.demand || 0).toLocaleString()}`;
               }
+            } else if (deckState.selectedRouteType === 'construction') {
+              const isDeliv = Boolean(nextHop.is_delivery_stop || nextHop.role === 'delivery');
+              if (isDeliv) {
+                tradeActionTxt = `🏗️ DELIVER ${Number(nextHop.stop_tonnage || 0).toLocaleString()}t (${(nextHop.deliver_items || []).length} items)`;
+              } else {
+                extraMeta.push(`Pad ${nextHop.pad_size || 'M'}`);
+                if (nextHop.distance_ls != null) extraMeta.push(`${Math.round(Number(nextHop.distance_ls)).toLocaleString()} LS`);
+                extraMeta.push(`${Number(nextHop.stop_tonnage || 0).toLocaleString()} / ${Number(nextHop.cargo_capacity || 0).toLocaleString()}t`);
+                tradeActionTxt = `🛒 BUY ${nextHop.buy_manifest_text || ''}`;
+              }
+            } else if (deckState.selectedRouteType === 'custom') {
+              const pBadge = nextHop.purpose || nextHop.label || '';
+              if (pBadge) extraMeta.push(pBadge);
+              if (nextHop.pad_size) extraMeta.push(`Pad ${nextHop.pad_size}`);
+              if (nextHop.distance_ls != null) extraMeta.push(`${Math.round(Number(nextHop.distance_ls)).toLocaleString()} Ls`);
+              if (nextHop.notes) tradeActionTxt = String(nextHop.notes);
             }
             const meta = [
               starLbl,
@@ -3417,6 +3505,7 @@
               ? `<button type="button" id="edCopyHopBtn" class="btn-action primary">Copy System</button>`
               : `<button type="button" id="edCopyHopBtn" class="btn-action">Copy System</button>
                  <button type="button" id="edPlotHopBtn" class="btn-action">Plot Next Jump</button>
+                 <button type="button" id="edSkipHopBtn" class="btn-action">Skip Hop</button>
                  <button type="button" id="edSetRouteBtn" class="btn-action primary">${isActive ? 'Active' : 'Set Active'}</button>`;
             const immediateSub = (
               matchInfo &&
@@ -3449,6 +3538,12 @@
                 sendAction('trigger_bind', { phrase: 'plot next jump', game_id: deckState.latestMsg.game_id || 'elite_dangerous' });
               };
             }
+            const skipHopBtn = document.getElementById('edSkipHopBtn');
+            if (skipHopBtn) {
+              skipHopBtn.onclick = () => {
+                sendAction('skip_plotter_hop', { route_type: deckState.selectedRouteType });
+              };
+            }
             const setRouteBtn = document.getElementById('edSetRouteBtn');
             if (setRouteBtn) {
               setRouteBtn.onclick = () => {
@@ -3466,6 +3561,10 @@
           if (matchInfo && matchInfo.isDetour && isActive && matchInfo.subHops.length) {
             upcomingHtmlParts.push(`<div class="hop-row current"><span>🧭 In-Game Detour → ${esc(matchInfo.destSystem || '')}</span><span style="color:var(--dim);font-size:0.74rem;">${matchInfo.remUserJumps}j</span></div>`);
             upcomingHtmlParts.push(renderPhoneSubList(matchInfo.subHops));
+          }
+          if (deckState.selectedRouteType === 'construction' && Array.isArray(route.unassigned_items) && route.unassigned_items.length) {
+            const unPills = route.unassigned_items.map((it) => `${esc(it.name || '')} (${Number(it.remaining || 0).toLocaleString()}t)`).join(', ');
+            upcomingHtmlParts.push(`<div class="card" style="border-color:rgba(245,158,11,0.5);background:rgba(245,158,11,0.1);font-size:0.74rem;color:var(--amber-bright);">⚠️ <strong>Out of Radius — Expand Search:</strong> ${unPills}</div>`);
           }
           hops.forEach((h, idx) => {
             const isPast = idx < curIdx || h.status === 'completed' || h.status === 'passed';
@@ -3543,6 +3642,50 @@
                     <button type="button" class="btn-sm" data-pir-copy="${esc(h.system || '')}">Copy</button>
                   </div>
                   <div style="font-size:0.71rem;color:var(--tone-amber-text);">${roleLine}</div>
+                </div>
+              `);
+            } else if (deckState.selectedRouteType === 'construction') {
+              const stTag = isPast ? '✓ DONE' : (isCur ? '▶ CURRENT' : `#${idx + 1}`);
+              const isDeliv = Boolean(h.is_delivery_stop || h.role === 'delivery');
+              const metaBits = [
+                h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)} LY` : '',
+                !isDeliv && h.distance_ls != null ? `${Math.round(Number(h.distance_ls)).toLocaleString()} LS` : '',
+                !isDeliv && h.pad_size ? `Pad ${h.pad_size}` : '',
+                `${Number(h.stop_tonnage || 0).toLocaleString()}${!isDeliv ? ` / ${Number(h.cargo_capacity || 0).toLocaleString()}` : ''}t`,
+              ].filter(Boolean).join(' • ');
+              const itemsArr = isDeliv ? (h.deliver_items || []) : (h.buy_items || []);
+              const pillsHtml = itemsArr.length
+                ? itemsArr.map((it) => `<span class="sys-mini-tag" style="margin:1px 3px 1px 0;">${esc(it.name)} × ${Number(it.qty || 0).toLocaleString()}t</span>`).join('')
+                : esc(h.buy_manifest_text || '');
+              targetArr.push(`
+                <div class="hop-row ${cls}" style="flex-direction:column;align-items:stretch;gap:4px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span><strong>${stTag}</strong> ${isDeliv ? '🏗️' : '🛒'} ${esc(h.system || '')}${h.station ? ` (${esc(h.station)})` : ''}</span>
+                    <button type="button" class="btn-sm" data-pir-copy="${esc(h.system || '')}">Copy</button>
+                  </div>
+                  <div style="font-size:0.7rem;color:var(--dim);">${isDeliv ? 'DELIVERY (PINNED) • ' : ''}${esc(metaBits)}</div>
+                  <div style="display:flex;flex-wrap:wrap;gap:2px;">${pillsHtml}</div>
+                </div>
+              `);
+            } else if (deckState.selectedRouteType === 'custom') {
+              const stTag = isPast ? '✓ DONE' : (isCur ? '▶ CURRENT' : `#${idx + 1}`);
+              const purposeTxt = h.purpose || h.label || (h.is_return_leg ? 'Return Origin' : 'Waypoint');
+              const metaBits = [
+                h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)} LY` : '',
+                h.pad_size ? `Pad ${h.pad_size}` : '',
+                h.distance_ls != null ? `${Math.round(Number(h.distance_ls)).toLocaleString()} Ls` : '',
+              ].filter(Boolean).join(' • ');
+              targetArr.push(`
+                <div class="hop-row ${cls}" style="flex-direction:column;align-items:stretch;gap:3px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span><strong>${stTag}</strong> ${esc(h.system || '')}${h.station ? ` (${esc(h.station)})` : ''}</span>
+                    <button type="button" class="btn-sm" data-pir-copy="${esc(h.system || '')}">Copy</button>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.7rem;color:var(--dim);">
+                    <span class="sys-mini-tag">${h.is_return_leg ? '↩ ' : ''}${esc(purposeTxt)}</span>
+                    ${metaBits ? `<span>${esc(metaBits)}</span>` : ''}
+                  </div>
+                  ${h.notes ? `<div style="font-size:0.71rem;color:var(--tone-amber-text);">${esc(h.notes)}</div>` : ''}
                 </div>
               `);
             } else {
@@ -3723,6 +3866,35 @@
         document.querySelectorAll('#phoneShadowHopsPresets [data-phone-shadow-hops]').forEach((b) => {
           b.classList.toggle('active', Number(b.getAttribute('data-phone-shadow-hops')) === sHops);
         });
+        // Construction Supply form sync
+        const projWrap = (deckState.latestMsg.tab_data || {}).projects || {};
+        const rawConList = Array.isArray(projWrap) ? projWrap : (Array.isArray(projWrap.projects) ? projWrap.projects : []);
+        const actProjs = rawConList.filter((p) => p && !p.complete && !p.failed);
+        const curProj = actProjs.find((p) => String(p.id || '') === deckState.selectedConstructionProjectId) || actProjs[0] || null;
+        const pConMeta = document.getElementById('phonePlotConstructionMeta');
+        if (pConMeta) {
+          if (curProj) {
+            const remItems = (curProj.resources || []).filter((r) => Number(r.remaining || 0) > 0);
+            pConMeta.textContent = `${curProj.name || curProj.id} (${curProj.system || '—'}) • ${remItems.length} item(s) • ${Number(curProj.remaining_total || 0).toLocaleString()} t`;
+          } else {
+            pConMeta.textContent = 'No active construction project detected.';
+          }
+        }
+        const pFocusSel = document.getElementById('phonePlotConstructionFocus');
+        if (pFocusSel && curProj) {
+          const remItems = (curProj.resources || []).filter((r) => Number(r.remaining || 0) > 0).sort((a, b) => Number(b.remaining || 0) - Number(a.remaining || 0));
+          const prevVal = pFocusSel.value;
+          const optsHtml = remItems.map((r) => `<option value="${esc(r.name)}">${esc(r.name)} (${Number(r.remaining || 0).toLocaleString()} t)</option>`).join('');
+          if (pFocusSel.dataset.lastHtml !== optsHtml) {
+            pFocusSel.innerHTML = optsHtml;
+            pFocusSel.dataset.lastHtml = optsHtml;
+            if (prevVal && remItems.some((r) => r.name === prevVal)) pFocusSel.value = prevVal;
+          }
+        }
+        document.querySelectorAll('#phonePlotConstructionModeToggle [data-phone-construction-mode]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-phone-construction-mode') === deckState.constructionHaulMode);
+        });
+        document.getElementById('phonePlotConstructionFocusRow')?.classList.toggle('hidden', deckState.constructionHaulMode !== 'focus');
         updatePhonePlotFormVisibility();
       }
       /* === END ROUTE PLOTTER FORM === */
@@ -3813,7 +3985,8 @@
                   <div class="proj-title">${esc(title)}</div>
                   <div class="proj-sub">${esc(proj.system || '')} • ${remTotal.toLocaleString()} t remaining • ~${loadsTxt}</div>
                 </div>
-                <div class="proj-sum-right">
+                <div class="proj-sum-right" style="display:flex;align-items:center;gap:8px;">
+                  <button type="button" class="btn-sm" data-phone-plot-construction="${esc(pid)}">Plot Supply Route</button>
                   <span class="proj-pct">${pct}%</span>
                   <span class="proj-chev" aria-hidden="true">▾</span>
                 </div>
@@ -3832,6 +4005,16 @@
               if (!pid) return;
               if (det.open) deckState.expandedProjectIds.add(pid);
               else deckState.expandedProjectIds.delete(pid);
+            });
+          });
+          listEl.querySelectorAll('[data-phone-plot-construction]').forEach((btn) => {
+            btn.addEventListener('click', (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              deckState.selectedConstructionProjectId = btn.getAttribute('data-phone-plot-construction') || '';
+              deckState.selectedRouteType = 'construction';
+              deckState.routeUserPicked = true;
+              switchSubTab('route', { manual: true });
             });
           });
         }
@@ -5255,6 +5438,21 @@
 
       document.getElementById('phoneBmList')?.addEventListener('click', (event) => {
         const gid = deckState.latestMsg.game_id || 'elite_dangerous';
+        const appendBtn = event.target && event.target.closest ? event.target.closest('[data-phone-bm-append]') : null;
+        if (appendBtn) {
+          const stopTxt = String(appendBtn.getAttribute('data-phone-bm-append') || '').trim();
+          const ta = document.getElementById('phonePlotCustomStops');
+          if (stopTxt && ta) {
+            const cur = ta.value.trim();
+            ta.value = cur ? `${cur}\n${stopTxt}` : stopTxt;
+            deckState.selectedRouteType = 'custom';
+            deckState.routeUserPicked = true;
+            renderRoute();
+            const stEl = document.getElementById('phonePlotFormStatus');
+            if (stEl) { stEl.textContent = `Appended "${stopTxt}".`; stEl.classList.remove('hidden'); }
+          }
+          return;
+        }
         const plotBtn = event.target && event.target.closest ? event.target.closest('[data-phone-bm-plot]') : null;
         if (plotBtn) {
           sendAction('extension_action', {
@@ -5498,6 +5696,15 @@
           x.classList.toggle('active', x.getAttribute('data-phone-mining-goal') === g);
         });
       });
+      document.getElementById('phonePlotConstructionModeToggle')?.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-phone-construction-mode]') : null;
+        if (!b) return;
+        deckState.constructionHaulMode = b.getAttribute('data-phone-construction-mode') || 'consolidate';
+        document.querySelectorAll('#phonePlotConstructionModeToggle [data-phone-construction-mode]').forEach((x) => {
+          x.classList.toggle('active', x.getAttribute('data-phone-construction-mode') === deckState.constructionHaulMode);
+        });
+        document.getElementById('phonePlotConstructionFocusRow')?.classList.toggle('hidden', deckState.constructionHaulMode !== 'focus');
+      });
       document.querySelectorAll('#phoneInlinePlotCard [data-phone-inline-plot]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const mode = btn.getAttribute('data-phone-inline-plot') || 'neutron';
@@ -5552,6 +5759,31 @@
             payload.min_pad = val('phonePlotMiningPad') || 'auto';
             payload.curated_filter = val('phonePlotMiningCurated') || 'all';
             payload.include_fleet_carriers = mMode === 'profit' ? Boolean(document.getElementById('chkPhonePlotMiningFC')?.checked) : false;
+          } else if (mode === 'construction') {
+            payload.haul_mode = deckState.constructionHaulMode || 'consolidate';
+            payload.focus_commodity = val('phonePlotConstructionFocus') || '';
+            payload.radius_ly = numOrNull('phonePlotConstructionRadius') || 50;
+            payload.pad_size = val('phonePlotConstructionPad') || 'auto';
+            payload.max_ls = numOrNull('phonePlotConstructionMaxLs') || 5000;
+            payload.exclude_planetary = Boolean(document.getElementById('chkPhonePlotConstructionExcludePlanetary')?.checked);
+            payload.project_id = deckState.selectedConstructionProjectId || '';
+          } else if (mode === 'custom_traders') {
+            payload.route_type = 'custom';
+            payload.preset = 'material_traders';
+            payload.include_return = Boolean(document.getElementById('chkPhonePlotCustomLoop')?.checked);
+            payload.optimize_order = Boolean(document.getElementById('chkPhonePlotCustomOptimize')?.checked);
+          } else if (mode === 'custom_engineer_tour') {
+            payload.route_type = 'custom';
+            payload.preset = 'engineer_tour';
+            payload.include_return = Boolean(document.getElementById('chkPhonePlotCustomLoop')?.checked);
+            payload.optimize_order = Boolean(document.getElementById('chkPhonePlotCustomOptimize')?.checked);
+          } else if (mode === 'custom') {
+            payload.route_type = 'custom';
+            payload.title = val('phonePlotCustomTitle') || 'Custom Route';
+            payload.is_loop = Boolean(document.getElementById('chkPhonePlotCustomLoop')?.checked);
+            payload.return_to_origin = Boolean(document.getElementById('chkPhonePlotCustomLoop')?.checked);
+            payload.optimize_order = Boolean(document.getElementById('chkPhonePlotCustomOptimize')?.checked);
+            payload.stops = String(document.getElementById('phonePlotCustomStops')?.value || '');
           }
           if (!btn.dataset.origText) btn.dataset.origText = btn.textContent;
           if (btn._plotTimeoutId) clearTimeout(btn._plotTimeoutId);
@@ -6019,6 +6251,14 @@
             deckState.chatterSettings = res;
             if (deckState.activeTab === 'chatter') renderChatter();
           }
+          if ((msg.action === 'skip_plotter_hop' || msg.action === 'set_active_plotter_route' || msg.action === 'clear_plotter_route') && res) {
+            const pData = res.plotter || (res.routes ? res : null);
+            if (pData) {
+              if (!deckState.latestMsg.tab_data) deckState.latestMsg.tab_data = {};
+              deckState.latestMsg.tab_data.plotter = pData;
+              renderRoute();
+            }
+          }
           if (msg.action === 'toggle_chitchat' && res.ok) {
             const ctrl = (deckState.latestMsg.tab_data || {}).controls;
             if (ctrl && typeof ctrl === 'object') {
@@ -6085,6 +6325,7 @@
                 if (extAct === 'clear_active_route') pSt.textContent = 'Route cleared.';
                 else if (res.route_type === 'shadow') pSt.textContent = 'Shadow Run planned & active.';
                 else if (res.route_type === 'mining') pSt.textContent = `Mining route active → ${res.next_hop || 'ready'}.`;
+                else if (res.route_type === 'construction') pSt.textContent = `Supply route active (${res.total_hops || 0} stops).`;
                 else pSt.textContent = `Route plotted (${res.total_hops || 0} hops).`;
               } else {
                 pSt.textContent = res.error || 'Plot failed.';

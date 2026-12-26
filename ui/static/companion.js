@@ -14,6 +14,7 @@
     'update_chatter_settings',
     'set_active_plotter_route',
     'copy_next_system',
+    'skip_plotter_hop',
     'refresh_snapshot',
     'extension_action',
   ]);

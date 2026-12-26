@@ -2487,6 +2487,7 @@
         <button type="button" class="sys-filter-pill" data-bridge-route="riches">Cartography</button>
         <button type="button" class="sys-filter-pill" id="btnBridgeRouteShadow" data-bridge-route="shadow">Shadow</button>
         <button type="button" class="sys-filter-pill" id="btnBridgeRouteMining" data-bridge-route="mining">Mining</button>
+        <button type="button" class="sys-filter-pill" id="btnBridgeRouteConstruction" data-bridge-route="construction">Construction</button>
         <button type="button" class="sys-filter-pill" id="btnBridgeRouteCustom" data-bridge-route="custom">Custom</button>
       </div>
 
@@ -2933,9 +2934,64 @@
             </div>
           </div>
 
+          <div class="hidden" data-inline-plot-mode="construction">
+            <div id="plotFormConstructionProjectMeta" style="font-size:0.74rem;color:var(--text-dim);margin-bottom:8px;">
+              Auto-loading active construction project deficits...
+            </div>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span style="font-size:0.72rem;color:var(--text-dim);font-weight:700;text-transform:uppercase;">Haul Mode</span>
+                <div id="plotFormConstructionModeToggle" style="display:flex;gap:4px;">
+                  <button type="button" class="sys-filter-pill active" data-construction-mode="consolidate">Multi-Item Consolidation</button>
+                  <button type="button" class="sys-filter-pill" data-construction-mode="focus">Focus Commodity</button>
+                </div>
+              </div>
+              <div id="plotFormConstructionFocusWrap" class="hidden" style="display:flex;align-items:center;gap:6px;">
+                <label for="plotFormConstructionFocus" style="font-size:0.72rem;color:var(--text-dim);">Commodity</label>
+                <select id="plotFormConstructionFocus" style="min-width:160px;padding:4px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-input,rgba(15,23,42,0.85));color:var(--text-main);font-size:0.75rem;"></select>
+              </div>
+            </div>
+            <div class="plot-form-grid">
+              <div class="plot-field">
+                <label for="plotFormConstructionRadius">Radius (LY)</label>
+                <input id="plotFormConstructionRadius" type="number" step="5" min="5" max="250" value="50" />
+              </div>
+              <div class="plot-field">
+                <label for="plotFormConstructionPad">Pad Size</label>
+                <select id="plotFormConstructionPad">
+                  <option value="auto" selected>Auto (Ship)</option>
+                  <option value="L">Large (L)</option>
+                  <option value="M">Medium (M)</option>
+                  <option value="S">Small (S)</option>
+                </select>
+              </div>
+              <div class="plot-field">
+                <label for="plotFormConstructionMaxLs">Max Station LS</label>
+                <input id="plotFormConstructionMaxLs" type="number" step="250" min="100" max="500000" value="5000" />
+              </div>
+              <div class="plot-field">
+                <label for="plotFormConstructionCargoCap">Cargo Cap (t)</label>
+                <input id="plotFormConstructionCargoCap" type="number" step="1" min="1" placeholder="Auto" />
+              </div>
+            </div>
+            <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between;margin-top:8px;">
+              <label style="display:flex;align-items:center;gap:6px;font-size:0.74rem;color:var(--text-dim);cursor:pointer;">
+                <input type="checkbox" id="chkPlotFormConstructionExcludePlanetary" checked /> Exclude Planetary
+              </label>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="plotter-btn amber" data-inline-plot-btn="construction">Plot Construction Route</button>
+                <button type="button" class="plotter-btn danger" id="btnConstructionClearMode">Clear Mode Route</button>
+              </div>
+            </div>
+          </div>
+
           <div class="hidden" data-inline-plot-mode="custom">
             <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
               <button type="button" class="plotter-btn amber" data-inline-plot-btn="custom_traders">Plan 3-Material-Trader Loop</button>
+              <button type="button" class="plotter-btn" data-inline-plot-btn="custom_engineer_tour">Engineer Tour (from Cart)</button>
+              <label style="display:flex;align-items:center;gap:6px;font-size:0.75rem;color:var(--text-dim);cursor:pointer;">
+                <input type="checkbox" id="chkPlotFormCustomOptimize" /> Optimize Order
+              </label>
               <label style="display:flex;align-items:center;gap:6px;font-size:0.75rem;color:var(--text-dim);cursor:pointer;">
                 <input type="checkbox" id="chkPlotFormCustomLoop" checked /> Return to origin
               </label>
@@ -2961,6 +3017,7 @@
         </div>
         <!-- === END ROUTE PLOTTER FORM === -->
 
+        <div id="constructionUnassignedBanner" class="hidden" style="margin:6px 0;padding:8px 10px;border-radius:6px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.45);font-size:0.75rem;color:var(--amber-bright);"></div>
         <div id="routeActiveSubBanner" class="stat-box" style="margin:6px 0;font-size:0.78rem;color:var(--text-dim);">
           No route plotted in this mode. Use Plan Route above or ask Soleneth.
         </div>
@@ -3493,6 +3550,8 @@
       let sysSearchText = '';
       let selectedSysEntityId = null;
       let selectedBridgeRouteType = 'user';
+      let selectedConstructionProjectId = '';
+      let constructionHaulMode = 'consolidate';
       let miningSearchResultsCache = [];
       let miningFormMode = 'merits';
       let miningFormGoal = 'reinforce';
@@ -4251,13 +4310,15 @@
         const html = rows.length
           ? rows.map((bm) => {
               const loc = [bm.system_name, bm.body_or_station].filter(Boolean).join(' • ');
+              const stopText = bm.body_or_station ? `${bm.system_name} / ${bm.body_or_station}` : String(bm.system_name || '');
               return `
                 <div class="bm-row">
-                  <div style="min-width:0;flex:1;">
+                  <div style="min-width:0;flex:1;cursor:pointer;" data-bm-append-stop="${esc(stopText)}" title="Click to append stop to Custom Route">
                     <div><strong>${esc(bm.name || bm.system_name)}</strong> <span class="sys-mini-tag">${esc(bm.folder || 'General')}</span></div>
                     <div style="font-size:0.69rem;color:var(--text-dim);">${esc(loc)}</div>
                   </div>
                   <div style="display:flex;gap:5px;flex-shrink:0;">
+                    <button type="button" class="plotter-copy-btn" data-bm-append-stop="${esc(stopText)}" title="Append to Custom Route Stops">+ Add</button>
                     <button type="button" class="plotter-copy-btn" data-bm-plot="${Number(bm.id)}" data-bm-sys="${esc(bm.system_name || '')}">Copy / Plot</button>
                     <button type="button" class="plotter-btn danger" style="padding:2px 7px;font-size:0.68rem;" data-bm-del="${Number(bm.id)}" title="Delete bookmark">✕</button>
                   </div>
@@ -4890,7 +4951,7 @@
 
         const routeOrder = [];
         if (activeType) routeOrder.push(activeType);
-        ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'custom'].forEach((rt) => {
+        ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'construction', 'custom'].forEach((rt) => {
           if (!routeOrder.includes(rt)) routeOrder.push(rt);
         });
         let matchedSpanshType = null;
@@ -4974,6 +5035,7 @@
           riches: { badge: '💎 CARTOGRAPHY', title: '💎 CARTOGRAPHY RUN — High-Value Planet Mapping' },
           shadow: { badge: '🕶️ SHADOW', title: '🕶️ SHADOW RUN — Hybrid Smuggling & Backhaul Circuit' },
           mining: { badge: '⛏️ MINING', title: '⛏️ MINING PLOTTER — Merits & Profit Routing' },
+          construction: { badge: '🏗️ SUPPLY', title: '🏗️ CONSTRUCTION SUPPLY — Grouped Commodity Haul' },
           custom: { badge: '🗺️ CUSTOM', title: '🗺️ CUSTOM ROUTE — Multi-Stop & Loop Planner' }
         };
 
@@ -4982,6 +5044,17 @@
         /* === END ROUTE PLOTTER FORM === */
         const eduBannerEl = document.getElementById('bridgeNeutronEduBanner');
         if (eduBannerEl) eduBannerEl.classList.toggle('hidden', viewType !== 'neutron');
+        const unassignedBannerEl = document.getElementById('constructionUnassignedBanner');
+        if (unassignedBannerEl) {
+          const unItems = (viewType === 'construction' && route && Array.isArray(route.unassigned_items)) ? route.unassigned_items : [];
+          if (unItems.length) {
+            const pills = unItems.map((it) => `<span class="sys-mini-tag" style="margin-left:4px;border-color:rgba(245,158,11,0.6);">${esc(it.name || '')} (${Number(it.remaining || 0).toLocaleString()}t)</span>`).join('');
+            unassignedBannerEl.innerHTML = `⚠️ <strong>Out of Radius — Expand Search:</strong> ${pills}`;
+            unassignedBannerEl.classList.remove('hidden');
+          } else {
+            unassignedBannerEl.classList.add('hidden');
+          }
+        }
 
         if (!route || !hops.length) {
           if (modeBadgeEl) modeBadgeEl.textContent = viewType === 'user' ? 'IN-GAME' : 'NONE';
@@ -5054,8 +5127,16 @@
             bannerEl.textContent = `${route.start_system || sysName} → ${route.destination_system || 'Loop'} • Est. Scan/Map Value: ${estR}`;
           } else if (viewType === 'custom') {
             const cTitle = route.title || 'Custom Route';
+            const optTag = route.optimized ? ' • Optimized' : '';
             const remLy = Number(route.total_distance_ly || 0) > 0 ? ` • ${Number(route.remaining_ly || 0).toFixed(1)} LY rem` : '';
-            bannerEl.textContent = `${cTitle} • ${hops.length} Stops${route.is_loop ? ' (Loop)' : ''}${remLy}`;
+            bannerEl.textContent = `${cTitle} • ${hops.length} Stops${route.is_loop ? ' (Loop)' : ''}${optTag}${remLy}`;
+          } else if (viewType === 'construction') {
+            const pTitle = route.project_name || route.delivery_station || 'Construction Site';
+            const mTag = route.haul_mode === 'focus' ? `FOCUS: ${route.focus_commodity || ''}` : 'CONSOLIDATED';
+            const hauled = Number(route.total_hauled_tonnage || 0).toLocaleString();
+            const cap = Number(route.cargo_capacity || 0).toLocaleString();
+            const remLy = Number(route.total_distance_ly || 0) > 0 ? ` • ${Number(route.remaining_ly || 0).toFixed(1)} LY rem` : '';
+            bannerEl.textContent = `${pTitle} • ${mTag} • ${hauled} / ${cap}t loaded${remLy}`;
           } else if (viewType === 'shadow') {
             const estS = route.est_total_profit_label ? `Est. Total Profit: ${route.est_total_profit_label}` : `${hops.length} Stops`;
             bannerEl.textContent = `${route.start_system || sysName} → ${route.destination_system || 'Circuit'} • ${estS}`;
@@ -5084,7 +5165,9 @@
           } else if (viewType === 'riches') {
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System</th><th>Dist (LY)</th><th>Target Bodies</th><th>Est. Value</th></tr>');
           } else if (viewType === 'custom') {
-            setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System &amp; Station</th><th>Stop / Role</th><th>Notes</th><th>Dist (LY)</th></tr>');
+            setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System &amp; Station</th><th>Purpose / Role</th><th>Notes</th><th>Dist (LY)</th></tr>');
+          } else if (viewType === 'construction') {
+            setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System &amp; Station</th><th>Role &amp; Pad / Ls</th><th>Commodity Manifest</th><th>Load / Dist</th></tr>');
           } else if (viewType === 'shadow') {
             setHtmlIfChanged(theadEl, '<tr><th>Status</th><th>System &amp; Station</th><th>Buy / Sell Action</th><th>Leg Type &amp; Risk</th><th>Est. Profit</th></tr>');
           } else if (viewType === 'mining') {
@@ -5160,12 +5243,37 @@
               const distLs = h.distance_ls != null ? ` · ${Math.round(Number(h.distance_ls)).toLocaleString()} Ls` : '';
               const stnLine = h.station ? `<div style="font-size:0.68rem;color:var(--text-dim);">🛰️ <strong>${esc(h.station)}</strong>${padTxt}${distLs}</div>` : '';
               const sysStnCell = `<div>${sysCell}</div>${stnLine}`;
+              const purposeTxt = h.purpose || h.label || (h.is_return_leg ? 'Return Origin' : 'Waypoint');
               const roleBadge = h.is_return_leg
-                ? `<span class="pir-tier-pill pir-risk-low">↩ ${esc(h.label || 'Return Origin')}</span>`
-                : `<span class="sys-mini-tag">${esc(h.label || 'Waypoint')}</span>`;
+                ? `<span class="pir-tier-pill pir-risk-low">↩ ${esc(purposeTxt)}</span>`
+                : `<span class="sys-mini-tag">${esc(purposeTxt)}</span>`;
               const noteCell = esc(h.notes || '—');
               const dCell = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)}` : '—';
               rowsParts.push(`<tr class="${rowCls}"><td>${statusTag}</td><td>${sysStnCell}</td><td>${roleBadge}</td><td>${noteCell}</td><td>${dCell}</td></tr>`);
+            } else if (viewType === 'construction') {
+              const isDeliv = Boolean(h.is_delivery_stop || h.role === 'delivery');
+              const padTxt = h.pad_size ? `Pad ${esc(h.pad_size)}` : 'Pad —';
+              const distLs = h.distance_ls != null ? ` · ${Math.round(Number(h.distance_ls)).toLocaleString()} LS` : '';
+              const distLy = h.distance_ly != null ? `${Number(h.distance_ly).toFixed(1)} LY` : '—';
+              const stnIcon = isDeliv ? '🏗️' : '🛰️';
+              const sysStnCell = `<div>${sysCell}</div><div style="font-size:0.68rem;color:var(--text-dim);">${stnIcon} <strong>${esc(h.station || '—')}</strong></div>`;
+              const roleBadge = isDeliv
+                ? `<span class="pir-tier-pill pir-risk-low">🏗️ DELIVERY (PINNED)</span>`
+                : `<span class="sys-mini-tag">🛒 PICKUP</span><div style="font-size:0.66rem;color:var(--text-dim);margin-top:2px;">${padTxt}${distLs}</div>`;
+              let manifestHtml = '—';
+              if (isDeliv && Array.isArray(h.deliver_items) && h.deliver_items.length) {
+                manifestHtml = h.deliver_items.map((it) => `<span class="sys-mini-tag bio" style="margin:1px 3px 1px 0;">${esc(it.name)} × ${Number(it.qty || 0).toLocaleString()}t</span>`).join('');
+              } else if (Array.isArray(h.buy_items) && h.buy_items.length) {
+                manifestHtml = h.buy_items.map((it) => `<span class="sys-mini-tag" style="margin:1px 3px 1px 0;">${esc(it.name)} × ${Number(it.qty || 0).toLocaleString()}t</span>`).join('');
+              } else if (h.buy_manifest_text) {
+                manifestHtml = esc(h.buy_manifest_text);
+              }
+              const stopT = Number(h.stop_tonnage || 0).toLocaleString();
+              const capT = Number(h.cargo_capacity || 0).toLocaleString();
+              const loadCell = isDeliv
+                ? `<div><strong>${stopT}t</strong></div><div style="font-size:0.66rem;color:var(--text-dim);">${distLy}</div>`
+                : `<div><strong>${stopT} / ${capT}t</strong></div><div style="font-size:0.66rem;color:var(--text-dim);">${distLy}</div>`;
+              rowsParts.push(`<tr class="${rowCls}"><td>${statusTag}</td><td>${sysStnCell}</td><td>${roleBadge}</td><td>${manifestHtml}</td><td>${loadCell}</td></tr>`);
             } else if (viewType === 'shadow') {
               const padTxt = h.pad_size || 'M';
               const distTxt = h.distance_ls != null ? ` · ${Math.round(Number(h.distance_ls)).toLocaleString()} Ls` : '';
@@ -6183,6 +6291,7 @@
                   <div style="font-size:0.72rem;color:var(--text-dim);">${esc(proj.system || '')} • ${remTotal.toLocaleString()} t remaining • ~${loadsTxt}</div>
                 </div>
                 <div style="display:flex;align-items:center;gap:10px;">
+                  <button type="button" class="plotter-btn amber" style="padding:3px 8px;font-size:0.7rem;" data-plot-construction-proj="${esc(pid)}">Plot Supply Route</button>
                   <strong style="color:var(--emerald);">${pct}%</strong>
                   <span class="proj-chev" aria-hidden="true">▾</span>
                 </div>
@@ -6200,6 +6309,18 @@
               if (!pid) return;
               if (det.open) expandedProjIds.add(pid);
               else expandedProjIds.delete(pid);
+            });
+          });
+          listEl.querySelectorAll('[data-plot-construction-proj]').forEach((btn) => {
+            btn.addEventListener('click', (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const pid = btn.getAttribute('data-plot-construction-proj') || '';
+              selectedConstructionProjectId = pid;
+              selectedBridgeRouteType = 'construction';
+              bridgeRouteUserPicked = true;
+              switchPanelTab('route', { manual: true });
+              renderRouteTab((latestStateMsg && latestStateMsg.telemetry) || {});
             });
           });
         }
@@ -7855,6 +7976,37 @@
         if (capEl && !plotFormDirty.has('cargo_cap') && document.activeElement !== capEl && t && typeof t.cargo_capacity === 'number' && t.cargo_capacity > 0) {
           capEl.value = String(t.cargo_capacity);
         }
+        // Populate Construction Supply form from active project & ship telemetry
+        const conCapEl = document.getElementById('plotFormConstructionCargoCap');
+        if (conCapEl && !plotFormDirty.has('construction_cap') && document.activeElement !== conCapEl && t && typeof t.cargo_capacity === 'number' && t.cargo_capacity > 0) {
+          conCapEl.value = String(t.cargo_capacity);
+        }
+        const rawConProjs = Array.isArray(t && t.construction_projects) ? t.construction_projects.filter((p) => p && !p.complete && !p.failed) : [];
+        const activeConProj = rawConProjs.find((p) => String(p.id || '') === selectedConstructionProjectId) || rawConProjs[0] || null;
+        const conMetaEl = document.getElementById('plotFormConstructionProjectMeta');
+        if (conMetaEl) {
+          if (activeConProj) {
+            const remList = (activeConProj.resources || []).filter((r) => Number(r.remaining || 0) > 0);
+            conMetaEl.textContent = `Project: ${activeConProj.name || activeConProj.id} (${activeConProj.system || '—'}) • ${remList.length} remaining item(s) • ${Number(activeConProj.remaining_total || 0).toLocaleString()} t`;
+          } else {
+            conMetaEl.textContent = 'No active construction project detected.';
+          }
+        }
+        const conFocusSel = document.getElementById('plotFormConstructionFocus');
+        if (conFocusSel && activeConProj) {
+          const remList = (activeConProj.resources || []).filter((r) => Number(r.remaining || 0) > 0).sort((a, b) => Number(b.remaining || 0) - Number(a.remaining || 0));
+          const prevVal = conFocusSel.value;
+          const optsHtml = remList.map((r) => `<option value="${esc(r.name)}">${esc(r.name)} (${Number(r.remaining || 0).toLocaleString()} t)</option>`).join('');
+          if (conFocusSel.dataset.lastHtml !== optsHtml) {
+            conFocusSel.innerHTML = optsHtml;
+            conFocusSel.dataset.lastHtml = optsHtml;
+            if (prevVal && remList.some((r) => r.name === prevVal)) conFocusSel.value = prevVal;
+          }
+        }
+        document.querySelectorAll('#plotFormConstructionModeToggle [data-construction-mode]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-construction-mode') === constructionHaulMode);
+        });
+        document.getElementById('plotFormConstructionFocusWrap')?.classList.toggle('hidden', constructionHaulMode !== 'focus');
         const fcEl = document.getElementById('plotFormCarrierFuel');
         if (fcEl && !plotFormDirty.has('carrier_fuel') && document.activeElement !== fcEl && t && t.ed_carrier && typeof t.ed_carrier.fuel_level === 'number') {
           fcEl.value = String(t.ed_carrier.fuel_level);
@@ -8145,11 +8297,29 @@
             payload.route_type = 'custom';
             payload.preset = 'material_traders';
             payload.include_return = Boolean(document.getElementById('chkPlotFormCustomLoop')?.checked);
+            payload.optimize_order = Boolean(document.getElementById('chkPlotFormCustomOptimize')?.checked);
+          } else if (mode === 'custom_engineer_tour') {
+            payload.route_type = 'custom';
+            payload.preset = 'engineer_tour';
+            payload.include_return = Boolean(document.getElementById('chkPlotFormCustomLoop')?.checked);
+            payload.optimize_order = Boolean(document.getElementById('chkPlotFormCustomOptimize')?.checked);
           } else if (mode === 'custom') {
             payload.route_type = 'custom';
             payload.title = document.getElementById('plotFormCustomTitle')?.value || 'Custom Route';
             payload.is_loop = Boolean(document.getElementById('chkPlotFormCustomLoop')?.checked);
+            payload.return_to_origin = Boolean(document.getElementById('chkPlotFormCustomLoop')?.checked);
+            payload.optimize_order = Boolean(document.getElementById('chkPlotFormCustomOptimize')?.checked);
             payload.stops = document.getElementById('plotFormCustomStops')?.value || '';
+          } else if (mode === 'construction') {
+            payload.route_type = 'construction';
+            payload.haul_mode = constructionHaulMode;
+            payload.focus_commodity = document.getElementById('plotFormConstructionFocus')?.value || '';
+            payload.radius_ly = Number(document.getElementById('plotFormConstructionRadius')?.value || 50) || 50;
+            payload.pad_size = document.getElementById('plotFormConstructionPad')?.value || 'auto';
+            payload.max_ls = Number(document.getElementById('plotFormConstructionMaxLs')?.value || 5000) || 5000;
+            payload.cargo_capacity = Number(document.getElementById('plotFormConstructionCargoCap')?.value || 0) || null;
+            payload.exclude_planetary = Boolean(document.getElementById('chkPlotFormConstructionExcludePlanetary')?.checked);
+            payload.project_id = selectedConstructionProjectId || '';
           } else if (mode === 'mining') {
             Object.assign(payload, collectMiningFormPayload());
           }
@@ -8356,7 +8526,41 @@
         });
       });
 
+      document.getElementById('plotFormConstructionModeToggle')?.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-construction-mode]') : null;
+        if (!b) return;
+        constructionHaulMode = b.getAttribute('data-construction-mode') || 'consolidate';
+        document.querySelectorAll('#plotFormConstructionModeToggle [data-construction-mode]').forEach((x) => {
+          x.classList.toggle('active', x.getAttribute('data-construction-mode') === constructionHaulMode);
+        });
+        document.getElementById('plotFormConstructionFocusWrap')?.classList.toggle('hidden', constructionHaulMode !== 'focus');
+      });
+
+      document.getElementById('btnConstructionClearMode')?.addEventListener('click', () => {
+        postAction('extension_action', { ext_action: 'clear_active_route', data: { route_type: 'construction' } });
+      });
+
+      document.getElementById('plotFormConstructionCargoCap')?.addEventListener('input', () => {
+        plotFormDirty.add('construction_cap');
+      });
+
       document.getElementById('bmList')?.addEventListener('click', (event) => {
+        const appendEl = event.target && event.target.closest ? event.target.closest('[data-bm-append-stop]') : null;
+        if (appendEl) {
+          const stopTxt = String(appendEl.getAttribute('data-bm-append-stop') || '').trim();
+          const ta = document.getElementById('plotFormCustomStops');
+          if (stopTxt && ta) {
+            const cur = ta.value.trim();
+            ta.value = cur ? `${cur}\n${stopTxt}` : stopTxt;
+            selectedBridgeRouteType = 'custom';
+            bridgeRouteUserPicked = true;
+            renderRouteTab((latestStateMsg && latestStateMsg.telemetry) || {});
+            ta.focus();
+            const stEl = document.getElementById('plotFormStatus');
+            if (stEl) stEl.textContent = `Appended "${stopTxt}" to Custom Stops.`;
+          }
+          return;
+        }
         const plotBtn = event.target && event.target.closest ? event.target.closest('[data-bm-plot]') : null;
         if (plotBtn) {
           postAction('extension_action', {

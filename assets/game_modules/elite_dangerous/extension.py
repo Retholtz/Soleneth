@@ -31,7 +31,11 @@ from .bgs_powerplay import BgsPowerplayTracker
 from .callouts import CALLOUT_TOGGLES, EliteCalloutsEngine
 from .cargo_classifier import analyze_cargo_manifest
 from .eddn_sync import EddnUploaderWorker
-from .engineering_shopping import EngineeringShoppingManager, normalize_shopping_item_input
+from .engineering_shopping import (
+    EngineeringShoppingManager,
+    normalize_shopping_item_input,
+    resolve_engineers_for_shopping_list,
+)
 from .journal_indexer import JournalIndexer
 from .massacre_tracker import MassacreStackTracker, coerce_valid_db_path
 from .mining_plotter import MiningPlotter
@@ -1107,6 +1111,20 @@ class EliteDangerousExtension(GameExtension):
                             parts.append(
                                 f"Active Custom Route '{c_title}': Stop {done_cnt + 1}/{total_cnt} -> {cur_desc}. "
                                 f"Remaining itinerary: {rem_preview}."
+                            )
+                        elif active_rt == "construction":
+                            p_name = str(route.get("project_name") or route.get("delivery_station") or "Construction Site").strip()
+                            role = str(cur_hop.get("role") or "pickup").lower()
+                            cur_sys_lbl = str(cur_hop.get("system") or "").strip()
+                            cur_stn_lbl = str(cur_hop.get("station") or "").strip()
+                            man_txt = str(cur_hop.get("buy_manifest_text") or "").strip()
+                            action_lbl = "Deliver at" if role == "delivery" else "Pickup at"
+                            unassigned = route.get("unassigned_items") or []
+                            un_txt = f" ({len(unassigned)} item(s) out of radius.)" if unassigned else ""
+                            parts.append(
+                                f"Active Construction Supply Route for '{p_name}': Stop {done_cnt + 1}/{total_cnt} -> "
+                                f"{action_lbl} {cur_sys_lbl}" + (f" ({cur_stn_lbl})" if cur_stn_lbl else "")
+                                + (f" — {man_txt}" if man_txt else "") + f".{un_txt}"
                             )
                         else:
                             rem_cnt = max(0, total_cnt - done_cnt)
@@ -3650,7 +3668,7 @@ class EliteDangerousExtension(GameExtension):
                     },
                     "route_type": {
                         "type": "string",
-                        "description": "Optional route type override ('neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'custom').",
+                        "description": "Optional route type override ('neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'construction', 'custom').",
                     },
                     "cargo_route_mode": {
                         "type": "string",
@@ -4133,6 +4151,7 @@ class EliteDangerousExtension(GameExtension):
                                 "system": {"type": "string", "description": "Star system name."},
                                 "station": {"type": "string", "description": "Optional station/settlement name."},
                                 "label": {"type": "string", "description": "Optional role/badge label."},
+                                "purpose": {"type": "string", "description": "Optional concise stop purpose badge (e.g. 'Raw Trader', 'Engineer: Felicity Farseer', 'Interstellar Factors', 'Delivery')."},
                                 "notes": {"type": "string", "description": "Optional action or trade notes."},
                                 "pad_size": {"type": "string", "description": "Optional landing pad size (L/M/S)."},
                                 "distance_ls": {"type": "number", "description": "Optional arrival distance in Ls."},
@@ -4154,6 +4173,10 @@ class EliteDangerousExtension(GameExtension):
                         "type": "boolean",
                         "description": "If true, appends the Commander's current system/station as the final stop.",
                     },
+                    "optimize_order": {
+                        "type": "boolean",
+                        "description": "If true, reorders intermediate stops via nearest-neighbor + 2-opt TSP heuristic.",
+                    },
                 },
                 "required": ["stops"],
             },
@@ -4163,6 +4186,7 @@ class EliteDangerousExtension(GameExtension):
             title: str = "Custom Route",
             is_loop: bool = False,
             return_to_origin: bool = False,
+            optimize_order: bool = False,
         ) -> Dict[str, Any]:
             plotter, err = _get_synced_plotter()
             if err:
@@ -4197,6 +4221,8 @@ class EliteDangerousExtension(GameExtension):
                 title=title or "Custom Route",
                 is_loop=loop_flag,
                 start_system=origin_sys,
+                optimize_order=bool(optimize_order),
+                return_to_origin=bool(return_to_origin),
                 set_active=True,
             )
             ge = getattr(game_manager, "_game_engine", None)
@@ -4439,7 +4465,7 @@ class EliteDangerousExtension(GameExtension):
                 "properties": {
                     "route_type": {
                         "type": "string",
-                        "description": "Optional route to clear: 'neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'custom', 'all', or empty for the active route.",
+                        "description": "Optional route to clear: 'neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'construction', 'custom', 'all', or empty for the active route.",
                     },
                 },
                 "required": [],
@@ -4451,7 +4477,7 @@ class EliteDangerousExtension(GameExtension):
                 return {"status": "error", "message": err}
             rt = str(route_type or "").strip().lower()
             if rt == "all":
-                for k in ("neutron", "cargo", "xeno", "carrier", "riches", "shadow", "mining", "custom"):
+                for k in ("neutron", "cargo", "xeno", "carrier", "riches", "shadow", "mining", "construction", "custom"):
                     plotter.clear_route(k)
                 snap = plotter.get_snapshot()
                 ge = getattr(game_manager, "_game_engine", None)
@@ -4484,6 +4510,57 @@ class EliteDangerousExtension(GameExtension):
                 "message": f"Removed the {target_rt} route from the plotter.",
             }
 
+        @dispatcher.register(
+            name="plot_construction_route",
+            description=(
+                "Plans a grouped Construction Supply Chain route (greedy set-cover multi-commodity grouping "
+                "or single-commodity focus A<->B loop) for the active colonization / construction project, "
+                "pinning the final delivery stop to the active construction site."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "haul_mode": {
+                        "type": "string",
+                        "enum": ["consolidate", "focus"],
+                        "description": "'consolidate' (default) groups multiple commodities per dock; 'focus' loops a single bulk item.",
+                    },
+                    "focus_commodity": {
+                        "type": "string",
+                        "description": "Commodity name to focus on when haul_mode is 'focus'.",
+                    },
+                    "radius_ly": {"type": "number", "description": "Search radius around the construction site in LY (default 50)."},
+                    "pad_size": {"type": "string", "description": "Pad size filter: 'auto', 'L', 'M', or 'S'."},
+                    "max_ls": {"type": "integer", "description": "Maximum station distance to arrival in Ls (default 5000)."},
+                    "exclude_planetary": {"type": "boolean", "description": "Exclude planetary/surface ports (default true)."},
+                    "project_id": {"type": "string", "description": "Optional specific active construction project ID."},
+                },
+            },
+        )
+        def plot_construction_route(
+            haul_mode: str = "consolidate",
+            focus_commodity: str = "",
+            radius_ly: float = 50.0,
+            pad_size: str = "auto",
+            max_ls: int = 5000,
+            exclude_planetary: bool = True,
+            project_id: str = "",
+        ) -> Dict[str, Any]:
+            plotter, err = _get_synced_plotter()
+            if err:
+                return {"success": False, "error": err}
+            return ext._plan_construction_supply_route(
+                game_manager,
+                plotter=plotter,
+                haul_mode=haul_mode,
+                focus_commodity=focus_commodity,
+                radius_ly=radius_ly,
+                pad_size=pad_size,
+                max_ls=max_ls,
+                exclude_planetary=exclude_planetary,
+                project_id=project_id,
+            )
+
         return [
             "query_commander_history",
             "manage_commander_bookmarks",
@@ -4502,9 +4579,246 @@ class EliteDangerousExtension(GameExtension):
             "plot_xeno_survey",
             "plot_custom_route",
             "plot_material_trader_loop",
+            "plot_construction_route",
             "plan_mining_route",
             "clear_plotter_route",
         ]
+
+    def _extract_active_construction_projects(self, game_manager: Any) -> List[Dict[str, Any]]:
+        gm = game_manager or self.game_manager
+        if gm is None:
+            return []
+        gid, prof = self._resolve_active_ed_profile(gm, "")
+        merged: Dict[str, Dict[str, Any]] = {}
+        if isinstance(prof, dict) and isinstance(prof.get("tracked_projects"), dict):
+            for pid, pdata in prof["tracked_projects"].items():
+                if isinstance(pdata, dict):
+                    merged[str(pid)] = dict(pdata)
+        adapter = getattr(gm, "active_telemetry_adapter", None) or getattr(gm, "ed_watcher", None)
+        st = None
+        if adapter is not None and hasattr(adapter, "get_state"):
+            try:
+                st = adapter.get_state()
+            except Exception:
+                st = None
+        if isinstance(st, dict) and isinstance(st.get("active_projects"), dict):
+            for pid, pdata in st["active_projects"].items():
+                if isinstance(pdata, dict):
+                    merged[str(pid)] = dict(pdata)
+
+        out: List[Dict[str, Any]] = []
+        for pid, pdata in sorted(
+            merged.items(),
+            key=lambda kv: -float((kv[1] or {}).get("updated_at") or 0.0),
+        ):
+            if bool(pdata.get("complete", False)) or bool(pdata.get("failed", False)):
+                continue
+            resources: List[Dict[str, Any]] = []
+            total_req = 0
+            total_deliv = 0
+            for r in (pdata.get("resources") or []):
+                if not isinstance(r, dict):
+                    continue
+                rname = str(r.get("name") or "").strip()
+                if not rname:
+                    continue
+                req = max(0, int(r.get("required") or 0))
+                deliv = max(0, int(r.get("delivered", r.get("provided", 0)) or 0))
+                rem = max(0, int(r.get("remaining") if r.get("remaining") is not None else (req - deliv)))
+                total_req += req
+                total_deliv += min(req, deliv) if req > 0 else deliv
+                resources.append({"name": rname, "required": req, "delivered": deliv, "remaining": rem})
+            rem_total = int(
+                pdata.get("remaining_total")
+                if pdata.get("remaining_total") is not None
+                else sum(x["remaining"] for x in resources)
+            )
+            if total_req > 0 and rem_total <= 0:
+                continue
+            pct = pdata.get("progress_pct")
+            if pct is None:
+                pct = round((total_deliv / float(total_req)) * 100.0, 1) if total_req > 0 else 0.0
+            out.append({
+                "id": pid,
+                "name": str(pdata.get("name") or pdata.get("label") or pid),
+                "label": str(pdata.get("label") or "Construction Site"),
+                "system": str(pdata.get("system") or ""),
+                "progress_pct": float(pct),
+                "total_required": total_req,
+                "total_delivered": total_deliv,
+                "remaining_total": rem_total,
+                "resources": resources,
+            })
+        return out
+
+    def _plan_construction_supply_route(
+        self,
+        game_manager: Any,
+        *,
+        plotter: Any = None,
+        haul_mode: str = "consolidate",
+        focus_commodity: str = "",
+        radius_ly: float = 50.0,
+        pad_size: str = "auto",
+        max_ls: int = 5000,
+        exclude_planetary: bool = True,
+        cargo_capacity: Optional[int] = None,
+        project_id: str = "",
+        deficits: Optional[List[Dict[str, Any]]] = None,
+        delivery_system: str = "",
+        delivery_station: str = "",
+        project_name: str = "",
+        candidate_stations: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        gm = game_manager or self.game_manager
+        pl = plotter or self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+        if pl is None:
+            return {"success": False, "error": "Plotter is not initialized."}
+        try:
+            self._sync_plotter_from_telemetry(pl, gm)
+        except Exception:
+            pass
+
+        chosen_proj: Optional[Dict[str, Any]] = None
+        active_projects = self._extract_active_construction_projects(gm)
+        if active_projects:
+            pid_clean = str(project_id or "").strip()
+            if pid_clean:
+                chosen_proj = next((p for p in active_projects if str(p.get("id") or "") == pid_clean), None)
+            if chosen_proj is None:
+                chosen_proj = active_projects[0]
+
+        eff_deficits = list(deficits) if isinstance(deficits, list) and deficits else None
+        if eff_deficits is None:
+            if chosen_proj is None:
+                return {"success": False, "route_type": "construction", "error": "No active construction project found."}
+            eff_deficits = [r for r in (chosen_proj.get("resources") or []) if int(r.get("remaining") or 0) > 0]
+
+        eff_deliv_sys = str(delivery_system or (chosen_proj.get("system") if chosen_proj else "") or "").strip()
+        eff_deliv_stn = str(delivery_station or (chosen_proj.get("name") if chosen_proj else "") or "Construction Site").strip()
+        eff_proj_name = str(project_name or (chosen_proj.get("name") if chosen_proj else "") or eff_deliv_stn).strip()
+        eff_proj_id = str(project_id or (chosen_proj.get("id") if chosen_proj else "") or "").strip()
+
+        res = pl.plot_construction_route(
+            eff_deficits,
+            delivery_system=eff_deliv_sys,
+            delivery_station=eff_deliv_stn,
+            project_name=eff_proj_name,
+            project_id=eff_proj_id,
+            haul_mode=haul_mode,
+            focus_commodity=focus_commodity,
+            radius_ly=radius_ly,
+            pad_size=pad_size,
+            max_ls=max_ls,
+            exclude_planetary=exclude_planetary,
+            cargo_capacity=cargo_capacity,
+            candidate_stations=candidate_stations,
+            set_active=True,
+        )
+        ge = getattr(gm, "_game_engine", None)
+        if res.get("success") and ge and callable(getattr(ge, "on_notify", None)):
+            try:
+                ge.on_notify("ed_plotter_update", res)
+            except Exception:
+                pass
+        return res
+
+    def _plan_engineer_tour_from_cart(
+        self,
+        game_manager: Any,
+        *,
+        optimize_order: bool = True,
+        return_to_origin: bool = False,
+        source_system: str = "",
+    ) -> Dict[str, Any]:
+        gm = game_manager or self.game_manager
+        plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+        if plotter is None:
+            return {"success": False, "error": "Plotter is not initialized."}
+        try:
+            self._sync_plotter_from_telemetry(plotter, gm)
+        except Exception:
+            pass
+
+        indexer = self.journal_indexer or (getattr(gm, "ed_journal_indexer", None) if gm is not None else None)
+        items: List[Dict[str, Any]] = []
+        if indexer is not None and hasattr(indexer, "list_shopping_list_items"):
+            try:
+                items = list(indexer.list_shopping_list_items() or [])
+            except Exception:
+                items = []
+        if not items:
+            try:
+                shop = self._build_shopping_list_payload(gm)
+                items = list((shop or {}).get("items") or [])
+            except Exception:
+                items = []
+
+        resolved = resolve_engineers_for_shopping_list(items)
+        if not resolved.get("success"):
+            return {
+                "success": False,
+                "route_type": "custom",
+                "preset": "engineer_tour",
+                "error": resolved.get("error") or "No blueprints are currently pinned in your Engineering Shopping Cart.",
+                "unresolved": resolved.get("unresolved") or [],
+            }
+
+        origin_sys = str(source_system or "").strip()
+        origin_stn = ""
+        adapter = getattr(gm, "active_telemetry_adapter", None) if gm is not None else None
+        if adapter is not None and hasattr(adapter, "get_state"):
+            try:
+                st = adapter.get_state() or {}
+                if isinstance(st, dict):
+                    if not origin_sys:
+                        origin_sys = str(st.get("star_system") or "").strip()
+                    origin_stn = str(st.get("station") or st.get("settlement") or "").strip()
+            except Exception:
+                pass
+        p_tel = getattr(plotter, "telemetry", None) or {}
+        if not origin_sys:
+            origin_sys = str(p_tel.get("star_system") or "").strip()
+        if not origin_stn:
+            origin_stn = str(p_tel.get("station") or "").strip()
+
+        stops = [dict(s) for s in (resolved.get("stops") or [])]
+        if return_to_origin and origin_sys:
+            last_sys = str(stops[-1].get("system") or "").strip().lower() if stops else ""
+            if last_sys != origin_sys.lower():
+                stops.append({
+                    "system": origin_sys,
+                    "station": origin_stn,
+                    "label": "Return Origin",
+                    "purpose": "Return Origin",
+                    "notes": "Tour complete — return to start",
+                    "is_return_leg": True,
+                })
+
+        title = "Engineer Tour (from Cart)"
+        route_res = plotter.set_custom_route(
+            stops,
+            title=title,
+            is_loop=bool(return_to_origin),
+            start_system=origin_sys,
+            optimize_order=bool(optimize_order),
+            return_to_origin=bool(return_to_origin),
+            set_active=True,
+        )
+        ge = getattr(gm, "_game_engine", None)
+        if route_res.get("success") and ge and callable(getattr(ge, "on_notify", None)):
+            try:
+                ge.on_notify("ed_plotter_update", route_res)
+            except Exception:
+                pass
+        return {
+            **route_res,
+            "title": title,
+            "preset": "engineer_tour",
+            "is_loop": bool(return_to_origin),
+            "stops": stops,
+            "unresolved": resolved.get("unresolved") or [],
+        }
 
     def _plan_material_trader_loop(
         self,
@@ -4512,6 +4826,7 @@ class EliteDangerousExtension(GameExtension):
         *,
         source_system: str = "",
         include_return: bool = True,
+        optimize_order: bool = False,
         trader_types: Optional[List[str]] = None,
         large_pad_only: Optional[bool] = None,
     ) -> Dict[str, Any]:
@@ -4614,6 +4929,7 @@ class EliteDangerousExtension(GameExtension):
                 "system": t_sys,
                 "station": t_stn,
                 "label": f"{tk.title()} Trader",
+                "purpose": f"{tk.title()} Trader",
                 "notes": " · ".join(notes_parts),
                 "pad_size": t_pad,
                 "distance_ls": t_ls,
@@ -4638,6 +4954,7 @@ class EliteDangerousExtension(GameExtension):
                     "system": src_sys,
                     "station": cur_stn,
                     "label": "Return Origin",
+                    "purpose": "Return Origin",
                     "notes": "Loop complete — return to start",
                     "is_return_leg": True,
                 })
@@ -4648,6 +4965,8 @@ class EliteDangerousExtension(GameExtension):
             title=title,
             is_loop=include_return,
             start_system=src_sys,
+            optimize_order=bool(optimize_order),
+            return_to_origin=bool(include_return),
             set_active=True,
         )
         ge = getattr(gm, "_game_engine", None)
@@ -5302,11 +5621,22 @@ class EliteDangerousExtension(GameExtension):
                 }
             elif rt == "custom":
                 preset = str(data.get("preset") or "").strip().lower()
+                opt_ord = bool(data.get("optimize_order", False))
+                inc_ret = bool(data.get("include_return", data.get("return_to_origin", data.get("is_loop", False))))
                 if preset == "material_traders":
                     res = self._plan_material_trader_loop(
                         gm,
                         source_system=str(data.get("source") or data.get("source_system") or "").strip(),
                         include_return=bool(data.get("include_return", True)),
+                        optimize_order=opt_ord,
+                    )
+                    return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
+                if preset == "engineer_tour":
+                    res = self._plan_engineer_tour_from_cart(
+                        gm,
+                        source_system=str(data.get("source") or data.get("source_system") or "").strip(),
+                        optimize_order=opt_ord,
+                        return_to_origin=bool(data.get("include_return", data.get("return_to_origin", False))),
                     )
                     return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
                 raw_stops = data.get("stops")
@@ -5314,7 +5644,7 @@ class EliteDangerousExtension(GameExtension):
                 if isinstance(raw_stops, list):
                     for s in raw_stops:
                         if isinstance(s, dict):
-                            parsed_stops.append(s)
+                            parsed_stops.append(dict(s))
                         elif str(s or "").strip():
                             parsed_stops.append({"system": str(s).strip()})
                 elif isinstance(raw_stops, str):
@@ -5328,19 +5658,54 @@ class EliteDangerousExtension(GameExtension):
                                 "system": segs[0],
                                 "station": segs[1] if len(segs) > 1 else "",
                                 "notes": segs[2] if len(segs) > 2 else "",
+                                "purpose": segs[3] if len(segs) > 3 else "",
                             })
                         elif "/" in line:
                             sys_p, stn_p = [x.strip() for x in line.split("/", 1)]
                             parsed_stops.append({"system": sys_p, "station": stn_p})
                         else:
                             parsed_stops.append({"system": line})
-                is_loop_val = bool(data.get("is_loop", False))
+                origin_sys = str((getattr(plotter, "telemetry", None) or {}).get("star_system") or "").strip()
+                origin_stn = str((getattr(plotter, "telemetry", None) or {}).get("station") or "").strip()
+                if inc_ret and origin_sys and parsed_stops:
+                    last_sys = str(parsed_stops[-1].get("system") or "").strip().lower()
+                    if last_sys != origin_sys.lower():
+                        parsed_stops.append({
+                            "system": origin_sys,
+                            "station": origin_stn,
+                            "label": "Return Origin",
+                            "purpose": "Return Origin",
+                            "notes": "Loop complete — return to start",
+                            "is_return_leg": True,
+                        })
+                is_loop_val = bool(data.get("is_loop", False) or inc_ret)
                 title_val = str(data.get("title") or "Custom Route").strip() or "Custom Route"
                 res = plotter.set_custom_route(
                     parsed_stops,
                     title=title_val,
                     is_loop=is_loop_val,
+                    start_system=origin_sys,
+                    optimize_order=opt_ord,
+                    return_to_origin=inc_ret,
                     set_active=True,
+                )
+                return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
+            elif rt == "construction":
+                res = self._plan_construction_supply_route(
+                    gm,
+                    plotter=plotter,
+                    haul_mode=str(data.get("haul_mode") or "consolidate"),
+                    focus_commodity=str(data.get("focus_commodity") or ""),
+                    radius_ly=float(data.get("radius_ly") or 50.0),
+                    pad_size=str(data.get("pad_size") or "auto"),
+                    max_ls=int(data.get("max_ls") or 5000),
+                    exclude_planetary=bool(data.get("exclude_planetary", True)),
+                    cargo_capacity=(int(data["cargo_capacity"]) if data.get("cargo_capacity") not in (None, "", 0) else None),
+                    project_id=str(data.get("project_id") or ""),
+                    deficits=(data.get("deficits") if isinstance(data.get("deficits"), list) else None),
+                    delivery_system=str(data.get("delivery_system") or ""),
+                    delivery_station=str(data.get("delivery_station") or ""),
+                    project_name=str(data.get("project_name") or ""),
                 )
                 return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
             elif rt == "mining":
@@ -5448,6 +5813,16 @@ class EliteDangerousExtension(GameExtension):
             if plotter is None:
                 return {"success": False, "ext_action": action, "error": "Plotter unavailable."}
             res = plotter.set_cargo_route_mode(str(data.get("mode") or ""))
+            return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
+
+        if action == "get_construction_projects":
+            return {"success": True, "ext_action": action, "projects": self._extract_active_construction_projects(gm)}
+
+        if action == "skip_hop":
+            plotter = self.plotter or (getattr(gm, "ed_plotter", None) if gm is not None else None)
+            if plotter is None:
+                return {"success": False, "ext_action": action, "error": "Plotter unavailable."}
+            res = plotter.skip_hop(data.get("route_type"))
             return {**res, "ext_action": action, "plotter": plotter.get_snapshot(), "broadcast_event": "ed_plotter_update"}
 
         if action == "clear_active_route":

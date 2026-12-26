@@ -1018,3 +1018,403 @@ class EngineeringShoppingManager:
                 "missing_count": len(materials_out) - fulfilled_count,
             },
         }
+
+
+# Canonical Engineer Directory (Bubble, Witch Head, Colonia — Ship & Odyssey)
+ENGINEERS_CATALOG: List[Dict[str, Any]] = [
+    {
+        "name": "Felicity Farseer", "type": "ship", "region": "Bubble",
+        "system": "Deciat", "base": "Farseer Inc.", "coords": (122.625, -0.8125, -47.28125),
+        "modules": {
+            "frame shift drive": 5, "thrusters": 3, "power plant": 1,
+            "detailed surface scanner": 5, "sensors": 3, "frame shift wake scanner": 3,
+            "shield booster": 1,
+        },
+    },
+    {
+        "name": "Elvira Martuuk", "type": "ship", "region": "Bubble",
+        "system": "Khun", "base": "Long Sight Base", "coords": (-171.59375, 19.96875, -56.96875),
+        "modules": {
+            "frame shift drive": 5, "shield generator": 3, "thrusters": 2, "shield cell bank": 1,
+        },
+    },
+    {
+        "name": "The Dweller", "type": "ship", "region": "Bubble",
+        "system": "Wyrd", "base": "Black Hide", "coords": (-11.625, 31.53125, -3.9375),
+        "modules": {
+            "power distributor": 5, "pulse laser": 4, "burst laser": 3, "beam laser": 3,
+        },
+    },
+    {
+        "name": "Tod 'The Blaster' McQuinn", "type": "ship", "region": "Bubble",
+        "system": "Wolf 397", "base": "Trophy Camp", "coords": (40.0, 79.21875, -10.40625),
+        "modules": {
+            "multi-cannon": 5, "rail gun": 5, "fragment cannon": 3, "cannon": 2,
+        },
+    },
+    {
+        "name": "Liz Ryder", "type": "ship", "region": "Bubble",
+        "system": "Euryale", "base": "Demolition Unlimited", "coords": (72.90625, -109.75, 76.28125),
+        "modules": {
+            "missile rack": 5, "torpedo pylon": 5, "mine launcher": 3,
+            "armour": 1, "hull reinforcement package": 1,
+        },
+    },
+    {
+        "name": "Lei Chung", "type": "ship", "region": "Bubble",
+        "system": "Laksak", "base": "Trader's Rest", "coords": (-21.53125, -6.3125, 116.03125),
+        "modules": {"shield generator": 5, "shield booster": 3},
+    },
+    {
+        "name": "Selene Jean", "type": "ship", "region": "Bubble",
+        "system": "Kuk", "base": "Prospector's Rest", "coords": (-21.28125, 69.09375, -11.96875),
+        "modules": {"armour": 5, "bulkheads": 5, "hull reinforcement package": 5},
+    },
+    {
+        "name": "Marco Qwent", "type": "ship", "region": "Bubble",
+        "system": "Sirius", "base": "Qwent Research Base", "coords": (6.25, -1.28125, -5.75),
+        "modules": {"power plant": 4, "power distributor": 3},
+    },
+    {
+        "name": "Professor Palin", "type": "ship", "region": "Bubble",
+        "system": "Arque", "base": "Abel Laboratory", "coords": (65.40625, 36.125, 61.53125),
+        "modules": {"thrusters": 5, "frame shift drive": 3},
+    },
+    {
+        "name": "Chloe Sedesi", "type": "ship", "region": "Witch Head",
+        "system": "Shenve", "base": "Cinder Dock", "coords": (351.96875, -373.46875, -711.09375),
+        "modules": {"thrusters": 5, "frame shift drive": 3},
+    },
+    {
+        "name": "Hera Tani", "type": "ship", "region": "Bubble",
+        "system": "Kuwemaki", "base": "The Jet's Hole", "coords": (127.0, -56.90625, -5.1875),
+        "modules": {
+            "power plant": 5, "detailed surface scanner": 5, "power distributor": 3, "fuel scoop": 3,
+        },
+    },
+    {
+        "name": "Didi Vatermann", "type": "ship", "region": "Bubble",
+        "system": "Leesti", "base": "Vatermann LLC", "coords": (72.75, 48.75, 68.25),
+        "modules": {"shield booster": 5, "shield generator": 3},
+    },
+    {
+        "name": "Zacariah Nemo", "type": "ship", "region": "Bubble",
+        "system": "Yoru", "base": "Nemo Cyber Party Base", "coords": (96.875, -83.875, 79.3125),
+        "modules": {"fragment cannon": 5, "multi-cannon": 3, "plasma accelerator": 2},
+    },
+    {
+        "name": "Juri Ishmaak", "type": "ship", "region": "Bubble",
+        "system": "Giryak", "base": "Pater's Memorial", "coords": (13.09375, 45.78125, -38.90625),
+        "modules": {
+            "mine launcher": 5, "sensors": 5, "detailed surface scanner": 5,
+            "frame shift wake scanner": 5, "manifest scanner": 5, "kill warrant scanner": 5,
+            "missile rack": 3, "torpedo pylon": 3,
+        },
+    },
+    {
+        "name": "Broo Tarquin", "type": "ship", "region": "Bubble",
+        "system": "Muang", "base": "Broo's Legacy", "coords": (27.71875, -102.53125, -58.3125),
+        "modules": {"beam laser": 5, "burst laser": 5, "pulse laser": 5},
+    },
+    {
+        "name": "The Sarge", "type": "ship", "region": "Bubble",
+        "system": "Beta Hydri", "base": "The Beach", "coords": (-13.1875, -20.53125, -4.40625),
+        "modules": {"cannon": 5, "limpet controller": 5, "rail gun": 3},
+    },
+    {
+        "name": "Tiana Fortune", "type": "ship", "region": "Bubble",
+        "system": "Achenar", "base": "Fortune's Loss", "coords": (67.5, -119.46875, 24.84375),
+        "modules": {
+            "limpet controller": 5, "frame shift interdictor": 5,
+            "sensors": 5, "frame shift wake scanner": 5, "kill warrant scanner": 5,
+        },
+    },
+    {
+        "name": "Bill Turner", "type": "ship", "region": "Bubble",
+        "system": "Alioth", "base": "Turner Metallics Inc", "coords": (-33.65625, 72.46875, -20.65625),
+        "modules": {
+            "plasma accelerator": 5, "sensors": 5, "detailed surface scanner": 5,
+            "life support": 4, "cargo rack": 4, "afmu": 3, "refinery": 3,
+        },
+    },
+    {
+        "name": "Lori Jameson", "type": "ship", "region": "Bubble",
+        "system": "Shinrarta Dezhra", "base": "Jameson Base", "coords": (55.71875, 17.59375, 27.15625),
+        "modules": {
+            "sensors": 5, "detailed surface scanner": 5, "shield cell bank": 4,
+            "life support": 3, "fuel scoop": 3, "afmu": 3, "refinery": 3,
+        },
+    },
+    {
+        "name": "Ram Tah", "type": "ship", "region": "Bubble",
+        "system": "Meene", "base": "Phoenix Base", "coords": (118.78125, -56.4375, -97.1875),
+        "modules": {
+            "chaff launcher": 5, "electronic countermeasure": 5, "heat sink launcher": 5,
+            "point defence": 5, "limpet controller": 5,
+        },
+    },
+    {
+        "name": "Colonel Bris Dekker", "type": "ship", "region": "Bubble",
+        "system": "Sol", "base": "Dekker's Yard", "coords": (0.0, 0.0, 0.0),
+        "modules": {"frame shift interdictor": 4, "frame shift drive": 3},
+    },
+    {
+        "name": "Mel Brandon", "type": "ship", "region": "Colonia",
+        "system": "Luchtaine", "base": "The Brig", "coords": (-9532.09375, -906.84375, 19784.3125),
+        "modules": {
+            "frame shift drive": 5, "thrusters": 5, "shield generator": 5,
+            "shield booster": 5, "shield cell bank": 5, "beam laser": 5,
+            "burst laser": 5, "pulse laser": 5, "fragment cannon": 5,
+        },
+    },
+    {
+        "name": "Marsha Hicks", "type": "ship", "region": "Colonia",
+        "system": "Tir", "base": "The Watchtower", "coords": (-9528.8125, -906.8125, 19808.0625),
+        "modules": {
+            "multi-cannon": 5, "cannon": 5, "rail gun": 5, "missile rack": 5,
+            "mine launcher": 5, "torpedo pylon": 5, "limpet controller": 5,
+            "fuel scoop": 5, "refinery": 5,
+        },
+    },
+    {
+        "name": "Petra Olmanova", "type": "ship", "region": "Colonia",
+        "system": "Asura", "base": "Sanctuary", "coords": (-9540.96875, -911.09375, 19816.25),
+        "modules": {
+            "armour": 5, "hull reinforcement package": 5, "chaff launcher": 5,
+            "electronic countermeasure": 5, "heat sink launcher": 5, "point defence": 5, "afmu": 3,
+        },
+    },
+    {
+        "name": "Etienne Dorn", "type": "ship", "region": "Colonia",
+        "system": "Los", "base": "Kraken's Retreat", "coords": (-9521.40625, -916.25, 19800.71875),
+        "modules": {
+            "power plant": 5, "power distributor": 5, "life support": 5,
+            "plasma accelerator": 5, "sensors": 5, "detailed surface scanner": 5,
+        },
+    },
+    # Odyssey Suit & Weapon Engineers
+    {
+        "name": "Domino Green", "type": "suit", "region": "Bubble",
+        "system": "Orishis", "base": "The Jackrabbit", "coords": (41.375, -67.625, 108.0625),
+        "odyssey_mods": ("extra backpack capacity", "improved battery capacity", "quieter footsteps", "reduced tool consumption", "stowed reloading"),
+    },
+    {
+        "name": "Hero Ferrari", "type": "suit", "region": "Bubble",
+        "system": "Siris", "base": "Nevermore Terrace", "coords": (43.46875, -75.09375, 59.375),
+        "odyssey_mods": ("increased air reserves", "combat movement speed", "increased sprint duration", "enhanced tracking", "stability"),
+    },
+    {
+        "name": "Jude Navarro", "type": "suit", "region": "Bubble",
+        "system": "Aurai", "base": "Marshall's Drift", "coords": (-12.90625, 103.59375, -77.34375),
+        "odyssey_mods": ("damage resistance", "faster shield regen", "extra ammo capacity", "improved jump assist", "faster handling", "reload speed"),
+    },
+    {
+        "name": "Kit Fowler", "type": "suit", "region": "Bubble",
+        "system": "Capoya", "base": "The Last Call", "coords": (56.5, -91.21875, 45.75),
+        "odyssey_mods": ("increased air reserves", "improved jump assist", "noise suppressor", "magazine size", "faster handling"),
+    },
+    {
+        "name": "Terra Velasquez", "type": "suit", "region": "Bubble",
+        "system": "Shou Xing", "base": "Rascal's Choice", "coords": (-13.15625, -45.78125, -162.78125),
+        "odyssey_mods": ("night vision", "extra backpack capacity", "reduced tool consumption", "headshot damage", "stability", "stowed reloading"),
+    },
+    {
+        "name": "Wellington Beck", "type": "suit", "region": "Bubble",
+        "system": "Jolapa", "base": "Beck's Facility", "coords": (-134.8125, 18.8125, 15.0625),
+        "odyssey_mods": ("damage resistance", "extra ammo capacity", "audio masking", "greater range", "hip fire accuracy", "scope"),
+    },
+    {
+        "name": "Oden Geiger", "type": "suit", "region": "Bubble",
+        "system": "Candiaei", "base": "Ankh's Promise", "coords": (5.09375, -73.0, 29.0),
+        "odyssey_mods": ("night vision", "combat movement speed", "quieter footsteps", "greater range", "reload speed", "scope"),
+    },
+    {
+        "name": "Yarden Bond", "type": "suit", "region": "Bubble",
+        "system": "Bayan", "base": "Salamander Bank", "coords": (10.3125, 65.53125, -165.4375),
+        "odyssey_mods": ("noise suppressor", "audio masking", "headshot damage", "hip fire accuracy", "magazine size"),
+    },
+    {
+        "name": "Uma Laszlo", "type": "suit", "region": "Bubble",
+        "system": "Xuane", "base": "Laszlo's Resolve", "coords": (122.78125, -10.40625, -70.1875),
+        "odyssey_mods": ("damage resistance", "faster shield regen", "added melee damage", "increased sprint duration", "reduced tool consumption"),
+    },
+]
+
+
+def _canonical_module_key(module_name: str) -> str:
+    m = str(module_name or "").strip().lower()
+    if m in ("fsd", "frame shift drive") or "frame shift drive" in m:
+        return "frame shift drive"
+    if "hull reinforcement" in m or m == "hrp":
+        return "hull reinforcement package"
+    if "shield booster" in m:
+        return "shield booster"
+    if "shield cell bank" in m or m == "scb":
+        return "shield cell bank"
+    if "shield generator" in m:
+        return "shield generator"
+    if "power distributor" in m:
+        return "power distributor"
+    if "power plant" in m:
+        return "power plant"
+    if "surface scanner" in m or m == "dss":
+        return "detailed surface scanner"
+    if "wake scanner" in m:
+        return "frame shift wake scanner"
+    if "interdictor" in m:
+        return "frame shift interdictor"
+    if "limpet" in m:
+        return "limpet controller"
+    if "multi-cannon" in m or "multicannon" in m:
+        return "multi-cannon"
+    if "fragment" in m or "frag cannon" in m:
+        return "fragment cannon"
+    if "rail gun" in m or "railgun" in m:
+        return "rail gun"
+    if "plasma" in m:
+        return "plasma accelerator"
+    if "beam laser" in m:
+        return "beam laser"
+    if "burst laser" in m:
+        return "burst laser"
+    if "pulse laser" in m:
+        return "pulse laser"
+    if "missile" in m:
+        return "missile rack"
+    if "torpedo" in m:
+        return "torpedo pylon"
+    if "mine launcher" in m:
+        return "mine launcher"
+    if "bulkhead" in m or "armour" in m or "armor" in m:
+        return "armour"
+    if "heat sink" in m:
+        return "heat sink launcher"
+    if "point def" in m:
+        return "point defence"
+    if "chaff" in m:
+        return "chaff launcher"
+    if "thruster" in m:
+        return "thrusters"
+    if "sensor" in m:
+        return "sensors"
+    if "afm" in m:
+        return "afmu"
+    if "fuel scoop" in m:
+        return "fuel scoop"
+    if "life support" in m:
+        return "life support"
+    if "refinery" in m:
+        return "refinery"
+    if "cargo rack" in m:
+        return "cargo rack"
+    return m
+
+
+def resolve_engineers_for_shopping_list(
+    items: List[Dict[str, Any]],
+    *,
+    region_preference: str = "Bubble",
+) -> Dict[str, Any]:
+    """Resolves unique required Engineers (system + planetary base) from pinned blueprints."""
+    valid_items = [it for it in (items or []) if isinstance(it, dict) and (it.get("module_name") or it.get("blueprint_name") or it.get("engineer_name"))]
+    if not valid_items:
+        return {
+            "success": False,
+            "error": "No blueprints are currently pinned in your Engineering Shopping Cart. Pin blueprints first to plot an Engineer Tour.",
+            "stops": [],
+            "unresolved": [],
+        }
+
+    by_name_low = {e["name"].lower(): e for e in ENGINEERS_CATALOG}
+    selected_by_name: Dict[str, Dict[str, Any]] = {}
+    notes_by_name: Dict[str, List[str]] = {}
+    unresolved: List[str] = []
+
+    def _add_assignment(eng: Dict[str, Any], item: Dict[str, Any]) -> None:
+        ename = eng["name"]
+        selected_by_name.setdefault(ename, eng)
+        mod_lbl = str(item.get("module_name") or "").strip()
+        bp_lbl = str(item.get("blueprint_name") or "").strip()
+        g_to = int(item.get("grade_to") or 0)
+        part = f"{mod_lbl}: {bp_lbl}" if (mod_lbl and bp_lbl) else (bp_lbl or mod_lbl)
+        if g_to > 0 and str(item.get("category") or "ship").lower() == "ship":
+            part = f"{part} (G{g_to})"
+        lst = notes_by_name.setdefault(ename, [])
+        if part and part not in lst:
+            lst.append(part)
+
+    for item in valid_items:
+        explicit_eng = str(item.get("engineer_name") or "").strip()
+        if explicit_eng:
+            eng = by_name_low.get(explicit_eng.lower())
+            if eng is None:
+                eng = next((e for e in ENGINEERS_CATALOG if explicit_eng.lower() in e["name"].lower()), None)
+            if eng is not None:
+                _add_assignment(eng, item)
+                continue
+
+        cat = str(item.get("category") or "ship").strip().lower()
+        mod_key = _canonical_module_key(str(item.get("module_name") or ""))
+        bp_low = str(item.get("blueprint_name") or "").strip().lower()
+        req_grade = max(1, min(5, int(item.get("grade_to") or 5)))
+
+        candidates: List[Tuple[Tuple[int, int, int, int], Dict[str, Any]]] = []
+        for eng in ENGINEERS_CATALOG:
+            if cat in ("suit", "weapon"):
+                if eng["type"] != "suit":
+                    continue
+                omods = eng.get("odyssey_mods") or ()
+                if not any(bp_low in om or om in bp_low for om in omods):
+                    continue
+                max_g = 1
+            else:
+                if eng["type"] != "ship":
+                    continue
+                mods_map = eng.get("modules") or {}
+                max_g = int(mods_map.get(mod_key) or 0)
+                if max_g <= 0:
+                    for mk, mg in mods_map.items():
+                        if mk in mod_key or mod_key in mk:
+                            max_g = max(max_g, int(mg))
+                if max_g <= 0:
+                    continue
+
+            covers_grade = 0 if max_g >= req_grade else 1
+            region_rank = 0 if eng["region"].lower() == region_preference.lower() else 1
+            already_picked = 0 if eng["name"] in selected_by_name else 1
+            candidates.append(((covers_grade, region_rank, already_picked, -max_g), eng))
+
+        if not candidates:
+            unresolved.append(f"{item.get('module_name') or 'Unknown'} — {item.get('blueprint_name') or 'Unknown'}")
+            continue
+
+        candidates.sort(key=lambda pair: pair[0])
+        _add_assignment(candidates[0][1], item)
+
+    if not selected_by_name:
+        return {
+            "success": False,
+            "error": "Could not match any pinned blueprints to known Engineers.",
+            "stops": [],
+            "unresolved": unresolved,
+        }
+
+    stops: List[Dict[str, Any]] = []
+    for ename, eng in selected_by_name.items():
+        bp_notes = ", ".join(notes_by_name.get(ename) or [])
+        stops.append({
+            "system": eng["system"],
+            "station": eng["base"],
+            "label": f"Engineer: {ename}",
+            "purpose": f"Engineer: {ename}",
+            "notes": bp_notes,
+            "pad_size": "L",
+            "coords": eng.get("coords"),
+        })
+
+    return {
+        "success": True,
+        "stops": stops,
+        "engineer_count": len(stops),
+        "unresolved": unresolved,
+    }

@@ -1547,6 +1547,155 @@
                     </table>
                   </div>
                 </section>
+
+                <!-- Section I: CONSTRUCTION SUPPLY PLOTTER -->
+                <section class="game-card plotter-accordion" id="plotter-card-construction" data-plotter-section="construction" style="margin-top: 14px;">
+                  <div class="plotter-accordion-header" id="plotter-header-construction" role="button" tabindex="0" aria-expanded="true">
+                    <div class="plotter-header-left">
+                      <span class="plotter-accordion-chevron" id="plotter-chevron-construction">▾</span>
+                      <div>
+                        <div class="plotter-title-row">
+                          <h3>🏗️ CONSTRUCTION SUPPLY PLOTTER</h3>
+                          <span class="plotter-subtitle">Grouped multi-commodity haul &amp; pinned delivery leg</span>
+                        </div>
+                        <div class="plotter-summary-pill hidden" id="plotter-summary-construction"></div>
+                      </div>
+                    </div>
+                    <div class="plotter-header-actions" id="plotter-actions-construction">
+                      <span class="plotter-active-badge hidden" id="plotter-badge-active-construction">ACTIVE ROUTE</span>
+                      <button type="button" class="btn-secondary-sm hidden" id="btn-set-active-construction">Set Active</button>
+                      <button type="button" class="btn-danger-sm hidden" id="btn-clear-construction">Clear</button>
+                    </div>
+                  </div>
+                  <div class="plotter-accordion-body" id="plotter-body-construction">
+                    <div class="plotter-toolbar" style="flex-direction:column;align-items:stretch;gap:8px;">
+                      <div id="settings-construction-project-meta" style="font-size:0.75rem;color:var(--text-muted);">
+                        Auto-loading active construction project deficits…
+                      </div>
+                      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                        <div style="display:inline-flex;align-items:center;gap:6px;">
+                          <span style="font-size:0.75rem;color:var(--text-muted);font-weight:600;">Haul Mode</span>
+                          <div class="plotter-segmented-group" id="settings-construction-mode-group">
+                            <button type="button" class="plotter-seg-btn active" data-settings-construction-mode="consolidate">Multi-Item Consolidation</button>
+                            <button type="button" class="plotter-seg-btn" data-settings-construction-mode="focus">Focus Commodity</button>
+                          </div>
+                        </div>
+                        <label id="settings-construction-focus-wrap" class="hidden" style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Commodity
+                          <select id="sel-settings-construction-focus" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;"></select>
+                        </label>
+                      </div>
+                      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Radius (LY)
+                          <input type="number" step="5" min="5" max="250" id="inp-settings-construction-radius" value="50" style="width:66px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Pad Size
+                          <select id="sel-settings-construction-pad" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;">
+                            <option value="auto" selected>Auto (Ship)</option>
+                            <option value="L">L</option>
+                            <option value="M">M</option>
+                            <option value="S">S</option>
+                          </select>
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;">Max LS
+                          <input type="number" step="250" min="100" max="500000" id="inp-settings-construction-max-ls" value="5000" style="width:76px;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                          <input type="checkbox" id="chk-settings-construction-exclude-planetary" checked /> Exclude Planetary
+                        </label>
+                        <span id="status-settings-plot-construction" style="font-size:0.74rem;color:var(--text-muted);margin-left:auto;"></span>
+                        <button type="button" class="btn-primary-sm" id="btn-settings-plot-construction">Plot Construction Route</button>
+                      </div>
+                    </div>
+                    <div id="settings-construction-unassigned" class="hidden" style="margin:6px 0;padding:7px 10px;border-radius:6px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.45);font-size:0.76rem;color:#fbbf24;"></div>
+                    <div class="plotter-meta-strip" id="plotter-meta-construction">
+                      <span>No Construction Supply route plotted yet.</span>
+                    </div>
+                    <table class="game-table plotter-table" id="table-plotter-construction">
+                      <thead>
+                        <tr>
+                          <th style="width: 82px;">Status</th>
+                          <th>System &amp; Station</th>
+                          <th style="width: 170px;">Role &amp; Pad / Ls</th>
+                          <th>Commodity Manifest</th>
+                          <th style="width: 110px;">Load / Dist</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-plotter-construction">
+                        <tr><td colspan="5" class="plotter-empty-cell">No Construction Supply route plotted yet.</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <!-- Section J: CUSTOM ROUTE -->
+                <section class="game-card plotter-accordion" id="plotter-card-custom" data-plotter-section="custom" style="margin-top: 14px;">
+                  <div class="plotter-accordion-header" id="plotter-header-custom" role="button" tabindex="0" aria-expanded="true">
+                    <div class="plotter-header-left">
+                      <span class="plotter-accordion-chevron" id="plotter-chevron-custom">▾</span>
+                      <div>
+                        <div class="plotter-title-row">
+                          <h3>🗺️ CUSTOM ROUTE</h3>
+                          <span class="plotter-subtitle">Multi-stop tours, Material Trader loop &amp; Engineer Tour</span>
+                        </div>
+                        <div class="plotter-summary-pill hidden" id="plotter-summary-custom"></div>
+                      </div>
+                    </div>
+                    <div class="plotter-header-actions" id="plotter-actions-custom">
+                      <span class="plotter-active-badge hidden" id="plotter-badge-active-custom">ACTIVE ROUTE</span>
+                      <button type="button" class="btn-secondary-sm hidden" id="btn-set-active-custom">Set Active</button>
+                      <button type="button" class="btn-danger-sm hidden" id="btn-clear-custom">Clear</button>
+                    </div>
+                  </div>
+                  <div class="plotter-accordion-body" id="plotter-body-custom">
+                    <div class="plotter-toolbar" style="flex-direction:column;align-items:stretch;gap:8px;">
+                      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                        <button type="button" class="btn-secondary-sm" id="btn-settings-custom-traders">Plan 3-Material-Trader Loop</button>
+                        <button type="button" class="btn-secondary-sm" id="btn-settings-custom-engineer-tour">Engineer Tour (from Cart)</button>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                          <input type="checkbox" id="chk-settings-custom-optimize" /> Optimize Order
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                          <input type="checkbox" id="chk-settings-custom-loop" checked /> Return to origin
+                        </label>
+                      </div>
+                      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;">
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:flex;flex-direction:column;gap:3px;min-width:160px;">Route Title
+                          <input type="text" id="inp-settings-custom-title" placeholder="e.g. Engineer Tour" style="padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;" />
+                        </label>
+                        <label style="font-size:0.75rem;color:var(--text-muted);display:flex;flex-direction:column;gap:3px;flex:1;min-width:240px;">Stops (one per line: System or System / Station)
+                          <textarea id="inp-settings-custom-stops" rows="2" placeholder="Deciat / Farseer Inc&#10;Khun / Long Sight Base" style="width:100%;resize:vertical;padding:4px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-input);color:var(--text-main);font-size:0.78rem;"></textarea>
+                        </label>
+                        <div style="display:flex;align-items:center;gap:8px;">
+                          <span id="status-settings-plot-custom" style="font-size:0.74rem;color:var(--text-muted);"></span>
+                          <button type="button" class="btn-primary-sm" id="btn-settings-plot-custom">Load Custom Route</button>
+                        </div>
+                      </div>
+                      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                        <span style="font-size:0.72rem;color:var(--text-muted);font-weight:600;">Custom Bookmarks:</span>
+                        <div id="settings-custom-bookmarks-bar" style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+                          <span style="font-size:0.72rem;color:var(--text-muted);">None loaded</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="plotter-meta-strip" id="plotter-meta-custom">
+                      <span>No Custom Route loaded yet.</span>
+                    </div>
+                    <table class="game-table plotter-table" id="table-plotter-custom">
+                      <thead>
+                        <tr>
+                          <th style="width: 82px;">Status</th>
+                          <th>System &amp; Station</th>
+                          <th style="width: 170px;">Purpose / Role</th>
+                          <th>Notes</th>
+                          <th style="width: 95px;">Dist (LY)</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-plotter-custom">
+                        <tr><td colspan="5" class="plotter-empty-cell">No Custom Route loaded yet.</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
               </div>
 
               <!-- ========================================================= -->

@@ -50,9 +50,11 @@ _KGBFOAM_SPANSH_SUBTYPES = [
     "K (Yellow-Orange) Star",
     "M (Red dwarf) Star",
 ]
-VALID_ROUTE_TYPES = ("neutron", "cargo", "xeno", "carrier", "riches", "shadow", "mining", "custom")
+VALID_ROUTE_TYPES = ("neutron", "cargo", "xeno", "carrier", "riches", "shadow", "mining", "construction", "custom")
 VALID_CARGO_FILTERS = ("ports_only", "ports_and_settlements", "settlements_only")
 VALID_CARGO_ROUTE_MODES = ("loop", "multi_hop")
+VALID_CONSTRUCTION_HAUL_MODES = ("consolidate", "focus")
+VALID_CONSTRUCTION_PAD_SIZES = ("auto", "L", "M", "S")
 ROUTE_LABELS = {
     "neutron": "Neutron Superhighway",
     "cargo": "Cargo Vector",
@@ -61,6 +63,7 @@ ROUTE_LABELS = {
     "riches": "Cartography Run",
     "shadow": "Shadow Run",
     "mining": "Mining Route",
+    "construction": "Construction Supply",
     "custom": "Custom",
 }
 
@@ -200,6 +203,179 @@ def _short_body_name(body_name: str, system_name: str) -> str:
         if trimmed:
             return trimmed
     return b
+
+
+def _norm_commodity_key(name: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(name or "").strip().lower())
+
+
+def _station_commodity_entry(stn: Dict[str, Any], norm_key: str, raw_lower: str = "") -> Optional[Dict[str, Any]]:
+    mkt_raw = stn.get("market_by_key") or {}
+    row = mkt_raw.get(raw_lower) if raw_lower else None
+    if row is None:
+        mkt_norm = stn.get("market_by_norm")
+        if isinstance(mkt_norm, dict):
+            row = mkt_norm.get(norm_key)
+        else:
+            for mk, mv in mkt_raw.items():
+                if _norm_commodity_key(mk) == norm_key:
+                    row = mv
+                    break
+    if not isinstance(row, dict):
+        return None
+    try:
+        sup = int(row.get("supply") or 0)
+    except (TypeError, ValueError):
+        return None
+    if sup <= 0:
+        return None
+    return row
+
+
+def _euclidean_3d(a: Tuple[float, float, float], b: Tuple[float, float, float]) -> float:
+    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+
+def _coerce_coords(raw: Any) -> Optional[Tuple[float, float, float]]:
+    if isinstance(raw, (list, tuple)) and len(raw) == 3:
+        try:
+            return (float(raw[0]), float(raw[1]), float(raw[2]))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _infer_custom_purpose(item: Dict[str, Any]) -> str:
+    explicit = str(item.get("purpose") or "").strip()
+    if explicit:
+        return explicit
+    if item.get("is_return_leg"):
+        return "Return Origin"
+    label = str(item.get("label") or "").strip()
+    if label and label.lower() not in ("waypoint", "stop", "custom"):
+        return label
+    notes_low = str(item.get("notes") or "").strip().lower()
+    if "interstellar factor" in notes_low:
+        return "Interstellar Factors"
+    if "raw trader" in notes_low:
+        return "Raw Trader"
+    if "encoded trader" in notes_low:
+        return "Encoded Trader"
+    if "manufactured trader" in notes_low:
+        return "Manufactured Trader"
+    if "deliver" in notes_low:
+        return "Delivery"
+    if "engineer" in notes_low:
+        return "Engineer"
+    return ""
+
+
+def optimize_stop_order(
+    stops: List[Dict[str, Any]],
+    *,
+    origin_coords: Optional[Tuple[float, float, float]] = None,
+    coords_map: Optional[Dict[str, Tuple[float, float, float]]] = None,
+    return_to_origin: bool = False,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Reorders intermediate stops using nearest-neighbor + 2-opt refinement on 3D coords.
+
+    Preserves trailing `is_return_leg=True` stops and gracefully keeps stops whose
+    coordinates cannot be resolved in their original relative order.
+    """
+    if not stops:
+        return [], False
+
+    cmap = {str(k or "").strip().lower(): v for k, v in (coords_map or {}).items() if _coerce_coords(v) is not None}
+    norm_origin = _coerce_coords(origin_coords)
+
+    trailing_returns: List[Dict[str, Any]] = []
+    body = list(stops)
+    while body and body[-1].get("is_return_leg"):
+        trailing_returns.insert(0, body.pop())
+
+    def _get_coords(item: Dict[str, Any]) -> Optional[Tuple[float, float, float]]:
+        c = _coerce_coords(item.get("coords"))
+        if c is not None:
+            return c
+        if item.get("x") is not None and item.get("y") is not None and item.get("z") is not None:
+            c = _coerce_coords([item.get("x"), item.get("y"), item.get("z")])
+            if c is not None:
+                return c
+        sys_low = str(item.get("system") or item.get("system_name") or "").strip().lower()
+        return _coerce_coords(cmap.get(sys_low))
+
+    resolvable: List[Tuple[Dict[str, Any], Tuple[float, float, float]]] = []
+    unresolvable: List[Dict[str, Any]] = []
+    for item in body:
+        c = _get_coords(item)
+        if c is not None:
+            resolvable.append((dict(item), c))
+        else:
+            unresolvable.append(dict(item))
+
+    optimized_applied = False
+    if len(resolvable) >= 2:
+        # 1. Nearest-neighbor initialization
+        remaining = list(range(len(resolvable)))
+        if norm_origin is not None:
+            cur_pt = norm_origin
+            order: List[int] = []
+        else:
+            order = [remaining.pop(0)]
+            cur_pt = resolvable[order[0]][1]
+        while remaining:
+            best_idx = min(remaining, key=lambda idx: _euclidean_3d(cur_pt, resolvable[idx][1]))
+            remaining.remove(best_idx)
+            order.append(best_idx)
+            cur_pt = resolvable[best_idx][1]
+
+        # 2. 2-opt refinement
+        def _tour_length(seq: List[int]) -> float:
+            total = 0.0
+            prev = norm_origin
+            for idx in seq:
+                pt = resolvable[idx][1]
+                if prev is not None:
+                    total += _euclidean_3d(prev, pt)
+                prev = pt
+            if return_to_origin and norm_origin is not None and prev is not None:
+                total += _euclidean_3d(prev, norm_origin)
+            return total
+
+        best_len = _tour_length(order)
+        improved = True
+        max_passes = 25
+        passes = 0
+        while improved and passes < max_passes:
+            improved = False
+            passes += 1
+            n = len(order)
+            for i in range(n - 1):
+                for j in range(i + 1, n):
+                    cand = order[:i] + list(reversed(order[i : j + 1])) + order[j + 1 :]
+                    cand_len = _tour_length(cand)
+                    if cand_len + 1e-6 < best_len:
+                        order = cand
+                        best_len = cand_len
+                        improved = True
+
+        ordered_items = [resolvable[idx][0] for idx in order]
+        optimized_applied = True
+    else:
+        ordered_items = [item for item, _c in resolvable]
+
+    final_list = ordered_items + unresolvable + [dict(r) for r in trailing_returns]
+
+    # Populate leg distances wherever consecutive coordinates are known
+    prev_coords = norm_origin
+    for item in final_list:
+        c = _get_coords(item)
+        if c is not None and prev_coords is not None:
+            item["distance_ly"] = round(_euclidean_3d(prev_coords, c), 2)
+        if c is not None:
+            prev_coords = c
+
+    return final_list, optimized_applied
 
 
 def _normalize_pad_size(raw: Any) -> str:
@@ -504,7 +680,17 @@ class ElitePlotterManager:
         return {
             "active_route_type": None,
             "ui_state": {
-                "collapsed": {"neutron": False, "cargo": False, "xeno": False, "carrier": False, "riches": False, "shadow": False, "mining": False, "custom": False},
+                "collapsed": {
+                    "neutron": False,
+                    "cargo": False,
+                    "xeno": False,
+                    "carrier": False,
+                    "riches": False,
+                    "shadow": False,
+                    "mining": False,
+                    "construction": False,
+                    "custom": False,
+                },
                 "cargo_facility_filter": "ports_and_settlements",
                 "cargo_route_mode": "multi_hop",
                 "cargo_max_hops": 10,
@@ -523,6 +709,12 @@ class ElitePlotterManager:
                 "mining_max_sell_ly": 80,
                 "mining_max_age_hours": 48,
                 "mining_include_fleet_carriers": False,
+                "construction_haul_mode": "consolidate",
+                "construction_radius_ly": 50,
+                "construction_pad_size": "auto",
+                "construction_max_ls": 5000,
+                "construction_exclude_planetary": True,
+                "construction_focus_commodity": "",
             },
             "telemetry": {
                 "star_system": None,
@@ -558,6 +750,7 @@ class ElitePlotterManager:
                 "riches": None,
                 "shadow": None,
                 "mining": None,
+                "construction": None,
                 "custom": None,
             },
         }
@@ -591,6 +784,8 @@ class ElitePlotterManager:
                             ("mining_radius_ly", 10, 1000),
                             ("mining_max_sell_ly", 10, 500),
                             ("mining_max_age_hours", 0, 8760),
+                            ("construction_radius_ly", 5, 250),
+                            ("construction_max_ls", 100, 500000),
                         ):
                             k_name, lo, hi = key_clamp
                             if ui.get(k_name) is not None:
@@ -606,6 +801,16 @@ class ElitePlotterManager:
                             base["ui_state"]["mining_mineral"] = str(ui["mining_mineral"]).strip()
                         if "mining_include_fleet_carriers" in ui:
                             base["ui_state"]["mining_include_fleet_carriers"] = bool(ui["mining_include_fleet_carriers"])
+                        if ui.get("construction_haul_mode") in VALID_CONSTRUCTION_HAUL_MODES:
+                            base["ui_state"]["construction_haul_mode"] = str(ui["construction_haul_mode"])
+                        if str(ui.get("construction_pad_size") or "").strip().upper() in ("L", "M", "S"):
+                            base["ui_state"]["construction_pad_size"] = str(ui["construction_pad_size"]).strip().upper()
+                        elif str(ui.get("construction_pad_size") or "").strip().lower() == "auto":
+                            base["ui_state"]["construction_pad_size"] = "auto"
+                        if "construction_exclude_planetary" in ui:
+                            base["ui_state"]["construction_exclude_planetary"] = bool(ui["construction_exclude_planetary"])
+                        if isinstance(ui.get("construction_focus_commodity"), str):
+                            base["ui_state"]["construction_focus_commodity"] = ui["construction_focus_commodity"].strip()
                         if "xeno_high_payout_only" in ui:
                             base["ui_state"]["xeno_high_payout_only"] = bool(ui["xeno_high_payout_only"])
                         if ui.get("xeno_min_payout_cr") is not None:
@@ -3730,6 +3935,27 @@ class ElitePlotterManager:
                         changed = True
                         advanced_types.append("shadow")
 
+                # Advance Construction Supply Route on matching Docked stop
+                con_route = self._state["routes"].get("construction")
+                if isinstance(con_route, dict) and con_route.get("hops") and ev_sys:
+                    ev_sys_low = ev_sys.lower()
+                    ev_stn_low = ev_stn.lower()
+                    matched_idx = None
+                    for idx, h in enumerate(con_route["hops"]):
+                        if h.get("status") == "completed":
+                            continue
+                        h_sys = str(h.get("system") or "").strip().lower()
+                        h_stn = str(h.get("station") or "").strip().lower()
+                        if h_sys == ev_sys_low and (not h_stn or not ev_stn_low or h_stn == ev_stn_low):
+                            matched_idx = idx
+                            break
+                    if matched_idx is not None:
+                        for i in range(matched_idx + 1):
+                            con_route["hops"][i]["status"] = "completed"
+                        self._recompute_route_progress(con_route)
+                        changed = True
+                        advanced_types.append("construction")
+
                 # Advance Custom Route on matching Docked stop
                 cu_route = self._state["routes"].get("custom")
                 if isinstance(cu_route, dict) and cu_route.get("hops") and ev_sys:
@@ -4043,7 +4269,14 @@ class ElitePlotterManager:
         copied = self._push_hop_to_clipboard(rt)
         if should_expand_neutron:
             self.expand_neutron_window(sync=False)
-        return {"success": True, "clipboard_copied": copied, **self.get_snapshot()}
+        snap = self.get_snapshot()
+        cb = self._on_route_updated
+        if callable(cb):
+            try:
+                cb(snap)
+            except Exception:
+                pass
+        return {"success": True, "clipboard_copied": copied, **snap}
 
     def clear_route(self, route_type: Optional[str] = None) -> Dict[str, Any]:
         with self._lock:
@@ -4135,6 +4368,8 @@ class ElitePlotterManager:
                 ("mining_radius_ly", 10, 1000),
                 ("mining_max_sell_ly", 10, 500),
                 ("mining_max_age_hours", 0, 8760),
+                ("construction_radius_ly", 5, 250),
+                ("construction_max_ls", 100, 500000),
             ):
                 if prefs.get(k_name) not in (None, ""):
                     try:
@@ -4149,6 +4384,18 @@ class ElitePlotterManager:
                 ui["mining_mineral"] = str(prefs["mining_mineral"]).strip()
             if "mining_include_fleet_carriers" in prefs and prefs["mining_include_fleet_carriers"] is not None:
                 ui["mining_include_fleet_carriers"] = bool(prefs["mining_include_fleet_carriers"])
+            if prefs.get("construction_haul_mode") in VALID_CONSTRUCTION_HAUL_MODES:
+                ui["construction_haul_mode"] = str(prefs["construction_haul_mode"]).strip().lower()
+            if prefs.get("construction_pad_size") not in (None, ""):
+                cp = str(prefs["construction_pad_size"]).strip()
+                if cp.lower() == "auto":
+                    ui["construction_pad_size"] = "auto"
+                elif cp.upper() in ("L", "M", "S"):
+                    ui["construction_pad_size"] = cp.upper()
+            if "construction_exclude_planetary" in prefs and prefs["construction_exclude_planetary"] is not None:
+                ui["construction_exclude_planetary"] = bool(prefs["construction_exclude_planetary"])
+            if "construction_focus_commodity" in prefs and prefs["construction_focus_commodity"] is not None:
+                ui["construction_focus_commodity"] = str(prefs["construction_focus_commodity"]).strip()
             if "xeno_high_payout_only" in prefs and prefs["xeno_high_payout_only"] is not None:
                 hp = bool(prefs["xeno_high_payout_only"])
                 if hp != bool(ui.get("xeno_high_payout_only", True)):
@@ -4334,6 +4581,622 @@ class ElitePlotterManager:
             **snap,
         }
 
+    # --- Construction Supply Chain Plotter ---
+
+    def _resolve_system_coords(
+        self,
+        system_names: List[str],
+        extra_coords: Optional[Dict[str, Tuple[float, float, float]]] = None,
+    ) -> Dict[str, Tuple[float, float, float]]:
+        resolved: Dict[str, Tuple[float, float, float]] = {}
+        for k, v in (extra_coords or {}).items():
+            c = _coerce_coords(v)
+            if c is not None and str(k or "").strip():
+                resolved[str(k).strip().lower()] = c
+
+        tel_sys = str(self.telemetry.get("star_system") or "").strip().lower()
+        tel_pos = _coerce_coords(self.telemetry.get("star_pos"))
+        if tel_sys and tel_pos is not None:
+            resolved.setdefault(tel_sys, tel_pos)
+
+        missing: List[str] = []
+        seen_miss = set()
+        for nm in system_names:
+            clean = str(nm or "").strip()
+            low = clean.lower()
+            if clean and low not in resolved and low not in seen_miss:
+                seen_miss.add(low)
+                missing.append(clean)
+
+        if missing:
+            payload = {
+                "filters": {"name": {"value": missing}},
+                "size": min(100, max(len(missing), 1)),
+            }
+            try:
+                code, body = self._http_fn("POST", f"{SPANSH_BASE_URL}/systems/search", payload, 10.0)
+                if code < 400 and isinstance(body, dict):
+                    for row in (body.get("results") or []):
+                        if not isinstance(row, dict):
+                            continue
+                        rname = str(row.get("name") or "").strip().lower()
+                        rc = _coerce_coords([row.get("x"), row.get("y"), row.get("z")])
+                        if rname and rc is not None:
+                            resolved[rname] = rc
+            except Exception as exc:
+                logger.debug("Batch system coord lookup skipped: %s", exc)
+        return resolved
+
+    @staticmethod
+    def _normalize_and_filter_construction_stations(
+        raw_stations: List[Dict[str, Any]],
+        *,
+        req_pad: str,
+        max_ls: int,
+        exclude_planetary: bool,
+        radius_ly: float,
+    ) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        seen = set()
+        fac_filter = "ports_only" if exclude_planetary else "ports_and_settlements"
+        norm_req_pad = _normalize_pad_size(req_pad or "M")
+        rad_lim = float(radius_ly) if radius_ly and radius_ly > 0 else 500.0
+        ls_lim = int(max_ls) if max_ls and int(max_ls) > 0 else 0
+
+        for raw in (raw_stations or []):
+            if not isinstance(raw, dict):
+                continue
+            # Support both raw Spansh station payloads and pre-normalized dicts
+            if "market_by_key" in raw and "system" in raw and "station" in raw:
+                sys_name = str(raw.get("system") or "").strip()
+                stn_name = str(raw.get("station") or "").strip()
+                if not sys_name or not stn_name:
+                    continue
+                stype_low = str(raw.get("station_type_label") or raw.get("type") or "").strip().lower()
+                if any(tok in stype_low for tok in ("carrier", "megaship", "mega ship", "rescue ship")):
+                    continue
+                if stn_name.lower().startswith("rescue ship") or _TRADE_CARRIER_CALLSIGN_RE.search(stn_name):
+                    continue
+                f_type = str(raw.get("facility_type") or "port").strip().lower()
+                is_surface = bool(raw.get("is_planetary")) or f_type == "settlement" or any(
+                    tok in stype_low for tok in ("settlement", "planetary", "surface")
+                )
+                if exclude_planetary and is_surface:
+                    continue
+                ls_val = int(round(float(raw.get("distance_ls") or 0)))
+                if ls_lim > 0 and ls_val > ls_lim:
+                    continue
+                dist_ref = float(raw.get("distance_ref") or raw.get("distance") or 0.0)
+                if dist_ref > rad_lim + 0.01:
+                    continue
+                pad = _normalize_pad_size(raw.get("pad_size") or "M")
+                if norm_req_pad == "L" and pad != "L":
+                    continue
+                if norm_req_pad == "M" and pad not in ("M", "L"):
+                    continue
+                norm = dict(raw)
+                norm["key"] = (sys_name.lower(), stn_name.lower())
+                norm["distance_ls"] = ls_val
+                norm["distance_ref"] = dist_ref
+                norm["pad_size"] = pad
+                norm["is_planetary"] = is_surface
+            else:
+                if not ElitePlotterManager._is_trade_station_allowed(raw, norm_req_pad, fac_filter, ls_lim):
+                    continue
+                dist_ref = float(raw.get("distance") or 0.0)
+                if dist_ref > rad_lim + 0.01:
+                    continue
+                norm = ElitePlotterManager._normalize_trade_station(raw, default_pad=norm_req_pad)
+                is_plan = bool(raw.get("is_planetary")) or norm.get("facility_type") == "settlement"
+                if exclude_planetary and is_plan:
+                    continue
+                norm["is_planetary"] = is_plan
+
+            if norm["key"] in seen:
+                continue
+            seen.add(norm["key"])
+            norm["market_by_norm"] = {
+                _norm_commodity_key(mk): mv
+                for mk, mv in (norm.get("market_by_key") or {}).items()
+                if isinstance(mv, dict)
+            }
+            out.append(norm)
+        return out
+
+    def _fetch_construction_market_stations(
+        self,
+        reference_system: str,
+        needed_names: List[str],
+        *,
+        radius_ly: float,
+        max_ls: int,
+        req_pad: str,
+        exclude_planetary: bool,
+    ) -> List[Dict[str, Any]]:
+        fac_filter = "ports_only" if exclude_planetary else "ports_and_settlements"
+        combined: List[Dict[str, Any]] = self._fetch_trade_market_stations(
+            reference_system=reference_system,
+            max_distance_ly=radius_ly,
+            max_ls=max_ls,
+            ship_pad=req_pad,
+            facility_filter=fac_filter,
+            pages=2,
+        )
+        normalized = self._normalize_and_filter_construction_stations(
+            combined,
+            req_pad=req_pad,
+            max_ls=max_ls,
+            exclude_planetary=exclude_planetary,
+            radius_ly=radius_ly,
+        )
+
+        # Check which needed items are still uncovered and run targeted lookups (up to 5)
+        uncovered: List[str] = []
+        for nm in needed_names:
+            nk = _norm_commodity_key(nm)
+            nl = nm.strip().lower()
+            if not any(_station_commodity_entry(s, nk, nl) is not None for s in normalized):
+                uncovered.append(nm)
+
+        allowed_types = _SPANSH_ORBITAL_PORT_TYPES if exclude_planetary else _SPANSH_ALL_TRADE_TYPES
+        seen_keys = {s["key"] for s in normalized}
+        for cname in uncovered[:5]:
+            filters: Dict[str, Any] = {
+                "distance": {"min": 0, "max": round(float(radius_ly), 2)},
+                "distance_to_arrival": {"min": 0, "max": max(100, int(max_ls or 5000))},
+                "has_market": {"value": True},
+                "type": {"value": list(allowed_types)},
+                "market": [{"name": cname, "supply": {"comparison": ">=", "value": 1}}],
+            }
+            if req_pad == "L":
+                filters["has_large_pad"] = {"value": True}
+            payload = {
+                "filters": filters,
+                "sort": [{"distance": {"direction": "asc"}}],
+                "size": 40,
+                "page": 0,
+                "reference_system": reference_system,
+            }
+            try:
+                code, body = self._http_fn("POST", f"{SPANSH_BASE_URL}/stations/search", payload, 12.0)
+            except Exception as exc:
+                logger.debug("Targeted construction market lookup failed for '%s': %s", cname, exc)
+                continue
+            if code >= 400 or not isinstance(body, dict):
+                continue
+            extra = self._normalize_and_filter_construction_stations(
+                body.get("results") or [],
+                req_pad=req_pad,
+                max_ls=max_ls,
+                exclude_planetary=exclude_planetary,
+                radius_ly=radius_ly,
+            )
+            for s in extra:
+                if s["key"] not in seen_keys:
+                    seen_keys.add(s["key"])
+                    normalized.append(s)
+
+        return normalized
+
+    def plot_construction_route(
+        self,
+        deficits: List[Dict[str, Any]],
+        *,
+        delivery_system: str = "",
+        delivery_station: str = "",
+        project_name: str = "",
+        project_id: str = "",
+        source_system: Optional[str] = None,
+        haul_mode: str = "consolidate",
+        focus_commodity: str = "",
+        radius_ly: float = 50.0,
+        pad_size: str = "auto",
+        max_ls: int = 5000,
+        exclude_planetary: bool = True,
+        cargo_capacity: Optional[int] = None,
+        candidate_stations: Optional[List[Dict[str, Any]]] = None,
+        delivery_coords: Optional[Tuple[float, float, float]] = None,
+        set_active: bool = True,
+    ) -> Dict[str, Any]:
+        """Plans a grouped multi-commodity supply chain route (greedy set-cover) or focus loop."""
+        norm_deficits: List[Dict[str, Any]] = []
+        seen_def = set()
+        for d in (deficits or []):
+            if not isinstance(d, dict):
+                continue
+            name = str(d.get("name") or d.get("commodity") or "").strip()
+            if not name:
+                continue
+            try:
+                rem = int(round(float(d.get("remaining") if d.get("remaining") is not None else d.get("qty") or 0)))
+            except (TypeError, ValueError):
+                rem = 0
+            if rem <= 0:
+                continue
+            nk = _norm_commodity_key(name)
+            if not nk or nk in seen_def:
+                continue
+            seen_def.add(nk)
+            norm_deficits.append({
+                "key": nk,
+                "lower": name.lower(),
+                "name": name,
+                "remaining": rem,
+                "original_remaining": rem,
+            })
+
+        if not norm_deficits:
+            return {"success": False, "route_type": "construction", "error": "No remaining construction commodities to haul."}
+
+        with self._lock:
+            tel_pad = _normalize_pad_size(self._state["telemetry"].get("ship_pad_size") or "M")
+            tel_cap = int(self._state["telemetry"].get("cargo_capacity") or 0)
+            tel_sys = str(self._state["telemetry"].get("star_system") or "").strip()
+            tel_pos = _coerce_coords(self._state["telemetry"].get("star_pos"))
+
+        pad_raw = str(pad_size or "auto").strip()
+        effective_pad = tel_pad if pad_raw.lower() in ("", "auto") else _normalize_pad_size(pad_raw)
+        try:
+            effective_cap = int(cargo_capacity) if cargo_capacity not in (None, "", 0) else 0
+        except (TypeError, ValueError):
+            effective_cap = 0
+        if effective_cap <= 0:
+            effective_cap = tel_cap if tel_cap > 0 else 256
+
+        mode = "focus" if str(haul_mode or "consolidate").strip().lower() == "focus" else "consolidate"
+        eff_radius = max(5.0, min(250.0, float(radius_ly or 50.0)))
+        eff_max_ls = max(100, int(max_ls or 5000))
+        eff_excl_plan = bool(exclude_planetary)
+        deliv_sys = str(delivery_system or source_system or tel_sys).strip()
+        deliv_stn = str(delivery_station or project_name or "Construction Site").strip()
+        ref_sys = str(delivery_system or source_system or tel_sys).strip()
+        deliv_pt = _coerce_coords(delivery_coords) or (tel_pos if deliv_sys.lower() == tel_sys.lower() else None)
+
+        if candidate_stations is not None:
+            stations = self._normalize_and_filter_construction_stations(
+                candidate_stations,
+                req_pad=effective_pad,
+                max_ls=eff_max_ls,
+                exclude_planetary=eff_excl_plan,
+                radius_ly=eff_radius,
+            )
+        else:
+            if not ref_sys:
+                return {"success": False, "route_type": "construction", "error": "No reference system available for construction supply search."}
+            stations = self._fetch_construction_market_stations(
+                ref_sys,
+                [d["name"] for d in norm_deficits],
+                radius_ly=eff_radius,
+                max_ls=eff_max_ls,
+                req_pad=effective_pad,
+                exclude_planetary=eff_excl_plan,
+            )
+
+        hops: List[Dict[str, Any]] = []
+        unassigned_items: List[Dict[str, Any]] = []
+        deferred_items: List[Dict[str, Any]] = []
+        total_hauled = 0
+        focus_clean = str(focus_commodity or "").strip()
+
+        if mode == "focus":
+            target = None
+            if focus_clean:
+                fnk = _norm_commodity_key(focus_clean)
+                target = next((d for d in norm_deficits if d["key"] == fnk or d["lower"] == focus_clean.lower()), None)
+            if target is None:
+                target = max(norm_deficits, key=lambda d: d["remaining"])
+            focus_clean = target["name"]
+
+            matching_stns: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+            for s in stations:
+                ent = _station_commodity_entry(s, target["key"], target["lower"])
+                if ent is not None:
+                    matching_stns.append((s, ent))
+            if not matching_stns:
+                unassigned = [{"name": target["name"], "remaining": target["remaining"], "reason": "out_of_radius"}]
+                return {
+                    "success": False,
+                    "route_type": "construction",
+                    "haul_mode": "focus",
+                    "focus_commodity": focus_clean,
+                    "unassigned_items": unassigned,
+                    "error": f"Out of Radius — Expand Search: no matching market stocking {target['name']} within {int(eff_radius)} LY.",
+                }
+
+            need_qty = target["remaining"]
+            want_load = min(need_qty, effective_cap)
+            matching_stns.sort(
+                key=lambda pair: (
+                    0 if int(pair[1]["supply"]) >= want_load else 1,
+                    round(float(pair[0].get("distance_ref") or 0.0), 4),
+                    int(pair[0].get("distance_ls") or 0),
+                )
+            )
+            best_s, best_ent = matching_stns[0]
+            sup = int(best_ent["supply"])
+            buy_qty = min(need_qty, effective_cap, sup)
+            leg_ly = round(float(best_s.get("distance_ref") or 0.0), 2)
+            deliv_ly = round(_euclidean_3d(best_s["coords"], deliv_pt), 2) if (best_s.get("coords") and deliv_pt) else leg_ly
+            total_hauled = buy_qty
+            trips_needed = math.ceil(need_qty / max(1, buy_qty))
+
+            hops.append({
+                "index": 1,
+                "system": best_s["system"],
+                "station": best_s["station"],
+                "status": "current",
+                "role": "pickup",
+                "is_delivery_stop": False,
+                "is_final_destination": False,
+                "pad_size": best_s["pad_size"],
+                "distance_ls": best_s["distance_ls"],
+                "distance_ly": leg_ly,
+                "facility_type": best_s["facility_type"],
+                "station_type_label": best_s["station_type_label"],
+                "buy_items": [{
+                    "name": target["name"],
+                    "qty": buy_qty,
+                    "remaining_needed": need_qty,
+                    "stock": sup,
+                    "buy_price": int(best_ent.get("buy_price") or 0),
+                    "fully_covered": buy_qty >= need_qty,
+                }],
+                "stop_tonnage": buy_qty,
+                "cargo_used_after": buy_qty,
+                "cargo_capacity": effective_cap,
+                "buy_manifest_text": f"Buy {buy_qty:,}t {target['name']}",
+            })
+            hops.append({
+                "index": 2,
+                "system": deliv_sys,
+                "station": deliv_stn,
+                "status": "pending",
+                "role": "delivery",
+                "is_delivery_stop": True,
+                "is_final_destination": True,
+                "pad_size": effective_pad,
+                "distance_ls": None,
+                "distance_ly": deliv_ly,
+                "facility_type": "construction",
+                "station_type_label": "Construction Site",
+                "deliver_items": [{"name": target["name"], "qty": buy_qty}],
+                "stop_tonnage": buy_qty,
+                "cargo_used_after": 0,
+                "cargo_capacity": effective_cap,
+                "trips_needed": trips_needed,
+                "buy_manifest_text": f"Deliver {buy_qty:,}t {target['name']} (~{trips_needed} trip{'s' if trips_needed != 1 else ''})",
+            })
+            if need_qty > buy_qty:
+                deferred_items.append({"name": target["name"], "remaining": need_qty - buy_qty})
+        else:
+            # Greedy Set-Cover Consolidation Mode
+            pool: Dict[str, Dict[str, Any]] = {}
+            for d in norm_deficits:
+                if any(_station_commodity_entry(s, d["key"], d["lower"]) is not None for s in stations):
+                    pool[d["key"]] = dict(d)
+                else:
+                    unassigned_items.append({
+                        "name": d["name"],
+                        "remaining": d["remaining"],
+                        "reason": "out_of_radius",
+                    })
+
+            if not pool:
+                return {
+                    "success": False,
+                    "route_type": "construction",
+                    "haul_mode": "consolidate",
+                    "unassigned_items": unassigned_items,
+                    "error": f"Out of Radius — Expand Search: none of the {len(unassigned_items)} needed commodities were found within {int(eff_radius)} LY.",
+                }
+
+            cargo_left = effective_cap
+            used_keys = set()
+            prev_station: Optional[Dict[str, Any]] = None
+            delivered_map: Dict[str, Dict[str, Any]] = {}
+
+            while pool and cargo_left > 0:
+                best_choice = None
+                for s in stations:
+                    if s["key"] in used_keys:
+                        continue
+                    covered_entries: List[Tuple[str, Dict[str, Any]]] = []
+                    for pk, pdata in pool.items():
+                        ent = _station_commodity_entry(s, pk, pdata["lower"])
+                        if ent is not None:
+                            covered_entries.append((pk, ent))
+                    if not covered_entries:
+                        continue
+                    if prev_station is None:
+                        leg_ly = float(s.get("distance_ref") or 0.0)
+                    else:
+                        leg_ly = self._station_distance_ly(prev_station, s)
+                    deliv_ly_s = (
+                        _euclidean_3d(s["coords"], deliv_pt)
+                        if (s.get("coords") and deliv_pt)
+                        else float(s.get("distance_ref") or 0.0)
+                    )
+                    sort_key = (
+                        -len(covered_entries),
+                        round(leg_ly, 4),
+                        round(deliv_ly_s, 4),
+                        int(s.get("distance_ls") or 0),
+                    )
+                    if best_choice is None or sort_key < best_choice[0]:
+                        best_choice = (sort_key, s, covered_entries, leg_ly)
+
+                if best_choice is None:
+                    break
+
+                _sk, best_s, covered_entries, leg_ly = best_choice
+                used_keys.add(best_s["key"])
+                # Prioritize smaller items first so one dock clears maximum distinct commodities
+                covered_entries.sort(
+                    key=lambda pair: (
+                        min(int(pool[pair[0]]["remaining"]), int(pair[1]["supply"])),
+                        pool[pair[0]]["name"].lower(),
+                    )
+                )
+
+                buy_items: List[Dict[str, Any]] = []
+                stop_tonnage = 0
+                for pk, ent in covered_entries:
+                    if cargo_left <= 0:
+                        break
+                    pdata = pool.get(pk)
+                    if pdata is None:
+                        continue
+                    need = int(pdata["remaining"])
+                    sup = int(ent["supply"])
+                    qty = min(need, sup, cargo_left)
+                    if qty <= 0:
+                        continue
+                    cargo_left -= qty
+                    stop_tonnage += qty
+                    total_hauled += qty
+                    pdata["remaining"] -= qty
+                    fully_cov = pdata["remaining"] <= 0
+                    buy_items.append({
+                        "name": pdata["name"],
+                        "qty": qty,
+                        "remaining_needed": need,
+                        "stock": sup,
+                        "buy_price": int(ent.get("buy_price") or 0),
+                        "fully_covered": fully_cov,
+                    })
+                    d_rec = delivered_map.setdefault(pk, {"name": pdata["name"], "qty": 0})
+                    d_rec["qty"] += qty
+                    if fully_cov:
+                        pool.pop(pk, None)
+
+                if not buy_items:
+                    break
+
+                hops.append({
+                    "index": len(hops) + 1,
+                    "system": best_s["system"],
+                    "station": best_s["station"],
+                    "status": "current" if not hops else "pending",
+                    "role": "pickup",
+                    "is_delivery_stop": False,
+                    "is_final_destination": False,
+                    "pad_size": best_s["pad_size"],
+                    "distance_ls": best_s["distance_ls"],
+                    "distance_ly": round(leg_ly, 2),
+                    "facility_type": best_s["facility_type"],
+                    "station_type_label": best_s["station_type_label"],
+                    "buy_items": buy_items,
+                    "stop_tonnage": stop_tonnage,
+                    "cargo_used_after": effective_cap - cargo_left,
+                    "cargo_capacity": effective_cap,
+                    "buy_manifest_text": ", ".join(f"{it['qty']}t {it['name']}" for it in buy_items),
+                })
+                prev_station = best_s
+
+            # Categorize remaining items
+            for pk, pdata in pool.items():
+                has_more_stock = any(
+                    s["key"] not in used_keys and _station_commodity_entry(s, pk, pdata["lower"]) is not None
+                    for s in stations
+                )
+                if cargo_left <= 0 or has_more_stock:
+                    deferred_items.append({"name": pdata["name"], "remaining": int(pdata["remaining"])})
+                else:
+                    unassigned_items.append({
+                        "name": pdata["name"],
+                        "remaining": int(pdata["remaining"]),
+                        "reason": "insufficient_stock_in_radius",
+                    })
+
+            deliver_items = list(delivered_map.values())
+            deliv_leg_ly = 0.0
+            if prev_station is not None:
+                if prev_station.get("coords") and deliv_pt:
+                    deliv_leg_ly = round(_euclidean_3d(prev_station["coords"], deliv_pt), 2)
+                else:
+                    deliv_leg_ly = round(float(prev_station.get("distance_ref") or 0.0), 2)
+            hops.append({
+                "index": len(hops) + 1,
+                "system": deliv_sys,
+                "station": deliv_stn,
+                "status": "pending",
+                "role": "delivery",
+                "is_delivery_stop": True,
+                "is_final_destination": True,
+                "pad_size": effective_pad,
+                "distance_ls": None,
+                "distance_ly": deliv_leg_ly,
+                "facility_type": "construction",
+                "station_type_label": "Construction Site",
+                "deliver_items": deliver_items,
+                "stop_tonnage": total_hauled,
+                "cargo_used_after": 0,
+                "cargo_capacity": effective_cap,
+                "buy_manifest_text": f"Deliver {total_hauled:,}t ({len(deliver_items)} item{'s' if len(deliver_items) != 1 else ''})",
+            })
+
+        total_dist_ly = round(sum(float(h.get("distance_ly") or 0.0) for h in hops), 2)
+        running_rem = total_dist_ly
+        for h in hops:
+            h["remaining_ly"] = round(max(0.0, running_rem), 2)
+            running_rem = max(0.0, running_rem - float(h.get("distance_ly") or 0.0))
+
+        route_obj = {
+            "route_type": "construction",
+            "haul_mode": mode,
+            "focus_commodity": focus_clean,
+            "project_id": str(project_id or "").strip(),
+            "project_name": str(project_name or deliv_stn).strip(),
+            "delivery_system": deliv_sys,
+            "delivery_station": deliv_stn,
+            "start_system": hops[0]["system"],
+            "destination_system": deliv_sys,
+            "pad_size": effective_pad,
+            "max_ls": eff_max_ls,
+            "radius_ly": round(eff_radius, 1),
+            "exclude_planetary": eff_excl_plan,
+            "cargo_capacity": effective_cap,
+            "total_hauled_tonnage": total_hauled,
+            "total_hops": len(hops),
+            "total_jumps": len(hops),
+            "total_distance_ly": total_dist_ly,
+            "remaining_ly": total_dist_ly,
+            "unassigned_items": unassigned_items,
+            "deferred_items": deferred_items,
+            "hops": hops,
+        }
+        self._recompute_route_progress(route_obj)
+        with self._lock:
+            self._state["routes"]["construction"] = route_obj
+            self._state["ui_state"]["construction_haul_mode"] = mode
+            self._state["ui_state"]["construction_radius_ly"] = int(round(eff_radius))
+            self._state["ui_state"]["construction_pad_size"] = "auto" if pad_raw.lower() in ("", "auto") else effective_pad
+            self._state["ui_state"]["construction_max_ls"] = eff_max_ls
+            self._state["ui_state"]["construction_exclude_planetary"] = eff_excl_plan
+            self._state["ui_state"]["construction_focus_commodity"] = focus_clean
+            if set_active:
+                self._state["active_route_type"] = "construction"
+            self._save_state()
+
+        copied = self._push_hop_to_clipboard("construction")
+        snap = self.get_snapshot()
+        cb = self._on_route_updated
+        if callable(cb):
+            try:
+                cb(snap)
+            except Exception:
+                pass
+        return {
+            "success": True,
+            "clipboard_copied": copied,
+            "route_type": "construction",
+            "total_hops": len(hops),
+            "next_hop": hops[0]["system"],
+            "unassigned_items": unassigned_items,
+            "deferred_items": deferred_items,
+            **snap,
+        }
+
     def set_custom_route(
         self,
         stops: List[Dict[str, Any]],
@@ -4341,6 +5204,10 @@ class ElitePlotterManager:
         title: str = "Custom Route",
         is_loop: bool = False,
         start_system: str = "",
+        optimize_order: bool = False,
+        return_to_origin: bool = False,
+        origin_coords: Optional[Tuple[float, float, float]] = None,
+        coords_map: Optional[Dict[str, Tuple[float, float, float]]] = None,
         set_active: bool = True,
     ) -> Dict[str, Any]:
         """Stores a user/AI-defined multi-stop or loop route in the 'custom' plotter slot."""
@@ -4348,7 +5215,6 @@ class ElitePlotterManager:
             return {"success": False, "error": "Custom route requires at least one stop."}
 
         normalized: List[Dict[str, Any]] = []
-        total_dist_ly = 0.0
         for raw in stops:
             if isinstance(raw, str):
                 sys_name = raw.strip()
@@ -4363,13 +5229,33 @@ class ElitePlotterManager:
                 item["system"] = sys_name
             else:
                 continue
-            d_ly = item.get("distance_ly")
-            if isinstance(d_ly, (int, float)) and d_ly >= 0:
-                total_dist_ly += float(d_ly)
             normalized.append(item)
 
         if not normalized:
             return {"success": False, "error": "Custom route contains no valid stops."}
+
+        clean_start = str(start_system or "").strip() or str(self.telemetry.get("star_system") or "").strip() or normalized[0]["system"]
+        eff_return = bool(return_to_origin or (is_loop and any(s.get("is_return_leg") for s in normalized)))
+        optimized_applied = False
+        if optimize_order:
+            names_to_lookup = [clean_start] + [
+                str(s["system"]) for s in normalized
+                if _coerce_coords(s.get("coords")) is None
+            ]
+            resolved_coords = self._resolve_system_coords(names_to_lookup, extra_coords=coords_map)
+            eff_origin_coords = _coerce_coords(origin_coords) or resolved_coords.get(clean_start.lower())
+            normalized, optimized_applied = optimize_stop_order(
+                normalized,
+                origin_coords=eff_origin_coords,
+                coords_map=resolved_coords,
+                return_to_origin=eff_return,
+            )
+
+        total_dist_ly = 0.0
+        for item in normalized:
+            d_ly = item.get("distance_ly")
+            if isinstance(d_ly, (int, float)) and d_ly >= 0:
+                total_dist_ly += float(d_ly)
 
         running_remaining = total_dist_ly
         hops_out: List[Dict[str, Any]] = []
@@ -4394,13 +5280,16 @@ class ElitePlotterManager:
             pad_clean = pad_raw if pad_raw in ("L", "M", "S") else ""
             raw_ls = item.get("distance_ls")
             ls_val: Optional[int] = int(round(float(raw_ls))) if isinstance(raw_ls, (int, float)) and raw_ls >= 0 else None
+            purpose = _infer_custom_purpose(item)
+            label_val = str(item.get("label") or purpose or ("Return Origin" if item.get("is_return_leg") else "Waypoint")).strip()
 
             hops_out.append({
                 "index": idx + 1,
                 "system": item["system"],
                 "station": str(item.get("station") or "").strip(),
                 "status": status,
-                "label": str(item.get("label") or ("Return Origin" if item.get("is_return_leg") else "Waypoint")).strip(),
+                "label": label_val,
+                "purpose": purpose,
                 "notes": str(item.get("notes") or "").strip(),
                 "pad_size": pad_clean,
                 "distance_ls": ls_val,
@@ -4411,11 +5300,11 @@ class ElitePlotterManager:
             })
 
         clean_title = str(title or "Custom Route").strip() or "Custom Route"
-        clean_start = str(start_system or "").strip() or hops_out[0]["system"]
         route_obj = {
             "route_type": "custom",
             "title": clean_title,
-            "is_loop": bool(is_loop),
+            "is_loop": bool(is_loop or return_to_origin),
+            "optimized": bool(optimized_applied),
             "start_system": clean_start,
             "destination_system": hops_out[-1]["system"],
             "total_hops": len(hops_out),

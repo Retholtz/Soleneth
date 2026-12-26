@@ -1055,6 +1055,7 @@
           riches: "💎 Cartography",
           shadow: "🕶️ SHADOW RUN",
           mining: "⛏️ MINING",
+          construction: "🏗️ SUPPLY",
           custom: "🗺️ CUSTOM",
         };
 
@@ -1092,19 +1093,29 @@
         const isShadow = isSpansh && activeSpanshType === "shadow";
         const isCargo = isSpansh && activeSpanshType === "cargo";
         const isMining = isSpansh && activeSpanshType === "mining";
+        const isConstruction = isSpansh && activeSpanshType === "construction";
         const isCustom = isSpansh && activeSpanshType === "custom";
-        remPill.textContent = (isShadow || isCargo || isMining || isCustom)
+        remPill.textContent = (isShadow || isCargo || isMining || isConstruction || isCustom)
           ? `${remainingHops.length} / ${hops.length} STOPS`
           : `${stats.remJumps} / ${stats.totalJumps} JUMPS`;
         const nextTxt = immediateNext ? `Next: <strong>${esc(immediateNext.system || "")}</strong>` : `<strong>Route Complete</strong>`;
         if (isCustom && nextHop) {
           const cTitle = activeRoute.title || "Custom Route";
           const curStn = nextHop.station ? `${nextHop.system || ""} (${nextHop.station})` : (nextHop.system || "—");
-          const cRole = nextHop.label ? ` • ${esc(nextHop.label)}` : "";
+          const cRole = (nextHop.purpose || nextHop.label) ? ` • ${esc(nextHop.purpose || nextHop.label)}` : "";
           const cNotes = nextHop.notes ? ` — ${esc(nextHop.notes)}` : "";
           stripEl.innerHTML = `
             <span class="summary-metric"><strong>${esc(cTitle)}</strong></span>
             <span class="summary-metric">Stop: <strong>${esc(curStn)}</strong>${cRole}${cNotes}</span>
+            <span class="summary-metric">${remainingHops.length} stops left • ${nextTxt}</span>
+          `;
+        } else if (isConstruction && nextHop) {
+          const pName = activeRoute.project_name || activeRoute.delivery_station || "Construction Site";
+          const isDeliv = Boolean(nextHop.is_delivery_stop || nextHop.role === "delivery");
+          const curStn = nextHop.station ? `${nextHop.system || ""} (${nextHop.station})` : (nextHop.system || "—");
+          stripEl.innerHTML = `
+            <span class="summary-metric"><strong>${esc(pName)}</strong></span>
+            <span class="summary-metric">${isDeliv ? "Deliver" : "Pickup"}: <strong>${esc(curStn)}</strong> — ${esc(nextHop.buy_manifest_text || "")}</span>
             <span class="summary-metric">${remainingHops.length} stops left • ${nextTxt}</span>
           `;
         } else if (isShadow && nextHop) {
@@ -1173,7 +1184,7 @@
           const prefix = isCur && !hasNestedChildren ? "▶" : `#${absIdx + 1}`;
           if (isCustom) {
             const stnTxt = h.station ? ` • ${h.station}` : "";
-            const roleTxt = h.label || (h.is_return_leg ? "Return" : "Stop");
+            const roleTxt = h.purpose || h.label || (h.is_return_leg ? "Return" : "Stop");
             const roleBadge = h.is_return_leg
               ? `<span class="badge badge-hold">↩ ${esc(roleTxt)}</span>`
               : `<span class="badge">${esc(roleTxt)}</span>`;
@@ -1186,6 +1197,25 @@
                   <div class="item-sub">${roleBadge}${noteTxt}</div>
                 </div>
                 <div class="qty-col">${esc(distTxt)}</div>
+              </div>
+            `);
+          } else if (isConstruction) {
+            const isDeliv = Boolean(h.is_delivery_stop || h.role === "delivery");
+            const stnTxt = h.station ? ` • ${h.station}` : "";
+            const badge = isDeliv
+              ? `<span class="badge badge-hold">🏗️ DELIVER</span>`
+              : `<span class="badge badge-stock">🛒 PICKUP</span>`;
+            const manTxt = esc(h.buy_manifest_text || "");
+            const qtyTxt = isDeliv
+              ? `${Number(h.stop_tonnage || 0).toLocaleString()}t`
+              : `${Number(h.stop_tonnage || 0).toLocaleString()}/${Number(h.cargo_capacity || 0).toLocaleString()}t`;
+            htmlParts.push(`
+              <div class="item-row ${rowCls}">
+                <div class="item-left">
+                  <div class="item-title">${prefix} ${esc(h.system || "")}${esc(stnTxt)}</div>
+                  <div class="item-sub">${badge} <span>${manTxt}</span></div>
+                </div>
+                <div class="qty-col">${esc(qtyTxt)}</div>
               </div>
             `);
           } else if (isShadow) {

@@ -6250,6 +6250,134 @@ function syncSettingsMiningControls() {
     }
 }
 
+function renderConstructionTable(route, telemetry, userRoute = null, isActive = false) {
+    const metaEl = document.getElementById('plotter-meta-construction');
+    const tbody = document.getElementById('tbody-plotter-construction');
+    const unEl = document.getElementById('settings-construction-unassigned');
+    if (unEl) {
+        const unItems = (route && Array.isArray(route.unassigned_items)) ? route.unassigned_items : [];
+        if (unItems.length) {
+            unEl.innerHTML = `⚠️ <strong>Out of Radius — Expand Search:</strong> ${unItems.map(it => `${escapeGameHtml(it.name || '')} (${Number(it.remaining || 0).toLocaleString()}t)`).join(', ')}`;
+            unEl.classList.remove('hidden');
+        } else {
+            unEl.classList.add('hidden');
+        }
+    }
+    if (!tbody) return;
+    const hops = (route && Array.isArray(route.hops)) ? route.hops : [];
+    if (!hops.length) {
+        if (metaEl) metaEl.innerHTML = '<span>No Construction Supply route plotted yet.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No Construction Supply route plotted yet.</td></tr>';
+        return;
+    }
+    if (metaEl) {
+        const pTitle = escapeGameHtml(route.project_name || route.delivery_station || 'Construction Site');
+        const modeTag = route.haul_mode === 'focus' ? `FOCUS: ${escapeGameHtml(route.focus_commodity || '')}` : 'CONSOLIDATED';
+        const hauled = Number(route.total_hauled_tonnage || 0).toLocaleString();
+        const cap = Number(route.cargo_capacity || 0).toLocaleString();
+        const remLy = Number(route.total_distance_ly || 0) > 0 ? ` · ${Number(route.remaining_ly || 0).toFixed(1)} LY rem` : '';
+        metaEl.innerHTML = `<span><strong>${pTitle}</strong> · ${modeTag} · ${hauled} / ${cap}t loaded${remLy}</span>`;
+    }
+    tbody.innerHTML = hops.map((hop, idx) => {
+        const isDeliv = Boolean(hop.is_delivery_stop || hop.role === 'delivery');
+        const sysTxt = escapeGameHtml(hop.system || '');
+        const stnTxt = escapeGameHtml(hop.station || '');
+        const roleTxt = isDeliv ? '🏗️ DELIVERY (PINNED)' : `🛒 PICKUP · Pad ${escapeGameHtml(hop.pad_size || 'M')}${hop.distance_ls != null ? ` · ${Math.round(Number(hop.distance_ls)).toLocaleString()} LS` : ''}`;
+        const itemsArr = isDeliv ? (hop.deliver_items || []) : (hop.buy_items || []);
+        const manifestHtml = itemsArr.length
+            ? itemsArr.map(it => `<span class="badge-status badge-info" style="margin:1px 3px 1px 0;font-size:0.72rem;">${escapeGameHtml(it.name)} × ${Number(it.qty || 0).toLocaleString()}t</span>`).join('')
+            : escapeGameHtml(hop.buy_manifest_text || '—');
+        const loadTxt = isDeliv
+            ? `${Number(hop.stop_tonnage || 0).toLocaleString()}t`
+            : `${Number(hop.stop_tonnage || 0).toLocaleString()} / ${Number(hop.cargo_capacity || 0).toLocaleString()}t`;
+        const distTxt = hop.distance_ly != null ? `${Number(hop.distance_ly).toFixed(1)} LY` : '—';
+        return `<tr class="${hop.status === 'completed' ? 'plotter-row-completed' : (hop.status === 'current' ? 'plotter-row-current' : '')}">
+            <td>${renderStatusCell(hop)}</td>
+            <td><div><strong>${sysTxt}</strong></div><div style="font-size:0.72rem;color:var(--text-muted);">${isDeliv ? '🏗️' : '🛰️'} ${stnTxt}</div></td>
+            <td>${roleTxt}</td>
+            <td>${manifestHtml}</td>
+            <td><div><strong>${loadTxt}</strong></div><div style="font-size:0.71rem;color:var(--text-muted);">${distTxt}</div></td>
+        </tr>`;
+    }).join('');
+}
+
+function renderCustomTable(route, telemetry, userRoute = null, isActive = false) {
+    const metaEl = document.getElementById('plotter-meta-custom');
+    const tbody = document.getElementById('tbody-plotter-custom');
+    if (!tbody) return;
+    const hops = (route && Array.isArray(route.hops)) ? route.hops : [];
+    if (!hops.length) {
+        if (metaEl) metaEl.innerHTML = '<span>No Custom Route loaded yet.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No Custom Route loaded yet.</td></tr>';
+        return;
+    }
+    if (metaEl) {
+        const title = escapeGameHtml(route.title || 'Custom Route');
+        const optTag = route.optimized ? ' · Optimized' : '';
+        const remLy = Number(route.total_distance_ly || 0) > 0 ? ` · ${Number(route.remaining_ly || 0).toFixed(1)} LY rem` : '';
+        metaEl.innerHTML = `<span><strong>${title}</strong> · ${hops.length} stops${route.is_loop ? ' (Loop)' : ''}${optTag}${remLy}</span>`;
+    }
+    tbody.innerHTML = hops.map(hop => {
+        const purposeTxt = escapeGameHtml(hop.purpose || hop.label || (hop.is_return_leg ? 'Return Origin' : 'Waypoint'));
+        const padTxt = hop.pad_size ? ` · Pad ${escapeGameHtml(hop.pad_size)}` : '';
+        const lsTxt = hop.distance_ls != null ? ` · ${Math.round(Number(hop.distance_ls)).toLocaleString()} Ls` : '';
+        const stnSub = hop.station ? `<div style="font-size:0.72rem;color:var(--text-muted);">🛰️ ${escapeGameHtml(hop.station)}${padTxt}${lsTxt}</div>` : '';
+        const distTxt = hop.distance_ly != null ? `${Number(hop.distance_ly).toFixed(1)} LY` : '—';
+        return `<tr class="${hop.status === 'completed' ? 'plotter-row-completed' : (hop.status === 'current' ? 'plotter-row-current' : '')}">
+            <td>${renderStatusCell(hop)}</td>
+            <td><div><strong>${escapeGameHtml(hop.system || '')}</strong></div>${stnSub}</td>
+            <td><span class="badge-status badge-info" style="font-size:0.72rem;">${hop.is_return_leg ? '↩ ' : ''}${purposeTxt}</span></td>
+            <td>${escapeGameHtml(hop.notes || '—')}</td>
+            <td>${distTxt}</td>
+        </tr>`;
+    }).join('');
+}
+
+let _settingsConstructionHaulMode = 'consolidate';
+let _settingsConstructionMetaLoaded = false;
+let _settingsCustomBookmarksLoaded = false;
+
+async function refreshSettingsConstructionProjects() {
+    if (!activeGameId || !window.pywebview?.api?.dispatch_game_extension_action) return;
+    try {
+        const res = await window.pywebview.api.dispatch_game_extension_action(activeGameId, 'get_construction_projects', {});
+        const projs = (res && Array.isArray(res.projects)) ? res.projects : [];
+        const metaEl = document.getElementById('settings-construction-project-meta');
+        const selEl = document.getElementById('sel-settings-construction-focus');
+        if (projs.length) {
+            const p = projs[0];
+            const remList = (p.resources || []).filter(r => Number(r.remaining || 0) > 0).sort((a, b) => Number(b.remaining || 0) - Number(a.remaining || 0));
+            if (metaEl) metaEl.textContent = `Active Project: ${p.name || p.id} (${p.system || '—'}) · ${remList.length} item(s) · ${Number(p.remaining_total || 0).toLocaleString()} t remaining`;
+            if (selEl) {
+                const prev = selEl.value;
+                selEl.innerHTML = remList.map(r => `<option value="${escapeGameHtml(r.name)}">${escapeGameHtml(r.name)} (${Number(r.remaining || 0).toLocaleString()} t)</option>`).join('');
+                if (prev && remList.some(r => r.name === prev)) selEl.value = prev;
+            }
+        } else if (metaEl) {
+            metaEl.textContent = 'No active construction project detected.';
+        }
+        _settingsConstructionMetaLoaded = true;
+    } catch (_) {}
+}
+
+async function refreshSettingsCustomBookmarks() {
+    if (!activeGameId || !window.pywebview?.api?.dispatch_game_extension_action) return;
+    try {
+        const res = await window.pywebview.api.dispatch_game_extension_action(activeGameId, 'list_bookmarks', {});
+        const bms = (res && Array.isArray(res.bookmarks)) ? res.bookmarks : [];
+        const bar = document.getElementById('settings-custom-bookmarks-bar');
+        if (bar) {
+            bar.innerHTML = bms.length
+                ? bms.slice(0, 16).map(bm => {
+                    const stopTxt = bm.body_or_station ? `${bm.system_name} / ${bm.body_or_station}` : String(bm.system_name || '');
+                    return `<button type="button" class="btn-secondary-sm" style="padding:2px 7px;font-size:0.71rem;" data-settings-bm-append="${escapeGameHtml(stopTxt)}" title="Append ${escapeGameHtml(stopTxt)}">+ ${escapeGameHtml(bm.name || bm.system_name)}</button>`;
+                }).join('')
+                : '<span style="font-size:0.72rem;color:var(--text-muted);">No saved bookmarks.</span>';
+        }
+        _settingsCustomBookmarksLoaded = true;
+    } catch (_) {}
+}
+
 function syncSettingsPlotterFormInputs(data) {
     const tel = (data && data.telemetry) || {};
     const uiState = (data && data.ui_state) || {};
@@ -6399,7 +6527,7 @@ function renderEdPlotterState(data) {
         : null;
     const userRemJumps = userRoute ? Math.max(0, userRoute.hops.length - Math.max(0, Number(userRoute.current_hop_index || 0))) : 0;
     const hasUserRoute = Boolean(userRoute && userRemJumps > 0);
-    const isUserNested = hasUserRoute && ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining'].some(rt => {
+    const isUserNested = hasUserRoute && ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'construction', 'custom'].some(rt => {
         const cand = routes[rt];
         if (!cand || !Array.isArray(cand.hops) || !cand.hops.length) return false;
         const m = matchUserRouteToSpansh(cand, resolveSettingsRouteCurIdx(cand), userRoute);
@@ -6453,7 +6581,7 @@ function renderEdPlotterState(data) {
 
     // Apply persisted collapsed states & show/hide Fleet Carrier / In-Game sections dynamically
     const collapsed = uiState.collapsed || {};
-    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'user'].forEach(sec => {
+    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'construction', 'custom', 'user'].forEach(sec => {
         const card = document.getElementById(`plotter-card-${sec}`);
         if (card) card.classList.toggle('collapsed', Boolean(collapsed[sec]));
     });
@@ -6526,6 +6654,20 @@ function renderEdPlotterState(data) {
         : '';
     renderEdPlotterAccordionHeader('mining', routes.mining, activeRt, miningSum, userRoute);
     renderMiningTable(routes.mining, tel, userRoute, activeRt === 'mining');
+
+    const conSum = routes.construction
+        ? `${Number(routes.construction.total_hauled_tonnage || 0).toLocaleString()} / ${Number(routes.construction.cargo_capacity || 0).toLocaleString()}t`
+        : '';
+    renderEdPlotterAccordionHeader('construction', routes.construction, activeRt, conSum, userRoute);
+    renderConstructionTable(routes.construction, tel, userRoute, activeRt === 'construction');
+    if (!_settingsConstructionMetaLoaded) refreshSettingsConstructionProjects();
+
+    const customSum = routes.custom
+        ? `${routes.custom.title || 'Custom'} · ${(routes.custom.hops || []).length} stops`
+        : '';
+    renderEdPlotterAccordionHeader('custom', routes.custom, activeRt, customSum, userRoute);
+    renderCustomTable(routes.custom, tel, userRoute, activeRt === 'custom');
+    if (!_settingsCustomBookmarksLoaded) refreshSettingsCustomBookmarks();
 }
 
 async function refreshEdPlotterState() {
@@ -6723,7 +6865,7 @@ function initEdPlotterAndEddnEvents() {
     });
 
     // 3. Collapsible Route Accordions + Set Active / Clear buttons
-    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'user'].forEach(sec => {
+    ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'construction', 'custom', 'user'].forEach(sec => {
         const header = document.getElementById(`plotter-header-${sec}`);
         const card = document.getElementById(`plotter-card-${sec}`);
         const toggleSec = async () => {
@@ -7115,6 +7257,57 @@ function initEdPlotterAndEddnEvents() {
         route_type: 'mining',
         ...collectSettingsMiningPayload(),
     }));
+
+    document.querySelectorAll('#settings-construction-mode-group [data-settings-construction-mode]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            _settingsConstructionHaulMode = btn.dataset.settingsConstructionMode || 'consolidate';
+            document.querySelectorAll('#settings-construction-mode-group [data-settings-construction-mode]').forEach(x => {
+                x.classList.toggle('active', x.dataset.settingsConstructionMode === _settingsConstructionHaulMode);
+            });
+            document.getElementById('settings-construction-focus-wrap')?.classList.toggle('hidden', _settingsConstructionHaulMode !== 'focus');
+        });
+    });
+    wireSettingsPlanBtn('btn-settings-plot-construction', 'status-settings-plot-construction', () => ({
+        route_type: 'construction',
+        haul_mode: _settingsConstructionHaulMode,
+        focus_commodity: String(document.getElementById('sel-settings-construction-focus')?.value || ''),
+        radius_ly: numOrNull('inp-settings-construction-radius') || 50,
+        pad_size: String(document.getElementById('sel-settings-construction-pad')?.value || 'auto'),
+        max_ls: numOrNull('inp-settings-construction-max-ls') || 5000,
+        exclude_planetary: Boolean(document.getElementById('chk-settings-construction-exclude-planetary')?.checked),
+    }));
+
+    wireSettingsPlanBtn('btn-settings-custom-traders', 'status-settings-plot-custom', () => ({
+        route_type: 'custom',
+        preset: 'material_traders',
+        include_return: Boolean(document.getElementById('chk-settings-custom-loop')?.checked),
+        optimize_order: Boolean(document.getElementById('chk-settings-custom-optimize')?.checked),
+    }));
+    wireSettingsPlanBtn('btn-settings-custom-engineer-tour', 'status-settings-plot-custom', () => ({
+        route_type: 'custom',
+        preset: 'engineer_tour',
+        include_return: Boolean(document.getElementById('chk-settings-custom-loop')?.checked),
+        optimize_order: Boolean(document.getElementById('chk-settings-custom-optimize')?.checked),
+    }));
+    wireSettingsPlanBtn('btn-settings-plot-custom', 'status-settings-plot-custom', () => ({
+        route_type: 'custom',
+        title: strOrNull('inp-settings-custom-title') || 'Custom Route',
+        is_loop: Boolean(document.getElementById('chk-settings-custom-loop')?.checked),
+        return_to_origin: Boolean(document.getElementById('chk-settings-custom-loop')?.checked),
+        optimize_order: Boolean(document.getElementById('chk-settings-custom-optimize')?.checked),
+        stops: String(document.getElementById('inp-settings-custom-stops')?.value || ''),
+    }));
+    document.getElementById('settings-custom-bookmarks-bar')?.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-settings-bm-append]') : null;
+        if (!b) return;
+        const stopTxt = String(b.getAttribute('data-settings-bm-append') || '').trim();
+        const ta = document.getElementById('inp-settings-custom-stops');
+        if (stopTxt && ta) {
+            const cur = ta.value.trim();
+            ta.value = cur ? `${cur}\n${stopTxt}` : stopTxt;
+            ta.focus();
+        }
+    });
 }
 
 window.refreshEdPlotterState = refreshEdPlotterState;
