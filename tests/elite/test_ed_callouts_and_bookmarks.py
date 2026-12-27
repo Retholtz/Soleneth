@@ -355,9 +355,10 @@ class TestEliteCalloutsAndBookmarks(unittest.TestCase):
             self.assertEqual(len(emitted), 1)
             self.assertIn("42% Platinum", emitted[0]["text"])
             self.assertIn("16% Osmium", emitted[0]["text"])
+            self.assertIn("Material Content: High", emitted[0]["text"])
             self.assertNotIn("Gallite", emitted[0]["text"])
 
-            # 3. Core Motherlode asteroid triggers callout immediately
+            # 3. Core Motherlode asteroid triggers callout immediately (no Material Content field -> omitted)
             now_val[0] += 10.0
             eng.handle_telemetry_event(
                 "elite_dangerous",
@@ -371,20 +372,70 @@ class TestEliteCalloutsAndBookmarks(unittest.TestCase):
             )
             self.assertEqual(len(emitted), 2)
             self.assertIn("Void Opals core detected", emitted[1]["text"])
+            self.assertNotIn("Material Content", emitted[1]["text"])
 
-            # 4. Depleted asteroid warns cleanly
+            # 4. Depleted asteroid warns cleanly (even with raw Content token)
             now_val[0] += 10.0
             eng.handle_telemetry_event(
                 "elite_dangerous",
                 "ProspectedAsteroid",
                 {
                     "event": "ProspectedAsteroid",
+                    "Content": "$AsteroidMaterialContent_High;",
                     "Content_Localised": "Asteroid Depleted",
                     "Remaining": 0.0,
                 },
             )
             self.assertEqual(len(emitted), 3)
             self.assertEqual(emitted[2]["text"], "Asteroid depleted.")
+
+            # 5. Locale-safe raw Content tokens for Low / Medium / High on valuable rocks & cores
+            now_val[0] += 10.0
+            eng.handle_telemetry_event(
+                "elite_dangerous",
+                "ProspectedAsteroid",
+                {
+                    "event": "ProspectedAsteroid",
+                    "Content": "$AsteroidMaterialContent_Low;",
+                    "Remaining": 100.0,
+                    "Materials": [{"Name_Localised": "Platinum", "Proportion": 35.0}],
+                },
+            )
+            self.assertEqual(len(emitted), 4)
+            self.assertIn("35% Platinum", emitted[3]["text"])
+            self.assertIn("Material Content: Low", emitted[3]["text"])
+
+            now_val[0] += 10.0
+            eng.handle_telemetry_event(
+                "elite_dangerous",
+                "ProspectedAsteroid",
+                {
+                    "event": "ProspectedAsteroid",
+                    "Content": "$AsteroidMaterialContent_Medium;",
+                    "MotherlodeMaterial_Localised": "Musgravite",
+                    "Remaining": 100.0,
+                    "Materials": [],
+                },
+            )
+            self.assertEqual(len(emitted), 5)
+            self.assertIn("Musgravite core detected", emitted[4]["text"])
+            self.assertIn("Material Content: Medium", emitted[4]["text"])
+
+            # Same ore % with different Material Content (High vs Low) is not falsely deduplicated
+            now_val[0] += 1.0
+            eng.handle_telemetry_event(
+                "elite_dangerous",
+                "ProspectedAsteroid",
+                {
+                    "event": "ProspectedAsteroid",
+                    "Content": "$AsteroidMaterialContent_High;",
+                    "Remaining": 100.0,
+                    "Materials": [{"Name_Localised": "Platinum", "Proportion": 35.0}],
+                },
+            )
+            self.assertEqual(len(emitted), 6)
+            self.assertIn("35% Platinum", emitted[5]["text"])
+            self.assertIn("Material Content: High", emitted[5]["text"])
 
     def test_module_callout_toggle_gating_and_persistence(self):
         from assets.game_modules.elite_dangerous.extension import EliteDangerousExtension

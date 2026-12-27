@@ -59,6 +59,113 @@ _STATION_SIGNAL_TYPES = (
     "station",
 )
 
+_NON_STATION_BODY_TYPES = frozenset({
+    "null",
+    "none",
+    "star",
+    "planet",
+    "moon",
+    "planetaryring",
+    "stellarring",
+    "ring",
+    "asteroidcluster",
+    "beltcluster",
+    "smallbody",
+    "barycentre",
+    "barycenter",
+    "comet",
+})
+
+_VALID_STATION_TYPE_TOKENS: Tuple[str, ...] = (
+    "coriolis",
+    "orbis",
+    "ocellus",
+    "bernal",
+    "dodecahedron",
+    "outpost",
+    "asteroidbase",
+    "asteroid base",
+    "megaship",
+    "settlement",
+    "surfacestation",
+    "surfaceport",
+    "surfaceoutpost",
+    "surfaceconstruction",
+    "planetaryport",
+    "planetaryoutpost",
+    "planetarysettlement",
+    "planetaryconstruction",
+    "crateroutpost",
+    "craterport",
+    "fleetcarrier",
+    "squadroncarrier",
+    "carrier",
+    "colonisation",
+    "construction",
+    "starport",
+    "spaceport",
+    "station",
+)
+
+_BELT_CLUSTER_SUFFIX_RE = re.compile(r"\bbelt\s+cluster\s+\d+$", re.IGNORECASE)
+_STELLAR_BELT_SUFFIX_RE = re.compile(r"\s+[A-H]\s+Belt$")
+_BODY_RING_SUFFIX_RE = re.compile(r"(?:\b\d+(?:\s+[a-z]){0,2}|\b[A-H]{1,3})\s+[A-H]\s+Ring$", re.IGNORECASE)
+_SINGLE_LETTER_RING_SUFFIX_RE = re.compile(r"\s+[A-H]\s+Ring$")
+_SYSTEM_BODY_SUFFIX_RE = re.compile(
+    r"^(?:[A-H]{1,3}|(?:[A-H]{1,3}\s+)?\d+(?:\s+[a-z]){0,3})"
+    r"(?:\s+[A-H]\s+(?:Ring|Belt(?:\s+Cluster\s+\d+)?)|\s+Belt(?:\s+Cluster\s+\d+)?)?$",
+    re.IGNORECASE,
+)
+_PROCEDURAL_BODY_NAME_RE = re.compile(
+    r"^[A-Za-z0-9'\- ]+\s+[A-Z]{2}-[A-Z]\s+[a-h]\d+(?:-\d+)?"
+    r"(?:\s+(?:[A-H]{1,3}|(?:[A-H]{1,3}\s+)?\d+(?:\s+[a-z]){0,3}))?$"
+)
+
+
+def is_non_station_body_type(station_type: Any) -> bool:
+    """Returns True if `station_type` / `BodyType` identifies a celestial body rather than a dockable facility."""
+    norm = re.sub(r"[\s_-]+", "", str(station_type or "").strip().lower())
+    if not norm:
+        return False
+    if norm in _NON_STATION_BODY_TYPES:
+        return True
+    return any(tok in norm for tok in ("ring", "cluster", "belt"))
+
+
+def is_celestial_body_name(
+    name: Any,
+    star_system: str = "",
+    live_bodies: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Returns True if `name` matches a known or structural celestial body designation (ring, belt, planet, moon, star)."""
+    nm = re.sub(r"\s+", " ", str(name or "").strip())
+    if not nm or _CARRIER_CALLSIGN_ONLY_RE.match(nm):
+        return False
+    if isinstance(live_bodies, dict):
+        if nm.lower() in {str(k).strip().lower() for k in live_bodies}:
+            return True
+    if _BELT_CLUSTER_SUFFIX_RE.search(nm):
+        return True
+    if _STELLAR_BELT_SUFFIX_RE.search(nm):
+        return True
+    if _BODY_RING_SUFFIX_RE.search(nm):
+        return True
+    if _SINGLE_LETTER_RING_SUFFIX_RE.search(nm):
+        return True
+    sys_clean = re.sub(r"\s+", " ", str(star_system or "").strip())
+    if sys_clean:
+        nm_low = nm.lower()
+        sys_low = sys_clean.lower()
+        if nm_low == sys_low:
+            return True
+        if nm_low.startswith(sys_low + " "):
+            suffix = nm[len(sys_clean) + 1 :].strip()
+            if suffix and _SYSTEM_BODY_SUFFIX_RE.match(suffix):
+                return True
+    if _PROCEDURAL_BODY_NAME_RE.match(nm):
+        return True
+    return False
+
 _FACILITY_SUFFIX_RE = re.compile(
     r"\b([A-Z][a-zA-Z0-9'-]+(?:\s+[A-Z0-9][a-zA-Z0-9'-]+){0,3}\s+"
     r"(?:Station|City|Orbital|Port|Dock|Hub|Outpost|Settlement|Terminal|Gateway|Base|Enterprise|Ring|Citadel|Keep|Beacon|Depot|Prospect|Landing|Survey|Plant|Refinery|Installation|Carrier|Vision|Point|Reach|Works|Hold|Colony|Exchange|Market|Anchorage|Memorial|Observatory|Sanctuary|Haven|Bastion|Spire|Vista|Harbou?r|Relay|Platform|Starport))\b"
@@ -1328,6 +1435,9 @@ class AmbientRadioEngine:
             etype = "station"
         key = clean_name.lower()
         clean_sys = str(star_system or "").strip()
+        if etype in ("station", "settlement", "carrier"):
+            if is_non_station_body_type(station_type) or is_celestial_body_name(clean_name, clean_sys):
+                return
         idx = self._resolve_journal_indexer()
         db_rec: Optional[Dict[str, Any]] = None
         if not clean_sys and idx is not None and hasattr(idx, "lookup_entity"):
@@ -1487,17 +1597,23 @@ class AmbientRadioEngine:
         return name
 
     @staticmethod
-    def _is_settlement_or_station(station_type: str, station_name: str) -> bool:
+    def _is_settlement_or_station(
+        station_type: str,
+        station_name: str,
+        star_system: str = "",
+        live_bodies: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        nm = str(station_name or "").strip()
+        if not nm:
+            return False
+        if is_non_station_body_type(station_type):
+            return False
+        if is_celestial_body_name(nm, star_system=star_system, live_bodies=live_bodies):
+            return False
         st_type = str(station_type or "").strip().lower()
         if st_type:
-            return any(
-                tok in st_type
-                for tok in (
-                    "coriolis", "orbis", "ocellus", "outpost", "asteroid", "megaship",
-                    "settlement", "surface", "planetary", "crater", "bernal", "fleetcarrier", "station",
-                )
-            )
-        return bool(str(station_name or "").strip())
+            return any(tok in st_type for tok in _VALID_STATION_TYPE_TOKENS)
+        return True
 
     @staticmethod
     def match_owned_carrier(
@@ -1755,19 +1871,34 @@ class AmbientRadioEngine:
                 logger.debug("[AMBIENT_RADIO] system_intel lookup error for '%s': %s", clean_sys, exc)
 
             sys_low = clean_sys.lower()
+            ctx_live_bodies = ctx.get("live_bodies") if isinstance(ctx, dict) else None
             with self._lock:
                 for rec in self._entity_registry.values():
                     if not isinstance(rec, dict):
                         continue
                     etype = str(rec.get("entity_type") or "").lower()
                     rsys = str(rec.get("star_system") or "").strip().lower()
-                    if etype in ("station", "settlement", "carrier") and bool(rsys) and rsys == sys_low:
-                        _add(rec.get("entity_name"))
+                    rname = str(rec.get("entity_name") or "").strip()
+                    rst_type = str(rec.get("station_type") or "").strip()
+                    if (
+                        etype in ("station", "settlement", "carrier")
+                        and bool(rsys)
+                        and rsys == sys_low
+                        and not is_non_station_body_type(rst_type)
+                        and not is_celestial_body_name(rname, clean_sys, ctx_live_bodies)
+                    ):
+                        _add(rname)
 
         if clean_sys and isinstance(ctx, dict):
             ctx_sys = str(ctx.get("star_system") or "").strip().lower()
             ctx_station = str(ctx.get("station_name") or "").strip()
-            if ctx_sys == clean_sys.lower() and ctx_station:
+            ctx_station_type = str(ctx.get("station_type") or "").strip()
+            if (
+                ctx_sys == clean_sys.lower()
+                and ctx_station
+                and not is_non_station_body_type(ctx_station_type)
+                and not is_celestial_body_name(ctx_station, clean_sys, ctx.get("live_bodies"))
+            ):
                 with self._lock:
                     reg = self._entity_registry.get(ctx_station.lower())
                 reg_sys = str((reg or {}).get("star_system") or "").strip().lower()
@@ -2590,9 +2721,9 @@ class AmbientRadioEngine:
             return (1, 2)
         if "carrier" in st or "megaship" in st:
             return (1, 16)
-        if "planetary" in st or "crater" in st or "surface" in st:
+        if any(k in st for k in ("planetaryport", "planetaryoutpost", "planetarysettlement", "planetaryconstruction", "crater", "surface")):
             return (1, 12)
-        if any(k in st for k in ("orbis", "coriolis", "ocellus", "asteroid", "bernal", "starport")):
+        if any(k in st for k in ("orbis", "coriolis", "ocellus", "asteroidbase", "asteroid base", "bernal", "starport")):
             return (1, 45)
         return (1, 12)
 
@@ -3503,7 +3634,12 @@ class AmbientRadioEngine:
                 ctx["settlement_raid"] = _empty_settlement_raid()
                 ctx["docked"] = False
                 ctx["in_supercruise"] = False
-                ctx["at_station_instance"] = True
+                ctx["at_station_instance"] = self._is_settlement_or_station(
+                    st_type_undock,
+                    st_name_undock,
+                    star_system=str(ctx.get("star_system") or ""),
+                    live_bodies=ctx.get("live_bodies"),
+                )
                 ctx["station_wanted"] = False
                 ctx["station_active_fine"] = False
                 if st_name_undock:
@@ -3647,12 +3783,61 @@ class AmbientRadioEngine:
             return None
 
         if ev_low in ("supercruiseexit", "dockinggranted", "docked"):
-            body_type = _pick_field(raw_event, "BodyType")
-            raw_station_name = _pick_field(raw_event, "StationName") or (_pick_field(raw_event, "Body") if body_type.lower() == "station" else "")
-            st_name = raw_station_name or _pick_field(raw_event, "Body") or ctx.get("station_name", "")
-            st_type = _pick_field(raw_event, "StationType", "BodyType") or ctx.get("station_type", "")
-            mid = raw_event.get("MarketID") if raw_event.get("MarketID") is not None else ctx.get("market_id")
             cur_sys = _pick_field(raw_event, "StarSystem") or str(ctx.get("star_system") or "").strip() or snap_sys
+            if ev_low == "supercruiseexit":
+                body_type = _pick_field(raw_event, "BodyType")
+                explicit_st_name = _pick_field(raw_event, "StationName")
+                explicit_st_type = _pick_field(raw_event, "StationType")
+                body_name = _pick_field(raw_event, "Body")
+                if explicit_st_name:
+                    cand_name = explicit_st_name
+                    cand_type = explicit_st_type or (body_type if body_type.lower() == "station" else "")
+                elif body_type.lower() == "station" and body_name:
+                    cand_name = body_name
+                    cand_type = explicit_st_type or body_type
+                else:
+                    cand_name = ""
+                    cand_type = ""
+                is_valid_st = bool(
+                    cand_name
+                    and self._is_settlement_or_station(
+                        cand_type,
+                        cand_name,
+                        star_system=cur_sys,
+                        live_bodies=ctx.get("live_bodies"),
+                    )
+                )
+                if not is_valid_st:
+                    with self._lock:
+                        ctx["in_supercruise"] = False
+                        ctx["docked"] = False
+                        ctx["at_station_instance"] = False
+                        ctx["station_name"] = ""
+                        ctx["station_type"] = ""
+                        ctx["market_id"] = None
+                    return {"action": "context_updated", "event": ev_low}
+                raw_station_name = cand_name
+                st_name = cand_name
+                st_type = cand_type
+                prev_st_name = str(ctx.get("station_name") or "").strip()
+                if raw_event.get("MarketID") is not None:
+                    mid = raw_event.get("MarketID")
+                elif prev_st_name and prev_st_name.lower() == st_name.lower():
+                    mid = ctx.get("market_id")
+                else:
+                    mid = None
+            else:
+                raw_station_name = _pick_field(raw_event, "StationName")
+                st_name = raw_station_name or (ctx.get("station_name", "") if ctx.get("at_station_instance") else "")
+                st_type = _pick_field(raw_event, "StationType") or (ctx.get("station_type", "") if ctx.get("at_station_instance") else "")
+                mid = raw_event.get("MarketID") if raw_event.get("MarketID") is not None else ctx.get("market_id")
+                is_valid_st = self._is_settlement_or_station(
+                    st_type,
+                    st_name,
+                    star_system=cur_sys,
+                    live_bodies=ctx.get("live_bodies"),
+                )
+
             ev_st_fac_raw = raw_event.get("StationFaction")
             ev_st_fac = (
                 str(ev_st_fac_raw.get("Name") or "").strip()
@@ -3665,23 +3850,29 @@ class AmbientRadioEngine:
                 ctx["in_supercruise"] = False
                 if ev_low == "docked":
                     ctx["docked"] = True
-                    ctx["settlement_raid"] = _empty_settlement_raid(st_name)
+                    ctx["settlement_raid"] = _empty_settlement_raid(st_name if is_valid_st else "")
                     ctx["station_faction"] = ev_st_fac
                     ctx["station_allegiance"] = ev_st_alleg
                     ctx["station_government"] = ev_st_gov
                     ctx["station_wanted"] = bool(raw_event.get("Wanted", False))
                     ctx["station_active_fine"] = bool(raw_event.get("ActiveFine", False))
-                if st_name:
+                if is_valid_st:
                     ctx["station_name"] = st_name
-                if st_type:
-                    ctx["station_type"] = st_type
-                if mid is not None:
+                    if st_type:
+                        ctx["station_type"] = st_type
+                    elif ev_low == "supercruiseexit":
+                        ctx["station_type"] = ""
                     ctx["market_id"] = mid
-                ctx["at_station_instance"] = self._is_settlement_or_station(st_type, st_name)
+                    ctx["at_station_instance"] = True
+                else:
+                    ctx["station_name"] = ""
+                    ctx["station_type"] = ""
+                    ctx["market_id"] = None
+                    ctx["at_station_instance"] = False
                 if ev_low == "docked":
                     ctx["last_docked_station"] = {
-                        "station_name": st_name,
-                        "station_type": st_type,
+                        "station_name": st_name if is_valid_st else "",
+                        "station_type": st_type if is_valid_st else "",
                         "market_id": mid,
                         "star_system": cur_sys,
                         "station_faction": ev_st_fac,
@@ -3695,7 +3886,7 @@ class AmbientRadioEngine:
                         "controlling_faction": ctx.get("controlling_faction") or "",
                     }
 
-            if raw_station_name or (st_name and self._is_settlement_or_station(st_type, st_name)):
+            if is_valid_st:
                 self._register_entity(
                     raw_station_name or st_name,
                     self._classify_structure_type(st_type, raw_station_name or st_name, default="station"),
@@ -4539,8 +4730,14 @@ class AmbientRadioEngine:
         on `Docked` or `Undocked`, using Commander Name, Faction Reputation, and Crime status.
         """
         phase_low = str(phase or "docked").strip().lower()
-        sender = str(standing.get("station_name") or "Flight Control").strip()
+        sender = str(standing.get("station_name") or "").strip()
         station_type = str(standing.get("station_type") or "").strip()
+        if not self._is_settlement_or_station(
+            station_type,
+            sender,
+            star_system=str(standing.get("star_system") or "").strip(),
+        ):
+            return None
         allegiance = str(standing.get("station_allegiance") or standing.get("allegiance") or "").strip()
         facility_kind = str(standing.get("facility_kind") or "station").strip().lower()
         emit_channel = (
@@ -4799,7 +4996,19 @@ class AmbientRadioEngine:
         cmdr_name = self._resolve_commander_name(game_id, ctx)
         if cmdr_name:
             ctx["commander_name"] = cmdr_name
-        docked_or_station = bool(ctx.get("docked") or ctx.get("at_station_instance"))
+        st_name_ctx = str(ctx.get("station_name") or "").strip()
+        st_type_ctx = str(ctx.get("station_type") or "").strip()
+        cur_sys_ctx = str(ctx.get("star_system") or "").strip()
+        has_valid_station = bool(
+            st_name_ctx
+            and self._is_settlement_or_station(
+                st_type_ctx,
+                st_name_ctx,
+                star_system=cur_sys_ctx,
+                live_bodies=ctx.get("live_bodies"),
+            )
+        )
+        docked_or_station = bool((ctx.get("docked") or ctx.get("at_station_instance")) and has_valid_station)
         allegiance = ctx.get("allegiance") or ""
 
         mode = None
@@ -4848,8 +5057,8 @@ class AmbientRadioEngine:
                 emit_channel = carrier_kind
                 station_type_hint = ""
             else:
-                sender = ctx.get("station_name") or "Station Flight Control"
-                station_type_hint = ctx.get("station_type") or ""
+                sender = st_name_ctx
+                station_type_hint = st_type_ctx
                 with self._lock:
                     pad_num = self._pick_valid_pad(station_type_hint, sender, exclude_pad=self._last_chatter_pad)
                     self._last_chatter_pad = pad_num

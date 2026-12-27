@@ -307,6 +307,33 @@ _STATION_SIGNAL_TYPES = (
 )
 
 
+_NON_STATION_BODY_TYPES = frozenset({
+    "null",
+    "none",
+    "star",
+    "planet",
+    "moon",
+    "planetaryring",
+    "stellarring",
+    "ring",
+    "asteroidcluster",
+    "beltcluster",
+    "smallbody",
+    "barycentre",
+    "barycenter",
+    "comet",
+})
+
+
+def _is_non_station_body_type(station_type: str = "") -> bool:
+    norm = re.sub(r"[\s_-]+", "", str(station_type or "").strip().lower())
+    if not norm:
+        return False
+    if norm in _NON_STATION_BODY_TYPES:
+        return True
+    return any(tok in norm for tok in ("ring", "cluster", "belt"))
+
+
 def classify_ed_entity_type(station_type: str = "", name: str = "", default: str = "station") -> str:
     """
     Classifies an Elite Dangerous entity into `'carrier'`, `'settlement'`, `'station'`,
@@ -710,6 +737,16 @@ class JournalIndexer:
                     ("is_new_system", "INTEGER DEFAULT 0"),
                 ),
             )
+            conn.execute(
+                """
+                DELETE FROM entity_registry
+                WHERE entity_type IN ('station', 'settlement', 'carrier')
+                  AND LOWER(TRIM(station_type)) IN (
+                      'planetaryring', 'stellarring', 'ring', 'asteroidcluster', 'beltcluster',
+                      'planet', 'star', 'moon', 'smallbody', 'barycentre', 'barycenter', 'null', 'comet'
+                  )
+                """
+            )
             conn.commit()
 
     @staticmethod
@@ -836,6 +873,8 @@ class JournalIndexer:
             etype = "station"
         key = clean_name.lower()
         st_type = str(station_type or "").strip()
+        if etype in ("station", "settlement", "carrier") and _is_non_station_body_type(st_type):
+            return False
         sys_name = str(star_system or "").strip()
         mid_val: Optional[int]
         try:

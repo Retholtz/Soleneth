@@ -47,7 +47,7 @@ CALLOUT_TOGGLES: List[Dict[str, Any]] = [
         "label": "Mining Prospector Callouts",
         "icon": "⛏️",
         "default": True,
-        "description": "Alerts on core motherlodes, high-percentage valuable ores (>=15%), and depleted asteroids.",
+        "description": "Alerts on core motherlodes, high-percentage valuable ores (>=15%) with material content level (Low/Medium/High), and depleted asteroids.",
     },
     {
         "key": "bgs_powerplay",
@@ -313,6 +313,33 @@ def haversine_distance_m(
     a = min(1.0, max(0.0, a))
     c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
     return r * c
+
+
+def _parse_asteroid_material_content(ev: Dict[str, Any]) -> str:
+    """
+    Parses Elite Dangerous ProspectedAsteroid material content level into
+    'Low', 'Medium', or 'High'. Prefers locale-independent raw `Content` tokens
+    (e.g. `$AsteroidMaterialContent_High;`) before falling back to `Content_Localised`.
+    """
+    raw_token = str(ev.get("Content") or "").strip().lower()
+    if raw_token and "depleted" not in raw_token:
+        if "_high" in raw_token:
+            return "High"
+        if "_medium" in raw_token:
+            return "Medium"
+        if "_low" in raw_token:
+            return "Low"
+
+    localised = str(ev.get("Content_Localised") or "").strip().lower()
+    if localised and "depleted" not in localised:
+        if re.search(r"\bhigh\b", localised):
+            return "High"
+        if re.search(r"\bmedium\b", localised):
+            return "Medium"
+        if re.search(r"\blow\b", localised):
+            return "Low"
+
+    return ""
 
 
 def _safe_float(val: Any) -> Optional[float]:
@@ -1782,8 +1809,12 @@ class EliteCalloutsEngine:
             ore_str = ", ".join(f"{int(round(pct))}% {name}" for pct, name in matches)
             parts.append(ore_str)
 
+        material_content = _parse_asteroid_material_content(ev)
+        if material_content:
+            parts.append(f"Material Content: {material_content}")
+
         msg = f"Prospector report: {'; '.join(parts)}."
-        dedup_sig = f"{core_display}:{','.join(f'{n}:{int(round(p))}' for p, n in matches)}"
+        dedup_sig = f"{core_display}:{','.join(f'{n}:{int(round(p))}' for p, n in matches)}:{material_content.lower()}"
         return self._emit_callout(
             game_id=game_id,
             category="mining_prospector",

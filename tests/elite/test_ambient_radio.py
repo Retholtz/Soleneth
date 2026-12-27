@@ -3011,6 +3011,243 @@ class TestAmbientRadio(unittest.TestCase):
         self.assertNotIn("surface winds", callout.lower())
         self.assertNotIn("watch your descent", callout.lower())
 
+    def test_supercruise_exit_non_station_bodies_never_become_stations(self):
+        fake_eng = _FakeEngine()
+        tts_mgr = TTSManager(engine=fake_eng, post_speech_delay_sec=0.05)
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "history.db")
+            indexer = JournalIndexer(db_path=db_path, journal_dir=os.path.join(tmp, "journals"))
+            try:
+                self.gm.set_ambient_radio_settings(
+                    "elite_dangerous_64",
+                    frequency="moderate",
+                    station_enabled=True,
+                    npc_enabled=True,
+                    bandpass_filter=False,
+                )
+                radio = AmbientRadioEngine(
+                    self.gm,
+                    engine=fake_eng,
+                    tts_manager=tts_mgr,
+                    journal_indexer=indexer,
+                    llm_generator=lambda p, m: "Cleared for pad five, Commander.",
+                    tts_synthesizer=lambda *a: _make_pcm_sine(700.0, duration_sec=0.05),
+                    start_loop=False,
+                )
+                radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "Location",
+                    {"event": "Location", "StarSystem": "Col 285 Sector ZK-O d6-149", "Docked": False},
+                )
+
+                # 1. PlanetaryRing exit (exact user bug report) clears station context and never emits station ATC
+                ring_name = "Col 285 Sector ZK-O d6-149 2 A Ring"
+                radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "SupercruiseExit",
+                    {
+                        "event": "SupercruiseExit",
+                        "StarSystem": "Col 285 Sector ZK-O d6-149",
+                        "Body": ring_name,
+                        "BodyType": "PlanetaryRing",
+                    },
+                )
+                ctx = radio._get_ctx("elite_dangerous_64")
+                self.assertFalse(ctx["at_station_instance"])
+                self.assertEqual(ctx["station_name"], "")
+                self.assertEqual(ctx["station_type"], "")
+                self.assertIsNone(indexer.lookup_entity(ring_name))
+                self.assertNotIn(ring_name.lower(), radio._entity_registry)
+
+                tick = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+                self.assertIsNotNone(tick)
+                self.assertEqual(tick["channel"], "npc")
+                self.assertNotIn("Station -", tick.get("speaker_label", ""))
+                tts_mgr.preempt_ambient("ptt")
+
+                # 2. Other non-station BodyTypes clear any prior station context and stay out of entity_registry
+                for btype, bname in (
+                    ("AsteroidCluster", "Col 285 Sector ZK-O d6-149 A Belt Cluster 1"),
+                    ("Planet", "Col 285 Sector ZK-O d6-149 2"),
+                    ("Star", "Col 285 Sector ZK-O d6-149"),
+                    ("Null", "Col 285 Sector ZK-O d6-149 2 a"),
+                    ("StellarRing", "Col 285 Sector ZK-O d6-149 A A Ring"),
+                ):
+                    # Seed a real station first to verify the subsequent non-station drop clears it
+                    radio.handle_telemetry_event(
+                        "elite_dangerous_64",
+                        "SupercruiseExit",
+                        {
+                            "event": "SupercruiseExit",
+                            "StarSystem": "Col 285 Sector ZK-O d6-149",
+                            "Body": "Baird Ring",
+                            "BodyType": "Station",
+                        },
+                    )
+                    self.assertTrue(ctx["at_station_instance"])
+                    self.assertEqual(ctx["station_name"], "Baird Ring")
+
+                    radio.handle_telemetry_event(
+                        "elite_dangerous_64",
+                        "SupercruiseExit",
+                        {
+                            "event": "SupercruiseExit",
+                            "StarSystem": "Col 285 Sector ZK-O d6-149",
+                            "Body": bname,
+                            "BodyType": btype,
+                        },
+                    )
+                    self.assertFalse(ctx["at_station_instance"], f"Failed to clear for {btype}")
+                    self.assertEqual(ctx["station_name"], "", f"Failed to clear station_name for {btype}")
+                    self.assertEqual(ctx["station_type"], "", f"Failed to clear station_type for {btype}")
+                    self.assertIsNone(indexer.lookup_entity(bname), f"Polluted entity_registry for {btype}")
+
+                # 3. Genuine station with 'Ring' in its name STILL works properly
+                radio.handle_telemetry_event(
+                    "elite_dangerous_64",
+                    "SupercruiseExit",
+                    {
+                        "event": "SupercruiseExit",
+                        "StarSystem": "Col 285 Sector ZK-O d6-149",
+                        "Body": "Baird Ring",
+                        "BodyType": "Station",
+                    },
+                )
+                self.assertTrue(ctx["at_station_instance"])
+                self.assertEqual(ctx["station_name"], "Baird Ring")
+                self.assertIsNotNone(indexer.lookup_entity("Baird Ring"))
+
+                tick_st = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+                self.assertIsNotNone(tick_st)
+                self.assertEqual(tick_st["channel"], "station")
+                self.assertEqual(tick_st["speaker_label"], "Station - Baird Ring")
+                tts_mgr.preempt_ambient("ptt")
+
+                # 4. Defense-in-depth: forced bad ctx refuses station mode and transition callout returns None
+                for bad_name, bad_type in (
+                    ("Col 285 Sector ZK-O d6-149 2 A Ring", "PlanetaryRing"),
+                    ("Sol 3", ""),
+                    ("", "Coriolis"),
+                ):
+                    ctx["at_station_instance"] = True
+                    ctx["docked"] = False
+                    ctx["star_system"] = "Sol" if bad_name == "Sol 3" else "Col 285 Sector ZK-O d6-149"
+                    ctx["station_name"] = bad_name
+                    ctx["station_type"] = bad_type
+                    tick_def = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+                    self.assertIsNotNone(tick_def)
+                    self.assertEqual(tick_def["channel"], "npc", f"Leaked station mode for {bad_name!r}/{bad_type!r}")
+                    tts_mgr.preempt_ambient("ptt")
+
+                    self.assertIsNone(
+                        radio.trigger_station_transition_callout(
+                            "elite_dangerous_64",
+                            "docked",
+                            {
+                                "station_name": bad_name,
+                                "station_type": bad_type,
+                                "star_system": ctx["star_system"],
+                            },
+                            dispatch_async=False,
+                        )
+                    )
+
+                radio.stop()
+            finally:
+                indexer.stop()
+                tts_mgr.stop()
+
+    def test_journal_indexer_rejects_and_purges_non_station_entities(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "history.db")
+            j_dir = os.path.join(tmp, "journals")
+            indexer = JournalIndexer(db_path=db_path, journal_dir=j_dir)
+            try:
+                # 1. register_entity rejects PlanetaryRing and AsteroidCluster
+                self.assertFalse(
+                    indexer.register_entity(
+                        "Col 285 Sector ZK-O d6-149 2 A Ring",
+                        "station",
+                        star_system="Col 285 Sector ZK-O d6-149",
+                        station_type="PlanetaryRing",
+                        source_event="SupercruiseExit",
+                    )
+                )
+                self.assertFalse(
+                    indexer.register_entity(
+                        "Col 285 Sector ZK-O d6-149 A Belt Cluster 1",
+                        "station",
+                        star_system="Col 285 Sector ZK-O d6-149",
+                        station_type="AsteroidCluster",
+                        source_event="SupercruiseExit",
+                    )
+                )
+                self.assertIsNone(indexer.lookup_entity("Col 285 Sector ZK-O d6-149 2 A Ring"))
+                self.assertIsNone(indexer.lookup_entity("Col 285 Sector ZK-O d6-149 A Belt Cluster 1"))
+
+                # 2. Seed a polluted PlanetaryRing row + valid station directly into SQLite
+                with indexer._lock:
+                    indexer._conn.execute(
+                        "INSERT INTO entity_registry (entity_key, entity_name, entity_type, station_type, star_system, source_event) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            "col 285 sector zk-o d6-149 2 a ring",
+                            "Col 285 Sector ZK-O d6-149 2 A Ring",
+                            "station",
+                            "PlanetaryRing",
+                            "Col 285 Sector ZK-O d6-149",
+                            "SupercruiseExit",
+                        ),
+                    )
+                    indexer._conn.execute(
+                        "INSERT INTO entity_registry (entity_key, entity_name, entity_type, station_type, star_system, source_event) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            "baird ring",
+                            "Baird Ring",
+                            "station",
+                            "Orbis",
+                            "Sol",
+                            "Docked",
+                        ),
+                    )
+                    indexer._conn.commit()
+            finally:
+                indexer.stop()
+
+            # 3. Reopening JournalIndexer auto-purges polluted PlanetaryRing row while preserving Baird Ring
+            indexer2 = JournalIndexer(db_path=db_path, journal_dir=j_dir)
+            try:
+                self.assertIsNone(indexer2.lookup_entity("Col 285 Sector ZK-O d6-149 2 A Ring"))
+                kept = indexer2.lookup_entity("Baird Ring")
+                self.assertIsNotNone(kept)
+                self.assertEqual(kept["entity_name"], "Baird Ring")
+            finally:
+                indexer2.stop()
+
+    def test_celestial_body_name_and_station_helpers_edge_cases(self):
+        self.assertTrue(_ambient_mod.is_non_station_body_type("PlanetaryRing"))
+        self.assertTrue(_ambient_mod.is_non_station_body_type("AsteroidCluster"))
+        self.assertTrue(_ambient_mod.is_non_station_body_type("StellarRing"))
+        self.assertTrue(_ambient_mod.is_non_station_body_type("Planet"))
+        self.assertTrue(_ambient_mod.is_non_station_body_type("Star"))
+        self.assertTrue(_ambient_mod.is_non_station_body_type("Null"))
+        self.assertFalse(_ambient_mod.is_non_station_body_type("Orbis"))
+        self.assertFalse(_ambient_mod.is_non_station_body_type("Coriolis"))
+        self.assertFalse(_ambient_mod.is_non_station_body_type("AsteroidBase"))
+        self.assertFalse(_ambient_mod.is_non_station_body_type("FleetCarrier"))
+        self.assertFalse(_ambient_mod.is_non_station_body_type("OnFootSettlement"))
+
+        self.assertTrue(_ambient_mod.is_celestial_body_name("Col 285 Sector ZK-O d6-149 2 A Ring", "Col 285 Sector ZK-O d6-149"))
+        self.assertTrue(_ambient_mod.is_celestial_body_name("Saturn A Ring", "Sol"))
+        self.assertTrue(_ambient_mod.is_celestial_body_name("Sol 3", "Sol"))
+        self.assertTrue(_ambient_mod.is_celestial_body_name("Sol A Belt Cluster 2", "Sol"))
+        self.assertTrue(_ambient_mod.is_celestial_body_name("Col 285 Sector ZK-O d6-149 2"))
+        self.assertFalse(_ambient_mod.is_celestial_body_name("Baird Ring", "Sol"))
+        self.assertFalse(_ambient_mod.is_celestial_body_name("Whitson Ring", "Sol"))
+        self.assertFalse(_ambient_mod.is_celestial_body_name("Orbital Construction Site: Col 285 Sector ZK-O d6-149 2", "Col 285 Sector ZK-O d6-149"))
+        self.assertFalse(_ambient_mod.is_celestial_body_name("SQD-777", "Sol"))
+
 
 if __name__ == "__main__":
     unittest.main()
