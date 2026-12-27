@@ -51,8 +51,8 @@ SUBSYSTEM_CATALOG: Tuple[Dict[str, Any], ...] = (
         "display_name": "Thrusters",
         "preferred_direction": "prev",
         "aliases": ("thrusters", "thruster", "drives", "drive", "engines", "engine", "main thrusters"),
-        "localised_tokens": ("thrusters", "drives"),
-        "raw_tokens": ("engine",),
+        "localised_tokens": ("thrusters", "drives", "drive"),
+        "raw_tokens": ("engine", "_drive_"),
     },
     {
         "key": "power_distributor",
@@ -464,9 +464,13 @@ def _matches_subsystem(spec: Dict[str, Any], localised: str, raw: str) -> bool:
 
 def _subsystem_matches_spec(spec: Dict[str, Any], localised: str, raw: str) -> bool:
     key = str(spec.get("key") or "")
+    loc_low = str(localised or "").strip().lower()
+    raw_low = str(raw or "").strip().lower()
     if key == "cannon":
-        loc_low = str(localised or "").strip().lower()
         if "multi-cannon" in loc_low or "multicannon" in loc_low or "fragment cannon" in loc_low or "frag cannon" in loc_low:
+            return False
+    if key == "thrusters":
+        if "frame shift" in loc_low or "hyperdrive" in raw_low or "fsd" in loc_low or "fsd" in raw_low:
             return False
     return _matches_subsystem(spec, localised, raw)
 
@@ -488,8 +492,8 @@ def _default_key_sender(key: str, modifiers: List[str]) -> bool:
     import tools.os_controls as os_controls
 
     if modifiers:
-        return bool(os_controls.send_directinput_combo(modifiers, key, hold_duration=0.035))
-    return bool(os_controls.send_directinput_key(key, duration_sec=0.035))
+        return bool(os_controls.send_directinput_combo(modifiers, key, hold_duration=0.045))
+    return bool(os_controls.send_directinput_key(key, duration_sec=0.045))
 
 
 class SubsystemTargeter:
@@ -585,8 +589,8 @@ class SubsystemTargeter:
         telemetry_adapter: Any = None,
         key_sender: Optional[Callable[[str, List[str]], bool]] = None,
         max_steps: int = 28,
-        per_step_timeout_sec: float = 0.45,
-        total_timeout_sec: float = 4.5,
+        per_step_timeout_sec: float = 1.25,
+        total_timeout_sec: float = 15.0,
     ) -> Dict[str, Any]:
         """
         Cycles target subsystems in Elite Dangerous until `spec_or_name` is locked.
@@ -661,7 +665,7 @@ class SubsystemTargeter:
 
         if telemetry_adapter is not None and callable(getattr(telemetry_adapter, "request_fast_poll", None)):
             try:
-                telemetry_adapter.request_fast_poll(duration_sec=float(total_timeout_sec) + 0.5)
+                telemetry_adapter.request_fast_poll(duration_sec=float(total_timeout_sec) + 1.0)
             except Exception:
                 pass
 
@@ -669,8 +673,17 @@ class SubsystemTargeter:
         started_with_sub = bool(cur_loc or cur_raw)
         initial_norm = _norm_sub_id(cur_loc, cur_raw)
         empty_wraps = 0
-        consecutive_timeouts = 0
         step_cap = max(1, int(max_steps or 28))
+
+        logger.info(
+            "[SUBSYSTEM] Seeking '%s' via '%s' (bind=%s%s, start='%s'/%s).",
+            display_name,
+            chosen_dir,
+            ("+".join(bind_mods) + "+") if bind_mods else "",
+            bind_key,
+            cur_loc or "",
+            cur_raw or "",
+        )
 
         with self._cond:
             self._seek_generation += 1
@@ -679,6 +692,12 @@ class SubsystemTargeter:
         for step in range(1, step_cap + 1):
             elapsed = time.monotonic() - t_start
             if elapsed >= total_timeout_sec:
+                logger.info(
+                    "[SUBSYSTEM] Timeout seeking '%s' after %d step(s) (%.2fs).",
+                    display_name,
+                    step - 1,
+                    elapsed,
+                )
                 return {
                     "ok": False,
                     "status": "timeout",
@@ -725,26 +744,38 @@ class SubsystemTargeter:
                     }
 
                 if self._event_seq <= prev_seq:
-                    consecutive_timeouts += 1
-                    if consecutive_timeouts >= 2:
-                        return {
-                            "ok": False,
-                            "status": "no_response",
-                            "message": f"No subsystem telemetry response from game while seeking {display_name}.",
-                            "steps": step,
-                            "direction": chosen_dir,
-                            "elapsed_ms": int((time.monotonic() - t_start) * 1000),
-                        }
-                    continue
+                    elapsed_ms = int((time.monotonic() - t_start) * 1000)
+                    logger.info(
+                        "[SUBSYSTEM] No telemetry response seeking '%s' at step %d (%dms) — aborting to avoid overshoot.",
+                        display_name,
+                        step,
+                        elapsed_ms,
+                    )
+                    return {
+                        "ok": False,
+                        "status": "no_response",
+                        "message": f"No subsystem telemetry response from game while seeking {display_name}.",
+                        "steps": step,
+                        "direction": chosen_dir,
+                        "elapsed_ms": elapsed_ms,
+                    }
 
-                consecutive_timeouts = 0
                 locked_now = self._target_locked
                 scan_now = self._scan_stage
                 loc_now = self._subsystem_localised
                 raw_now = self._subsystem_raw
                 health_now = self._subsystem_health
 
+            logger.debug(
+                "[SUBSYSTEM] Step %d -> loc='%s' raw='%s' hp=%s",
+                step,
+                loc_now,
+                raw_now,
+                health_now,
+            )
+
             if not locked_now:
+                logger.info("[SUBSYSTEM] Target lost seeking '%s' at step %d.", display_name, step)
                 return {
                     "ok": False,
                     "status": "target_lost",
@@ -755,6 +786,7 @@ class SubsystemTargeter:
                 }
 
             if scan_now is not None and scan_now < 3 and not loc_now and not raw_now:
+                logger.info("[SUBSYSTEM] Scan incomplete seeking '%s' at step %d.", display_name, step)
                 return {
                     "ok": False,
                     "status": "scan_incomplete",
@@ -765,6 +797,14 @@ class SubsystemTargeter:
                 }
 
             if _subsystem_matches_spec(spec, loc_now, raw_now):
+                elapsed_ms = int((time.monotonic() - t_start) * 1000)
+                logger.info(
+                    "[SUBSYSTEM] Locked '%s' (hp=%s) in %d step(s) (%dms).",
+                    loc_now or display_name,
+                    health_now,
+                    step,
+                    elapsed_ms,
+                )
                 return {
                     "ok": True,
                     "status": "targeted",
@@ -772,7 +812,7 @@ class SubsystemTargeter:
                     "health_pct": round(health_now, 1) if health_now is not None else None,
                     "steps": step,
                     "direction": chosen_dir,
-                    "elapsed_ms": int((time.monotonic() - t_start) * 1000),
+                    "elapsed_ms": elapsed_ms,
                 }
 
             cur_norm = _norm_sub_id(loc_now, raw_now)

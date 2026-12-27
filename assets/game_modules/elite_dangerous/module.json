@@ -3978,7 +3978,7 @@
       ]
     },
     "take us out": {
-      "description": "Select and activate Auto Launch (or Launch) on the station/carrier menu using synced UI keybinds + Vision verification",
+      "description": "Reset station/carrier main menu cursor to top (UI_Up x3), move down 2 to Auto Launch/Launch (UI_Down x2), and activate (UI_Select/Space)",
       "condition": "state.docked",
       "condition_skip_ack": "We are not currently docked at a station or carrier.",
       "ack": "Engaging launch sequence, Commander.",
@@ -3992,11 +3992,30 @@
       "sync": true,
       "steps": [
         {
-          "action": "ui_task",
-          "goal": "On the station or carrier main menu, select and activate Auto Launch (or Launch if Auto Launch is unavailable) to undock. Use ONLY Arrow keys (Up/Down) and Space — NEVER press number keys (1/2/3/4) or W/A/S/D",
-          "preferred_input": "keyboard",
-          "max_steps": 5,
-          "abort_if_not_found": true
+          "action": "trigger_bind",
+          "phrase": "UI_Up",
+          "fallback_key": "up",
+          "repeat": 3,
+          "hold_ms": 80,
+          "interval_ms": 140,
+          "delay_ms": 180
+        },
+        {
+          "action": "trigger_bind",
+          "phrase": "UI_Down",
+          "fallback_key": "down",
+          "repeat": 2,
+          "hold_ms": 80,
+          "interval_ms": 140,
+          "delay_ms": 180
+        },
+        {
+          "action": "trigger_bind",
+          "phrase": "UI_Select",
+          "fallback_key": "space",
+          "repeat": 1,
+          "hold_ms": 80,
+          "delay_ms": 150
         }
       ]
     },

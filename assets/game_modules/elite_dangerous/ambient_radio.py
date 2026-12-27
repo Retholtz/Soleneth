@@ -24,6 +24,19 @@ import threading
 import time
 from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
 
+from .bgs_chatter import (
+    COMMS_EXCHANGE_COOLDOWN_SEC,
+    COMMS_EXCHANGE_PROB,
+    SUPERCRUISE_FACILITY_DISTRESS_PROB,
+    build_comms_exchange_prompt,
+    build_galactic_directive_clause,
+    build_supercruise_facility_distress_prompt,
+    extract_galactic_signals,
+    parse_comms_exchange_response,
+    pick_distress_facility,
+    select_galactic_chatter_context,
+    synthesize_bgs_ship_candidate,
+)
 from .cargo_classifier import analyze_cargo_manifest
 from .plotter import is_elite_dangerous_game
 from core.logger import get_logger
@@ -1386,6 +1399,9 @@ class AmbientRadioEngine:
         self._pop_culture_cameo_prob: float = POP_CULTURE_CAMEO_PROB
         self._pop_culture_cameo_cooldown_sec: float = POP_CULTURE_CAMEO_COOLDOWN_SEC
         self._last_pop_culture_cameo_ts: float = 0.0
+        self._comms_exchange_prob: float = COMMS_EXCHANGE_PROB
+        self._comms_exchange_cooldown_sec: float = COMMS_EXCHANGE_COOLDOWN_SEC
+        self._last_comms_exchange_ts: float = 0.0
         self._recent_pop_culture_cameos: Deque[str] = collections.deque(maxlen=40)
         self._recent_radio_lines: Deque[str] = collections.deque(maxlen=30)
         self._recent_npc_facilities: Deque[str] = collections.deque(maxlen=8)
@@ -1529,6 +1545,8 @@ class AmbientRadioEngine:
                     "security": "",
                     "controlling_faction": "",
                     "system_factions": [],
+                    "system_conflicts": [],
+                    "system_powerplay": {},
                     "superpower_reputation": {},
                     "station_name": "",
                     "station_type": "",
@@ -1764,7 +1782,10 @@ class AmbientRadioEngine:
     def synthesize_local_ship(
         system_ctx: Dict[str, Any],
         recent_roles: Optional[List[str]] = None,
+        galactic_ctx: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        if isinstance(galactic_ctx, dict) and galactic_ctx.get("kind"):
+            return synthesize_bgs_ship_candidate(galactic_ctx, recent_roles=recent_roles)
         economy = str(system_ctx.get("economy") or "").lower()
         security = str(system_ctx.get("security") or "").lower()
         allegiance = str(system_ctx.get("allegiance") or "Independent")
@@ -1914,6 +1935,88 @@ class AmbientRadioEngine:
                     _add(ctx_station)
 
         return facilities
+
+    def _get_established_system_facility_records(
+        self,
+        star_system: str,
+        ctx: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Returns structured station/settlement/carrier records for `star_system`."""
+        clean_sys = str(star_system or "").strip()
+        seen: set = set()
+        records: List[Dict[str, Any]] = []
+
+        def _add_rec(name: Any, st_type: Any = "", is_settlement: Optional[bool] = None) -> None:
+            nm = str(name or "").strip()
+            if not nm:
+                return
+            low = nm.lower()
+            if low in seen:
+                return
+            t_str = str(st_type or "").strip()
+            if is_non_station_body_type(t_str) or is_celestial_body_name(
+                nm,
+                clean_sys,
+                ctx.get("live_bodies") if isinstance(ctx, dict) else None,
+            ):
+                return
+            seen.add(low)
+            t_low = t_str.lower()
+            is_carr = (
+                "carrier" in t_low
+                or bool(_CARRIER_CALLSIGN_ONLY_RE.match(nm))
+            )
+            if is_settlement is None:
+                is_set = self._is_settlement_type(t_str, nm)
+            else:
+                is_set = bool(is_settlement)
+            records.append({
+                "name": nm,
+                "type": t_str or ("Settlement" if is_set else "Station"),
+                "is_settlement": is_set,
+                "is_carrier": is_carr,
+            })
+
+        if clean_sys:
+            try:
+                from .system_intel import get_ed_system_intel_manager
+                intel_mgr = get_ed_system_intel_manager()
+                intel = intel_mgr.get_cached_system_intel(clean_sys)
+                if isinstance(intel, dict):
+                    for st in (intel.get("stations") or []):
+                        if isinstance(st, dict):
+                            _add_rec(
+                                st.get("name"),
+                                st.get("type") or "",
+                                is_settlement=bool(st.get("is_settlement")),
+                            )
+                else:
+                    intel_mgr.precache_system(clean_sys)
+            except Exception as exc:
+                logger.debug("[AMBIENT_RADIO] system_intel records error for '%s': %s", clean_sys, exc)
+
+            sys_low = clean_sys.lower()
+            with self._lock:
+                for rec in self._entity_registry.values():
+                    if not isinstance(rec, dict):
+                        continue
+                    etype = str(rec.get("entity_type") or "").lower()
+                    rsys = str(rec.get("star_system") or "").strip().lower()
+                    if etype in ("station", "settlement", "carrier") and rsys == sys_low:
+                        _add_rec(
+                            rec.get("entity_name"),
+                            rec.get("station_type") or ("Settlement" if etype == "settlement" else "Station"),
+                            is_settlement=(etype == "settlement"),
+                        )
+
+        if clean_sys and isinstance(ctx, dict):
+            ctx_sys = str(ctx.get("star_system") or "").strip().lower()
+            ctx_station = str(ctx.get("station_name") or "").strip()
+            ctx_station_type = str(ctx.get("station_type") or "").strip()
+            if ctx_sys == clean_sys.lower() and ctx_station:
+                _add_rec(ctx_station, ctx_station_type)
+
+        return records
 
     def _get_foreign_system_facilities(
         self,
@@ -2466,7 +2569,11 @@ class AmbientRadioEngine:
         )
 
     @staticmethod
-    def build_npc_chatter_prompt(vessel: Dict[str, Any], system_ctx: Dict[str, Any]) -> str:
+    def build_npc_chatter_prompt(
+        vessel: Dict[str, Any],
+        system_ctx: Dict[str, Any],
+        galactic_ctx: Optional[Dict[str, Any]] = None,
+    ) -> str:
         pilot = vessel.get("pilot_name") or "Unknown Pilot"
         ship = vessel.get("ship_type") or "vessel"
         faction = vessel.get("faction") or system_ctx.get("allegiance") or "Independent"
@@ -2503,12 +2610,14 @@ class AmbientRadioEngine:
             if recent_lines
             else ""
         )
+        galactic_clause = build_galactic_directive_clause(galactic_ctx, system_name) if galactic_ctx else ""
         return (
             f"Write ONE realistic, original 1-2 sentence over-the-air ship-to-ship or traffic-control radio transmission "
             f"spoken by pilot '{pilot}' flying a {ship} ({faction}{status_hint}) in Elite Dangerous system {system_name} "
             f"(economy: {economy}, security: {security}). "
             f"Examples: {examples}. "
             f"{flavor_clause}"
+            f"{galactic_clause}"
             f"{facility_rule} "
             f"{body_rule}"
             f"{cmdr_rule}"
@@ -2804,7 +2913,10 @@ class AmbientRadioEngine:
         return random.choice(candidates)
 
     @staticmethod
-    def build_station_chatter_prompt(system_ctx: Dict[str, Any]) -> str:
+    def build_station_chatter_prompt(
+        system_ctx: Dict[str, Any],
+        galactic_ctx: Optional[Dict[str, Any]] = None,
+    ) -> str:
         station = system_ctx.get("station_name") or "Local Port"
         st_type = system_ctx.get("station_type") or "Starport"
         allegiance = system_ctx.get("allegiance") or "Independent"
@@ -2840,9 +2952,11 @@ class AmbientRadioEngine:
             if recent_lines
             else ""
         )
+        galactic_clause = build_galactic_directive_clause(galactic_ctx, system_name) if galactic_ctx else ""
         return (
             f"Write ONE crisp, immersive 1-2 sentence ambient station radio broadcast from {station} "
             f"({st_type}, {allegiance} allegiance in {system_name}) covering a {angle}. "
+            f"{galactic_clause}"
             f"Valid landing pads at this facility are Pads {lo}-{hi} "
             f"(if mentioning a pad, use Pad {pad_num} or another pad strictly within {lo}-{hi}; NEVER mention a pad outside {lo}-{hi}).{slot_rule}{env_rule} "
             f"{avoid_radio}"
@@ -3259,6 +3373,184 @@ class AmbientRadioEngine:
             return None
         return self.parse_pop_culture_cameo_response(raw)
 
+    def _generate_comms_exchange(self, prompt: str, max_tokens: int = 360) -> Optional[Tuple[str, str]]:
+        raw, _ = self._call_flash_lite(
+            prompt,
+            max_tokens=max_tokens,
+            temperature=0.85,
+            json_mode=True,
+            sub_feature="comms_exchange",
+        )
+        if not raw:
+            return None
+        return parse_comms_exchange_response(raw)
+
+    def _select_distinct_voice(
+        self,
+        sender: str,
+        allegiance: str,
+        exclude_voice: str,
+    ) -> Tuple[str, str]:
+        """Selects a voice for Turn 2 guaranteed (best-effort) to differ from `exclude_voice`."""
+        selector = self.tts_manager.voice_selector
+        voice_name, accent = selector.select_voice(sender, allegiance=allegiance)
+        excl_low = str(exclude_voice or "").strip().lower()
+        if not excl_low or str(voice_name or "").strip().lower() != excl_low:
+            return voice_name, accent
+        for _ in range(6):
+            try:
+                v_try, a_try = selector.select_voice(sender, allegiance=allegiance, force_random=True)
+            except TypeError:
+                break
+            if str(v_try or "").strip().lower() != excl_low:
+                return v_try, a_try
+        for g_try in ("female", "male"):
+            try:
+                v_try, a_try = selector.select_voice(
+                    sender,
+                    allegiance=allegiance,
+                    force_random=True,
+                    gender=g_try,
+                )
+            except TypeError:
+                break
+            if str(v_try or "").strip().lower() != excl_low:
+                return v_try, a_try
+        return voice_name, accent
+
+    def _resolve_bgs_snapshot(self, ctx: Dict[str, Any]) -> Dict[str, Any]:
+        if self.bgs_tracker is not None and hasattr(self.bgs_tracker, "get_state_snapshot"):
+            try:
+                snap = self.bgs_tracker.get_state_snapshot()
+                if isinstance(snap, dict):
+                    return snap
+            except Exception:
+                pass
+        return {}
+
+    def _build_exchange_partner(
+        self,
+        speaker_a: Dict[str, Any],
+        ctx: Dict[str, Any],
+        galactic_ctx: Optional[Dict[str, Any]],
+        *,
+        is_facility_a: bool = False,
+    ) -> Dict[str, Any]:
+        """Constructs a contextually matched second speaker for a two-way Comms Exchange."""
+        kind = str((galactic_ctx or {}).get("kind") or "")
+        cat = str((galactic_ctx or {}).get("category") or "")
+        alleg_default = str(ctx.get("allegiance") or "Independent")
+
+        if kind == "conflict":
+            detail = (galactic_ctx or {}).get("conflict_detail") or {}
+            speaking_fac = str(detail.get("speaking_faction") or speaker_a.get("faction") or "")
+            rival_fac = str(detail.get("rival_faction") or "Rival Forces")
+            mom = str(detail.get("momentum") or "tied")
+            is_elec = bool(detail.get("is_election"))
+            if is_elec:
+                opp_ship = synthesize_bgs_ship_candidate(
+                    {**galactic_ctx, "faction_name": rival_fac},
+                    recent_roles=[str(speaker_a.get("role") or "")],
+                )
+                return {
+                    "pilot_name": opp_ship["pilot_name"],
+                    "label": opp_ship["pilot_name"],
+                    "ship_type": opp_ship["ship_type"],
+                    "desc": f"{opp_ship['ship_type']}, rival campaign",
+                    "faction": rival_fac,
+                    "allegiance": alleg_default,
+                    "exchange_angle": f"sharp political jab/rebuttal from rival faction '{rival_fac}' against '{speaking_fac}'",
+                }
+            # War / Civil War: rival taunt/gloat OR allied wingman backup
+            use_rival = random.random() < (0.50 if is_facility_a else 0.55)
+            if use_rival:
+                opp_mom = (
+                    "winning_decisively" if mom in ("losing_badly", "losing")
+                    else ("losing_badly" if mom in ("winning_decisively", "winning") else "tied")
+                )
+                opp_gctx = {
+                    **galactic_ctx,
+                    "faction_name": rival_fac,
+                    "conflict_detail": {**detail, "momentum": opp_mom},
+                }
+                opp_ship = synthesize_bgs_ship_candidate(
+                    opp_gctx,
+                    recent_roles=[str(speaker_a.get("role") or "")],
+                )
+                angle = (
+                    f"rival pilot for '{rival_fac}' gloating/taunting over '{speaking_fac}'"
+                    if mom in ("losing_badly", "losing")
+                    else f"rival pilot for '{rival_fac}' firing back with defiant banter"
+                )
+                return {
+                    "pilot_name": opp_ship["pilot_name"],
+                    "label": opp_ship["pilot_name"],
+                    "ship_type": opp_ship["ship_type"],
+                    "desc": f"{opp_ship['ship_type']}, hostile rival",
+                    "faction": rival_fac,
+                    "allegiance": alleg_default,
+                    "exchange_angle": angle,
+                }
+            ally_ship = synthesize_bgs_ship_candidate(
+                {**galactic_ctx, "conflict_detail": {**detail, "momentum": "tied"}},
+                recent_roles=[str(speaker_a.get("role") or "")],
+            )
+            return {
+                "pilot_name": ally_ship["pilot_name"],
+                "label": ally_ship["pilot_name"],
+                "ship_type": ally_ship["ship_type"],
+                "desc": f"{ally_ship['ship_type']}, allied wingman",
+                "faction": speaking_fac,
+                "allegiance": str((galactic_ctx or {}).get("allegiance") or alleg_default),
+                "exchange_angle": "allied pilot answering the call, confirming inbound combat support or status",
+            }
+
+        if cat == "humanitarian_crisis":
+            aid_ship = synthesize_bgs_ship_candidate(
+                galactic_ctx,
+                recent_roles=[str(speaker_a.get("role") or "")],
+            )
+            return {
+                "pilot_name": aid_ship["pilot_name"],
+                "label": aid_ship["pilot_name"],
+                "ship_type": aid_ship["ship_type"],
+                "desc": f"{aid_ship['ship_type']}, relief responder",
+                "faction": "Independent Relief",
+                "allegiance": "Independent",
+                "exchange_angle": "relief hauler or medical responder acknowledging the emergency and confirming inbound supplies",
+            }
+
+        if cat == "collapse_chaos":
+            resp_ship = synthesize_bgs_ship_candidate(
+                galactic_ctx,
+                recent_roles=[str(speaker_a.get("role") or "")],
+            )
+            return {
+                "pilot_name": resp_ship["pilot_name"],
+                "label": resp_ship["pilot_name"],
+                "ship_type": resp_ship["ship_type"],
+                "desc": f"{resp_ship['ship_type']}, security/responder",
+                "faction": str((galactic_ctx or {}).get("faction_name") or alleg_default),
+                "allegiance": alleg_default,
+                "exchange_angle": "security patrol or bounty hunter responding to the distress/lockdown warning",
+            }
+
+        # CG, Powerplay, Economic/Social, or Normal traffic
+        partner_ship = self.synthesize_local_ship(
+            ctx,
+            recent_roles=[str(speaker_a.get("role") or "")],
+            galactic_ctx=galactic_ctx,
+        )
+        return {
+            "pilot_name": partner_ship["pilot_name"],
+            "label": partner_ship["pilot_name"],
+            "ship_type": partner_ship["ship_type"],
+            "desc": partner_ship["ship_type"],
+            "faction": str(partner_ship.get("faction") or alleg_default),
+            "allegiance": str(partner_ship.get("allegiance") or alleg_default),
+            "exchange_angle": "brief, natural in-universe ship-to-ship reply or banter",
+        }
+
     def _synthesize_pcm(self, text: str, voice_name: str, accent: str, pace: str = "natural") -> Optional[bytes]:
         if callable(self._tts_synthesizer):
             try:
@@ -3311,28 +3603,22 @@ class AmbientRadioEngine:
             logger.warning("[AMBIENT_RADIO] TTS synthesis error: %s", e)
             return None
 
-    def _speak_ambient(
+    def _enqueue_ambient_pcm(
         self,
+        *,
         game_id: str,
+        pcm: bytes,
         text: str,
-        voice_name: str,
-        accent: str,
         sender: str,
         channel: str,
-        pace: str = "natural",
         speaker_label: str = "",
+        bandpass: bool = True,
+        star_system: str = "",
     ) -> bool:
-        if not text:
-            return False
-        if hasattr(self.tts_manager, "is_ptt_or_user_active") and self.tts_manager.is_ptt_or_user_active():
-            return False
-        settings = self._get_settings(game_id)
-        bandpass = bool(settings.get("bandpass_filter", True))
-        pcm = self._synthesize_pcm(text, voice_name, accent, pace)
-        if not pcm:
+        if not pcm or not text:
             return False
         resolved_label = (speaker_label or self.format_speaker_label(channel, sender)).strip()
-        cur_sys = str(self._get_ctx(game_id).get("star_system") or "").strip()
+        cur_sys = str(star_system or self._get_ctx(game_id).get("star_system") or "").strip()
 
         def _emit_radio_chat_event() -> None:
             eng = self.engine
@@ -3366,6 +3652,36 @@ class AmbientRadioEngine:
                 except Exception:
                     pass
         return queued
+
+    def _speak_ambient(
+        self,
+        game_id: str,
+        text: str,
+        voice_name: str,
+        accent: str,
+        sender: str,
+        channel: str,
+        pace: str = "natural",
+        speaker_label: str = "",
+    ) -> bool:
+        if not text:
+            return False
+        if hasattr(self.tts_manager, "is_ptt_or_user_active") and self.tts_manager.is_ptt_or_user_active():
+            return False
+        settings = self._get_settings(game_id)
+        bandpass = bool(settings.get("bandpass_filter", True))
+        pcm = self._synthesize_pcm(text, voice_name, accent, pace)
+        if not pcm:
+            return False
+        return self._enqueue_ambient_pcm(
+            game_id=game_id,
+            pcm=pcm,
+            text=text,
+            sender=sender,
+            channel=channel,
+            speaker_label=speaker_label,
+            bandpass=bandpass,
+        )
 
     # --- Telemetry Ingestion & Carrier Recognition ---
 
@@ -3560,14 +3876,84 @@ class AmbientRadioEngine:
                         my_rep = round(float(fac.get("MyReputation") or 0.0), 1) if fac.get("MyReputation") is not None else None
                     except (TypeError, ValueError):
                         my_rep = None
+                    try:
+                        inf_raw = float(fac.get("Influence") or 0.0)
+                        inf_pct = round(inf_raw * 100.0 if 0.0 < inf_raw <= 1.0 else inf_raw, 1)
+                    except (TypeError, ValueError):
+                        inf_pct = 0.0
+                    active_states_list = []
+                    for _st in (fac.get("ActiveStates") or []):
+                        _sv = _pick_field(_st, "State_Localised", "State") if isinstance(_st, dict) else _clean_ed_str(_st)
+                        if _sv and _sv.lower() != "none" and _sv not in active_states_list:
+                            active_states_list.append(_sv)
+                    if f_state_raw and f_state_raw.lower() != "none" and f_state_raw not in active_states_list:
+                        active_states_list.insert(0, f_state_raw)
+                    pending_states_list = []
+                    for _st in (fac.get("PendingStates") or []):
+                        _sv = _pick_field(_st, "State_Localised", "State") if isinstance(_st, dict) else _clean_ed_str(_st)
+                        if _sv and _sv.lower() != "none" and _sv not in pending_states_list:
+                            pending_states_list.append(_sv)
                     parsed_factions.append({
                         "name": fname,
                         "allegiance": str(fac.get("Allegiance") or "").strip(),
                         "government": _pick_field(fac, "Government_Localised", "Government"),
                         "faction_state": f_state_raw,
+                        "active_states": active_states_list,
+                        "pending_states": pending_states_list,
+                        "influence_pct": inf_pct,
+                        "happiness": _pick_field(fac, "Happiness_Localised", "Happiness"),
                         "my_reputation": my_rep,
                         "is_controlling": bool(ev_ctrl_fac and fname.lower() == ev_ctrl_fac.lower()),
                     })
+            parsed_conflicts: List[Dict[str, Any]] = []
+            if isinstance(raw_event.get("Conflicts"), list):
+                for _conf in raw_event["Conflicts"]:
+                    if not isinstance(_conf, dict):
+                        continue
+                    _f1 = _conf.get("Faction1") if isinstance(_conf.get("Faction1"), dict) else {}
+                    _f2 = _conf.get("Faction2") if isinstance(_conf.get("Faction2"), dict) else {}
+                    try:
+                        _wd1 = int(_f1.get("WonDays") or 0)
+                    except (TypeError, ValueError):
+                        _wd1 = 0
+                    try:
+                        _wd2 = int(_f2.get("WonDays") or 0)
+                    except (TypeError, ValueError):
+                        _wd2 = 0
+                    parsed_conflicts.append({
+                        "war_type": str(_conf.get("WarType") or "war").strip(),
+                        "status": str(_conf.get("Status") or "").strip(),
+                        "faction1": {
+                            "name": str(_f1.get("Name") or "").strip(),
+                            "stake": str(_f1.get("Stake") or "").strip(),
+                            "won_days": _wd1,
+                        },
+                        "faction2": {
+                            "name": str(_f2.get("Name") or "").strip(),
+                            "stake": str(_f2.get("Stake") or "").strip(),
+                            "won_days": _wd2,
+                        },
+                    })
+            ev_pp_keys = (
+                "ControllingPower",
+                "Powers",
+                "PowerplayState",
+                "PowerplayStateControlProgress",
+                "PowerplayStateReinforcement",
+                "PowerplayStateUndermining",
+            )
+            has_ev_pp = any(k in raw_event for k in ev_pp_keys)
+            parsed_pp: Dict[str, Any] = {}
+            if has_ev_pp:
+                parsed_pp = {
+                    "star_system": new_sys,
+                    "controlling_power": str(raw_event.get("ControllingPower") or "").strip(),
+                    "powers": [str(p).strip() for p in (raw_event.get("Powers") or []) if str(p or "").strip()],
+                    "powerplay_state": _clean_ed_str(raw_event.get("PowerplayState")),
+                    "control_progress": raw_event.get("PowerplayStateControlProgress"),
+                    "reinforcement": raw_event.get("PowerplayStateReinforcement"),
+                    "undermining": raw_event.get("PowerplayStateUndermining"),
+                }
             reset_sys_meta = (ev_low in ("fsdjump", "carrierjump") or sys_changed)
             with self._lock:
                 if reset_sys_meta:
@@ -3599,6 +3985,14 @@ class AmbientRadioEngine:
                     ctx["system_factions"] = parsed_factions
                 elif reset_sys_meta:
                     ctx["system_factions"] = []
+                if "Conflicts" in raw_event:
+                    ctx["system_conflicts"] = parsed_conflicts
+                elif reset_sys_meta:
+                    ctx["system_conflicts"] = []
+                if has_ev_pp:
+                    ctx["system_powerplay"] = parsed_pp
+                elif reset_sys_meta:
+                    ctx["system_powerplay"] = {}
                 if "Docked" in raw_event:
                     ctx["docked"] = bool(raw_event.get("Docked"))
                 if ev_low == "fsdjump":
@@ -5097,6 +5491,17 @@ class AmbientRadioEngine:
 
         cameo_prompt = ""
         try_pop_culture_cameo = False
+        bgs_snap = self._resolve_bgs_snapshot(ctx)
+        galactic_signals = extract_galactic_signals(cur_sys_ctx, bgs_snap, ctx)
+        galactic_ctx: Optional[Dict[str, Any]] = None
+        is_facility_distress = False
+        distress_fac_name = ""
+        distress_fac_type = ""
+        try_comms_exchange = False
+        exchange_prompt = ""
+        exchange_partner: Optional[Dict[str, Any]] = None
+        exchange_partner_label = ""
+        exchange_partner_channel = "npc"
         if mode == "station":
             if is_settlement_compromised(ctx.get("settlement_raid")):
                 return None
@@ -5135,14 +5540,18 @@ class AmbientRadioEngine:
             else:
                 sender = st_name_ctx
                 station_type_hint = st_type_ctx
+                galactic_ctx = select_galactic_chatter_context(
+                    galactic_signals,
+                    preferred_faction=str(ctx.get("station_faction") or ""),
+                )
                 with self._lock:
                     pad_num = self._pick_valid_pad(station_type_hint, sender, exclude_pad=self._last_chatter_pad)
                     self._last_chatter_pad = pad_num
                     ctx["recent_radio_lines"] = list(self._recent_radio_lines)
                 ctx["pad_num"] = pad_num
-                prompt = self.build_station_chatter_prompt(ctx)
+                prompt = self.build_station_chatter_prompt(ctx, galactic_ctx=galactic_ctx)
                 voice_name, accent = self.tts_manager.voice_selector.select_voice(sender, allegiance=allegiance)
-                pace = "natural"
+                pace = str((galactic_ctx or {}).get("pace") or "natural")
                 emit_channel = "settlement" if self._is_settlement_type(station_type_hint, sender) else "station"
         else:
             ctx["known_facilities"] = self._get_established_system_facilities(
@@ -5160,6 +5569,7 @@ class AmbientRadioEngine:
             now_ts = time.time()
             with self._lock:
                 cameo_cd_ok = (now_ts - self._last_pop_culture_cameo_ts) >= self._pop_culture_cameo_cooldown_sec
+                exchange_cd_ok = (now_ts - self._last_comms_exchange_ts) >= self._comms_exchange_cooldown_sec
                 ctx["recent_radio_lines"] = list(self._recent_radio_lines)
                 recent_facs = list(self._recent_npc_facilities)
             featured_fac, prompt_facs = self._select_randomized_facilities(
@@ -5189,24 +5599,150 @@ class AmbientRadioEngine:
                     or is_cmdr_or_player_crew_pilot(name, commander_name=_c)
                 ),
             )
-            if vessel is None:
-                with self._lock:
-                    recent_roles = list(self._recent_synth_roles)
-                vessel = self.synthesize_local_ship(ctx, recent_roles=recent_roles)
-                if vessel.get("role"):
-                    with self._lock:
-                        self._recent_synth_roles.append(str(vessel["role"]))
-            sender = vessel.get("pilot_name") or "Nearby Traffic"
-            prompt = self.build_npc_chatter_prompt(vessel, ctx)
-            voice_name, accent = self.tts_manager.voice_selector.select_voice(
-                sender,
-                allegiance=vessel.get("faction") or allegiance,
+            preferred_fac = str((vessel or {}).get("faction") or "").strip()
+            galactic_ctx = select_galactic_chatter_context(
+                galactic_signals,
+                preferred_faction=preferred_fac,
             )
-            pace = "natural"
-            emit_channel = "npc"
-            station_type_hint = ""
+            distress_fac: Optional[Dict[str, Any]] = None
+            if (
+                not try_pop_culture_cameo
+                and isinstance(galactic_ctx, dict)
+                and bool(galactic_ctx.get("distress_eligible"))
+                and (bool(ctx.get("in_supercruise")) or not bool(ctx.get("docked")))
+            ):
+                fac_records = self._get_established_system_facility_records(cur_sys_ctx, ctx=ctx)
+                raid_state = ctx.get("settlement_raid")
+                comp_name = str(raid_state.get("station_name") or "") if is_settlement_compromised(raid_state) else ""
+                candidate_fac = pick_distress_facility(
+                    fac_records,
+                    galactic_ctx,
+                    compromised_station_name=comp_name,
+                )
+                if candidate_fac is not None and random.random() < SUPERCRUISE_FACILITY_DISTRESS_PROB:
+                    distress_fac = candidate_fac
+
+            if distress_fac is not None:
+                is_facility_distress = True
+                distress_fac_name = str(distress_fac.get("name") or "").strip()
+                distress_fac_type = str(distress_fac.get("type") or ("Settlement" if distress_fac.get("is_settlement") else "Station")).strip()
+                sender = distress_fac_name
+                station_type_hint = distress_fac_type
+                emit_channel = "settlement" if bool(distress_fac.get("is_settlement")) else "station"
+                prompt = build_supercruise_facility_distress_prompt(
+                    distress_fac,
+                    galactic_ctx,
+                    ctx,
+                    has_mail_slot=station_has_mail_slot(distress_fac_type, distress_fac_name),
+                    is_surface=is_surface_facility(distress_fac_type, distress_fac_name),
+                )
+                voice_name, accent = self.tts_manager.voice_selector.select_voice(
+                    sender,
+                    allegiance=str(galactic_ctx.get("allegiance") or allegiance),
+                )
+                pace = str(galactic_ctx.get("pace") or "brisk")
+                speaker_a_meta: Dict[str, Any] = {
+                    "pilot_name": sender,
+                    "label": self.format_speaker_label(emit_channel, sender, station_type=station_type_hint),
+                    "desc": distress_fac_type,
+                    "faction": str(galactic_ctx.get("faction_name") or allegiance),
+                    "role": distress_fac_type,
+                }
+            else:
+                if vessel is None:
+                    with self._lock:
+                        recent_roles = list(self._recent_synth_roles)
+                    vessel = self.synthesize_local_ship(
+                        ctx,
+                        recent_roles=recent_roles,
+                        galactic_ctx=galactic_ctx,
+                    )
+                    if vessel.get("role"):
+                        with self._lock:
+                            self._recent_synth_roles.append(str(vessel["role"]))
+                sender = vessel.get("pilot_name") or "Nearby Traffic"
+                prompt = self.build_npc_chatter_prompt(vessel, ctx, galactic_ctx=galactic_ctx)
+                voice_name, accent = self.tts_manager.voice_selector.select_voice(
+                    sender,
+                    allegiance=vessel.get("allegiance") or vessel.get("faction") or allegiance,
+                )
+                pace = str((galactic_ctx or {}).get("pace") or "natural")
+                emit_channel = "npc"
+                station_type_hint = ""
+                speaker_a_meta = {
+                    "pilot_name": sender,
+                    "label": sender,
+                    "ship_type": vessel.get("ship_type") or "vessel",
+                    "desc": vessel.get("ship_type") or "vessel",
+                    "faction": vessel.get("faction") or allegiance,
+                    "role": vessel.get("role") or "",
+                }
+
+            if (
+                not try_pop_culture_cameo
+                and exchange_cd_ok
+                and (random.random() < self._comms_exchange_prob)
+            ):
+                exchange_partner = self._build_exchange_partner(
+                    speaker_a_meta,
+                    ctx,
+                    galactic_ctx,
+                    is_facility_a=is_facility_distress,
+                )
+                exchange_partner_label = str(exchange_partner.get("label") or exchange_partner.get("pilot_name") or "Responding Traffic")
+                exchange_partner_channel = "npc"
+                fac_rule, body_rule = self._build_grounding_clauses(ctx)
+                exchange_prompt = build_comms_exchange_prompt(
+                    speaker_a_meta,
+                    exchange_partner,
+                    ctx,
+                    galactic_ctx=galactic_ctx,
+                    facility_rule=fac_rule,
+                    body_rule=body_rule,
+                )
+                try_comms_exchange = True
 
         speaker_label = self.format_speaker_label(emit_channel, sender, station_type=station_type_hint)
+
+        def _clean_turn_text(raw_line: str, turn_sender: str, is_fac_turn: bool, fac_name: str, fac_type: str) -> Optional[str]:
+            if not raw_line:
+                return None
+            out = sanitize_mail_slot_references(
+                raw_line,
+                station_type=fac_type,
+                station_name=fac_name,
+            )
+            if mode == "station" or is_fac_turn:
+                out = sanitize_surface_weather_references(
+                    out,
+                    station_type=fac_type,
+                    station_name=fac_name,
+                )
+            out = sanitize_npc_meta_terms(out)
+            out = sanitize_anarchy_terms(out)
+            if mode == "npc" and out:
+                if cmdr_name and (
+                    contains_commander_name(out, cmdr_name)
+                    or contains_commander_name(turn_sender, cmdr_name)
+                ):
+                    return None
+                out = self._filter_hallucinated_facilities(
+                    out,
+                    ctx.get("known_facilities") or [],
+                    star_system=ctx.get("star_system") or "",
+                    foreign_facilities=ctx.get("foreign_facilities") or [],
+                ) or ""
+                if not out:
+                    return None
+                if isinstance(ctx.get("system_bodies"), dict):
+                    out = self._filter_hallucinated_system_bodies(
+                        out,
+                        ctx["system_bodies"],
+                        star_system=ctx.get("star_system") or "",
+                    ) or ""
+                    if not out:
+                        return None
+            return out or None
 
         def _deliver() -> Dict[str, Any]:
             nonlocal sender, voice_name, accent, speaker_label
@@ -5214,6 +5750,12 @@ class AmbientRadioEngine:
             tok_cap = 300 if emit_channel in ("fleet_carrier", "squadron_carrier") else 220
             used_prompt = prompt
             cameo_meta: Optional[Dict[str, str]] = None
+            st_type_for_a = (
+                "FleetCarrier"
+                if emit_channel in ("fleet_carrier", "squadron_carrier")
+                else (distress_fac_type if is_facility_distress else (station_type_hint or ctx.get("station_type") or ""))
+            )
+            st_name_for_a = distress_fac_name if is_facility_distress else (ctx.get("station_name") or "")
             with (scope_fn() if callable(scope_fn) else contextlib.nullcontext()):
                 line: Optional[str] = None
                 if try_pop_culture_cameo and cameo_prompt:
@@ -5228,26 +5770,113 @@ class AmbientRadioEngine:
                         used_prompt = cameo_prompt
                         sender = cameo_meta["speaker_name"]
                         speaker_label = sender
+
+                # Two-way Comms Exchange attempt (strict JSON; falls back cleanly to single line)
+                if line is None and try_comms_exchange and exchange_prompt and exchange_partner is not None:
+                    ex_pair = self._generate_comms_exchange(exchange_prompt, max_tokens=360)
+                    if ex_pair is not None:
+                        raw_l1, raw_l2 = ex_pair
+                        clean_l1 = _clean_turn_text(raw_l1, sender, is_facility_distress, st_name_for_a, st_type_for_a)
+                        partner_sender = str(exchange_partner.get("pilot_name") or exchange_partner_label)
+                        clean_l2 = _clean_turn_text(raw_l2, partner_sender, False, "", "")
+                        if clean_l1 and clean_l2:
+                            if hasattr(self.tts_manager, "is_ptt_or_user_active") and self.tts_manager.is_ptt_or_user_active():
+                                return {"action": "npc_skipped", "reason": "user_active"}
+                            voice_b, accent_b = self._select_distinct_voice(
+                                partner_sender,
+                                str(exchange_partner.get("allegiance") or exchange_partner.get("faction") or allegiance),
+                                exclude_voice=voice_name,
+                            )
+                            pcm_1 = self._synthesize_pcm(clean_l1, voice_name, accent, pace)
+                            pcm_2 = self._synthesize_pcm(clean_l2, voice_b, accent_b, "natural")
+                            if pcm_1 and pcm_2:
+                                bandpass = bool(settings.get("bandpass_filter", True))
+                                q1 = self._enqueue_ambient_pcm(
+                                    game_id=game_id,
+                                    pcm=pcm_1,
+                                    text=clean_l1,
+                                    sender=sender,
+                                    channel=emit_channel,
+                                    speaker_label=speaker_label,
+                                    bandpass=bandpass,
+                                    star_system=cur_sys_ctx,
+                                )
+                                q2 = self._enqueue_ambient_pcm(
+                                    game_id=game_id,
+                                    pcm=pcm_2,
+                                    text=clean_l2,
+                                    sender=partner_sender,
+                                    channel=exchange_partner_channel,
+                                    speaker_label=exchange_partner_label,
+                                    bandpass=bandpass,
+                                    star_system=cur_sys_ctx,
+                                )
+                                with self._lock:
+                                    self._last_comms_exchange_ts = time.time()
+                                    self._recent_radio_lines.append(clean_l1[:140])
+                                    self._recent_radio_lines.append(clean_l2[:140])
+                                    for fac in (ctx.get("known_facilities") or []):
+                                        fac_clean = str(fac or "").strip()
+                                        if fac_clean and (
+                                            re.search(rf"(?<!\w){re.escape(fac_clean)}(?!\w)", clean_l1, re.IGNORECASE)
+                                            or re.search(rf"(?<!\w){re.escape(fac_clean)}(?!\w)", clean_l2, re.IGNORECASE)
+                                        ):
+                                            self._recent_npc_facilities.append(fac_clean)
+                                ex_res: Dict[str, Any] = {
+                                    "action": "npc_comms_exchange",
+                                    "sender": sender,
+                                    "speaker_label": speaker_label,
+                                    "channel": emit_channel,
+                                    "voice": voice_name,
+                                    "accent": accent,
+                                    "prompt": exchange_prompt,
+                                    "line": clean_l1,
+                                    "queued": bool(q1 and q2),
+                                    "turns": [
+                                        {
+                                            "sender": sender,
+                                            "speaker_label": speaker_label,
+                                            "channel": emit_channel,
+                                            "voice": voice_name,
+                                            "accent": accent,
+                                            "line": clean_l1,
+                                            "queued": bool(q1),
+                                        },
+                                        {
+                                            "sender": partner_sender,
+                                            "speaker_label": exchange_partner_label,
+                                            "channel": exchange_partner_channel,
+                                            "voice": voice_b,
+                                            "accent": accent_b,
+                                            "line": clean_l2,
+                                            "queued": bool(q2),
+                                        },
+                                    ],
+                                }
+                                if galactic_ctx is not None:
+                                    ex_res["galactic_kind"] = galactic_ctx.get("kind")
+                                    ex_res["galactic_category"] = galactic_ctx.get("category")
+                                return ex_res
+                        elif clean_l1:
+                            # Turn 2 failed filtering — degrade gracefully to Turn 1 single line
+                            line = clean_l1
+                            used_prompt = exchange_prompt
+
                 if line is None:
                     cameo_meta = None
                     used_prompt = prompt
                     line = self._generate_radio_line(prompt, max_tokens=tok_cap)
                 if line:
-                    st_type_for_line = (
-                        "FleetCarrier"
-                        if emit_channel in ("fleet_carrier", "squadron_carrier")
-                        else (station_type_hint or ctx.get("station_type") or "")
-                    )
                     line = sanitize_mail_slot_references(
                         line,
-                        station_type=st_type_for_line,
-                        station_name=ctx.get("station_name") or "",
+                        station_type=st_type_for_a,
+                        station_name=st_name_for_a,
                     )
-                    if mode == "station":
+                    if mode == "station" or is_facility_distress:
                         line = sanitize_surface_weather_references(
                             line,
-                            station_type=st_type_for_line,
-                            station_name=ctx.get("station_name") or "",
+                            station_type=st_type_for_a,
+                            station_name=st_name_for_a,
                         )
                     line = sanitize_npc_meta_terms(line)
                     line = sanitize_anarchy_terms(line)
@@ -5340,6 +5969,11 @@ class AmbientRadioEngine:
             if cameo_meta is not None:
                 out_res["pop_culture_cameo"] = True
                 out_res["cameo_gender"] = cameo_meta["gender"]
+            if galactic_ctx is not None:
+                out_res["galactic_kind"] = galactic_ctx.get("kind")
+                out_res["galactic_category"] = galactic_ctx.get("category")
+            if is_facility_distress:
+                out_res["facility_distress"] = True
             return out_res
 
         if dispatch_async:

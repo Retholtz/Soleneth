@@ -931,6 +931,10 @@ class MacroRunner:
             hold_ms_raw = step.get("hold_ms")
             hold_sec = max(0.02, float(hold_ms_raw) / 1000.0) if hold_ms_raw is not None else None
             entry = _resolve_bind_entry(bind_phrase, profile)
+            if not entry and step.get("fallback_key"):
+                fb_key = str(step.get("fallback_key") or "").lower().strip()
+                if fb_key:
+                    entry = {"key": fb_key, "modifiers": []}
             if not entry:
                 if step.get("abort_if_not_found"):
                     return {"status": "failed", "message": f"Referenced bind '{bind_phrase}' not found in profile."}

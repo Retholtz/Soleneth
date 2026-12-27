@@ -340,6 +340,99 @@ class TestEDSubsystemTargeter(unittest.TestCase):
             self.assertEqual(adapter._fast_poll_until, 0.0)
             adapter.request_fast_poll(2.0)
             self.assertGreater(adapter._fast_poll_until, time.monotonic() + 1.5)
+            # Supports longer wrap-around seeks above the old 10s cap
+            adapter.request_fast_poll(16.0)
+            self.assertGreater(adapter._fast_poll_until, time.monotonic() + 14.0)
+
+    def test_delayed_journal_write_does_not_overshoot(self):
+        ring = [
+            ("$int_fsdinterdictor_size1_class3_name;", "FSD Interdictor", 100.0),
+            ("$int_shieldgenerator_size3_class5_name;", "Shield Generator", 100.0),
+            ("$int_lifesupport_size2_class3_name;", "Life Support", 100.0),
+            ("$int_powerplant_size3_class3_name;", "Power Plant", 100.0),
+            ("$ext_drive_class2_a_name;", "Drive", 100.0),
+        ]
+        targeter = SubsystemTargeter()
+        targeter.handle_journal_event(
+            "ShipTargeted",
+            {"event": "ShipTargeted", "TargetLocked": True, "ScanStage": 3, "Ship": "Viper Mk III"},
+        )
+        pos = {"i": -1}
+        press_count = {"n": 0}
+        timers = []
+
+        def _send_delayed(k, m):
+            press_count["n"] += 1
+            pos["i"] = (pos["i"] + 1) % len(ring)
+            raw, loc, hp = ring[pos["i"]]
+
+            def _emit(_raw=raw, _loc=loc, _hp=hp):
+                targeter.handle_journal_event(
+                    "ShipTargeted",
+                    {
+                        "event": "ShipTargeted",
+                        "TargetLocked": True,
+                        "ScanStage": 3,
+                        "Ship": "Viper Mk III",
+                        "Subsystem": _raw,
+                        "Subsystem_Localised": _loc,
+                        "SubsystemHealth": _hp,
+                    },
+                )
+
+            t = threading.Timer(0.55, _emit)
+            timers.append(t)
+            t.start()
+            return True
+
+        prof = _ed_profile(
+            prev_bind={"key": "y", "modifiers": ["leftshift"], "action_id": "CyclePreviousSubsystem", "device": "keyboard"},
+            next_bind={"key": "y", "modifiers": [], "action_id": "CycleNextSubsystem", "device": "keyboard"},
+        )
+        try:
+            res = targeter.target_subsystem("power_plant", profile=prof, key_sender=_send_delayed)
+        finally:
+            for t in timers:
+                t.cancel()
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], "targeted")
+        self.assertEqual(res["subsystem"], "Power Plant")
+        self.assertEqual(press_count["n"], 4)
+        self.assertEqual(ring[pos["i"]][1], "Power Plant")
+
+    def test_single_timeout_aborts_after_one_keypress(self):
+        targeter = SubsystemTargeter()
+        targeter.handle_journal_event(
+            "ShipTargeted",
+            {"event": "ShipTargeted", "TargetLocked": True, "ScanStage": 3, "Ship": "viper"},
+        )
+        sent = []
+        prof = _ed_profile(
+            next_bind={"key": "y", "modifiers": [], "action_id": "CycleNextSubsystem", "device": "keyboard"}
+        )
+        res = targeter.target_subsystem(
+            "power_plant",
+            profile=prof,
+            key_sender=lambda k, m: (sent.append((k, m)) or True),
+            per_step_timeout_sec=0.05,
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["status"], "no_response")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(res["steps"], 1)
+
+    def test_real_elite_drive_token_matches_thrusters_not_fsd(self):
+        from assets.game_modules.elite_dangerous.subsystem_targeter import (
+            _subsystem_matches_spec,
+            resolve_subsystem_spec,
+        )
+
+        thrusters = resolve_subsystem_spec("thrusters")
+        self.assertTrue(_subsystem_matches_spec(thrusters, "Drive", "$ext_drive_class2_a_name;"))
+        self.assertFalse(_subsystem_matches_spec(thrusters, "Frame Shift Drive", "$int_hyperdrive_size3_class3_name;"))
+        self.assertFalse(_subsystem_matches_spec(thrusters, "FSD", "$int_hyperdrive_size3_class3_name;"))
+        self.assertFalse(_subsystem_matches_spec(thrusters, "FSD Interdictor", "$int_fsdinterdictor_size1_class3_name;"))
 
 
 if __name__ == "__main__":

@@ -610,7 +610,7 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
 
     def request_fast_poll(self, duration_sec: float = 4.0) -> None:
         """Temporarily increases journal tail poll frequency (25ms) for latency-sensitive closed-loop actions."""
-        dur = max(0.2, min(10.0, float(duration_sec or 4.0)))
+        dur = max(0.2, min(25.0, float(duration_sec or 4.0)))
         self._fast_poll_until = max(self._fast_poll_until, time.monotonic() + dur)
 
     def _tail_loop(self) -> None:

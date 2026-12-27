@@ -1578,9 +1578,44 @@ class TestProjectTrackerConstructionPOIAndCargoManifest(unittest.TestCase):
         from core.game_nav import UniversalGameNavigator
         from core.game_modules import get_module_for_game
 
-        # 1. Verify "take us out" upgraded to ui_task in Elite module
+        # 1. Verify "take us out" uses deterministic UI_Up x3 -> UI_Down x2 -> UI_Select steps in Elite module
         mod = get_module_for_game("elite_dangerous")
-        self.assertEqual(mod["sequences"]["take us out"]["steps"][0]["action"], "ui_task")
+        take_out_steps = mod["sequences"]["take us out"]["steps"]
+        self.assertEqual(
+            [(s["action"], s["phrase"], s["repeat"], s.get("fallback_key")) for s in take_out_steps],
+            [
+                ("trigger_bind", "UI_Up", 3, "up"),
+                ("trigger_bind", "UI_Down", 2, "down"),
+                ("trigger_bind", "UI_Select", 1, "space"),
+            ],
+        )
+
+        # 1b. Verify execution sends up,up,up,down,down,space both with synced binds and via fallback_key
+        from core.game_macro_runner import MacroRunner
+        runner = MacroRunner()
+        mock_adapter = MagicMock()
+        mock_adapter.get_state_flags.return_value = {"docked": True}
+        synced_profile = {
+            "keybinds": {
+                "ui panel up": {"key": "up", "modifiers": [], "action_id": "UI_Up"},
+                "ui panel down": {"key": "down", "modifiers": [], "action_id": "UI_Down"},
+                "ui panel select": {"key": "space", "modifiers": [], "action_id": "UI_Select"},
+            },
+            "sequences": {"take us out": mod["sequences"]["take us out"]},
+        }
+        with patch("tools.os_controls.send_directinput_key", return_value=True) as mock_key:
+            res_synced = runner.execute_action("take us out", synced_profile, telemetry_adapter=mock_adapter)
+        self.assertEqual(res_synced["status"], "executed")
+        self.assertEqual([c.args[0] for c in mock_key.call_args_list], ["up", "up", "up", "down", "down", "space"])
+
+        unsynced_profile = {
+            "keybinds": {},
+            "sequences": {"take us out": mod["sequences"]["take us out"]},
+        }
+        with patch("tools.os_controls.send_directinput_key", return_value=True) as mock_key:
+            res_fb = runner.execute_action("take us out", unsynced_profile, telemetry_adapter=mock_adapter)
+        self.assertEqual(res_fb["status"], "executed")
+        self.assertEqual([c.args[0] for c in mock_key.call_args_list], ["up", "up", "up", "down", "down", "space"])
 
         # 2. Verify background ui_task immediately yields if player moves mouse & skips cleanup_keys
         nav = UniversalGameNavigator(client=MagicMock(), target_process="SpaceSim.exe", game_name="Space Sim")
