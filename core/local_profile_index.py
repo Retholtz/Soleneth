@@ -89,6 +89,20 @@ class LocalProfileIndex:
                     events.append(str(ev2).strip())
         return list(dict.fromkeys(e for e in events if e))
 
+    def _collect_merge_specs(self, cfg: Dict[str, Any]) -> Dict[str, Tuple[str, str]]:
+        specs: Dict[str, Tuple[str, str]] = {}
+        for col in (cfg.get("collections") or {}).values():
+            if not isinstance(col, dict):
+                continue
+            ev = str(col.get("event") or "").strip()
+            merge_key = str(col.get("merge_key") or "").strip()
+            list_fields = col.get("list_fields") or []
+            if ev and merge_key and isinstance(list_fields, list) and list_fields:
+                primary_lf = str(list_fields[0]).strip()
+                if primary_lf:
+                    specs[ev] = (primary_lf, merge_key)
+        return specs
+
     def _ensure_indexed(self, game_id: str, cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         """Returns latest event dict per event name, refreshing automatically when files change."""
         if not isinstance(cfg, dict):
@@ -97,9 +111,10 @@ class LocalProfileIndex:
         if not files:
             return {}
         try:
-            sig = (files[0], round(os.path.getmtime(files[0]), 2), len(files))
+            st = os.stat(files[0])
+            sig = (files[0], round(st.st_mtime, 2), st.st_size, len(files))
         except Exception:
-            sig = (files[0], 0.0, len(files))
+            sig = (files[0], 0.0, 0, len(files))
 
         with self._lock:
             cached = self._cache.get(game_id)
@@ -107,6 +122,8 @@ class LocalProfileIndex:
                 return cached.get("events") or {}
 
         needed = set(self._collect_needed_events(cfg))
+        merge_specs = self._collect_merge_specs(cfg)
+        pending_deltas: Dict[str, Dict[str, Dict[str, Any]]] = {}
         source_type = str(cfg.get("source_type") or "jsonl_glob").strip().lower()
         found: Dict[str, Dict[str, Any]] = {}
 
@@ -144,8 +161,59 @@ class LocalProfileIndex:
                     if not isinstance(ev_obj, dict):
                         continue
                     ev_name = str(ev_obj.get("event") or "").strip()
-                    if ev_name in needed and ev_name not in found:
-                        found[ev_name] = ev_obj
+                    if ev_name not in needed or ev_name in found:
+                        continue
+                    if ev_name in merge_specs:
+                        list_field, merge_key = merge_specs[ev_name]
+                        raw_list = ev_obj.get(list_field)
+                        if isinstance(raw_list, list):
+                            deltas = pending_deltas.get(ev_name) or {}
+                            merged_list: List[Any] = []
+                            seen_keys = set()
+                            for base_item in raw_list:
+                                if not isinstance(base_item, dict):
+                                    merged_list.append(base_item)
+                                    continue
+                                raw_k = str(base_item.get(merge_key) or "").strip()
+                                norm_k = raw_k.lower()
+                                if norm_k and norm_k in deltas:
+                                    merged_list.append({**base_item, **deltas[norm_k]})
+                                    seen_keys.add(norm_k)
+                                else:
+                                    merged_list.append(dict(base_item))
+                                    if norm_k:
+                                        seen_keys.add(norm_k)
+                            for norm_k, delta_item in deltas.items():
+                                if norm_k not in seen_keys:
+                                    merged_list.append(dict(delta_item))
+                            found[ev_name] = {**ev_obj, list_field: merged_list}
+                        else:
+                            raw_k = str(ev_obj.get(merge_key) or "").strip()
+                            if raw_k:
+                                norm_k = raw_k.lower()
+                                delta_rec = {
+                                    k: v for k, v in ev_obj.items()
+                                    if k not in ("event", "timestamp")
+                                }
+                                ev_deltas = pending_deltas.setdefault(ev_name, {})
+                                if norm_k not in ev_deltas:
+                                    ev_deltas[norm_k] = delta_rec
+                                else:
+                                    existing = ev_deltas[norm_k]
+                                    for dk, dv in delta_rec.items():
+                                        if dk not in existing:
+                                            existing[dk] = dv
+                        continue
+                    found[ev_name] = ev_obj
+
+            for ev_name, deltas in pending_deltas.items():
+                if ev_name not in found and deltas:
+                    list_field, _merge_key = merge_specs[ev_name]
+                    found[ev_name] = {
+                        "event": ev_name,
+                        list_field: list(deltas.values()),
+                        "_deltas_only": True,
+                    }
 
         with self._lock:
             self._cache[game_id] = {"signature": sig, "events": found}

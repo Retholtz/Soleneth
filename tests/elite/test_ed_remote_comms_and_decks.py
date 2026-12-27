@@ -820,6 +820,138 @@ class TestCombatCargoSuppressionAndExpandedKnowledgeDecks(unittest.TestCase):
         self.assertFalse(ext.is_combat_weapons_deployed(dual_analysis))
         self.assertTrue(ext.is_combat_weapons_deployed(dual_combat))
 
+    def test_core_mining_hardpoints_and_ring_danger_do_not_trigger_combat_chitchat(self):
+        from core.game_extensions import load_bundled_submodule
+
+        ext_mod = load_bundled_submodule("elite_dangerous", "extension")
+        ext = load_bundled_extension("elite_dangerous")
+        ext._last_mining_activity_ts = 0.0
+        ext._last_asteroid_cracked_ts = 0.0
+        ext._last_real_combat_ts = 0.0
+
+        # 1. Type-11 Prospector (lakonminer) loadout classification
+        type11_mods = [
+            {"Slot": "LargeMiningHardpoint1", "Item": "hpt_miningtoolv2_fixed_large"},
+            {"Slot": "MediumMiningHardpoint1", "Item": "hpt_mining_subsurfdispmisle_fixed_medium"},
+            {"Slot": "MediumMiningHardpoint2", "Item": "hpt_mining_seismchrgwarhd_fixed_medium"},
+            {"Slot": "SmallMiningHardpoint1", "Item": "hpt_mining_abrblstr_fixed_small"},
+            {"Slot": "MediumHardpoint3", "Item": "hpt_multicannon_gimbal_medium"},
+        ]
+        cls_t11 = ext_mod.classify_ship_hardpoints(type11_mods)
+        self.assertTrue(cls_t11["has_weapons"])
+        self.assertTrue(cls_t11["has_mining_tools"])
+
+        mining_only_t11 = [
+            {"Slot": "LargeMiningHardpoint1", "Item": "hpt_miningtoolv2_fixed_large"},
+        ]
+        cls_only = ext_mod.classify_ship_hardpoints(mining_only_t11)
+        self.assertFalse(cls_only["has_weapons"])
+        self.assertTrue(cls_only["has_mining_tools"])
+
+        # 2. Core mining in Analysis Mode with ring proximity is_in_danger / in_combat -> NOT combat
+        mining_core_st = {
+            "star_system": "Col 285 Sector ZK-O d6-149",
+            "hardpoints_deployed": True,
+            "analysis_mode": True,
+            "is_in_danger": True,
+            "in_combat": True,
+            "has_weapons": True,
+            "has_mining_tools": True,
+            "docked": False,
+            "supercruise": False,
+            "on_foot": False,
+            "in_srv": False,
+            "cargo_count": 120,
+            "cargo_items": [{"name": "Platinum", "count": 120}],
+        }
+        self.assertFalse(ext.is_combat_weapons_deployed(mining_core_st))
+        self.assertTrue(ext.is_mining_hardpoints_active(mining_core_st))
+        m_ctx = ext.describe_chitchat_context(mining_core_st)
+        self.assertIsInstance(m_ctx, dict)
+        self.assertEqual(m_ctx["context_mode"], "")
+        self.assertTrue(m_ctx["suppress_combat_mood"])
+        self.assertIn("ACTIVE MINING OPERATIONS RULE", m_ctx["grounding"])
+
+        # 3. End-to-end _build_chitchat_prompt suppresses combat rule & adrenaline vocal delivery, keeps Platinum cargo
+        gm = MagicMock()
+        gm.get_profile.return_value = {"display_name": "Elite Dangerous", "chitchat_history": [], "chitchat_deck_usage": {}}
+        gm.get_callsign.return_value = "Commander"
+        gm.get_chitchat_deck_usage.return_value = {}
+        gm.is_character_roster_enabled.return_value = False
+        gm.get_ship_pet_settings.return_value = {"enabled": False}
+        gm.active_extensions = {"elite_dangerous": ext}
+        gm.active_telemetry_adapter = None
+
+        mgr = CompanionChitChatManager(gm, engine=None)
+        mgr.stop()
+        prompt = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Cracking a Platinum core asteroid",
+            {
+                "frequency": "occasional",
+                "allow_profanity": False,
+                "emotive_voice": True,
+                "topic_jokes": False,
+                "topic_facts": False,
+                "topic_relevant": True,
+                "topic_pop_culture": False,
+            },
+            banter_angle="goal_checkin",
+            state_snapshot=mining_core_st,
+            ext_ctx=m_ctx,
+        )
+        self.assertNotIn("ACTIVE COMBAT / WEAPONS DEPLOYED RULE", prompt)
+        self.assertNotIn("adrenaline-charged combat pace", prompt)
+        self.assertIn("ACTIVE MINING OPERATIONS RULE", prompt)
+        self.assertIn("Platinum x120", prompt)
+
+        # 4. Pure mining ship with is_in_danger / in_combat -> NOT combat
+        pure_mining_st = dict(mining_core_st, has_weapons=False, has_mining_tools=True, analysis_mode=False)
+        self.assertFalse(ext.is_combat_weapons_deployed(pure_mining_st))
+
+        # 5. Dual-role ship actively mining in Combat Mode (no hostile target) -> NOT combat
+        ext.on_telemetry_event("elite_dangerous_64", "ProspectedAsteroid", {"event": "ProspectedAsteroid"}, mining_core_st)
+        dual_mining_combat_hud = dict(mining_core_st, analysis_mode=False, target_locked=False)
+        self.assertFalse(ext.is_combat_weapons_deployed(dual_mining_combat_hud))
+
+        # 6. AsteroidCracked followed by ShieldState(ShieldsUp=False) does NOT falsely trigger combat
+        ext.on_telemetry_event("elite_dangerous_64", "AsteroidCracked", {"event": "AsteroidCracked"}, mining_core_st)
+        ext.on_telemetry_event("elite_dangerous_64", "ShieldState", {"event": "ShieldState", "ShieldsUp": False}, mining_core_st)
+        self.assertFalse(ext.is_combat_weapons_deployed(dual_mining_combat_hud))
+
+        # 7a. Locking a Wanted hostile ship in Combat Mode flips to combat
+        hostile_tgt_st = dict(
+            dual_mining_combat_hud,
+            target_locked=True,
+            target_ship="Krait Mk II",
+            target_legal_status="Wanted",
+        )
+        self.assertTrue(ext.is_combat_weapons_deployed(hostile_tgt_st))
+        self.assertEqual(ext.describe_chitchat_context(hostile_tgt_st)["context_mode"], "combat")
+
+        # 7b. Actual UnderAttack flips even Analysis Mode mining to combat
+        ext.on_telemetry_event("elite_dangerous_64", "UnderAttack", {"event": "UnderAttack", "Target": "You"}, mining_core_st)
+        self.assertTrue(ext.is_combat_weapons_deployed(mining_core_st))
+        self.assertEqual(ext.describe_chitchat_context(mining_core_st)["context_mode"], "combat")
+
+        # 8. SupercruiseEntry / FSDJump / Docked clears mining & combat timestamps
+        ext.on_telemetry_event("elite_dangerous_64", "SupercruiseEntry", {"event": "SupercruiseEntry"}, {"star_system": "Col 285 Sector ZK-O d6-149"})
+        self.assertEqual(ext._last_mining_activity_ts, 0.0)
+        self.assertEqual(ext._last_asteroid_cracked_ts, 0.0)
+        self.assertEqual(ext._last_real_combat_ts, 0.0)
+        # Now deploying weapons in Combat Mode properly enters combat mode
+        self.assertTrue(ext.is_combat_weapons_deployed(dual_mining_combat_hud))
+
+        # Verify FSDJump & Docked also reset mining state
+        ext.on_telemetry_event("elite_dangerous_64", "MiningRefined", {"event": "MiningRefined"}, mining_core_st)
+        self.assertGreater(ext._last_mining_activity_ts, 0.0)
+        ext.on_telemetry_event("elite_dangerous_64", "Docked", {"event": "Docked", "StationName": "Test Port"}, {"star_system": "Sol", "docked": True})
+        self.assertEqual(ext._last_mining_activity_ts, 0.0)
+        ext.on_telemetry_event("elite_dangerous_64", "LaunchDrone", {"event": "LaunchDrone", "Type": "Prospector"}, mining_core_st)
+        self.assertGreater(ext._last_mining_activity_ts, 0.0)
+        ext.on_telemetry_event("elite_dangerous_64", "FSDJump", {"event": "FSDJump", "StarSystem": "Sol"}, {"star_system": "Sol"})
+        self.assertEqual(ext._last_mining_activity_ts, 0.0)
+
     def test_expanded_decks_rotate_all_four_fact_buckets_and_avoid_cliches(self):
         mod_path = pathlib.Path("assets/game_modules/elite_dangerous/module.json")
         raw_txt = mod_path.read_text(encoding="utf-8")

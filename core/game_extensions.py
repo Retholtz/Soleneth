@@ -182,6 +182,22 @@ class GameExtension:
         """
         return None
 
+    def describe_chitchat_grounding(
+        self,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        event_type: str = "",
+        game_id: str = "",
+        theme_seed: str = "",
+        context_note: str = "",
+        banter_angle: str = "",
+    ) -> str:
+        """
+        Optional hook returning live game-specific grounding rules appended to crew
+        chatter prompts (e.g. docking facility type, active system bodies, engineer
+        unlock progress). Return "" for no extra grounding.
+        """
+        return ""
+
     def resolve_event_chatter_routing(
         self,
         game_id: str,

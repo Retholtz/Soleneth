@@ -1624,6 +1624,7 @@ class CompanionChitChatManager:
         state_snapshot: Optional[Dict[str, Any]] = None,
         peek_mood: str = "calm",
         urgent: bool = False,
+        suppress_combat_mood: bool = False,
     ) -> str:
         """Maps live gameplay context/mood to a native-audio vocal delivery stage direction."""
         ev = str(event_type or "").lower()
@@ -1636,7 +1637,7 @@ class CompanionChitChatManager:
             mood == "combat"
             or urgent
             or ev in ("underattack", "interdicted", "shieldstate", "hulldamage", "heatwarning", "heatdamage", "fighterdestroyed", "died")
-            or st.get("in_combat")
+            or (not suppress_combat_mood and st.get("in_combat"))
             or st.get("overheating")
         ):
             return " [VOCAL DELIVERY: Speak at a brisk, slightly frantic, adrenaline-charged combat pace — sharp and urgent.]"
@@ -2699,15 +2700,6 @@ class CompanionChitChatManager:
         except Exception:
             recent_concepts_avoid = ""
         screen_part = f" Live visual sight: {screen_note}." if screen_note else ""
-        emotive_part = (
-            self._resolve_emotive_cue(event_type=event_type, state_snapshot=state_snapshot, peek_mood=peek_mood, urgent=urgent)
-            if settings.get("emotive_voice")
-            else (
-                " Tone: hushed/urgent wingman warning (e.g. 'Pssst, watch out...' or 'Heads up!')."
-                if urgent
-                else ""
-            )
-        )
         news_hint = ""
         if banter_angle == "game_news" and isinstance(news_item, dict) and news_item.get("title"):
             news_hint = (
@@ -2783,6 +2775,22 @@ class CompanionChitChatManager:
             except Exception:
                 st_chk = {}
         active_ext_ctx = ext_ctx if isinstance(ext_ctx, dict) else self._get_extension_chitchat_context(game_id, st_chk, event_type=event_type)
+        suppress_combat_mood = bool(active_ext_ctx and active_ext_ctx.get("suppress_combat_mood"))
+        emotive_part = (
+            self._resolve_emotive_cue(
+                event_type=event_type,
+                state_snapshot=st_chk,
+                peek_mood=peek_mood,
+                urgent=urgent,
+                suppress_combat_mood=suppress_combat_mood,
+            )
+            if settings.get("emotive_voice")
+            else (
+                " Tone: hushed/urgent wingman warning (e.g. 'Pssst, watch out...' or 'Heads up!')."
+                if urgent
+                else ""
+            )
+        )
         suppress_cargo = bool(active_ext_ctx and active_ext_ctx.get("suppress_cargo_grounding"))
         suppress_route = bool(active_ext_ctx and active_ext_ctx.get("suppress_route_grounding"))
         cargo_info = None if suppress_cargo else self._resolve_cargo_context(game_id, st_chk)
@@ -2897,7 +2905,22 @@ class CompanionChitChatManager:
             if suppress_cargo_for_banter
             else self._format_live_cargo_grounding(game_id, st_chk, cargo_info=cargo_info)
         )
-        ext_grounding = self._get_extension_chitchat_grounding(game_id, st_chk, event_type=event_type)
+        grounding_seed_parts = [str(theme_seed or "").strip()]
+        if isinstance(news_item, dict):
+            grounding_seed_parts.append(str(news_item.get("title") or "").strip())
+            grounding_seed_parts.append(str(news_item.get("summary") or "").strip())
+        if isinstance(web_item, dict):
+            grounding_seed_parts.append(str(web_item.get("headline") or "").strip())
+            grounding_seed_parts.append(str(web_item.get("detail") or "").strip())
+        grounding_seed = " ".join(p for p in grounding_seed_parts if p)
+        ext_grounding = self._get_extension_chitchat_grounding(
+            game_id,
+            st_chk,
+            event_type=event_type,
+            theme_seed=grounding_seed,
+            context_note=context_note,
+            banter_angle=banter_angle,
+        )
         mission_grounding = ""
         if banter_angle not in ("fact", "joke", "pop_culture", "game_news", "web_discovery"):
             mission_ctx = self._get_extension_live_telemetry_context(game_id, st_chk)
@@ -3192,6 +3215,9 @@ class CompanionChitChatManager:
         game_id: str,
         state_snapshot: Dict[str, Any],
         event_type: str = "",
+        theme_seed: str = "",
+        context_note: str = "",
+        banter_angle: str = "",
     ) -> str:
         """Queries the matching active GameExtension for live facility/setting grounding rules (game-agnostic)."""
         prof = None
@@ -3212,7 +3238,20 @@ class CompanionChitChatManager:
             for ext in emap.values():
                 try:
                     if hasattr(ext, "matches_game") and ext.matches_game(game_id, prof) and hasattr(ext, "describe_chitchat_grounding"):
-                        out = str(ext.describe_chitchat_grounding(state_snapshot, event_type=event_type) or "")
+                        try:
+                            out = str(
+                                ext.describe_chitchat_grounding(
+                                    state_snapshot,
+                                    event_type=event_type,
+                                    game_id=game_id,
+                                    theme_seed=theme_seed,
+                                    context_note=context_note,
+                                    banter_angle=banter_angle,
+                                )
+                                or ""
+                            )
+                        except TypeError:
+                            out = str(ext.describe_chitchat_grounding(state_snapshot, event_type=event_type) or "")
                         if out:
                             return out
                 except Exception:

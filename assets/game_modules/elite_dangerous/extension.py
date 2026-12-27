@@ -32,7 +32,11 @@ from .callouts import CALLOUT_TOGGLES, EliteCalloutsEngine
 from .cargo_classifier import analyze_cargo_manifest
 from .eddn_sync import EddnUploaderWorker
 from .engineering_shopping import (
+    ENGINEERS_CATALOG,
     EngineeringShoppingManager,
+    canonicalize_engineer_name,
+    find_catalog_engineer,
+    match_engineers_in_text,
     normalize_shopping_item_input,
     resolve_engineers_for_shopping_list,
 )
@@ -133,7 +137,7 @@ def classify_ship_hardpoints(modules: Any) -> Dict[str, bool]:
             continue
         if "passengercabin" in item_low:
             has_passenger_cabin = True
-        if any(tok in item_low for tok in _MINING_TOOL_TOKENS):
+        if "mininghardpoint" in slot_low or any(tok in item_low for tok in _MINING_TOOL_TOKENS):
             has_mining_tools = True
             continue
         if "tinyhardpoint" in slot_low or "utility" in slot_low:
@@ -446,6 +450,11 @@ class EliteDangerousExtension(GameExtension):
         self._arrival_body_name: str = ""
         self._arrival_body_id: Optional[int] = None
         self._announced_undiscovered_systems: Set[str] = set()
+        self._live_engineer_progress: Dict[str, Dict[str, Any]] = {}
+        self._has_live_engineer_snapshot: bool = False
+        self._last_mining_activity_ts: float = 0.0
+        self._last_asteroid_cracked_ts: float = 0.0
+        self._last_real_combat_ts: float = 0.0
 
     @staticmethod
     def _parse_iso_expiry_ts(raw_expiry: Any) -> Optional[float]:
@@ -613,29 +622,11 @@ class EliteDangerousExtension(GameExtension):
             }
         return None
 
-    def is_combat_weapons_deployed(
+    def _resolve_ship_hardpoint_flags(
         self,
-        state_snapshot: Optional[Dict[str, Any]] = None,
+        st: Dict[str, Any],
         modules: Any = None,
-    ) -> bool:
-        """
-        Returns True when the Commander is actively in combat or has combat weapon
-        hardpoints deployed in normal space (excluding docked, supercruise, on-foot,
-        SRV, and mining-only analysis mode).
-        """
-        st = state_snapshot if isinstance(state_snapshot, dict) else {}
-        if (
-            bool(st.get("docked"))
-            or bool(st.get("supercruise"))
-            or bool(st.get("on_foot"))
-            or bool(st.get("in_srv"))
-        ):
-            return False
-        if bool(st.get("in_combat")) or bool(st.get("is_in_danger")) or bool(st.get("in_fighter")):
-            return True
-        if not bool(st.get("hardpoints_deployed")):
-            return False
-
+    ) -> Tuple[bool, bool]:
         has_weapons: Optional[bool] = st.get("has_weapons") if isinstance(st.get("has_weapons"), bool) else None
         has_mining: Optional[bool] = st.get("has_mining_tools") if isinstance(st.get("has_mining_tools"), bool) else None
         if modules is not None:
@@ -658,7 +649,94 @@ class EliteDangerousExtension(GameExtension):
                     has_weapons = bool(caps.get("has_weapons", False))
                 if has_mining is None:
                     has_mining = bool(caps.get("has_mining_tools", False))
+        return bool(has_weapons), bool(has_mining)
 
+    def _has_recent_real_combat(self, now: Optional[float] = None) -> bool:
+        t = time.monotonic() if now is None else float(now)
+        ts = self._last_real_combat_ts
+        if ts <= 0.0 or (t - ts) > 60.0:
+            return False
+        return ts >= self._last_mining_activity_ts or (t - ts) <= 30.0
+
+    def _has_recent_mining_activity(self, now: Optional[float] = None) -> bool:
+        t = time.monotonic() if now is None else float(now)
+        ts = self._last_mining_activity_ts
+        return ts > 0.0 and (t - ts) <= 180.0
+
+    @staticmethod
+    def _is_hostile_ship_targeted(st: Dict[str, Any]) -> bool:
+        if not bool(st.get("target_locked")):
+            return False
+        if not str(st.get("target_ship") or "").strip():
+            return False
+        legal = str(st.get("target_legal_status") or "").strip().lower()
+        return legal in ("wanted", "lawless", "enemy", "warrant", "hunter")
+
+    def is_mining_hardpoints_active(
+        self,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        modules: Any = None,
+    ) -> bool:
+        """
+        Returns True when the Commander is actively operating mining hardpoints or
+        mining asteroids without an active hostile combat engagement.
+        """
+        st = state_snapshot if isinstance(state_snapshot, dict) else {}
+        if (
+            bool(st.get("docked"))
+            or bool(st.get("supercruise"))
+            or bool(st.get("on_foot"))
+            or bool(st.get("in_srv"))
+            or bool(st.get("in_fighter"))
+        ):
+            return False
+        if self._has_recent_real_combat():
+            return False
+        has_weapons, has_mining = self._resolve_ship_hardpoint_flags(st, modules=modules)
+        if not has_mining:
+            return False
+        hardpoints_out = bool(st.get("hardpoints_deployed"))
+        analysis_mode = bool(st.get("analysis_mode"))
+        recent_mining = self._has_recent_mining_activity()
+        hostile_tgt = self._is_hostile_ship_targeted(st)
+        if not hardpoints_out and not recent_mining:
+            return False
+        if not has_weapons:
+            return True
+        if analysis_mode:
+            return True
+        if recent_mining and not hostile_tgt:
+            return True
+        return False
+
+    def is_combat_weapons_deployed(
+        self,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        modules: Any = None,
+    ) -> bool:
+        """
+        Returns True when the Commander is actively in combat or has combat weapon
+        hardpoints deployed in normal space (excluding docked, supercruise, on-foot,
+        SRV, and active mining operations with no hostile combat event).
+        """
+        st = state_snapshot if isinstance(state_snapshot, dict) else {}
+        if (
+            bool(st.get("docked"))
+            or bool(st.get("supercruise"))
+            or bool(st.get("on_foot"))
+            or bool(st.get("in_srv"))
+        ):
+            return False
+        if bool(st.get("in_fighter")) or self._has_recent_real_combat():
+            return True
+        if self.is_mining_hardpoints_active(st, modules=modules):
+            return False
+        if bool(st.get("in_combat")) or bool(st.get("is_in_danger")):
+            return True
+        if not bool(st.get("hardpoints_deployed")):
+            return False
+
+        has_weapons, has_mining = self._resolve_ship_hardpoint_flags(st, modules=modules)
         if not has_weapons:
             return False
         if bool(st.get("analysis_mode")) and bool(has_mining):
@@ -873,6 +951,7 @@ class EliteDangerousExtension(GameExtension):
                 "prefer_screen_peek": False,
             }
 
+        mining_active = self.is_mining_hardpoints_active(st)
         tracker = self.mission_tracker
         if tracker is not None and hasattr(tracker, "get_active_passenger_summary"):
             try:
@@ -883,6 +962,7 @@ class EliteDangerousExtension(GameExtension):
                 pax_grounding = self.format_passenger_grounding(st)
                 return {
                     "context_mode": "passengers",
+                    "suppress_combat_mood": bool(mining_active),
                     "grounding": pax_grounding,
                     "suppress_cargo_grounding": False,
                     "suppress_route_grounding": False,
@@ -890,12 +970,291 @@ class EliteDangerousExtension(GameExtension):
                     "prefer_screen_peek": False,
                 }
 
+        if mining_active:
+            return {
+                "context_mode": "",
+                "suppress_combat_mood": True,
+                "grounding": (
+                    "ACTIVE MINING OPERATIONS RULE: The Commander is currently mining asteroids with mining hardpoints "
+                    "(NOT in ship-to-ship combat). Do NOT treat deployed mining hardpoints or asteroid-ring proximity alerts "
+                    "as a dogfight, weapons-hot battle, or hostile attack."
+                ),
+                "suppress_cargo_grounding": False,
+                "suppress_route_grounding": False,
+                "suppress_ship_status_context": False,
+                "prefer_screen_peek": False,
+            }
+
         return None
+
+    @staticmethod
+    def _coerce_opt_int(val: Any) -> Optional[int]:
+        if val is None or isinstance(val, bool) or val == "":
+            return None
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def _normalize_engineer_entry(cls, raw: Dict[str, Any]) -> Optional[Tuple[str, Dict[str, Any]]]:
+        raw_name = str(raw.get("Engineer") or raw.get("engineer") or "").strip()
+        if not raw_name:
+            return None
+        canon_name = canonicalize_engineer_name(raw_name)
+        key = canon_name.lower()
+        entry: Dict[str, Any] = {"engineer": canon_name}
+        prog = str(raw.get("Progress") or raw.get("progress") or "").strip()
+        if prog:
+            entry["progress"] = prog
+        rank_val = cls._coerce_opt_int(raw.get("Rank") if "Rank" in raw else raw.get("rank"))
+        if rank_val is not None:
+            entry["rank"] = rank_val
+        rp_val = cls._coerce_opt_int(
+            raw.get("RankProgress") if "RankProgress" in raw else raw.get("rank_progress")
+        )
+        if rp_val is not None:
+            entry["rank_progress"] = rp_val
+        return key, entry
+
+    def _get_engineer_progress_state(
+        self,
+        game_id: str = "",
+        game_manager: Any = None,
+    ) -> Tuple[Dict[str, Dict[str, Any]], bool]:
+        """
+        Returns (progress_map, has_full_snapshot) keyed by canonical lowercase engineer name.
+        Reads from LocalProfileIndex only when a game_manager with `_get_module_local_profile_cfg`
+        is attached (never touches default Saved Games paths when unattached).
+        """
+        merged: Dict[str, Dict[str, Any]] = {}
+        has_full_snapshot = False
+        gm = game_manager or self.game_manager
+        if gm is not None and hasattr(gm, "_get_module_local_profile_cfg"):
+            candidate_ids = list(dict.fromkeys(
+                gid for gid in (str(game_id or "").strip(), "elite_dangerous_64", "elite_dangerous") if gid
+            ))
+            for gid in candidate_ids:
+                try:
+                    prof = gm.get_profile(gid) if hasattr(gm, "get_profile") else None
+                    lp_cfg = gm._get_module_local_profile_cfg(gid, profile=prof)
+                    if not isinstance(lp_cfg, dict):
+                        continue
+                    from core.local_profile_index import get_local_profile_index
+                    events = get_local_profile_index()._ensure_indexed(gid, lp_cfg)
+                    ep = events.get("EngineerProgress") if isinstance(events, dict) else None
+                    if not isinstance(ep, dict):
+                        continue
+                    eng_list = ep.get("Engineers")
+                    if isinstance(eng_list, list) and eng_list:
+                        for raw_item in eng_list:
+                            if not isinstance(raw_item, dict):
+                                continue
+                            norm = self._normalize_engineer_entry(raw_item)
+                            if norm:
+                                k, rec = norm
+                                merged[k] = rec
+                        if not bool(ep.get("_deltas_only")):
+                            has_full_snapshot = True
+                        break
+                except Exception as e:
+                    logger.debug("[ED_EXT] _get_engineer_progress_state error: %s", e)
+
+        if self._live_engineer_progress:
+            for k, live_rec in self._live_engineer_progress.items():
+                if k in merged:
+                    merged[k] = {**merged[k], **live_rec}
+                else:
+                    merged[k] = dict(live_rec)
+        if self._has_live_engineer_snapshot:
+            has_full_snapshot = True
+        return merged, has_full_snapshot
+
+    @staticmethod
+    def _format_single_engineer_status(
+        eng: Dict[str, Any],
+        rec: Optional[Dict[str, Any]],
+        *,
+        has_full_snapshot: bool,
+    ) -> str:
+        role_tag = "Odyssey Suit/Weapon Engineer" if eng.get("type") == "suit" else "Ship Engineer"
+        sys_name = str(eng.get("system") or "").strip()
+        base_name = str(eng.get("base") or "").strip()
+        loc_part = f" [{role_tag}, {base_name} in {sys_name}]" if (base_name and sys_name) else f" [{role_tag}]"
+
+        if not isinstance(rec, dict):
+            if has_full_snapshot:
+                return f"{eng['name']}{loc_part}: UNKNOWN (NOT yet discovered by the Commander)"
+            return f"{eng['name']}{loc_part}: status unavailable"
+
+        prog = str(rec.get("progress") or "").strip()
+        prog_low = prog.lower()
+        if prog_low == "unlocked":
+            if eng.get("type") == "suit":
+                return (
+                    f"{eng['name']}{loc_part}: UNLOCKED "
+                    "(Odyssey suit/weapon engineer — no grade tiers; full blueprint access)"
+                )
+            rank = rec.get("rank")
+            rp = rec.get("rank_progress")
+            if isinstance(rank, int) and rank >= 5:
+                return f"{eng['name']}{loc_part}: UNLOCKED — Grade 5/5 (maxed)"
+            if isinstance(rank, int) and 1 <= rank < 5:
+                if isinstance(rp, int) and rp > 0:
+                    return f"{eng['name']}{loc_part}: UNLOCKED — Grade {rank}/5 ({rp}% toward Grade {rank + 1})"
+                return f"{eng['name']}{loc_part}: UNLOCKED — Grade {rank}/5"
+            return f"{eng['name']}{loc_part}: UNLOCKED — Grade 1 access (base rank)"
+        if prog_low == "invited":
+            return f"{eng['name']}{loc_part}: INVITED (invitation received; unlock requirement NOT yet completed)"
+        if prog_low == "known":
+            return f"{eng['name']}{loc_part}: KNOWN ONLY (discovered/heard of; NOT yet invited or unlocked)"
+        if prog:
+            return f"{eng['name']}{loc_part}: {prog.upper()}"
+        if has_full_snapshot:
+            return f"{eng['name']}{loc_part}: UNKNOWN (NOT yet discovered by the Commander)"
+        return f"{eng['name']}{loc_part}: status unavailable"
+
+    def format_engineer_chitchat_grounding(
+        self,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+        event_type: str = "",
+        game_id: str = "",
+        theme_seed: str = "",
+        context_note: str = "",
+        banter_angle: str = "",
+    ) -> str:
+        """
+        Cross-references engineer chit-chat against the Commander's live EngineerProgress
+        (Unknown / Known / Invited / Unlocked / Ship Grade 1-5 / Odyssey no-grade).
+        Returns "" on non-engineer topics so unrelated chatter incurs 0 extra tokens.
+        """
+        st_chk = state_snapshot if isinstance(state_snapshot, dict) else {}
+        ev_low = str(event_type or "").strip().lower()
+        angle_low = str(banter_angle or "").strip().lower()
+        seed_str = str(theme_seed or "").strip()
+        ctx_str = str(context_note or "").strip()
+        is_eng_event = ev_low in ("engineercraft", "engineerprogress")
+        is_non_ed_topic = (
+            not is_eng_event
+            and (
+                angle_low == "pop_culture"
+                or seed_str.startswith(("[REAL-WORLD SPACE/SCIENCE]", "[OLD EARTH HISTORY]", "[FREE-ROAM]"))
+            )
+        )
+
+        matched: List[Dict[str, Any]] = []
+        seen_names: Set[str] = set()
+
+        def _add_eng(eng: Optional[Dict[str, Any]]) -> None:
+            if not isinstance(eng, dict):
+                return
+            nm_low = str(eng.get("name") or "").lower()
+            if nm_low and nm_low not in seen_names:
+                seen_names.add(nm_low)
+                matched.append(eng)
+
+        combined_text = f"{seed_str}\n{ctx_str}"
+        if not is_non_ed_topic:
+            for eng in match_engineers_in_text(combined_text, include_region_groups=True):
+                _add_eng(eng)
+
+        # Match live station/settlement/destination against all 38 catalog bases
+        sys_low = str(st_chk.get("star_system") or "").strip().lower()
+        if not is_non_ed_topic:
+            live_places = [
+                str(st_chk.get(k) or "").strip().lower().rstrip(".")
+                for k in ("station", "station_name", "settlement", "destination_name")
+                if str(st_chk.get(k) or "").strip()
+            ]
+            if live_places:
+                for eng in ENGINEERS_CATALOG:
+                    b_low = str(eng.get("base") or "").strip().lower().rstrip(".")
+                    e_sys_low = str(eng.get("system") or "").strip().lower()
+                    if b_low and b_low in live_places and (not sys_low or sys_low == e_sys_low):
+                        _add_eng(eng)
+
+        # Situational turn while inside a dedicated non-capital engineer system
+        is_standalone = angle_low in ("fact", "joke", "pop_culture", "game_news", "web_discovery")
+        capital_systems = {"sol", "achenar", "alioth", "sirius", "shinrarta dezhra", "leesti"}
+        if not is_non_ed_topic and not is_standalone and sys_low and sys_low not in capital_systems:
+            for eng in ENGINEERS_CATALOG:
+                if str(eng.get("system") or "").strip().lower() == sys_low:
+                    _add_eng(eng)
+
+        is_general_eng_topic = (
+            not is_non_ed_topic
+            and bool(re.search(r"\bengineers?\b|\bengineering\s+unlock", combined_text, re.I))
+        )
+
+        if not matched and not is_eng_event and not is_general_eng_topic:
+            return ""
+
+        progress_map, has_full_snapshot = self._get_engineer_progress_state(game_id=game_id)
+        if not progress_map and not has_full_snapshot:
+            return ""
+
+        if matched:
+            details = [
+                self._format_single_engineer_status(
+                    eng,
+                    progress_map.get(eng["name"].lower()),
+                    has_full_snapshot=has_full_snapshot,
+                )
+                for eng in matched
+            ]
+            body = "; ".join(details)
+        else:
+            unlocked_ship = 0
+            unlocked_suit = 0
+            invited_names: List[str] = []
+            known_names: List[str] = []
+            unknown_names: List[str] = []
+            for eng in ENGINEERS_CATALOG:
+                rec = progress_map.get(eng["name"].lower())
+                if not isinstance(rec, dict):
+                    if has_full_snapshot:
+                        unknown_names.append(eng["name"])
+                    continue
+                p_low = str(rec.get("progress") or "").strip().lower()
+                if p_low == "unlocked":
+                    if eng.get("type") == "suit":
+                        unlocked_suit += 1
+                    else:
+                        unlocked_ship += 1
+                elif p_low == "invited":
+                    invited_names.append(eng["name"])
+                elif p_low == "known":
+                    known_names.append(eng["name"])
+                elif has_full_snapshot:
+                    unknown_names.append(eng["name"])
+            sum_parts = [f"Unlocked: {unlocked_ship} ship, {unlocked_suit} Odyssey suit/weapon"]
+            if invited_names:
+                sum_parts.append(f"Invited (not yet unlocked): {', '.join(invited_names)}")
+            if known_names:
+                sum_parts.append(f"Known only: {', '.join(known_names)}")
+            if unknown_names:
+                sample = ", ".join(unknown_names[:6])
+                extra = f", +{len(unknown_names) - 6} more" if len(unknown_names) > 6 else ""
+                sum_parts.append(f"Unknown ({len(unknown_names)}): {sample}{extra}")
+            body = "; ".join(sum_parts)
+
+        return (
+            f"COMMANDER ENGINEER STATUS (live EngineerProgress ground truth): {body}. "
+            "STRICT ENGINEER ACCURACY RULE: Never tell the Commander to unlock or 'prepare yourself' for "
+            "an engineer who is already UNLOCKED — acknowledge them as already unlocked. "
+            "Do NOT treat KNOWN ONLY or INVITED engineers as unlocked, and do NOT claim an UNKNOWN engineer "
+            "is already unlocked. Match Ship Engineer grade numbers (1-5) exactly, and NEVER confuse Odyssey "
+            "suit/weapon engineers (no grades) with ship-module engineers."
+        )
 
     def describe_chitchat_grounding(
         self,
         state_snapshot: Optional[Dict[str, Any]] = None,
         event_type: str = "",
+        game_id: str = "",
+        theme_seed: str = "",
+        context_note: str = "",
+        banter_angle: str = "",
     ) -> str:
         st_chk = state_snapshot if isinstance(state_snapshot, dict) else {}
         remote_mode = bool(st_chk.get("on_foot")) or bool(st_chk.get("in_srv"))
@@ -950,6 +1309,15 @@ class EliteDangerousExtension(GameExtension):
         if not remote_mode and not self.is_combat_weapons_deployed(st_chk):
             pax_grounding = self.format_passenger_grounding(st_chk)
 
+        eng_grounding = self.format_engineer_chitchat_grounding(
+            state_snapshot=st_chk,
+            event_type=event_type,
+            game_id=game_id,
+            theme_seed=theme_seed,
+            context_note=context_note,
+            banter_angle=banter_angle,
+        )
+
         star_sys = str(st_chk.get("star_system") or "").strip()
         if star_sys and star_sys.lower() not in ("unknown", "—", "none"):
             body_grounding = ""
@@ -977,9 +1345,9 @@ class EliteDangerousExtension(GameExtension):
                 except Exception:
                     body_grounding = ""
             if body_grounding:
-                return f"{dock_rule} {dest_grounding} {body_grounding} {raid_grounding} {pax_grounding}".strip()
+                return f"{dock_rule} {dest_grounding} {body_grounding} {raid_grounding} {pax_grounding} {eng_grounding}".strip()
 
-        return f"{dock_rule} {dest_grounding} {raid_grounding} {pax_grounding}".strip()
+        return f"{dock_rule} {dest_grounding} {raid_grounding} {pax_grounding} {eng_grounding}".strip()
 
     def describe_live_telemetry_context(
         self,
@@ -1704,6 +2072,35 @@ class EliteDangerousExtension(GameExtension):
             logger.debug("[ED_EXT] mission_tracker.handle_journal_event error: %s", e)
 
         ev_name = str(event_type or (raw_event.get("event") if isinstance(raw_event, dict) else "") or "").strip()
+        now_mono = time.monotonic()
+        if ev_name in ("Docked", "FSDJump", "SupercruiseEntry"):
+            self._last_mining_activity_ts = 0.0
+            self._last_asteroid_cracked_ts = 0.0
+            self._last_real_combat_ts = 0.0
+        elif ev_name == "ProspectedAsteroid":
+            self._last_mining_activity_ts = now_mono
+        elif ev_name == "AsteroidCracked":
+            self._last_mining_activity_ts = now_mono
+            self._last_asteroid_cracked_ts = now_mono
+        elif ev_name == "MiningRefined":
+            self._last_mining_activity_ts = now_mono
+        elif ev_name == "LaunchDrone" and isinstance(raw_event, dict):
+            if str(raw_event.get("Type") or "").strip().lower() in ("prospector", "collection"):
+                self._last_mining_activity_ts = now_mono
+        elif ev_name in (
+            "UnderAttack",
+            "Interdicted",
+            "FighterDestroyed",
+            "Bounty",
+            "FactionKillBond",
+            "PVPKill",
+            "LaunchFighter",
+        ):
+            self._last_real_combat_ts = now_mono
+        elif ev_name == "ShieldState" and isinstance(raw_event, dict):
+            if raw_event.get("ShieldsUp") is False and (now_mono - self._last_asteroid_cracked_ts) > 15.0:
+                self._last_real_combat_ts = now_mono
+
         if isinstance(raw_event, dict):
             if ev_name == "Loadout":
                 self._live_loadout_event = dict(raw_event)
@@ -1732,6 +2129,43 @@ class EliteDangerousExtension(GameExtension):
                 parsed_rep = _format_reputation_payload(raw_event)
                 if parsed_rep is not None:
                     self._live_reputation = parsed_rep
+            elif ev_name == "EngineerProgress":
+                eng_list = raw_event.get("Engineers")
+                if isinstance(eng_list, list):
+                    rebuilt: Dict[str, Dict[str, Any]] = {}
+                    for raw_item in eng_list:
+                        if not isinstance(raw_item, dict):
+                            continue
+                        norm = self._normalize_engineer_entry(raw_item)
+                        if norm:
+                            k, rec = norm
+                            rebuilt[k] = rec
+                    self._live_engineer_progress = rebuilt
+                    self._has_live_engineer_snapshot = True
+                elif raw_event.get("Engineer"):
+                    norm = self._normalize_engineer_entry(raw_event)
+                    if norm:
+                        k, rec = norm
+                        existing = self._live_engineer_progress.get(k)
+                        if isinstance(existing, dict):
+                            self._live_engineer_progress[k] = {**existing, **rec}
+                        else:
+                            self._live_engineer_progress[k] = rec
+            elif ev_name == "EngineerCraft":
+                eng_name_raw = str(raw_event.get("Engineer") or "").strip()
+                if eng_name_raw:
+                    canon_name = canonicalize_engineer_name(eng_name_raw)
+                    k = canon_name.lower()
+                    existing = dict(self._live_engineer_progress.get(k) or {"engineer": canon_name})
+                    existing["engineer"] = canon_name
+                    existing["progress"] = "Unlocked"
+                    eng_cat = find_catalog_engineer(canon_name)
+                    if eng_cat is None or eng_cat.get("type") != "suit":
+                        craft_lvl = self._coerce_opt_int(raw_event.get("Level"))
+                        cur_rank = self._coerce_opt_int(existing.get("rank")) or 0
+                        if craft_lvl is not None and craft_lvl > cur_rank:
+                            existing["rank"] = craft_lvl
+                    self._live_engineer_progress[k] = existing
             elif ev_name == "StoredModules":
                 parsed_mods = _format_stored_modules_payload(raw_event)
                 self._live_stored_modules = parsed_mods

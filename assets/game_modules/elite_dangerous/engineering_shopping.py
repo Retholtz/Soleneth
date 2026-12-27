@@ -1238,7 +1238,147 @@ ENGINEERS_CATALOG: List[Dict[str, Any]] = [
         "system": "Xuane", "base": "Laszlo's Resolve", "coords": (122.78125, -10.40625, -70.1875),
         "odyssey_mods": ("damage resistance", "faster shield regen", "added melee damage", "increased sprint duration", "reduced tool consumption"),
     },
+    {
+        "name": "Baltanos", "type": "suit", "region": "Colonia",
+        "system": "Deriso", "base": "The Divine Apparatus", "coords": (-9526.1875, -911.21875, 19810.4375),
+        "odyssey_mods": ("night vision", "enhanced tracking", "quieter footsteps", "extra backpack capacity", "improved battery capacity", "improved jump assist", "added melee damage", "increased sprint duration"),
+    },
+    {
+        "name": "Eleanor Bresa", "type": "suit", "region": "Colonia",
+        "system": "Desy", "base": "Bresa Modifications", "coords": (-9526.0625, -902.5625, 19812.625),
+        "odyssey_mods": ("audio masking", "noise suppressor", "magazine size", "reload speed", "stowed reloading", "greater range", "scope"),
+    },
+    {
+        "name": "Rosa Dayette", "type": "suit", "region": "Colonia",
+        "system": "Kojeara", "base": "Rosa's Shop", "coords": (-9535.125, -914.53125, 19801.75),
+        "odyssey_mods": ("damage resistance", "faster shield regen", "night vision", "extra ammo capacity", "increased air reserves", "added melee damage", "increased sprint duration"),
+    },
+    {
+        "name": "Yi Shen", "type": "suit", "region": "Colonia",
+        "system": "Einheriar", "base": "Einheriar's Mirror", "coords": (-9535.4375, -911.09375, 19822.15625),
+        "odyssey_mods": ("audio masking", "noise suppressor", "faster handling", "headshot damage", "hip fire accuracy", "greater range", "scope", "stability"),
+    },
 ]
+
+_ENGINEERS_BY_CANON_LOW: Dict[str, Dict[str, Any]] = {
+    e["name"].lower(): e for e in ENGINEERS_CATALOG
+}
+
+ENGINEER_NAME_ALIASES: Dict[str, str] = {
+    "lei cheung": "Lei Chung",
+    "professor ishmael palin": "Professor Palin",
+    "ishmael palin": "Professor Palin",
+    "tod mcquinn": "Tod 'The Blaster' McQuinn",
+    'tod "the blaster" mcquinn': "Tod 'The Blaster' McQuinn",
+    "the blaster": "Tod 'The Blaster' McQuinn",
+    "bris dekker": "Colonel Bris Dekker",
+    "rosa's shop": "Rosa Dayette",
+    "farseer inc": "Felicity Farseer",
+    "abel laboratory": "Professor Palin",
+    "the jet's hole": "Hera Tani",
+    "cinder dock": "Chloe Sedesi",
+    "long sight base": "Elvira Martuuk",
+    "qwent research base": "Marco Qwent",
+    "turner metallics": "Bill Turner",
+    "jameson base": "Lori Jameson",
+    "eidolon hold": "Yi Shen",
+    "einheriar's mirror": "Yi Shen",
+    "bresa modifications": "Eleanor Bresa",
+    "the divine apparatus": "Baltanos",
+    "black hide": "The Dweller",
+    "demolition unlimited": "Liz Ryder",
+    "trophy camp": "Tod 'The Blaster' McQuinn",
+    "prospector's rest": "Selene Jean",
+    "trader's rest": "Lei Chung",
+    "pater's memorial": "Juri Ishmaak",
+    "broo's legacy": "Broo Tarquin",
+    "fortune's loss": "Tiana Fortune",
+    "phoenix base": "Ram Tah",
+    "dekker's yard": "Colonel Bris Dekker",
+    "kraken's retreat": "Etienne Dorn",
+    "the jackrabbit": "Domino Green",
+    "nevermore terrace": "Hero Ferrari",
+    "marshall's drift": "Jude Navarro",
+    "the last call": "Kit Fowler",
+    "rascal's choice": "Terra Velasquez",
+    "beck facility": "Wellington Beck",
+    "beck's facility": "Wellington Beck",
+    "ankh's promise": "Oden Geiger",
+    "salamander bank": "Yarden Bond",
+    "laszlo's resolve": "Uma Laszlo",
+    "kamitra cigars": "Hera Tani",
+}
+
+
+def canonicalize_engineer_name(raw_name: str) -> str:
+    """Normalizes journal/lore/alias engineer names to the canonical ENGINEERS_CATALOG name."""
+    s = str(raw_name or "").strip()
+    if not s:
+        return ""
+    low = re.sub(r"\s+", " ", s.lower())
+    if low in _ENGINEERS_BY_CANON_LOW:
+        return _ENGINEERS_BY_CANON_LOW[low]["name"]
+    if low in ENGINEER_NAME_ALIASES:
+        return ENGINEER_NAME_ALIASES[low]
+    # Handle trailing dot differences (e.g. "Farseer Inc.")
+    trimmed = low.rstrip(".")
+    if trimmed in _ENGINEERS_BY_CANON_LOW:
+        return _ENGINEERS_BY_CANON_LOW[trimmed]["name"]
+    if trimmed in ENGINEER_NAME_ALIASES:
+        return ENGINEER_NAME_ALIASES[trimmed]
+    return s
+
+
+def find_catalog_engineer(name: str) -> Optional[Dict[str, Any]]:
+    """Returns the ENGINEERS_CATALOG entry matching a canonical name or alias, or None."""
+    canon = canonicalize_engineer_name(name)
+    if not canon:
+        return None
+    return _ENGINEERS_BY_CANON_LOW.get(canon.lower())
+
+
+def match_engineers_in_text(text: str, *, include_region_groups: bool = True) -> List[Dict[str, Any]]:
+    """
+    Finds engineers explicitly mentioned by canonical name or safe alias in `text`,
+    and optionally includes region groups when 'engineer(s)' appears alongside
+    'Colonia' or 'Witch Head'. Preserves deterministic order with no duplicates.
+    """
+    src = str(text or "")
+    if not src.strip():
+        return []
+    low = src.lower()
+    matched: List[Dict[str, Any]] = []
+    seen: set = set()
+
+    def _add(eng: Optional[Dict[str, Any]]) -> None:
+        if not eng:
+            return
+        key = eng["name"].lower()
+        if key not in seen:
+            seen.add(key)
+            matched.append(eng)
+
+    # Check canonical names first (longer names first isn't needed for exact dedup,
+    # word boundaries prevent partial word collisions).
+    for eng in ENGINEERS_CATALOG:
+        pat = r"(?<![a-z0-9])" + re.escape(eng["name"].lower()) + r"(?![a-z0-9])"
+        if re.search(pat, low):
+            _add(eng)
+
+    for alias, canon in ENGINEER_NAME_ALIASES.items():
+        pat = r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])"
+        if re.search(pat, low):
+            _add(_ENGINEERS_BY_CANON_LOW.get(canon.lower()))
+
+    if include_region_groups and re.search(r"\bengineers?\b", low):
+        if re.search(r"\bcolonia\b", low):
+            for eng in ENGINEERS_CATALOG:
+                if eng.get("region") == "Colonia":
+                    _add(eng)
+        if re.search(r"\bwitch\s+head\b", low):
+            _add(_ENGINEERS_BY_CANON_LOW.get("chloe sedesi"))
+
+    return matched
 
 
 def _canonical_module_key(module_name: str) -> str:

@@ -396,6 +396,7 @@
         "list_fields": [
           "Engineers"
         ],
+        "merge_key": "Engineer",
         "item_template": "{Engineer}: {Progress} (Grade {Rank})"
       },
       "materials": {
@@ -4928,10 +4929,10 @@
             "item_field": "Item",
             "contains_any": [
               "hpt_mininglaser",
-              "hpt_mining_abrblstr",
-              "hpt_mining_seismchrgwarhead",
-              "hpt_mining_subsurfdispmisle",
+              "hpt_miningtool",
+              "hpt_mining_",
               "mininglaser",
+              "miningtool",
               "abrblstr",
               "seismchrg",
               "subsurf"

@@ -1109,6 +1109,207 @@ class TestEliteDangerousBridgeAndChitChat(unittest.TestCase):
         ):
             self.assertIn(expected_deck, deck_html)
 
+    def test_local_profile_engineers_merges_mid_session_delta_updates(self):
+        from core.local_profile_index import LocalProfileIndex
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            journal = Path(tmpdir) / "Journal.2026-12-26T120000.01.log"
+            lines = [
+                json.dumps({
+                    "timestamp": "2026-12-26T12:00:00Z",
+                    "event": "EngineerProgress",
+                    "Engineers": [
+                        {"Engineer": "Rosa Dayette", "Progress": "Invited"},
+                        {"Engineer": "Felicity Farseer", "Progress": "Unlocked", "Rank": 3, "RankProgress": 25},
+                        {"Engineer": "Eleanor Bresa", "Progress": "Known"},
+                    ],
+                }),
+                json.dumps({
+                    "timestamp": "2026-12-26T12:15:00Z",
+                    "event": "EngineerProgress",
+                    "Engineer": "Rosa Dayette",
+                    "Progress": "Unlocked",
+                }),
+                json.dumps({
+                    "timestamp": "2026-12-26T12:20:00Z",
+                    "event": "EngineerProgress",
+                    "Engineer": "Felicity Farseer",
+                    "Progress": "Unlocked",
+                    "Rank": 5,
+                    "RankProgress": 0,
+                }),
+                json.dumps({
+                    "timestamp": "2026-12-26T12:25:00Z",
+                    "event": "EngineerProgress",
+                    "Engineer": "Uma Laszlo",
+                    "Progress": "Known",
+                }),
+            ]
+            journal.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            mod = get_module_for_game("elite_dangerous")
+            lp_cfg = dict(mod["local_profile"])
+            lp_cfg["paths"] = [str(journal)]
+            idx = LocalProfileIndex()
+
+            res = idx.query_profile("elite_dangerous", lp_cfg, category="engineers")
+            self.assertEqual(res["status"], "success")
+            self.assertEqual(res["total_indexed"], 4)
+            txt = res["results"]
+            self.assertIn("Rosa Dayette: Unlocked", txt)
+            self.assertIn("Felicity Farseer: Unlocked (Grade 5)", txt)
+            self.assertIn("Eleanor Bresa: Known", txt)
+            self.assertIn("Uma Laszlo: Known", txt)
+
+    def test_engineer_chitchat_grounding_cross_references_all_statuses_and_skips_non_ed_topics(self):
+        from core.game_extensions import load_bundled_extension
+
+        ext = load_bundled_extension("elite_dangerous")
+        ext.game_manager = None
+        ext._live_engineer_progress = {}
+        ext._has_live_engineer_snapshot = False
+
+        # Load a bulk EngineerProgress snapshot via live telemetry
+        ext.on_telemetry_event(
+            "elite_dangerous_64",
+            "EngineerProgress",
+            {
+                "event": "EngineerProgress",
+                "Engineers": [
+                    {"Engineer": "Rosa Dayette", "Progress": "Unlocked"},
+                    {"Engineer": "Baltanos", "Progress": "Unlocked"},
+                    {"Engineer": "Eleanor Bresa", "Progress": "Known"},
+                    {"Engineer": "Yi Shen", "Progress": "Known"},
+                    {"Engineer": "Mel Brandon", "Progress": "Unlocked", "Rank": 5, "RankProgress": 0},
+                    {"Engineer": "Etienne Dorn", "Progress": "Unlocked", "Rank": 5, "RankProgress": 0},
+                    {"Engineer": "Felicity Farseer", "Progress": "Unlocked", "Rank": 3, "RankProgress": 60},
+                    {"Engineer": "Oden Geiger", "Progress": "Invited"},
+                    {"Engineer": "Lei Cheung", "Progress": "Unlocked", "Rank": 4, "RankProgress": 10},
+                    {"Engineer": "Professor Palin", "Progress": "Unlocked", "Rank": 5, "RankProgress": 0},
+                ],
+            },
+            {"star_system": "Sol"},
+        )
+
+        # 1. Exact Rosa Dayette lore seed cross-references Rosa + Colonia group
+        rosa_seed = "[LORE] Rosa Dayette and the quirky Colonia engineers demanding rare culinary recipes and faction favors"
+        g_rosa = ext.describe_chitchat_grounding(
+            {"star_system": "Sol"},
+            theme_seed=rosa_seed,
+            banter_angle="fact",
+        )
+        self.assertIn("Rosa Dayette", g_rosa)
+        self.assertIn("UNLOCKED (Odyssey suit/weapon engineer — no grade tiers", g_rosa)
+        self.assertIn("Baltanos", g_rosa)
+        self.assertIn("Eleanor Bresa", g_rosa)
+        self.assertIn("KNOWN ONLY", g_rosa)
+        self.assertIn("Yi Shen", g_rosa)
+        self.assertIn("Mel Brandon", g_rosa)
+        self.assertIn("Etienne Dorn", g_rosa)
+        self.assertIn("Grade 5/5 (maxed)", g_rosa)
+        self.assertIn("STRICT ENGINEER ACCURACY RULE", g_rosa)
+
+        # 2. Partial ship grade, INVITED, UNKNOWN, and alias normalization
+        g_mixed = ext.format_engineer_chitchat_grounding(
+            {"star_system": "Sol"},
+            theme_seed="Comparing Felicity Farseer, Oden Geiger, Uma Laszlo, Lei Chung, and Professor Ishmael Palin",
+            banter_angle="fact",
+        )
+        self.assertIn("Felicity Farseer", g_mixed)
+        self.assertIn("Grade 3/5 (60% toward Grade 4)", g_mixed)
+        self.assertIn("Oden Geiger", g_mixed)
+        self.assertIn("INVITED (invitation received; unlock requirement NOT yet completed)", g_mixed)
+        self.assertIn("Uma Laszlo", g_mixed)
+        self.assertIn("UNKNOWN (NOT yet discovered by the Commander)", g_mixed)
+        self.assertIn("Lei Chung", g_mixed)
+        self.assertIn("Grade 4/5 (10% toward Grade 5)", g_mixed)
+        self.assertIn("Professor Palin", g_mixed)
+        self.assertIn("Grade 5/5 (maxed)", g_mixed)
+
+        # 3. Live EngineerProgress delta flips Oden Geiger from INVITED -> UNLOCKED
+        ext.on_telemetry_event(
+            "elite_dangerous_64",
+            "EngineerProgress",
+            {"event": "EngineerProgress", "Engineer": "Oden Geiger", "Progress": "Unlocked"},
+            {"star_system": "Candiaei"},
+        )
+        g_oden = ext.format_engineer_chitchat_grounding(
+            {"star_system": "Candiaei"},
+            theme_seed="Oden Geiger",
+            banter_angle="fact",
+        )
+        self.assertIn("Oden Geiger", g_oden)
+        self.assertIn("UNLOCKED (Odyssey suit/weapon engineer", g_oden)
+
+        # 4. EngineerCraft does NOT downgrade a Grade 5 ship engineer when crafting Level 1
+        ext.on_telemetry_event(
+            "elite_dangerous_64",
+            "EngineerCraft",
+            {"event": "EngineerCraft", "Engineer": "Professor Palin", "Level": 1},
+            {"star_system": "Arque"},
+        )
+        g_palin = ext.format_engineer_chitchat_grounding(
+            {"star_system": "Arque"},
+            theme_seed="Professor Palin",
+            banter_angle="fact",
+        )
+        self.assertIn("Grade 5/5 (maxed)", g_palin)
+
+        # 5. Non-ED engineering topics (real-world / Old Earth / pop culture) add 0 tokens
+        self.assertEqual(
+            ext.format_engineer_chitchat_grounding(
+                {"star_system": "Sol"},
+                theme_seed="[REAL-WORLD SPACE/SCIENCE] The Mercury Seven astronauts convincing engineers to put a window",
+                banter_angle="fact",
+            ),
+            "",
+        )
+        self.assertEqual(
+            ext.format_engineer_chitchat_grounding(
+                {"star_system": "Sol"},
+                theme_seed="[OLD EARTH HISTORY] The first transatlantic telegraph cable taking engineers nearly a decade",
+                banter_angle="fact",
+            ),
+            "",
+        )
+        self.assertEqual(
+            ext.format_engineer_chitchat_grounding(
+                {"star_system": "Sol"},
+                theme_seed="Ringworld (dizzying mega-engineering scale)",
+                banter_angle="pop_culture",
+            ),
+            "",
+        )
+
+        # 6. End-to-end CompanionChitChatManager._build_chitchat_prompt includes COMMANDER ENGINEER STATUS
+        gm = MagicMock()
+        gm.game_mode_enabled = True
+        gm.should_suppress_alerts.return_value = False
+        gm.get_callsign.return_value = "Commander"
+        gm.is_character_roster_enabled.return_value = False
+        gm.get_chitchat_deck_usage.return_value = {}
+        gm.get_profile.return_value = {
+            "display_name": "Elite Dangerous",
+            "module_id": "elite_dangerous",
+            "chitchat_history": [],
+        }
+        gm.active_extensions = {"elite_dangerous": ext}
+        eng = MagicMock()
+        eng.is_running = True
+        mgr = CompanionChitChatManager(gm, engine=eng)
+        mgr.stop()
+        prompt = mgr._build_chitchat_prompt(
+            "elite_dangerous_64",
+            "Cruising through supercruise in Sol",
+            {"emotive_voice": False, "profanity": "off"},
+            banter_angle="fact",
+            theme_seed=rosa_seed,
+            state_snapshot={"star_system": "Sol"},
+        )
+        self.assertIn("COMMANDER ENGINEER STATUS", prompt)
+        self.assertIn("Rosa Dayette", prompt)
+        self.assertIn("UNLOCKED (Odyssey suit/weapon engineer", prompt)
+
 
 class TestElitePanelTabsAndUIContracts(unittest.TestCase):
     def test_voice_fast_path_tab_regex_aliases(self):
