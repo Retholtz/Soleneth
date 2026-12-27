@@ -49,6 +49,12 @@ from .material_optimizer import (
     parse_ship_build_json,
     resolve_horizons_material,
 )
+from .pip_manager import (
+    PipManager,
+    format_pips,
+    parse_pip_voice_command,
+    resolve_pip_target,
+)
 from .plotter import (
     ElitePlotterManager,
     compute_ship_jump_ranges,
@@ -434,6 +440,7 @@ class EliteDangerousExtension(GameExtension):
         self.shopping_manager: EngineeringShoppingManager = EngineeringShoppingManager()
         self.bgs_powerplay: BgsPowerplayTracker = BgsPowerplayTracker()
         self.surface_nav: SurfaceNavManager = SurfaceNavManager()
+        self.pip_manager: PipManager = PipManager()
         self.subsystem_targeter: SubsystemTargeter = SubsystemTargeter()
         self.massacre_tracker: Optional[MassacreStackTracker] = None
         self.mission_tracker: Optional[MissionTracker] = None
@@ -3102,25 +3109,62 @@ class EliteDangerousExtension(GameExtension):
         game_engine: Any = None,
         agent_name: str = "Soleneth",
     ) -> Optional[Dict[str, Any]]:
-        """Zero-API fast-path voice interceptor for targeting specific ship subsystems."""
+        """Zero-API fast-path voice interceptor for power pips and target subsystems."""
         gm = game_manager or self.game_manager
         prof = gm.get_profile(game_id) if (gm is not None and hasattr(gm, "get_profile")) else None
         if not self.matches_game(game_id, prof):
             return None
-        parsed = parse_target_subsystem_voice_command(clean_cmd)
-        if not parsed:
-            return None
 
         adapter = getattr(gm, "active_telemetry_adapter", None) if gm is not None else None
-        res = self.subsystem_targeter.target_subsystem(
-            parsed,
-            profile=prof,
-            telemetry_adapter=adapter,
-        )
         conf_level = (
             gm.get_confirmation_level()
             if (gm is not None and hasattr(gm, "get_confirmation_level"))
             else "verbose"
+        )
+
+        # 1. Deterministic Power Distributor Pips ("all pips to engines", "balance power grid", "3 pips to shields and 3 to weapons")
+        parsed_pip = parse_pip_voice_command(clean_cmd)
+        if parsed_pip is not None:
+            res = self.pip_manager.apply_pip_command(
+                parsed_pip,
+                profile=prof,
+                telemetry_adapter=adapter,
+            )
+            msg = str(res.get("message") or "Power pips updated.")
+            if res.get("ok"):
+                user_msg = f"⚡ {msg}"
+                if conf_level == "silent":
+                    tts_out = None
+                elif conf_level == "succinct":
+                    if res.get("mode") == "balance":
+                        tts_out = "Balanced."
+                    elif res.get("mode") == "relative":
+                        tts_out = f"{res.get('taps', 1)} pip." if res.get("taps") == 1 else f"{res.get('taps')} pips."
+                    else:
+                        tts_out = f"{res.get('target_str') or msg}"
+                else:
+                    tts_out = msg
+            else:
+                user_msg = f"⚡ {msg}"
+                tts_out = None if conf_level == "silent" else msg
+            return {
+                "handled": True,
+                "action_type": "extension_fast_command",
+                "user_message": user_msg,
+                "tts_message": tts_out,
+                "skip_llm": True,
+                "details": res,
+            }
+
+        # 2. Closed-Loop Target Subsystem Selector
+        parsed = parse_target_subsystem_voice_command(clean_cmd)
+        if not parsed:
+            return None
+
+        res = self.subsystem_targeter.target_subsystem(
+            parsed,
+            profile=prof,
+            telemetry_adapter=adapter,
         )
         sub_name = str(res.get("subsystem") or parsed.get("display_name") or "Subsystem")
         health_pct = res.get("health_pct")
@@ -3180,6 +3224,7 @@ class EliteDangerousExtension(GameExtension):
             "   - For live Powerplay 2.0 pledge/rank/merits/system stance, BGS faction influences, active conflicts, or BGS "
             "tick countdown, call `get_bgs_powerplay_status`.\n"
             "   - For planetary Lat/Long waypoints, call `manage_surface_waypoint`.\n"
+            "   - For power distributor pips (all pips to engines/weapons/shields, balance pips/power/power grid to 2-2-2, or splits like '3 pips to shields and 3 to weapons'), call `set_power_pips` instead of calling `trigger_game_action` repeatedly.\n"
             "   - To lock a specific subsystem on the currently targeted ship (e.g. Power Plant, FSD, Thrusters, Cargo Hatch, Shield Generator), call `target_ship_subsystem`.\n"
             "   - For Neutron Superhighway, Cargo Vector trade routes (both A↔B trade loops and multi-hop trade runs), or Xeno-Survey exobiology routes, call `plot_neutron_route`, `plot_cargo_vector`, or `plot_xeno_survey` (they automatically use live ship/system telemetry and populate the Plotter tab & next-hop clipboard; omit `jump_range` unless the Commander explicitly states a custom jump range number). Use `clear_plotter_route` to remove/clear an active or named plotter route.\n"
             "   - **20,000 LY Galaxy Map Cap Rule:** Elite's in-game Galaxy Map router (`search_and_route_destination`) cannot plot courses longer than 20,000 LY. Whenever the Commander asks to plot a course to a system, Engineer, station, or POI more than 20,000 LY from their current location (e.g. Bubble <-> Colonia / Sagittarius A* / Beagle Point), use `plot_neutron_route` (Neutron Superhighway) instead of `search_and_route_destination`, and tell the Commander you plotted a Neutron Superhighway due to Elite's 20,000 LY in-game Galaxy Map limit.\n"
@@ -5104,6 +5149,73 @@ class EliteDangerousExtension(GameExtension):
                 return {"ok": False, "status": "unknown_subsystem", "message": f"Unknown subsystem '{subsystem}'."}
             return ext.subsystem_targeter.target_subsystem(spec, profile=prof, telemetry_adapter=adapter)
 
+        @dispatcher.register(
+            name="set_power_pips",
+            description=(
+                "Deterministically sets Elite Dangerous ship or SRV power distributor pips "
+                "using ResetPowerDistribution + shortest strict tap plan. "
+                "Accepts either a natural language `command` (e.g. 'all pips to engines', "
+                "'balance power grid', '3 pips to shields and 3 to weapons') or explicit "
+                "numeric `sys`/`eng`/`wep` values (0.0-4.0 in 0.5 steps, summing to 6.0)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Natural language pip command (e.g. 'all pips to engines', 'balance pips', '3 pips to shields and 3 to weapons').",
+                    },
+                    "sys": {
+                        "type": "number",
+                        "description": "Target Systems / Shields pips (0.0 to 4.0, step 0.5).",
+                    },
+                    "eng": {
+                        "type": "number",
+                        "description": "Target Engines pips (0.0 to 4.0, step 0.5).",
+                    },
+                    "wep": {
+                        "type": "number",
+                        "description": "Target Weapons pips (0.0 to 4.0, step 0.5).",
+                    },
+                },
+            },
+        )
+        def set_power_pips(
+            command: str = "",
+            sys: Optional[float] = None,
+            eng: Optional[float] = None,
+            wep: Optional[float] = None,
+        ) -> Dict[str, Any]:
+            gm = game_manager or ext.game_manager
+            gid, prof = ext._resolve_active_ed_profile(gm, "")
+            adapter = getattr(gm, "active_telemetry_adapter", None) if gm is not None else None
+            assignments: Dict[str, float] = {}
+            if sys is not None:
+                assignments["sys"] = sys
+            if eng is not None:
+                assignments["eng"] = eng
+            if wep is not None:
+                assignments["wep"] = wep
+            if assignments:
+                target, err = resolve_pip_target(assignments)
+                if err or target is None:
+                    return {
+                        "ok": False,
+                        "status": "invalid_distribution",
+                        "message": err or "Power distributor holds 6 pips total (max 4 per system).",
+                        "taps": 0,
+                    }
+                mode = "balance" if target == (2.0, 2.0, 2.0) else "split"
+                cmd_payload: Any = {
+                    "ok": True,
+                    "mode": mode,
+                    "target": target,
+                    "target_str": format_pips(target),
+                }
+            else:
+                cmd_payload = str(command or "").strip()
+            return ext.pip_manager.apply_pip_command(cmd_payload, profile=prof, telemetry_adapter=adapter)
+
         return [
             "query_commander_history",
             "manage_commander_bookmarks",
@@ -5126,6 +5238,7 @@ class EliteDangerousExtension(GameExtension):
             "plan_mining_route",
             "clear_plotter_route",
             "target_ship_subsystem",
+            "set_power_pips",
         ]
 
     def _extract_active_construction_projects(self, game_manager: Any) -> List[Dict[str, Any]]:

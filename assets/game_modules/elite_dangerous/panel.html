@@ -3556,6 +3556,7 @@
       let miningFormMode = 'merits';
       let miningFormGoal = 'reinforce';
       let bridgeRouteUserPicked = false;
+      let lastObservedActiveRouteType = null;
       const expandedProjIds = new Set();
       let cargoSearchText = '';
       let storedModSearchText = '';
@@ -4937,10 +4938,18 @@
         const plotter = (t && t.plotter) || {};
         const pTele = plotter.telemetry || {};
         const activeType = plotter.active_route_type || null;
+        if (activeType && activeType !== lastObservedActiveRouteType) {
+          lastObservedActiveRouteType = activeType;
+          bridgeRouteUserPicked = false;
+        } else if (!activeType) {
+          lastObservedActiveRouteType = null;
+        }
         const routes = plotter.routes || {};
         const userRoute = (t && t.user_nav_route && Array.isArray(t.user_nav_route.hops) && t.user_nav_route.hops.length)
           ? t.user_nav_route
           : null;
+        const hasRemainingHops = (rtObj) => Boolean(rtObj && Array.isArray(rtObj.hops) && rtObj.hops.length && resolveRouteCurrentIndex(rtObj) < rtObj.hops.length);
+        const userHasRemaining = Boolean(userRoute && Math.max(0, Number(userRoute.current_hop_index || 0)) < userRoute.hops.length);
         const hasCarrierRoute = Boolean(routes.carrier && Array.isArray(routes.carrier.hops) && routes.carrier.hops.length);
         const showCarrier = Boolean((t && t.has_carrier_poi) || hasCarrierRoute);
         const carrierPill = document.getElementById('btnBridgeRouteCarrier');
@@ -4976,8 +4985,20 @@
 
         if (selectedBridgeRouteType === 'user' && !showUserPill && firstLoadedSpansh) {
           selectedBridgeRouteType = matchedSpanshType || firstLoadedSpansh;
+        } else if (
+          selectedBridgeRouteType !== 'user'
+          && showUserPill
+          && userHasRemaining
+          && (!routes[selectedBridgeRouteType] || !hasRemainingHops(routes[selectedBridgeRouteType]))
+        ) {
+          selectedBridgeRouteType = 'user';
+          bridgeRouteUserPicked = false;
         } else if (!bridgeRouteUserPicked) {
-          if (activeType && routes[activeType] && Array.isArray(routes[activeType].hops) && routes[activeType].hops.length) {
+          if (activeType && hasRemainingHops(routes[activeType])) {
+            selectedBridgeRouteType = activeType;
+          } else if (showUserPill && userHasRemaining) {
+            selectedBridgeRouteType = 'user';
+          } else if (activeType && routes[activeType] && Array.isArray(routes[activeType].hops) && routes[activeType].hops.length) {
             selectedBridgeRouteType = activeType;
           } else if (showUserPill) {
             selectedBridgeRouteType = 'user';

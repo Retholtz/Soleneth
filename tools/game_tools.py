@@ -1230,6 +1230,17 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             res["resolved_from_poi"] = matched_poi
             res["resolved_system"] = resolved_dest
             res["message"] = f"Resolved '{matched_poi}' -> '{resolved_dest}'. " + str(res.get("message") or "")
+        # Prune completed plotter routes and clear any unrelated active route when explicitly routing in-game
+        if isinstance(res, dict) and res.get("status") in ("success", "verified_done", "routed"):
+            ed_pl = getattr(game_manager, "ed_plotter", None) if game_manager else None
+            if ed_pl is not None and hasattr(ed_pl, "handle_in_game_route_plotted"):
+                try:
+                    ed_pl.handle_in_game_route_plotted(
+                        destination_system=str(resolved_dest or "").strip(),
+                        clear_unrelated_active=True,
+                    )
+                except Exception:
+                    pass
         # Emit RoutePlotted trigger when plotting a route while docked (covers single-jump routes where NavRoute.json may not update)
         try:
             tel = getattr(nav, "telemetry_adapter", None)
@@ -1287,7 +1298,19 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             }
         from core.game_nav import GameNavigator
         _, nav = _build_game_navigator(GameNavigator)
-        return nav.route_to_map_bookmark(bookmark_number=bookmark_number, category=category)
+        res = nav.route_to_map_bookmark(bookmark_number=bookmark_number, category=category)
+        if isinstance(res, dict) and res.get("status") in ("success", "verified_done", "routed"):
+            ed_pl = getattr(game_manager, "ed_plotter", None) if game_manager else None
+            if ed_pl is not None and hasattr(ed_pl, "handle_in_game_route_plotted"):
+                try:
+                    dest_sys = str(res.get("resolved_system") or res.get("destination") or res.get("target") or "").strip()
+                    ed_pl.handle_in_game_route_plotted(
+                        destination_system=dest_sys,
+                        clear_unrelated_active=True,
+                    )
+                except Exception:
+                    pass
+        return res
 
     @dispatcher.register(
         name="remember_game_poi",

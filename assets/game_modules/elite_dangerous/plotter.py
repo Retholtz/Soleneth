@@ -119,6 +119,31 @@ _DEFAULT_BIO_PAYOUTS = {
 }
 
 
+def _is_route_completed(route: Optional[Dict[str, Any]]) -> bool:
+    """Returns True when `route` has at least one hop and every hop is marked completed."""
+    if not isinstance(route, dict):
+        return False
+    hops = route.get("hops")
+    if not isinstance(hops, list) or not hops:
+        return False
+    return all(isinstance(h, dict) and h.get("status") == "completed" for h in hops)
+
+
+def _has_remaining_hop_matching(route: Optional[Dict[str, Any]], destination_system: str) -> bool:
+    """Returns True if `destination_system` matches any uncompleted hop's system or destination_system."""
+    dest_low = str(destination_system or "").strip().lower()
+    if not dest_low or not isinstance(route, dict):
+        return False
+    for h in (route.get("hops") or []):
+        if not isinstance(h, dict) or h.get("status") == "completed":
+            continue
+        h_sys = str(h.get("system") or "").strip().lower()
+        h_dest = str(h.get("destination_system") or "").strip().lower()
+        if dest_low in (h_sys, h_dest):
+            return True
+    return False
+
+
 def is_elite_dangerous_game(game_id: str, profile: Optional[Dict[str, Any]] = None) -> bool:
     """Returns True strictly for Elite Dangerous game profiles."""
     gid = re.sub(r"[^a-z0-9_]+", "_", str(game_id or "").strip().lower()).strip("_")
@@ -1075,6 +1100,94 @@ class ElitePlotterManager:
                 self.last_copied_hop = sys_name
         return sys_name if copied else None
 
+    def _notify_route_updated(self, snap: Optional[Dict[str, Any]] = None) -> None:
+        cb = self._on_route_updated
+        if callable(cb):
+            try:
+                cb(snap if snap is not None else self.get_snapshot())
+            except Exception:
+                pass
+
+    def _prune_completed_routes_locked(self) -> List[str]:
+        cleared: List[str] = []
+        active_rt = self._state.get("active_route_type")
+        for rt in VALID_ROUTE_TYPES:
+            if _is_route_completed(self._state["routes"].get(rt)):
+                self._state["routes"][rt] = None
+                cleared.append(rt)
+                if active_rt == rt:
+                    self._state["active_route_type"] = None
+                    active_rt = None
+        return cleared
+
+    def _activate_new_route_locked(
+        self,
+        route_type: str,
+        route_obj: Dict[str, Any],
+        *,
+        set_active: bool = True,
+    ) -> None:
+        self._state["routes"][route_type] = route_obj
+        if set_active:
+            for other in VALID_ROUTE_TYPES:
+                if other != route_type:
+                    self._state["routes"][other] = None
+            self._state["active_route_type"] = route_type
+        else:
+            for other in VALID_ROUTE_TYPES:
+                if other != route_type and _is_route_completed(self._state["routes"].get(other)):
+                    self._state["routes"][other] = None
+                    if self._state.get("active_route_type") == other:
+                        self._state["active_route_type"] = None
+
+    def _apply_in_game_route_plotted_locked(
+        self,
+        destination_system: str = "",
+        *,
+        clear_unrelated_active: bool = False,
+    ) -> List[str]:
+        cleared = self._prune_completed_routes_locked()
+        if clear_unrelated_active:
+            dest_clean = str(destination_system or "").strip()
+            active_rt = self._state.get("active_route_type")
+            if active_rt in VALID_ROUTE_TYPES and dest_clean:
+                active_route = self._state["routes"].get(active_rt)
+                if isinstance(active_route, dict) and not _has_remaining_hop_matching(active_route, dest_clean):
+                    self._state["routes"][active_rt] = None
+                    cleared.append(active_rt)
+                    fallback = next(
+                        (
+                            cand
+                            for cand in VALID_ROUTE_TYPES
+                            if cand != active_rt
+                            and not _is_route_completed(self._state["routes"].get(cand))
+                            and _has_remaining_hop_matching(self._state["routes"].get(cand), dest_clean)
+                        ),
+                        None,
+                    )
+                    self._state["active_route_type"] = fallback
+        return cleared
+
+    def handle_in_game_route_plotted(
+        self,
+        destination_system: str = "",
+        *,
+        clear_unrelated_active: bool = False,
+    ) -> Dict[str, Any]:
+        """Prunes completed routes (and optionally clears an unrelated active route) when an in-game route is plotted."""
+        with self._lock:
+            cleared = self._apply_in_game_route_plotted_locked(
+                destination_system=destination_system,
+                clear_unrelated_active=clear_unrelated_active,
+            )
+            changed = bool(cleared)
+            if changed:
+                self._save_state()
+        snap = self.get_snapshot()
+        if changed:
+            self._notify_route_updated(snap)
+        return {"changed": changed, "cleared": cleared, **snap}
+
     def get_snapshot(self) -> Dict[str, Any]:
         with self._lock:
             snap = copy.deepcopy(self._state)
@@ -1895,9 +2008,7 @@ class ElitePlotterManager:
 
         copied_sys = None
         with self._lock:
-            self._state["routes"]["neutron"] = route_obj
-            if set_active:
-                self._state["active_route_type"] = "neutron"
+            self._activate_new_route_locked("neutron", route_obj, set_active=set_active)
             self._save_state()
         if set_active:
             copied_sys = self._push_hop_to_clipboard("neutron")
@@ -2059,9 +2170,7 @@ class ElitePlotterManager:
 
         copied_sys = None
         with self._lock:
-            self._state["routes"]["neutron"] = route_obj
-            if set_active:
-                self._state["active_route_type"] = "neutron"
+            self._activate_new_route_locked("neutron", route_obj, set_active=set_active)
             self._save_state()
         if set_active:
             copied_sys = self._push_hop_to_clipboard("neutron")
@@ -2409,9 +2518,7 @@ class ElitePlotterManager:
         with self._lock:
             self._state["ui_state"]["cargo_facility_filter"] = chosen_filter
             self._state["ui_state"]["cargo_route_mode"] = cargo_route_mode
-            self._state["routes"]["cargo"] = route_obj
-            if set_active:
-                self._state["active_route_type"] = "cargo"
+            self._activate_new_route_locked("cargo", route_obj, set_active=set_active)
             self._save_state()
         if set_active:
             copied_sys = self._push_hop_to_clipboard("cargo")
@@ -3390,9 +3497,7 @@ class ElitePlotterManager:
         with self._lock:
             self._state["ui_state"]["xeno_high_payout_only"] = hp_only
             self._state["ui_state"]["xeno_min_payout_cr"] = min_cr
-            self._state["routes"]["xeno"] = route_obj
-            if set_active:
-                self._state["active_route_type"] = "xeno"
+            self._activate_new_route_locked("xeno", route_obj, set_active=set_active)
             self._save_state()
         if set_active:
             copied_sys = self._push_hop_to_clipboard("xeno")
@@ -3539,9 +3644,7 @@ class ElitePlotterManager:
 
         copied_sys = None
         with self._lock:
-            self._state["routes"]["carrier"] = route_obj
-            if set_active:
-                self._state["active_route_type"] = "carrier"
+            self._activate_new_route_locked("carrier", route_obj, set_active=set_active)
             self._save_state()
         if set_active:
             copied_sys = self._push_hop_to_clipboard("carrier")
@@ -3693,9 +3796,7 @@ class ElitePlotterManager:
 
         copied_sys = None
         with self._lock:
-            self._state["routes"]["riches"] = route_obj
-            if set_active:
-                self._state["active_route_type"] = "riches"
+            self._activate_new_route_locked("riches", route_obj, set_active=set_active)
             self._save_state()
         if set_active:
             copied_sys = self._push_hop_to_clipboard("riches")
@@ -3725,6 +3826,7 @@ class ElitePlotterManager:
         ev_name = str(event_type or ev.get("event") or "").strip()
         changed = False
         advanced_types: List[str] = []
+        cleared_on_nav: List[str] = []
         should_expand_neutron = False
         should_inject_refuel = False
 
@@ -4132,6 +4234,16 @@ class ElitePlotterManager:
                                     h["first_footfall_bonus"] = True
                                     changed = True
 
+            elif ev_name in ("NavRoute", "RoutePlotted"):
+                dest_sys = str(ev.get("destination_system") or (state_snapshot or {}).get("route_destination") or "").strip()
+                cleared_routes = self._apply_in_game_route_plotted_locked(
+                    destination_system=dest_sys,
+                    clear_unrelated_active=(ev_name == "RoutePlotted"),
+                )
+                if cleared_routes:
+                    cleared_on_nav.extend(cleared_routes)
+                    changed = True
+
             elif ev_name == "ScanOrganic":
                 x_route = self._state["routes"].get("xeno")
                 if isinstance(x_route, dict) and x_route.get("hops"):
@@ -4190,6 +4302,8 @@ class ElitePlotterManager:
             if changed:
                 self._save_state()
 
+        if cleared_on_nav:
+            self._notify_route_updated()
         active_rt = self._state.get("active_route_type")
         copied = None
         if active_rt and active_rt in advanced_types:
@@ -4284,14 +4398,25 @@ class ElitePlotterManager:
             if not rt or rt not in VALID_ROUTE_TYPES:
                 self._state["active_route_type"] = None
                 self._save_state()
-                return {"success": True, **self.get_snapshot()}
-            self._state["routes"][rt] = None
-            if self._state.get("active_route_type") == rt:
-                # Fall back to another populated route if any, else None
-                fallback = next((cand for cand in VALID_ROUTE_TYPES if self._state["routes"].get(cand)), None)
-                self._state["active_route_type"] = fallback
-            self._save_state()
-        return {"success": True, **self.get_snapshot()}
+                snap = self.get_snapshot()
+            else:
+                self._state["routes"][rt] = None
+                if self._state.get("active_route_type") == rt:
+                    # Fall back only to another populated uncompleted route, else None
+                    fallback = next(
+                        (
+                            cand
+                            for cand in VALID_ROUTE_TYPES
+                            if self._state["routes"].get(cand)
+                            and not _is_route_completed(self._state["routes"].get(cand))
+                        ),
+                        None,
+                    )
+                    self._state["active_route_type"] = fallback
+                self._save_state()
+                snap = self.get_snapshot()
+        self._notify_route_updated(snap)
+        return {"success": True, **snap}
 
     def set_section_collapsed(self, section: str, collapsed: bool) -> Dict[str, Any]:
         sec = str(section or "").strip().lower()
@@ -4515,11 +4640,13 @@ class ElitePlotterManager:
                     self._state["ui_state"]["shadow_max_leg_ly"] = max(10, min(180, int(round(float(run_snapshot["max_leg_ly"])))))
                 except (TypeError, ValueError):
                     pass
-            if set_active:
-                self._state["active_route_type"] = "shadow"
+            self._activate_new_route_locked("shadow", route_obj, set_active=set_active)
             self._save_state()
         copied = self._push_hop_to_clipboard("shadow")
-        return {"success": True, "clipboard_copied": copied, **self.get_snapshot()}
+        snap = self.get_snapshot()
+        if set_active:
+            self._notify_route_updated(snap)
+        return {"success": True, "clipboard_copied": copied, **snap}
 
     def set_mining_route(self, candidate: Dict[str, Any], set_active: bool = True) -> Dict[str, Any]:
         """Stores a 2-hop Mining Route (Hop 1: Mine ring -> Hop 2: Sell station) in the 'mining' plotter slot."""
@@ -4552,25 +4679,18 @@ class ElitePlotterManager:
 
         self._recompute_route_progress(route_obj)
         with self._lock:
-            self._state["routes"]["mining"] = route_obj
             if route_obj.get("mining_mode") in ("merits", "profit"):
                 self._state["ui_state"]["mining_mode"] = route_obj["mining_mode"]
             if route_obj.get("merit_goal") in ("reinforce", "acquire", "undermine"):
                 self._state["ui_state"]["mining_merit_goal"] = route_obj["merit_goal"]
             if route_obj.get("mineral"):
                 self._state["ui_state"]["mining_mineral"] = str(route_obj["mineral"])
-            if set_active:
-                self._state["active_route_type"] = "mining"
+            self._activate_new_route_locked("mining", route_obj, set_active=set_active)
             self._save_state()
 
         copied = self._push_hop_to_clipboard("mining")
         snap = self.get_snapshot()
-        cb = self._on_route_updated
-        if callable(cb):
-            try:
-                cb(snap)
-            except Exception:
-                pass
+        self._notify_route_updated(snap)
         first_sys = str(hops[0].get("system") or "").strip()
         return {
             "success": True,
@@ -5167,25 +5287,18 @@ class ElitePlotterManager:
         }
         self._recompute_route_progress(route_obj)
         with self._lock:
-            self._state["routes"]["construction"] = route_obj
             self._state["ui_state"]["construction_haul_mode"] = mode
             self._state["ui_state"]["construction_radius_ly"] = int(round(eff_radius))
             self._state["ui_state"]["construction_pad_size"] = "auto" if pad_raw.lower() in ("", "auto") else effective_pad
             self._state["ui_state"]["construction_max_ls"] = eff_max_ls
             self._state["ui_state"]["construction_exclude_planetary"] = eff_excl_plan
             self._state["ui_state"]["construction_focus_commodity"] = focus_clean
-            if set_active:
-                self._state["active_route_type"] = "construction"
+            self._activate_new_route_locked("construction", route_obj, set_active=set_active)
             self._save_state()
 
         copied = self._push_hop_to_clipboard("construction")
         snap = self.get_snapshot()
-        cb = self._on_route_updated
-        if callable(cb):
-            try:
-                cb(snap)
-            except Exception:
-                pass
+        self._notify_route_updated(snap)
         return {
             "success": True,
             "clipboard_copied": copied,
@@ -5315,18 +5428,11 @@ class ElitePlotterManager:
         }
         self._recompute_route_progress(route_obj)
         with self._lock:
-            self._state["routes"]["custom"] = route_obj
-            if set_active:
-                self._state["active_route_type"] = "custom"
+            self._activate_new_route_locked("custom", route_obj, set_active=set_active)
             self._save_state()
         copied = self._push_hop_to_clipboard("custom")
         snap = self.get_snapshot()
-        cb = self._on_route_updated
-        if callable(cb):
-            try:
-                cb(snap)
-            except Exception:
-                pass
+        self._notify_route_updated(snap)
         return {"success": True, "clipboard_copied": copied, "route_type": "custom", **snap}
 
     def set_xeno_high_payout_only(

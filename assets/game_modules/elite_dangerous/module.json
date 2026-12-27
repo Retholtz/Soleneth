@@ -2585,7 +2585,11 @@
         "description": "Balance Power Distribution",
         "aliases": [
           "reset power",
-          "equalize power"
+          "equalize power",
+          "balance pips",
+          "balance power grid",
+          "reset pips",
+          "equalize pips"
         ]
       },
       "UI_Up": {
@@ -4294,6 +4298,265 @@
           "delay_ms": 80
         }
       ]
+    },
+    "all pips to engines": {
+      "description": "Reset power to 2-2-2 then divert 2 pips to Engines (deterministic 1-4-1)",
+      "condition": "!state.in_srv and !state.on_foot",
+      "condition_skip_ack": "Not currently at the ship's helm.",
+      "ack": "Full power to engines (1-4-1).",
+      "aliases": [
+        "full pips to engines",
+        "max pips to engines",
+        "all power to engines",
+        "full power to engines",
+        "max engines"
+      ],
+      "sync": true,
+      "steps": [
+        {
+          "action": "trigger_bind",
+          "phrase": "ResetPowerDistribution",
+          "abort_if_not_found": true,
+          "hold_ms": 50,
+          "delay_ms": 60
+        },
+        {
+          "action": "trigger_bind",
+          "phrase": "IncreaseEnginesPower",
+          "abort_if_not_found": true,
+          "repeat": 2,
+          "hold_ms": 50,
+          "interval_ms": 60,
+          "delay_ms": 60
+        }
+      ]
+    },
+    "buggy all pips to engines": {
+      "description": "Reset SRV power to 2-2-2 then divert 2 pips to Engines (deterministic 1-4-1)",
+      "condition": "state.in_srv",
+      "condition_skip_ack": "You are not currently in an SRV.",
+      "ack": "Full power to engines (1-4-1).",
+      "aliases": [
+        "all pips to engines",
+        "full pips to engines",
+        "max pips to engines",
+        "all power to engines",
+        "full power to engines",
+        "max engines"
+      ],
+      "sync": true,
+      "steps": [
+        {
+          "action": "trigger_bind",
+          "phrase": "ResetPowerDistribution_Buggy",
+          "abort_if_not_found": true,
+          "hold_ms": 50,
+          "delay_ms": 60
+        },
+        {
+          "action": "trigger_bind",
+          "phrase": "IncreaseEnginesPower_Buggy",
+          "abort_if_not_found": true,
+          "repeat": 2,
+          "hold_ms": 50,
+          "interval_ms": 60,
+          "delay_ms": 60
+        }
+      ]
+    },
+    "all pips to weapons": {
+      "description": "Reset power to 2-2-2 then divert 2 pips to Weapons (deterministic 1-1-4)",
+      "condition": "!state.in_srv and !state.on_foot",
+      "condition_skip_ack": "Not currently at the ship's helm.",
+      "ack": "Full power to weapons (1-1-4).",
+      "aliases": [
+        "full pips to weapons",
+        "max pips to weapons",
+        "all power to weapons",
+        "full power to weapons",
+        "max weapons"
+      ],
+      "sync": true,
+      "steps": [
+        {
+          "action": "trigger_bind",
+          "phrase": "ResetPowerDistribution",
+          "abort_if_not_found": true,
+          "hold_ms": 50,
+          "delay_ms": 60
+        },
+        {
+          "action": "trigger_bind",
+          "phrase": "IncreaseWeaponsPower",
+          "abort_if_not_found": true,
+          "repeat": 2,
+          "hold_ms": 50,
+          "interval_ms": 60,
+          "delay_ms": 60
+        }
+      ]
+    },
+    "buggy all pips to weapons": {
+      "description": "Reset SRV power to 2-2-2 then divert 2 pips to Weapons (deterministic 1-1-4)",
+      "condition": "state.in_srv",
+      "condition_skip_ack": "You are not currently in an SRV.",
+      "ack": "Full power to weapons (1-1-4).",
+      "aliases": [
+        "all pips to weapons",
+        "full pips to weapons",
+        "max pips to weapons",
+        "all power to weapons",
+        "full power to weapons",
+        "max weapons"
+      ],
+      "sync": true,
+      "steps": [
+        {
+          "action": "trigger_bind",
+          "phrase": "ResetPowerDistribution_Buggy",
+          "abort_if_not_found": true,
+          "hold_ms": 50,
+          "delay_ms": 60
+        },
+        {
+          "action": "trigger_bind",
+          "phrase": "IncreaseWeaponsPower_Buggy",
+          "abort_if_not_found": true,
+          "repeat": 2,
+          "hold_ms": 50,
+          "interval_ms": 60,
+          "delay_ms": 60
+        }
+      ]
+    },
+    "all pips to systems": {
+      "description": "Reset power to 2-2-2 then divert 2 pips to Systems/Shields (deterministic 4-1-1)",
+      "condition": "!state.in_srv and !state.on_foot",
+      "condition_skip_ack": "Not currently at the ship's helm.",
+      "ack": "Full power to systems (4-1-1).",
+      "aliases": [
+        "all pips to shields",
+        "full pips to systems",
+        "full pips to shields",
+        "max pips to systems",
+        "max pips to shields",
+        "all power to shields",
+        "full power to shields",
+        "max shields",
+        "max systems"
+      ],
+      "sync": true,
+      "steps": [
+        {
+          "action": "trigger_bind",
+          "phrase": "ResetPowerDistribution",
+          "abort_if_not_found": true,
+          "hold_ms": 50,
+          "delay_ms": 60
+        },
+        {
+          "action": "trigger_bind",
+          "phrase": "IncreaseSystemsPower",
+          "abort_if_not_found": true,
+          "repeat": 2,
+          "hold_ms": 50,
+          "interval_ms": 60,
+          "delay_ms": 60
+        }
+      ]
+    },
+    "buggy all pips to systems": {
+      "description": "Reset SRV power to 2-2-2 then divert 2 pips to Systems/Shields (deterministic 4-1-1)",
+      "condition": "state.in_srv",
+      "condition_skip_ack": "You are not currently in an SRV.",
+      "ack": "Full power to systems (4-1-1).",
+      "aliases": [
+        "all pips to shields",
+        "full pips to systems",
+        "full pips to shields",
+        "max pips to systems",
+        "max pips to shields",
+        "all power to shields",
+        "full power to shields",
+        "max shields",
+        "max systems"
+      ],
+      "sync": true,
+      "steps": [
+        {
+          "action": "trigger_bind",
+          "phrase": "ResetPowerDistribution_Buggy",
+          "abort_if_not_found": true,
+          "hold_ms": 50,
+          "delay_ms": 60
+        },
+        {
+          "action": "trigger_bind",
+          "phrase": "IncreaseSystemsPower_Buggy",
+          "abort_if_not_found": true,
+          "repeat": 2,
+          "hold_ms": 50,
+          "interval_ms": 60,
+          "delay_ms": 60
+        }
+      ]
+    },
+    "balance pips": {
+      "description": "Reset ship power distribution to 2-2-2",
+      "condition": "!state.in_srv and !state.on_foot",
+      "condition_skip_ack": "Not currently at the ship's helm.",
+      "ack": "Power balanced to 2-2-2.",
+      "aliases": [
+        "balance power",
+        "balance power grid",
+        "balance the power grid",
+        "balance the power",
+        "balance the pips",
+        "equalize power",
+        "equalize pips",
+        "reset power",
+        "reset pips",
+        "reset power grid"
+      ],
+      "sync": true,
+      "steps": [
+        {
+          "action": "trigger_bind",
+          "phrase": "ResetPowerDistribution",
+          "abort_if_not_found": true,
+          "hold_ms": 50,
+          "delay_ms": 60
+        }
+      ]
+    },
+    "buggy balance pips": {
+      "description": "Reset SRV power distribution to 2-2-2",
+      "condition": "state.in_srv",
+      "condition_skip_ack": "You are not currently in an SRV.",
+      "ack": "Power balanced to 2-2-2.",
+      "aliases": [
+        "balance pips",
+        "balance power",
+        "balance power grid",
+        "balance the power grid",
+        "balance the power",
+        "balance the pips",
+        "equalize power",
+        "equalize pips",
+        "reset power",
+        "reset pips",
+        "reset power grid"
+      ],
+      "sync": true,
+      "steps": [
+        {
+          "action": "trigger_bind",
+          "phrase": "ResetPowerDistribution_Buggy",
+          "abort_if_not_found": true,
+          "hold_ms": 50,
+          "delay_ms": 60
+        }
+      ]
     }
   },
   "chat_channels": {
@@ -4930,14 +5193,26 @@
       "fuel_pct": {
         "numerator": "fuel_main",
         "denominator": "fuel_capacity",
-        "scale": 100.0
+        "scale": 100.0,
+        "forbid_flags": [
+          "in_srv",
+          "in_fighter",
+          "on_foot"
+        ],
+        "forbid_flags_grace_sec": 6.0
       }
     },
     "threshold_events": [
       {
         "event": "FuelLevel",
         "state_field": "fuel_pct",
-        "below": 25
+        "below": 25,
+        "forbid_flags": [
+          "in_srv",
+          "in_fighter",
+          "on_foot"
+        ],
+        "forbid_flags_grace_sec": 6.0
       }
     ],
     "companion_extractors": [
@@ -6660,7 +6935,8 @@
     "frame shift drives": "frame shift drive",
     "frameshift drive": "frame shift drive",
     "hard points": "hardpoints",
-    "heat sink": "heatsink"
+    "heat sink": "heatsink",
+    "power gird": "power grid"
   },
   "companion_tabs": [
     {

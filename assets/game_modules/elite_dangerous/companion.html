@@ -2474,6 +2474,7 @@
       const deckState = {
         activeTab: 'controls',
         selectedRouteType: 'user',
+        lastObservedActiveRouteType: null,
         selectedConstructionProjectId: '',
         constructionHaulMode: 'consolidate',
         cargoSearch: '',
@@ -3351,6 +3352,14 @@
         if (carrierPill) carrierPill.classList.remove('hidden');
 
         const activeType = plotter.active_route_type || null;
+        if (activeType && activeType !== deckState.lastObservedActiveRouteType) {
+          deckState.lastObservedActiveRouteType = activeType;
+          deckState.routeUserPicked = false;
+        } else if (!activeType) {
+          deckState.lastObservedActiveRouteType = null;
+        }
+        const hasRemainingHops = (rtObj) => Boolean(rtObj && Array.isArray(rtObj.hops) && rtObj.hops.length && resolveRouteCurrentIndex(rtObj) < rtObj.hops.length);
+        const userHasRemaining = Boolean(userRoute && Math.max(0, Number(userRoute.current_hop_index || 0)) < userRoute.hops.length);
         const routeOrder = [];
         if (activeType) routeOrder.push(activeType);
         ['neutron', 'cargo', 'xeno', 'carrier', 'riches', 'shadow', 'mining', 'construction', 'custom'].forEach((rt) => {
@@ -3378,8 +3387,20 @@
 
         if (deckState.selectedRouteType === 'user' && !showUserPill && firstLoadedSpansh) {
           deckState.selectedRouteType = matchedSpanshType || firstLoadedSpansh;
+        } else if (
+          deckState.selectedRouteType !== 'user'
+          && showUserPill
+          && userHasRemaining
+          && (!routes[deckState.selectedRouteType] || !hasRemainingHops(routes[deckState.selectedRouteType]))
+        ) {
+          deckState.selectedRouteType = 'user';
+          deckState.routeUserPicked = false;
         } else if (!deckState.routeUserPicked) {
-          if (activeType && routes[activeType] && Array.isArray(routes[activeType].hops) && routes[activeType].hops.length) {
+          if (activeType && hasRemainingHops(routes[activeType])) {
+            deckState.selectedRouteType = activeType;
+          } else if (showUserPill && userHasRemaining) {
+            deckState.selectedRouteType = 'user';
+          } else if (activeType && routes[activeType] && Array.isArray(routes[activeType].hops) && routes[activeType].hops.length) {
             deckState.selectedRouteType = activeType;
           } else if (showUserPill) {
             deckState.selectedRouteType = 'user';

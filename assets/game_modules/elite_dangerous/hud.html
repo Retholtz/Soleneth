@@ -1042,10 +1042,14 @@
         const userRoute = (t && t.user_nav_route && Array.isArray(t.user_nav_route.hops) && t.user_nav_route.hops.length)
           ? t.user_nav_route
           : null;
+        const userHasRemaining = Boolean(userRoute && Math.max(0, Number(userRoute.current_hop_index || 0)) < userRoute.hops.length);
         const plotter = (t && t.plotter && typeof t.plotter === "object") ? t.plotter : {};
         const activeSpanshType = plotter.active_route_type || null;
         const rawSpansh = activeSpanshType && plotter.routes ? plotter.routes[activeSpanshType] : null;
-        const spanshRoute = (rawSpansh && Array.isArray(rawSpansh.hops) && rawSpansh.hops.length) ? rawSpansh : null;
+        const loadedSpansh = (rawSpansh && Array.isArray(rawSpansh.hops) && rawSpansh.hops.length) ? rawSpansh : null;
+        const spanshCurIdx = loadedSpansh ? resolveRouteCurrentIndex(loadedSpansh) : 0;
+        const spanshHasRemaining = Boolean(loadedSpansh && spanshCurIdx < loadedSpansh.hops.length);
+        const spanshRoute = (loadedSpansh && (spanshHasRemaining || !userHasRemaining)) ? loadedSpansh : null;
 
         const spanshBadgeLabels = {
           neutron: "⚡ Neutron",

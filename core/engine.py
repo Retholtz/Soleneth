@@ -1009,6 +1009,30 @@ def _sanitize_proactive_callout_text(text: str) -> str:
     )
 
 
+_TERMINAL_CALLOUT_CHARS = frozenset({".", "!", "?", "…", '"', "'", "”", "’"})
+
+
+def _is_proactive_callout_truncated(resp: Any, text: str) -> bool:
+    """
+    Returns True if a Gemini proactive callout response hit `MAX_TOKENS`
+    (e.g. due to a hidden thinking spike) and the generated text does not
+    end with terminal sentence punctuation.
+    """
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return False
+    cands = getattr(resp, "candidates", None) or []
+    if not cands:
+        return False
+    reason = getattr(cands[0], "finish_reason", None)
+    if reason is None:
+        return False
+    reason_name = str(getattr(reason, "name", None) or reason).strip().upper()
+    if "MAX_TOKENS" not in reason_name:
+        return False
+    return cleaned[-1] not in _TERMINAL_CALLOUT_CHARS
+
+
 def sanitize_speech_text(text: str) -> str:
     """
     Sanitizes markdown and structured text into clean, continuous conversational
@@ -4427,7 +4451,7 @@ class SolenethEngine:
                 )
                 cfg_kwargs: Dict[str, Any] = {
                     "temperature": 0.95 if is_creative_banter else 0.7,
-                    "max_output_tokens": 380 if is_ensemble else (300 if banter_enabled else 250),
+                    "max_output_tokens": 1200 if is_ensemble else 1024,
                 }
                 if hasattr(types, "ThinkingConfig"):
                     try:
@@ -4445,7 +4469,17 @@ class SolenethEngine:
 
                 resp = await asyncio.to_thread(_gen_callout)
                 generated = (getattr(resp, "text", None) or "").strip()
-                if generated and not _looks_like_internal_prompt_directive(generated):
+                if generated and _is_proactive_callout_truncated(resp, generated):
+                    logger.warning(
+                        "[TELEMETRY] Proactive callout truncated by MAX_TOKENS (%r); %s.",
+                        generated[-80:],
+                        "falling back to literal trigger text" if safe_fallback else "suppressing fragment",
+                    )
+                    if safe_fallback:
+                        callout_text = safe_fallback
+                    else:
+                        return
+                elif generated and not _looks_like_internal_prompt_directive(generated):
                     callout_text = generated
                 else:
                     if generated:
