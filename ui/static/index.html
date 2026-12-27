@@ -5060,7 +5060,10 @@
           <div class="settings-card hud-card" id="companionDeckCard" style="margin-top: 16px;">
             <div class="settings-card-header card-header">
               <h3 class="card-title">PHONE / TABLET COMPANION DECK</h3>
-              <span id="companion-connected-badge" class="step-status-pill pending">0 devices connected</span>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <button type="button" id="btn-open-companion-setup" class="hud-btn-secondary sm setup-helper-trigger-btn" title="Open the Phone / Tablet Companion Setup Wizard">✨ Setup Helper</button>
+                <span id="companion-connected-badge" class="step-status-pill pending">0 devices connected</span>
+              </div>
             </div>
 
             <div class="card-body">
@@ -9961,6 +9964,33 @@
     </div>
   </div>
 
+  <!-- MODAL: Phone / Tablet Companion Deck Setup Wizard (3 Steps) -->
+  <div id="modal-companion-setup-helper" class="modal-overlay hidden setup-helper-overlay" role="dialog" aria-modal="true" aria-labelledby="companionSetupTitle" style="z-index: 100105;">
+    <div class="modal-card setup-helper-modal csh-modal">
+      <div class="modal-header setup-helper-header">
+        <div class="setup-helper-title-block">
+          <h3 id="companionSetupTitle" class="setup-helper-title">✨ Phone / Tablet Companion Setup</h3>
+          <span class="setup-helper-subtitle">Connect your phone or tablet over LAN or Cloudflare HTTPS in 3 quick steps</span>
+        </div>
+        <div id="companionSetupStepsBar" class="setup-helper-steps" role="tablist" aria-label="Companion setup steps"></div>
+        <button type="button" class="modal-close-btn" id="btnCloseCompanionSetupHelper" title="Close Companion Setup Wizard">✕</button>
+      </div>
+
+      <div id="companionSetupBody" class="modal-body setup-helper-body"></div>
+
+      <div class="modal-footer setup-helper-footer">
+        <div class="setup-footer-left">
+          <button type="button" id="companionSetupCloseBtn" class="hud-btn-ghost sm">Close</button>
+          <button type="button" id="companionSetupBackBtn" class="hud-btn-secondary sm hidden">← Back</button>
+        </div>
+        <div class="setup-footer-right">
+          <button type="button" id="companionSetupNextBtn" class="hud-btn-primary sm">Next →</button>
+          <button type="button" id="companionSetupDoneBtn" class="hud-btn-primary sm hidden">✓ Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="dossierPrintMount" class="dossier-print-mount" aria-hidden="true"></div>
 
   <script src="voice_library_modal.js?v=p3"></script>
@@ -9975,6 +10005,7 @@
   <script src="theme_manager.js?v=7"></script>
   <script src="setup_helper.js?v=1"></script>
   <script src="game_setup_helper.js?v=1"></script>
+  <script src="companion_setup_helper.js?v=1"></script>
   <script src="app.js?v=p22"></script>
 </body>
 </html>

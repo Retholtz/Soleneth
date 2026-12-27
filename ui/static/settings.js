@@ -2436,6 +2436,9 @@ async function loadCompanionDeckSettings() {
     console.warn("Could not load Companion Deck status:", err);
   }
 }
+if (typeof window !== "undefined") {
+  window.loadCompanionDeckSettings = loadCompanionDeckSettings;
+}
 
 function wireGeminiKeyGuideModal() {
   const modal = document.getElementById('modal-gemini-key-guide');
@@ -2529,6 +2532,16 @@ function wireCompanionDeckControls() {
   const totpConfirmBtn = document.getElementById('btn-companion-totp-confirm');
   const totpCancelBtn = document.getElementById('btn-companion-totp-cancel');
   const totpErrEl = document.getElementById('companion-totp-error');
+  const openSetupBtn = document.getElementById('btn-open-companion-setup');
+
+  if (openSetupBtn && openSetupBtn.dataset.wired !== "true") {
+    openSetupBtn.dataset.wired = "true";
+    openSetupBtn.addEventListener("click", () => {
+      if (window.SolenethCompanionSetupHelper && typeof window.SolenethCompanionSetupHelper.open === "function") {
+        window.SolenethCompanionSetupHelper.open();
+      }
+    });
+  }
 
   setCompanionQrVisible(false);
 

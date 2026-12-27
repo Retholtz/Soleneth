@@ -8638,3 +8638,150 @@ body.bridge-fullscreen-active #game-active-banner {
   font-weight: 600;
   font-size: 0.74rem;
 }
+
+/* ==========================================================================
+   PHONE / TABLET COMPANION DECK SETUP WIZARD
+   ========================================================================== */
+.csh-modal {
+  max-width: 860px;
+}
+
+.csh-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.csh-mode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.csh-mode-card:hover {
+  border-color: var(--win-accent);
+}
+
+.csh-mode-card.active {
+  border-color: var(--accent-cyan);
+  background: rgba(56, 189, 248, 0.08);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+
+.csh-mode-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.csh-mode-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.csh-mode-desc {
+  font-size: 0.75rem;
+  line-height: 1.42;
+  color: var(--text-muted);
+}
+
+.csh-vpn-callout {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.10);
+  color: var(--accent-amber);
+  font-size: 0.79rem;
+  line-height: 1.48;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.csh-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 6px;
+}
+
+.csh-diag-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  font-size: 0.79rem;
+}
+
+.csh-diag-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.csh-diag-meta strong {
+  color: var(--text-main);
+  font-size: 0.8rem;
+}
+
+.csh-diag-meta small {
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+.csh-qr-layout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+}
+
+.csh-qr-box {
+  width: 184px;
+  height: 184px;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.csh-qr-box.revealed {
+  background: #ffffff;
+  padding: 10px;
+}
+
+.csh-qr-box.masked {
+  background: var(--bg-input);
+  border: 1px dashed var(--border-subtle);
+  color: var(--text-dim);
+  padding: 12px;
+  gap: 6px;
+  font-size: 0.77rem;
+}
+
+.csh-floating-popover {
+  z-index: 100305;
+}
+
+@media (max-width: 740px) {
+  .csh-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}

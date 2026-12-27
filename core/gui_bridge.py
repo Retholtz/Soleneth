@@ -16778,15 +16778,17 @@ class GuiBridge:
 
     def set_companion_connection_mode(self, mode: str, named_url: Optional[str] = None) -> dict:
         """Switches between lan_only, cloudflare_quick, and cloudflare_named (optionally updating Static Public URL)."""
+        from core.companion_setup_helper import sanitize_named_tunnel_url
+
         norm_mode = normalize_companion_connection_mode(mode)
         with self._config_lock:
             cd_cfg = self._config.setdefault("companion_deck", {})
             if named_url is not None:
-                clean_url = str(named_url or "").strip().rstrip("/")
-                if clean_url and not clean_url.lower().startswith("https://"):
+                clean_url, url_err = sanitize_named_tunnel_url(named_url)
+                if url_err:
                     return {
                         "success": False,
-                        "error": "Static Public URL must start with https://",
+                        "error": url_err,
                         "status": self._build_companion_status_dict(),
                     }
                 cd_cfg["named_tunnel_url"] = clean_url
@@ -16798,11 +16800,13 @@ class GuiBridge:
 
     def save_companion_tunnel_token(self, token: str) -> dict:
         """Encrypts and stores the Cloudflare Named Tunnel token in token_vault (never config.json)."""
-        clean_token = str(token or "").strip()
-        if not clean_token:
+        from core.companion_setup_helper import sanitize_cloudflare_tunnel_token
+
+        clean_token, tok_err = sanitize_cloudflare_tunnel_token(token)
+        if tok_err or not clean_token:
             return {
                 "success": False,
-                "error": "Tunnel token cannot be empty.",
+                "error": tok_err or "Tunnel token cannot be empty.",
                 "status": self._build_companion_status_dict(),
             }
         vault = getattr(self, "_companion_vault", None)
@@ -16820,6 +16824,17 @@ class GuiBridge:
 
         self._apply_companion_runtime_state()
         return {"success": True, "has_tunnel_token": True, "status": self._build_companion_status_dict()}
+
+    def test_companion_connection(self) -> dict:
+        """Runs multi-layer LAN/Firewall/VPN or Cloudflare Tunnel diagnostics for the Setup Wizard."""
+        from core.companion_setup_helper import run_companion_connection_check
+
+        status = self._build_companion_status_dict()
+        diag = run_companion_connection_check(
+            status,
+            tunnel_mgr=getattr(self, "_companion_tunnel", None),
+        )
+        return {"success": True, "status": status, **diag}
 
     def clear_companion_tunnel_token(self) -> dict:
         """Removes the stored Cloudflare Named Tunnel token from token_vault and stops any active named tunnel."""
