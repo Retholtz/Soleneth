@@ -1110,6 +1110,43 @@ class TTSManager:
             except Exception:
                 pass
 
+    def _acquire_ambient_duck(self) -> Optional[Any]:
+        """Acquires the ambient audio ducking lease when playing on desktop speakers."""
+        eng = self.engine
+        if eng is None:
+            return None
+        duck_svc = getattr(eng, "audio_ducking_service", None)
+        if duck_svc is None:
+            return None
+        srv = getattr(eng, "_companion_server", None)
+        if (
+            srv is not None
+            and callable(getattr(srv, "has_active_phone_tts", None))
+            and srv.has_active_phone_tts()
+        ):
+            return None
+        try:
+            if callable(getattr(duck_svc, "duck_for_holder", None)):
+                return duck_svc if duck_svc.duck_for_holder("ambient") else None
+            if callable(getattr(duck_svc, "duck_all", None)):
+                duck_svc.duck_all()
+                return duck_svc
+        except Exception as exc:
+            logger.debug("[TTS_MANAGER] Ambient audio duck acquire failed: %s", exc)
+        return None
+
+    def _release_ambient_duck(self, duck_svc: Any, wait_delay: bool = True) -> None:
+        """Releases the ambient audio ducking lease acquired for playback."""
+        if duck_svc is None:
+            return
+        try:
+            if callable(getattr(duck_svc, "unduck_for_holder", None)):
+                duck_svc.unduck_for_holder("ambient", wait_delay=wait_delay)
+            elif callable(getattr(duck_svc, "restore_all", None)):
+                duck_svc.restore_all()
+        except Exception as exc:
+            logger.debug("[TTS_MANAGER] Ambient audio duck release failed: %s", exc)
+
     def play_item_blocking(
         self,
         item: AmbientAudioItem,
@@ -1152,7 +1189,14 @@ class TTSManager:
                 pass
 
         played_ok = False
+        duck_svc = None
         try:
+            duck_svc = self._acquire_ambient_duck()
+            if self._stop_worker or self._cancel_event.is_set() or self.is_ptt_or_user_active():
+                interrupt_reason = "ptt" if self.is_ptt_or_user_active() else "stop_playback"
+                self.preempt_ambient(interrupt_reason)
+                return False
+
             offset = 0
             while offset < total_len:
                 if self._stop_worker or self._cancel_event.is_set() or self.is_ptt_or_user_active():
@@ -1197,6 +1241,8 @@ class TTSManager:
         finally:
             with self._lock:
                 self._ambient_playing = False
+            wait_restore = played_ok and not self.has_higher_priority_waiter(FLOOR_PRIORITY_AMBIENT)
+            self._release_ambient_duck(duck_svc, wait_delay=wait_restore)
             if own_token is not None:
                 self.release_speech_floor(own_token)
             if floor_token is None and callable(item.on_play_complete):

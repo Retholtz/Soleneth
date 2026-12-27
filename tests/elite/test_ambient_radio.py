@@ -3396,5 +3396,206 @@ class TestAmbientRadio(unittest.TestCase):
             tts.stop()
 
 
+    def test_tts_manager_ducks_and_restores_for_ambient_radio_and_ship_pets(self):
+        from unittest.mock import MagicMock
+        from core.tts_manager import AmbientAudioItem, PRIORITY_AMBIENT
+
+        duck_svc = MagicMock()
+        duck_svc.duck_for_holder.return_value = True
+
+        fake_eng = _FakeEngine()
+        fake_eng.audio_ducking_service = duck_svc
+        fake_eng._companion_server = None
+
+        tts = TTSManager(engine=fake_eng, post_speech_delay_sec=0.0)
+        try:
+            pcm = b"\x01\x02" * 200
+
+            # 1. NPC ambient radio item ducks and restores
+            npc_item = AmbientAudioItem(
+                text="Inbound to Iain Wrightson Folly.",
+                pcm_bytes=pcm,
+                priority=PRIORITY_AMBIENT,
+                apply_bandpass=False,
+                sender="Trader ALP-12",
+                channel="npc",
+            )
+            self.assertTrue(tts.play_item_blocking(npc_item, realtime_pacing=False))
+            duck_svc.duck_for_holder.assert_called_once_with("ambient")
+            duck_svc.unduck_for_holder.assert_called_once_with("ambient", wait_delay=True)
+
+            # 2. Ship pet SFX item ducks and restores
+            duck_svc.reset_mock()
+            duck_svc.duck_for_holder.return_value = True
+            pet_item = AmbientAudioItem(
+                text="",
+                pcm_bytes=pcm,
+                priority=PRIORITY_AMBIENT,
+                apply_bandpass=False,
+                sender="Oliver",
+                channel="pet_sfx",
+                is_sfx=True,
+            )
+            self.assertTrue(tts.play_item_blocking(pet_item, realtime_pacing=False))
+            duck_svc.duck_for_holder.assert_called_once_with("ambient")
+            duck_svc.unduck_for_holder.assert_called_once_with("ambient", wait_delay=True)
+
+            # 3. Companion Phone TTS active skips desktop ducking
+            duck_svc.reset_mock()
+            phone_srv = MagicMock()
+            phone_srv.has_active_phone_tts.return_value = True
+            fake_eng._companion_server = phone_srv
+            self.assertTrue(tts.play_item_blocking(npc_item, realtime_pacing=False))
+            duck_svc.duck_for_holder.assert_not_called()
+            duck_svc.unduck_for_holder.assert_not_called()
+        finally:
+            tts.stop()
+
+    def test_npc_chatter_randomizes_and_rotates_system_facilities(self):
+        from unittest.mock import patch
+
+        col_facilities = [
+            "JZW-L7N",
+            "W7N-49W",
+            "Maire Works",
+            "Stronghold Carrier",
+            "Iain Wrightson Folly",
+            "X4Z-L3M",
+            "Owen Arms Site",
+            "Grover Excavation Platform",
+            "Williams Mineralogic Enterprise",
+            "Simon Hospitality District",
+            "EMERALD QUEEN X8F-L1Z",
+            "VGAS QUEEN OF THE VOID JZW-L7N",
+        ]
+        named_set = {
+            "Maire Works",
+            "Stronghold Carrier",
+            "Iain Wrightson Folly",
+            "Owen Arms Site",
+            "Grover Excavation Platform",
+            "Williams Mineralogic Enterprise",
+            "Simon Hospitality District",
+            "EMERALD QUEEN X8F-L1Z",
+            "VGAS QUEEN OF THE VOID JZW-L7N",
+        }
+
+        # 1. Repeated random draws cover multiple stations/settlements instead of fixating on Maire Works
+        picked_featured = set()
+        recent = []
+        for _ in range(len(named_set)):
+            feat, listed = AmbientRadioEngine._select_randomized_facilities(
+                col_facilities,
+                recent_facilities=recent,
+            )
+            self.assertIn(feat, named_set)
+            self.assertEqual(listed[0], feat)
+            self.assertNotIn(feat, picked_featured)
+            picked_featured.add(feat)
+            recent.append(feat)
+        self.assertEqual(picked_featured, named_set)
+
+        # 2. When all named facilities are already in recent history, never repeats the single most recent back-to-back
+        for _ in range(15):
+            feat_next, _ = AmbientRadioEngine._select_randomized_facilities(
+                col_facilities,
+                recent_facilities=recent,
+            )
+            self.assertNotEqual(feat_next, recent[-1])
+
+        # 3. Named stations/settlements are prioritized over >15 bare XXX-YYY carrier callsigns
+        crowded = [f"C{i:02d}-X{i:02d}" for i in range(20)] + [
+            "Maire Works",
+            "Iain Wrightson Folly",
+            "Owen Arms Site",
+        ]
+        feat_crowded, listed_crowded = AmbientRadioEngine._select_randomized_facilities(crowded, max_listed=15)
+        self.assertIn(feat_crowded, {"Maire Works", "Iain Wrightson Folly", "Owen Arms Site"})
+        self.assertEqual(len(listed_crowded), 15)
+        for nm in ("Maire Works", "Iain Wrightson Folly", "Owen Arms Site"):
+            self.assertIn(nm, listed_crowded)
+
+        # 4. Prompts reference the featured facility for both NPC chatter and pop-culture cameos
+        p_npc = AmbientRadioEngine.build_npc_chatter_prompt(
+            {"pilot_name": "Miner ALP-21", "ship_type": "Type-9 Heavy"},
+            {
+                "star_system": "Col 285 Sector ZK-O d6-149",
+                "known_facilities": col_facilities,
+                "featured_facility": "Owen Arms Site",
+                "prompt_facilities": ["Owen Arms Site", "Iain Wrightson Folly", "Maire Works"],
+            },
+        )
+        self.assertIn("reference 'Owen Arms Site'", p_npc)
+        self.assertIn("Owen Arms Site, Iain Wrightson Folly, Maire Works", p_npc)
+
+        p_cameo = AmbientRadioEngine.build_pop_culture_cameo_prompt(
+            {
+                "star_system": "Col 285 Sector ZK-O d6-149",
+                "known_facilities": col_facilities,
+                "featured_facility": "Grover Excavation Platform",
+                "prompt_facilities": ["Grover Excavation Platform", "Iain Wrightson Folly", "Maire Works"],
+            }
+        )
+        self.assertIn("reference 'Grover Excavation Platform'", p_cameo)
+
+        # 5. trigger_ambient_tick records mentioned facilities into _recent_npc_facilities and FSDJump clears it
+        fake_eng = _FakeEngine()
+        tts = TTSManager(engine=fake_eng)
+        self.gm.set_ambient_radio_settings(
+            "elite_dangerous_64",
+            frequency="moderate",
+            station_enabled=True,
+            npc_enabled=True,
+            carrier_enabled=True,
+            bandpass_filter=False,
+        )
+        captured_prompts = []
+
+        def _fake_llm(prompt, max_tokens):
+            captured_prompts.append(prompt)
+            if len(captured_prompts) == 1:
+                return "Inbound to Maire Works with a hold full of platinum."
+            return "Approaching Owen Arms Site on vector two-seven."
+
+        radio = AmbientRadioEngine(
+            self.gm,
+            engine=fake_eng,
+            tts_manager=tts,
+            llm_generator=_fake_llm,
+            tts_synthesizer=lambda t, v, a, p: b"\x01\x02" * 100,
+            start_loop=False,
+        )
+        tts.enqueue_ambient = lambda *a, **kw: True
+        try:
+            radio._pop_culture_cameo_prob = 0.0
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "Location",
+                {"event": "Location", "StarSystem": "Col 285 Sector ZK-O d6-149", "Docked": False},
+                dispatch_async=False,
+            )
+            with patch.object(radio, "_get_established_system_facilities", return_value=list(col_facilities)), \
+                 patch.object(radio, "_get_established_system_bodies", return_value={"bodies": [], "has_intel": False}):
+                res1 = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+                self.assertEqual(res1["action"], "npc_chatter")
+                self.assertIn("Maire Works", list(radio._recent_npc_facilities))
+
+                res2 = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
+                self.assertEqual(res2["action"], "npc_chatter")
+                self.assertNotIn("reference 'Maire Works'", captured_prompts[1])
+                self.assertIn("Owen Arms Site", list(radio._recent_npc_facilities))
+
+            radio.handle_telemetry_event(
+                "elite_dangerous_64",
+                "FSDJump",
+                {"event": "FSDJump", "StarSystem": "Sol"},
+                dispatch_async=False,
+            )
+            self.assertEqual(list(radio._recent_npc_facilities), [])
+        finally:
+            radio.stop()
+            tts.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5800,6 +5800,21 @@ class SolenethEngine:
                             "source": "telemetry_pop"
                         })
                         await self._speak_feedback(ans)
+                elif intercept.action_type == "extension_fast_command":
+                    if intercept.skip_llm:
+                        self._macro_fired_in_current_turn = True
+                        self._last_fast_path_macro_ts = time.time()
+                        self._macro_suppressed_turn = True
+                        self._suppress_live_turn_audio = True
+                        self.kill_audio()
+                    if intercept.user_message:
+                        self.notify("chat_event", {
+                            "type": "tool",
+                            "name": "Game Command",
+                            "content": intercept.user_message,
+                        })
+                    if intercept.tts_message:
+                        await self._speak_feedback(intercept.tts_message)
                 elif intercept.action_type.startswith("ttrpg_") and hasattr(self, "ttrpg_service"):
                     if intercept.action_type == "ttrpg_roll_dice":
                         details = intercept.details or {}
@@ -7606,7 +7621,7 @@ class SolenethEngine:
                         # Skip spoken confirmation for immediate triggers when TTS/Chit-Chat is already speaking
                         # (regardless of Confirmation level) so triggers never interrupt or talk over active speech.
                         is_immediate_trigger = (
-                            intercept.action_type in ("fast_path_macro", "replay_capture")
+                            intercept.action_type in ("fast_path_macro", "extension_fast_command", "replay_capture")
                             or (intercept.action_type.startswith("media_") and intercept.action_type != "media_query")
                         )
                         if intercept.tts_message and not (is_immediate_trigger and getattr(self, "is_speaking", False)):

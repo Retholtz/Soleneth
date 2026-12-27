@@ -3355,17 +3355,27 @@
         reportOverlayJsError("unhandledrejection", msg, detail);
       });
 
-      if (window.pywebview && window.pywebview.api) {
+      const isOverlayApiReady = () => Boolean(
+        window.pywebview &&
+        window.pywebview.api &&
+        Object.keys(window.pywebview.api).length > 0
+      );
+
+      if (isOverlayApiReady()) {
         initOverlay();
       } else {
-        window.addEventListener("pywebviewready", initOverlay);
+        window.addEventListener("pywebviewready", () => {
+          if (isOverlayApiReady()) {
+            initOverlay();
+          }
+        });
         let checkOverlayCount = 0;
         const checkOverlayInterval = setInterval(() => {
           checkOverlayCount++;
-          if (window.pywebview && window.pywebview.api) {
+          if (isOverlayApiReady()) {
             clearInterval(checkOverlayInterval);
             initOverlay();
-          } else if (checkOverlayCount > 50) {
+          } else if (checkOverlayCount > 150) {
             clearInterval(checkOverlayInterval);
           }
         }, 100);

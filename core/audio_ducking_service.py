@@ -109,6 +109,7 @@ class AudioDuckingService:
 
         self._is_ducked: bool = False
         self._want_ducked: bool = False
+        self._duck_holders: Set[str] = set()
         self._duck_in_progress: bool = False
         self._shutting_down: bool = False
         self._original_volumes: Dict[int, float] = {}  # session_pid -> pre-duck volume level (back-compat)
@@ -152,6 +153,8 @@ class AudioDuckingService:
             self._is_ducked = False
         if not hasattr(self, "_want_ducked"):
             self._want_ducked = False
+        if not hasattr(self, "_duck_holders") or not isinstance(self._duck_holders, set):
+            self._duck_holders = set()
         if not hasattr(self, "_duck_in_progress"):
             self._duck_in_progress = False
         if not hasattr(self, "_shutting_down"):
@@ -1006,6 +1009,7 @@ class AudioDuckingService:
                         self._session_volumes.clear()
                         self._original_volumes.clear()
                         self._session_proc_names.clear()
+                        self._duck_holders.clear()
                         self._is_ducked = False
 
                     if enumeration_succeeded:
@@ -1032,6 +1036,7 @@ class AudioDuckingService:
         self._ensure_runtime_state()
         self._shutting_down = True
         self._want_ducked = False
+        self._duck_holders.clear()
         try:
             self._pending_watcher_stop.set()
         except Exception:
@@ -1043,16 +1048,79 @@ class AudioDuckingService:
     _apply_ducking_sync = duck_all
     _apply_restore_sync = restore_all
 
+    # --- Synchronous Holder-Based Interface (for worker threads like TTSManager) ---
+    def duck_for_holder(self, holder: str = "ambient") -> bool:
+        """
+        Synchronously acquires a duck lease for `holder` and ducks active audio sessions.
+        Cancels any pending delayed unduck from other holders.
+        """
+        self._ensure_runtime_state()
+        if not self.enabled or not self.is_supported() or self._shutting_down:
+            return False
+
+        holder_key = str(holder or "ambient")
+        with self._sync_lock:
+            self._duck_holders.add(holder_key)
+            self._want_ducked = True
+            self._unduck_gen += 1
+            self.duck_all()
+        return True
+
+    def unduck_for_holder(self, holder: str = "ambient", wait_delay: bool = True) -> None:
+        """
+        Releases the duck lease for `holder`. Only restores session volumes when no other
+        holders remain active.
+        """
+        self._ensure_runtime_state()
+        if not self.is_supported():
+            return
+
+        holder_key = str(holder or "ambient")
+        with self._sync_lock:
+            self._duck_holders.discard(holder_key)
+            if self._duck_holders:
+                return
+            self._want_ducked = False
+            if (
+                not self._is_ducked
+                and not self._duck_in_progress
+                and not self._original_volumes
+                and not self._session_volumes
+            ):
+                return
+            current_gen = self._unduck_gen
+            delay_sec = (self.restore_delay_ms / 1000.0) if (wait_delay and self.restore_delay_ms > 0) else 0.0
+
+        if delay_sec > 0.0 and not self._shutting_down:
+            deadline = time.monotonic() + delay_sec
+            while time.monotonic() < deadline:
+                if self._shutting_down:
+                    break
+                with self._sync_lock:
+                    if self._want_ducked or self._duck_holders or current_gen != self._unduck_gen:
+                        return
+                time.sleep(min(0.025, max(0.0, deadline - time.monotonic())))
+
+        with self._sync_lock:
+            if self._want_ducked or self._duck_holders or current_gen != self._unduck_gen:
+                return
+            if not self._is_ducked and not self._original_volumes and not self._session_volumes:
+                return
+            self.restore_all()
+
     # --- Asynchronous Interfaces with DAC Synchronization ---
-    async def duck(self):
+    async def duck(self, holder: str = "primary"):
         """Attenuates active non-Soleneth audio sessions by duck_percentage."""
         self._ensure_runtime_state()
         if not self.enabled or not self.is_supported() or self._shutting_down:
             return
 
-        self._want_ducked = True
-        self._unduck_gen += 1
-        my_gen = self._unduck_gen
+        holder_key = str(holder or "primary")
+        with self._sync_lock:
+            self._duck_holders.add(holder_key)
+            self._want_ducked = True
+            self._unduck_gen += 1
+            my_gen = self._unduck_gen
 
         async with self._lock:
             if not self._want_ducked or my_gen != self._unduck_gen or self._shutting_down:
@@ -1065,15 +1133,21 @@ class AudioDuckingService:
 
             # Critical race guard: if unduck() or shutdown() arrived while duck_all() was executing
             # inside COM/pycaw on the worker thread, immediately restore volumes now.
-            if (not self._want_ducked or self._shutting_down) and (
+            if ((not self._want_ducked and not self._duck_holders) or self._shutting_down) and (
                 self._is_ducked or self._original_volumes or self._session_volumes
             ):
                 await asyncio.to_thread(self.restore_all)
 
-    async def unduck(self):
+    async def unduck(self, holder: str = "primary"):
         """Restores all modified audio sessions back to their original volume."""
         self._ensure_runtime_state()
-        self._want_ducked = False
+        holder_key = str(holder or "primary")
+        with self._sync_lock:
+            self._duck_holders.discard(holder_key)
+            if self._duck_holders:
+                return
+            self._want_ducked = False
+            current_gen = self._unduck_gen
         if not self.is_supported():
             return
         if (
@@ -1084,15 +1158,13 @@ class AudioDuckingService:
         ):
             return
 
-        current_gen = self._unduck_gen
-
         # 1. Wait for DAC hardware audio output to finish speaking
         if self.is_output_active_fn:
             try:
                 loop = asyncio.get_running_loop()
                 deadline = loop.time() + 5.0
                 while self.is_output_active_fn() and loop.time() < deadline:
-                    if self._want_ducked or current_gen != self._unduck_gen:
+                    if self._want_ducked or self._duck_holders or current_gen != self._unduck_gen:
                         return
                     await asyncio.sleep(0.05)
             except Exception:
@@ -1102,11 +1174,11 @@ class AudioDuckingService:
         if self.restore_delay_ms > 0:
             await asyncio.sleep(self.restore_delay_ms / 1000.0)
 
-        if self._want_ducked or current_gen != self._unduck_gen:
+        if self._want_ducked or self._duck_holders or current_gen != self._unduck_gen:
             return
 
         async with self._lock:
-            if self._want_ducked or current_gen != self._unduck_gen:
+            if self._want_ducked or self._duck_holders or current_gen != self._unduck_gen:
                 return
             if not self._is_ducked and not self._original_volumes and not self._session_volumes:
                 return

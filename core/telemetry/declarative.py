@@ -132,6 +132,7 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
         self._thread: Optional[threading.Thread] = None
         self._current_file: Optional[str] = None
         self._file_handle = None
+        self._fast_poll_until: float = 0.0
         self._lock = threading.Lock()
         self.on_project_update: Optional[Callable[[str, Dict[str, Any]], None]] = None
         self.on_poi_update: Optional[Callable[[str, Dict[str, Any]], None]] = None
@@ -607,6 +608,11 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                     tracked[pid] = merged
         return found
 
+    def request_fast_poll(self, duration_sec: float = 4.0) -> None:
+        """Temporarily increases journal tail poll frequency (25ms) for latency-sensitive closed-loop actions."""
+        dur = max(0.2, min(10.0, float(duration_sec or 4.0)))
+        self._fast_poll_until = max(self._fast_poll_until, time.monotonic() + dur)
+
     def _tail_loop(self) -> None:
         last_status_poll = 0.0
         try:
@@ -643,7 +649,7 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                         if line:
                             self._parse_event_line(line.strip())
                         else:
-                            time.sleep(0.2)
+                            time.sleep(0.025 if time.monotonic() < self._fast_poll_until else 0.2)
                     else:
                         time.sleep(self._poll_interval)
                 except Exception as exc:

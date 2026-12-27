@@ -130,6 +130,23 @@ class GameExtension:
         """Optional generic bridge dispatcher for game-specific UI/panel actions."""
         return None
 
+    def intercept_voice_command(
+        self,
+        raw_prompt: str,
+        clean_cmd: str,
+        *,
+        game_id: str,
+        game_manager: Any = None,
+        game_engine: Any = None,
+        agent_name: str = "Soleneth",
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Optional zero-API fast-path voice command interceptor for game-specific actions.
+        Return a dict with keys (`handled`, `action_type`, `user_message`, `tts_message`,
+        `skip_llm`, `details`) or None if not handled.
+        """
+        return None
+
     def get_callout_toggles(self) -> List[Dict[str, Any]]:
         """Return module-specific callout toggles: [{"key": str, "label": str, "icon": str, "default": bool, "description": str}]."""
         return []

@@ -1388,6 +1388,7 @@ class AmbientRadioEngine:
         self._last_pop_culture_cameo_ts: float = 0.0
         self._recent_pop_culture_cameos: Deque[str] = collections.deque(maxlen=40)
         self._recent_radio_lines: Deque[str] = collections.deque(maxlen=30)
+        self._recent_npc_facilities: Deque[str] = collections.deque(maxlen=8)
         self._running = True
         self._loop_thread: Optional[threading.Thread] = None
 
@@ -2389,6 +2390,82 @@ class AmbientRadioEngine:
         return clean_line
 
     @staticmethod
+    def _select_randomized_facilities(
+        known_facilities: List[str],
+        recent_facilities: Optional[List[str]] = None,
+        max_listed: int = 15,
+    ) -> Tuple[Optional[str], List[str]]:
+        """
+        Deduplicates and shuffles established system facilities so LLM prompts avoid
+        distance-sort primacy bias, preferring named stations/settlements/carriers
+        over bare XXX-YYY callsigns and rotating away from recently mentioned names.
+        """
+        seen: Set[str] = set()
+        cleaned: List[str] = []
+        for raw in (known_facilities or []):
+            s = str(raw or "").strip()
+            if not s:
+                continue
+            low = s.lower()
+            if low not in seen:
+                seen.add(low)
+                cleaned.append(s)
+        if not cleaned:
+            return None, []
+
+        named = [f for f in cleaned if not _CARRIER_CALLSIGN_ONLY_RE.match(f)]
+        callsigns = [f for f in cleaned if _CARRIER_CALLSIGN_ONLY_RE.match(f)]
+        pool = named if named else cleaned
+
+        recent_lows = [str(r).strip().lower() for r in (recent_facilities or []) if str(r).strip()]
+        recent_set = set(recent_lows)
+        fresh = [f for f in pool if f.lower() not in recent_set]
+        if fresh:
+            featured = random.choice(fresh)
+        elif len(pool) > 1 and recent_lows:
+            non_last = [f for f in pool if f.lower() != recent_lows[-1]]
+            featured = random.choice(non_last or pool)
+        else:
+            featured = random.choice(pool)
+
+        feat_low = featured.lower()
+        other_named = [f for f in named if f.lower() != feat_low]
+        other_callsigns = [f for f in callsigns if f.lower() != feat_low]
+        random.shuffle(other_named)
+        random.shuffle(other_callsigns)
+        limit = max(1, int(max_listed or 15))
+        return featured, ([featured] + other_named + other_callsigns)[:limit]
+
+    @staticmethod
+    def _build_facility_grounding_clause(system_ctx: Dict[str, Any]) -> str:
+        known_facilities = [str(x).strip() for x in (system_ctx.get("known_facilities") or []) if str(x).strip()]
+        if not known_facilities:
+            return (
+                "This system has NO known stations, settlements, or fleet carriers. "
+                "Do NOT mention docking requests, flight control, starports, cities, settlements, or stations."
+            )
+
+        preset_prompt_facs = [str(x).strip() for x in (system_ctx.get("prompt_facilities") or []) if str(x).strip()]
+        preset_featured = str(system_ctx.get("featured_facility") or "").strip()
+        if preset_prompt_facs:
+            prompt_facilities = preset_prompt_facs
+            featured = preset_featured or prompt_facilities[0]
+        else:
+            featured_pick, prompt_facilities = AmbientRadioEngine._select_randomized_facilities(
+                known_facilities,
+                recent_facilities=system_ctx.get("recent_npc_facilities"),
+            )
+            featured = featured_pick or prompt_facilities[0]
+
+        fac_list = ", ".join(prompt_facilities)
+        return (
+            f"Established stations, settlements, and fleet carriers in this system: {fac_list}. "
+            f"If mentioning docking, approach, traffic control, or a local destination, reference '{featured}' "
+            f"(or another facility from this exact list) — "
+            f"NEVER invent or name any other station, city, settlement, or carrier."
+        )
+
+    @staticmethod
     def build_npc_chatter_prompt(vessel: Dict[str, Any], system_ctx: Dict[str, Any]) -> str:
         pilot = vessel.get("pilot_name") or "Unknown Pilot"
         ship = vessel.get("ship_type") or "vessel"
@@ -2400,19 +2477,10 @@ class AmbientRadioEngine:
         known_facilities = [str(x).strip() for x in (system_ctx.get("known_facilities") or []) if str(x).strip()]
 
         if known_facilities:
-            fac_list = ", ".join(known_facilities[:15])
             examples = "traffic control check-in, mining rig status, security patrol sweep, or trader/pirate banter"
-            facility_rule = (
-                f"Established stations, settlements, and fleet carriers in this system: {fac_list}. "
-                f"If mentioning docking, approach, or flight control, you MUST ONLY reference names from this exact list — "
-                f"NEVER invent or name any other station, city, settlement, or carrier."
-            )
         else:
             examples = "deep-space transit check, fuel scooping status, exploration scan update, mining rig status, or security/pirate banter"
-            facility_rule = (
-                "This system has NO known stations, settlements, or fleet carriers. "
-                "Do NOT mention docking requests, flight control, starports, cities, settlements, or stations."
-            )
+        facility_rule = AmbientRadioEngine._build_facility_grounding_clause(system_ctx)
 
         body_rule = ""
         if isinstance(system_ctx.get("system_bodies"), dict):
@@ -2460,19 +2528,7 @@ class AmbientRadioEngine:
 
     @staticmethod
     def _build_grounding_clauses(system_ctx: Dict[str, Any]) -> Tuple[str, str]:
-        known_facilities = [str(x).strip() for x in (system_ctx.get("known_facilities") or []) if str(x).strip()]
-        if known_facilities:
-            fac_list = ", ".join(known_facilities[:15])
-            facility_rule = (
-                f"Established stations, settlements, and fleet carriers in this system: {fac_list}. "
-                f"If mentioning docking, approach, or flight control, you MUST ONLY reference names from this exact list — "
-                f"NEVER invent or name any other station, city, settlement, or carrier."
-            )
-        else:
-            facility_rule = (
-                "This system has NO known stations, settlements, or fleet carriers. "
-                "Do NOT mention docking requests, flight control, starports, cities, settlements, or stations."
-            )
+        facility_rule = AmbientRadioEngine._build_facility_grounding_clause(system_ctx)
         body_rule = ""
         if isinstance(system_ctx.get("system_bodies"), dict):
             formatted_bodies = AmbientRadioEngine.format_system_bodies_grounding(system_ctx["system_bodies"])
@@ -3302,11 +3358,13 @@ class AmbientRadioEngine:
             allow_queue_when_busy=True,
             star_system=cur_sys,
         )
-        if queued and self.game_manager and hasattr(self.game_manager, "record_ambient_chatter_activity"):
-            try:
-                self.game_manager.record_ambient_chatter_activity(game_id, source="ambient_radio")
-            except Exception:
-                pass
+        if queued:
+            logger.info("[AMBIENT_RADIO] [%s] [%s] %s", channel, resolved_label, text)
+            if self.game_manager and hasattr(self.game_manager, "record_ambient_chatter_activity"):
+                try:
+                    self.game_manager.record_ambient_chatter_activity(game_id, source="ambient_radio")
+                except Exception:
+                    pass
         return queued
 
     # --- Telemetry Ingestion & Carrier Recognition ---
@@ -3349,6 +3407,7 @@ class AmbientRadioEngine:
                     ctx["docked"] = False
                     ctx["live_bodies"] = {}
                     ctx["fss_body_count"] = None
+                    self._recent_npc_facilities.clear()
 
         if isinstance(state_snapshot, dict):
             if state_snapshot.get("hull_health") is not None:
@@ -3514,6 +3573,7 @@ class AmbientRadioEngine:
                 if reset_sys_meta:
                     ctx["live_bodies"] = {}
                     ctx["fss_body_count"] = None
+                    self._recent_npc_facilities.clear()
                 ctx["star_system"] = new_sys
                 if reset_sys_meta or "SystemAllegiance" in raw_event:
                     ctx["allegiance"] = ev_allegiance
@@ -5101,6 +5161,14 @@ class AmbientRadioEngine:
             with self._lock:
                 cameo_cd_ok = (now_ts - self._last_pop_culture_cameo_ts) >= self._pop_culture_cameo_cooldown_sec
                 ctx["recent_radio_lines"] = list(self._recent_radio_lines)
+                recent_facs = list(self._recent_npc_facilities)
+            featured_fac, prompt_facs = self._select_randomized_facilities(
+                ctx.get("known_facilities") or [],
+                recent_facilities=recent_facs,
+            )
+            ctx["featured_facility"] = featured_fac
+            ctx["prompt_facilities"] = prompt_facs
+            ctx["recent_npc_facilities"] = recent_facs
             try_pop_culture_cameo = (
                 self._is_pop_culture_enabled(game_id)
                 and cameo_cd_ok
@@ -5243,6 +5311,11 @@ class AmbientRadioEngine:
                         )
                 with self._lock:
                     self._recent_radio_lines.append(line[:140])
+                    if mode == "npc":
+                        for fac in (ctx.get("known_facilities") or []):
+                            fac_clean = str(fac or "").strip()
+                            if fac_clean and re.search(rf"(?<!\w){re.escape(fac_clean)}(?!\w)", line, re.IGNORECASE):
+                                self._recent_npc_facilities.append(fac_clean)
                 queued = self._speak_ambient(
                     game_id=game_id,
                     text=line,

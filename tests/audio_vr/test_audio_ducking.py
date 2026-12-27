@@ -9,7 +9,8 @@ class TestAudioDuckingService(unittest.TestCase):
         self.service = AudioDuckingService(
             enabled=True,
             duck_percentage=60,
-            restore_delay_ms=0
+            restore_delay_ms=0,
+            recovery_file=None
         )
 
     def test_settings_update(self):
@@ -679,10 +680,12 @@ class TestAudioDuckingService(unittest.TestCase):
 class TestAudioDuckingCOMThreading(unittest.TestCase):
     def setUp(self):
         from core.audio_ducking import AudioDucker
-        self.ducker = AudioDucker()
+        self.ducker = AudioDucker(recovery_file=None)
 
     def tearDown(self):
-        if hasattr(self.ducker, "restore_all"):
+        if hasattr(self.ducker, "shutdown"):
+            self.ducker.shutdown()
+        elif hasattr(self.ducker, "restore_all"):
             self.ducker.restore_all()
 
     def test_duck_and_restore_in_raw_os_thread(self):
@@ -722,6 +725,103 @@ class TestAudioDuckingCOMThreading(unittest.TestCase):
             await asyncio.to_thread(self.ducker.restore_all)
 
         asyncio.run(run_async())
+
+
+class TestAudioDuckingMultiHolder(unittest.TestCase):
+    def _make_mock_session(self, pid: int = 9999, initial_vol: float = 1.0, proc_name: str = "elitedangerous64.exe"):
+        mock_vol = MagicMock()
+        mock_vol.GetMasterVolume.return_value = initial_vol
+        mock_sess = MagicMock()
+        mock_sess.Process = MagicMock()
+        mock_sess.Process.pid = pid
+        mock_sess.Process.name.return_value = proc_name
+        mock_sess.Identifier = f"sess-{pid}"
+        mock_sess.InstanceIdentifier = f"inst-{pid}"
+        mock_sess._ctl.QueryInterface.return_value = mock_vol
+        return mock_sess, mock_vol
+
+    @patch("core.audio_ducking_service.PYCAW_AVAILABLE", True)
+    @patch("core.audio_ducking_service.comtypes")
+    @patch("core.audio_ducking_service.AudioUtilities")
+    def test_sync_holder_duck_and_restore_cycle(self, mock_audio_utils, mock_comtypes):
+        svc = AudioDuckingService(enabled=True, duck_percentage=60, restore_delay_ms=0, recovery_file=None)
+        sess, vol = self._make_mock_session()
+        mock_audio_utils.GetAllSessions.return_value = [sess]
+
+        self.assertTrue(svc.duck_for_holder("ambient"))
+        self.assertTrue(svc._is_ducked)
+        vol.SetMasterVolume.assert_called_with(0.4, None)
+
+        svc.unduck_for_holder("ambient", wait_delay=False)
+        self.assertFalse(svc._is_ducked)
+        vol.SetMasterVolume.assert_called_with(1.0, None)
+
+    @patch("core.audio_ducking_service.PYCAW_AVAILABLE", True)
+    @patch("core.audio_ducking_service.comtypes")
+    @patch("core.audio_ducking_service.AudioUtilities")
+    def test_overlapping_primary_and_ambient_holders_do_not_prematurely_restore(self, mock_audio_utils, mock_comtypes):
+        svc = AudioDuckingService(enabled=True, duck_percentage=60, restore_delay_ms=0, recovery_file=None)
+        sess, vol = self._make_mock_session()
+        mock_audio_utils.GetAllSessions.return_value = [sess]
+
+        async def _scenario():
+            # Primary ducks, then ambient also acquires lease
+            await svc.duck("primary")
+            self.assertTrue(svc._is_ducked)
+            self.assertTrue(svc.duck_for_holder("ambient"))
+
+            # Primary releases while ambient is still active -> MUST stay ducked
+            vol.SetMasterVolume.reset_mock()
+            await svc.unduck("primary")
+            self.assertTrue(svc._is_ducked)
+            vol.SetMasterVolume.assert_not_called()
+
+            # Ambient releases -> now all holders are gone, MUST restore to 1.0
+            svc.unduck_for_holder("ambient", wait_delay=False)
+            self.assertFalse(svc._is_ducked)
+            vol.SetMasterVolume.assert_called_with(1.0, None)
+
+            # Reverse order: ambient ducks, primary joins, ambient releases -> MUST stay ducked
+            vol.SetMasterVolume.reset_mock()
+            self.assertTrue(svc.duck_for_holder("ambient"))
+            await svc.duck("primary")
+            vol.SetMasterVolume.reset_mock()
+            svc.unduck_for_holder("ambient", wait_delay=False)
+            self.assertTrue(svc._is_ducked)
+            vol.SetMasterVolume.assert_not_called()
+
+            # Primary releases -> restores to 1.0
+            await svc.unduck("primary")
+            self.assertFalse(svc._is_ducked)
+            vol.SetMasterVolume.assert_called_with(1.0, None)
+
+        asyncio.run(_scenario())
+
+    @patch("core.audio_ducking_service.PYCAW_AVAILABLE", True)
+    @patch("core.audio_ducking_service.comtypes")
+    @patch("core.audio_ducking_service.AudioUtilities")
+    def test_ambient_duck_cancels_pending_delayed_primary_unduck(self, mock_audio_utils, mock_comtypes):
+        svc = AudioDuckingService(enabled=True, duck_percentage=60, restore_delay_ms=120, recovery_file=None)
+        sess, vol = self._make_mock_session()
+        mock_audio_utils.GetAllSessions.return_value = [sess]
+
+        async def _scenario():
+            await svc.duck("primary")
+            vol.SetMasterVolume.reset_mock()
+            unduck_task = asyncio.create_task(svc.unduck("primary"))
+            await asyncio.sleep(0.03)
+            # Ambient starts before restore_delay_ms completes -> cancels pending restore
+            self.assertTrue(svc.duck_for_holder("ambient"))
+            await unduck_task
+            self.assertTrue(svc._is_ducked)
+            vol.SetMasterVolume.assert_not_called()
+
+            # Once ambient finishes, restores cleanly
+            svc.unduck_for_holder("ambient", wait_delay=False)
+            self.assertFalse(svc._is_ducked)
+            vol.SetMasterVolume.assert_called_with(1.0, None)
+
+        asyncio.run(_scenario())
 
 
 if __name__ == "__main__":

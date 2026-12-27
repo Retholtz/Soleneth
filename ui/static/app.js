@@ -191,7 +191,11 @@ window.solenethUI = {
     try {
       this.setupTabs();
       await this.applyWindowsTheme();
-      await this.loadConfig();
+      let configLoaded = await this.loadConfig();
+      if (!configLoaded && window.pywebview?.api && typeof window.pywebview.api.get_config === "function") {
+        await new Promise((r) => setTimeout(r, 150));
+        configLoaded = await this.loadConfig();
+      }
       await this.loadAccents();
       await this.loadAudioDevices();
       await this.loadMonitors();
@@ -209,15 +213,17 @@ window.solenethUI = {
       } else {
         this._hasDeferredStartupChecks = false;
       }
-      const hasApiKey = Boolean(this.currentConfig?.api?.has_key);
-      const setupCompleted = Boolean(this.currentConfig?.setup_completed);
-      const needsSetup = !hasApiKey || !setupCompleted;
-      this.syncTrayLockForApiKey(hasApiKey);
+      if (configLoaded && this.currentConfig && typeof this.currentConfig === "object") {
+        const hasApiKey = Boolean(this.currentConfig?.api?.has_key);
+        this.syncTrayLockForApiKey(hasApiKey);
 
-      if (!hasApiKey && window.SolenethSetupHelper && typeof window.SolenethSetupHelper.open === "function") {
-        window.SolenethSetupHelper.open({ mode: "auto", startStep: 1 });
+        if (!hasApiKey && window.SolenethSetupHelper && typeof window.SolenethSetupHelper.open === "function") {
+          window.SolenethSetupHelper.open({ mode: "auto", startStep: 1 });
+        } else {
+          this.runDeferredStartupChecks();
+        }
       } else {
-        this.runDeferredStartupChecks();
+        console.warn("[Soleneth] Skipping Setup Helper auto-open because config could not be loaded from backend.");
       }
     } finally {
       this._isConfigLoading = false;
@@ -1910,11 +1916,16 @@ window.solenethUI = {
   },
 
   loadConfig: async function() {
-    if (!window.pywebview || !window.pywebview.api) return;
+    if (!window.pywebview || !window.pywebview.api || typeof window.pywebview.api.get_config !== "function") {
+      return false;
+    }
     const wasLoading = this._isConfigLoading;
     this._isConfigLoading = true;
     try {
       const cfg = await window.pywebview.api.get_config();
+      if (!cfg || typeof cfg !== "object") {
+        return false;
+      }
       this.currentConfig = cfg;
 
       const api = cfg.api || {};
@@ -2697,9 +2708,11 @@ window.solenethUI = {
 
       this.syncTrayLockForApiKey(Boolean(cfg?.api?.has_key));
       this.updateTelemetryDeviceLabels();
+      return true;
 
     } catch (e) {
       console.error("Failed to load config:", e);
+      return false;
     } finally {
       this._isConfigLoading = wasLoading;
     }
@@ -3120,6 +3133,9 @@ window.solenethUI = {
 
     try {
       if (!this.isAssistantRunning) {
+        if (!this.currentConfig && typeof window.pywebview.api.get_config === "function") {
+          await this.loadConfig();
+        }
         if (!this.currentConfig?.api?.has_key && window.SolenethSetupHelper && typeof window.SolenethSetupHelper.open === "function") {
           window.SolenethSetupHelper.open({ mode: "auto", startStep: 1 });
           return;
@@ -5800,10 +5816,18 @@ handleDesktopNotification: function(notif) {
 };
 
 // Bootstrap on pywebview ready or window load
+function isPywebviewApiReady() {
+  return Boolean(
+    window.pywebview &&
+    window.pywebview.api &&
+    typeof window.pywebview.api.get_config === "function"
+  );
+}
+
 let _hasInitializedUI = false;
 function bootstrapSolenethUI() {
   if (_hasInitializedUI) return;
-  if (window.pywebview && window.pywebview.api) {
+  if (isPywebviewApiReady()) {
     _hasInitializedUI = true;
     window.solenethUI.init();
   }
@@ -5826,25 +5850,29 @@ if (typeof document !== "undefined") {
   }
 }
 
-if (window.pywebview && window.pywebview.api) {
+if (isPywebviewApiReady()) {
   bootstrapSolenethUI();
 } else {
-  window.addEventListener("pywebviewready", () => {
-    bootstrapSolenethUI();
-  });
+  let _initPollCount = 0;
   const _initCheckInterval = setInterval(() => {
-    if (window.pywebview && window.pywebview.api) {
+    _initPollCount++;
+    if (_hasInitializedUI) {
+      clearInterval(_initCheckInterval);
+      return;
+    }
+    if (isPywebviewApiReady()) {
+      clearInterval(_initCheckInterval);
+      bootstrapSolenethUI();
+    } else if (_initPollCount >= 150) {
+      clearInterval(_initCheckInterval);
+    }
+  }, 100);
+  window.addEventListener("pywebviewready", () => {
+    if (isPywebviewApiReady()) {
       clearInterval(_initCheckInterval);
       bootstrapSolenethUI();
     }
-  }, 100);
-  setTimeout(() => {
-    clearInterval(_initCheckInterval);
-    if (!_hasInitializedUI && window.solenethUI) {
-      _hasInitializedUI = true;
-      window.solenethUI.init();
-    }
-  }, 3000);
+  });
 }
 
 function updateSilenceDisplay(val) {
@@ -5866,7 +5894,7 @@ async function persistSilenceSetting(val) {
 }
 
 async function loadSettings() {
-    if (window.pywebview && window.pywebview.api) {
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.get_config === "function") {
         try {
             const config = await window.pywebview.api.get_config();
             if (config && config.vad_trailing_silence_ms) {

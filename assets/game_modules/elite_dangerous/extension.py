@@ -56,6 +56,11 @@ from .plotter import (
     is_elite_dangerous_game,
 )
 from .surface_nav import SurfaceNavManager
+from .subsystem_targeter import (
+    SubsystemTargeter,
+    parse_target_subsystem_voice_command,
+    resolve_subsystem_spec,
+)
 from .underworld import (
     CONTRABAND_CATALOG,
     UnderworldManager,
@@ -429,6 +434,7 @@ class EliteDangerousExtension(GameExtension):
         self.shopping_manager: EngineeringShoppingManager = EngineeringShoppingManager()
         self.bgs_powerplay: BgsPowerplayTracker = BgsPowerplayTracker()
         self.surface_nav: SurfaceNavManager = SurfaceNavManager()
+        self.subsystem_targeter: SubsystemTargeter = SubsystemTargeter()
         self.massacre_tracker: Optional[MassacreStackTracker] = None
         self.mission_tracker: Optional[MissionTracker] = None
         self.underworld: Optional[UnderworldManager] = None
@@ -2040,6 +2046,10 @@ class EliteDangerousExtension(GameExtension):
             self.bgs_powerplay.handle_journal_event(event_type, raw_event)
         except Exception as e:
             logger.debug("[ED_EXT] bgs_powerplay.handle_journal_event error: %s", e)
+        try:
+            self.subsystem_targeter.handle_journal_event(event_type, raw_event)
+        except Exception as e:
+            logger.debug("[ED_EXT] subsystem_targeter.handle_journal_event error: %s", e)
         if self.ambient_radio is not None:
             try:
                 self.ambient_radio.handle_telemetry_event(game_id, event_type, raw_event, state_snapshot)
@@ -3082,6 +3092,77 @@ class EliteDangerousExtension(GameExtension):
             return q_clean, "shopping_list"
         return q_clean, cat_norm
 
+    def intercept_voice_command(
+        self,
+        raw_prompt: str,
+        clean_cmd: str,
+        *,
+        game_id: str,
+        game_manager: Any = None,
+        game_engine: Any = None,
+        agent_name: str = "Soleneth",
+    ) -> Optional[Dict[str, Any]]:
+        """Zero-API fast-path voice interceptor for targeting specific ship subsystems."""
+        gm = game_manager or self.game_manager
+        prof = gm.get_profile(game_id) if (gm is not None and hasattr(gm, "get_profile")) else None
+        if not self.matches_game(game_id, prof):
+            return None
+        parsed = parse_target_subsystem_voice_command(clean_cmd)
+        if not parsed:
+            return None
+
+        adapter = getattr(gm, "active_telemetry_adapter", None) if gm is not None else None
+        res = self.subsystem_targeter.target_subsystem(
+            parsed,
+            profile=prof,
+            telemetry_adapter=adapter,
+        )
+        conf_level = (
+            gm.get_confirmation_level()
+            if (gm is not None and hasattr(gm, "get_confirmation_level"))
+            else "verbose"
+        )
+        sub_name = str(res.get("subsystem") or parsed.get("display_name") or "Subsystem")
+        health_pct = res.get("health_pct")
+        if res.get("ok"):
+            if res.get("status") == "already_targeted":
+                user_msg = f"🎯 {sub_name} already targeted" + (f" ({health_pct:.0f}%)." if health_pct is not None else ".")
+                if conf_level == "silent":
+                    tts_out = None
+                elif conf_level == "succinct":
+                    tts_out = f"{sub_name} locked."
+                else:
+                    tts_out = f"{sub_name} already targeted" + (f", {health_pct:.0f} percent." if health_pct is not None else ".")
+            else:
+                steps_n = int(res.get("steps") or 0)
+                user_msg = (
+                    f"🎯 Targeted {sub_name}"
+                    + (f" ({health_pct:.0f}%)" if health_pct is not None else "")
+                    + f" [{steps_n} step{'s' if steps_n != 1 else ''}]."
+                )
+                if conf_level == "silent":
+                    tts_out = None
+                elif conf_level == "succinct":
+                    tts_out = f"{sub_name} locked."
+                else:
+                    tts_out = (
+                        f"{sub_name} targeted"
+                        + (f", {health_pct:.0f} percent." if health_pct is not None else ".")
+                    )
+        else:
+            err_msg = str(res.get("message") or f"Could not target {sub_name}.")
+            user_msg = f"🎯 {err_msg}"
+            tts_out = None if conf_level == "silent" else err_msg
+
+        return {
+            "handled": True,
+            "action_type": "extension_fast_command",
+            "user_message": user_msg,
+            "tts_message": tts_out,
+            "skip_llm": True,
+            "details": res,
+        }
+
     def get_system_prompt_hint(
         self,
         game_id: str,
@@ -3099,6 +3180,7 @@ class EliteDangerousExtension(GameExtension):
             "   - For live Powerplay 2.0 pledge/rank/merits/system stance, BGS faction influences, active conflicts, or BGS "
             "tick countdown, call `get_bgs_powerplay_status`.\n"
             "   - For planetary Lat/Long waypoints, call `manage_surface_waypoint`.\n"
+            "   - To lock a specific subsystem on the currently targeted ship (e.g. Power Plant, FSD, Thrusters, Cargo Hatch, Shield Generator), call `target_ship_subsystem`.\n"
             "   - For Neutron Superhighway, Cargo Vector trade routes (both A↔B trade loops and multi-hop trade runs), or Xeno-Survey exobiology routes, call `plot_neutron_route`, `plot_cargo_vector`, or `plot_xeno_survey` (they automatically use live ship/system telemetry and populate the Plotter tab & next-hop clipboard; omit `jump_range` unless the Commander explicitly states a custom jump range number). Use `clear_plotter_route` to remove/clear an active or named plotter route.\n"
             "   - **20,000 LY Galaxy Map Cap Rule:** Elite's in-game Galaxy Map router (`search_and_route_destination`) cannot plot courses longer than 20,000 LY. Whenever the Commander asks to plot a course to a system, Engineer, station, or POI more than 20,000 LY from their current location (e.g. Bubble <-> Colonia / Sagittarius A* / Beagle Point), use `plot_neutron_route` (Neutron Superhighway) instead of `search_and_route_destination`, and tell the Commander you plotted a Neutron Superhighway due to Elite's 20,000 LY in-game Galaxy Map limit.\n"
             "   - For Fleet Carrier Tritium routing or Cartography Run (formerly Road to Riches) exploration plotting (with optional `max_results` stops 1–100 and `max_ls`), call `plot_carrier_route` or `plot_road_to_riches`.\n"
@@ -4995,6 +5077,33 @@ class EliteDangerousExtension(GameExtension):
                 project_id=project_id,
             )
 
+        @dispatcher.register(
+            name="target_ship_subsystem",
+            description=(
+                "Cycles the currently targeted ship's subsystems using live ShipTargeted telemetry "
+                "until the requested subsystem (e.g. 'Power Plant', 'Frame Shift Drive', 'Thrusters', "
+                "'Cargo Hatch', 'Shield Generator', 'Power Distributor') is locked."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "subsystem": {
+                        "type": "string",
+                        "description": "Subsystem to target (e.g. 'power plant', 'fsd', 'drives', 'cargo hatch').",
+                    },
+                },
+                "required": ["subsystem"],
+            },
+        )
+        def target_ship_subsystem(subsystem: str) -> Dict[str, Any]:
+            gm = game_manager or ext.game_manager
+            gid, prof = ext._resolve_active_ed_profile(gm, "")
+            adapter = getattr(gm, "active_telemetry_adapter", None) if gm is not None else None
+            spec = resolve_subsystem_spec(subsystem, allow_dynamic=True)
+            if not spec:
+                return {"ok": False, "status": "unknown_subsystem", "message": f"Unknown subsystem '{subsystem}'."}
+            return ext.subsystem_targeter.target_subsystem(spec, profile=prof, telemetry_adapter=adapter)
+
         return [
             "query_commander_history",
             "manage_commander_bookmarks",
@@ -5016,6 +5125,7 @@ class EliteDangerousExtension(GameExtension):
             "plot_construction_route",
             "plan_mining_route",
             "clear_plotter_route",
+            "target_ship_subsystem",
         ]
 
     def _extract_active_construction_projects(self, game_manager: Any) -> List[Dict[str, Any]]:

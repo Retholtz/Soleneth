@@ -1255,6 +1255,25 @@
       border-radius: 999px;
       background: linear-gradient(90deg, var(--cyan), var(--amber-bright));
     }
+    .bgs-rep-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.68rem;
+      color: var(--dim);
+    }
+    .bgs-rep-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #059669, var(--emerald));
+    }
+    .bgs-rep-fill.neutral {
+      background: linear-gradient(90deg, #64748b, #94a3b8);
+    }
+    .bgs-rep-fill.negative {
+      background: linear-gradient(90deg, #b91c1c, var(--crimson));
+    }
     .bgs-state-tag {
       padding: 1px 6px;
       border-radius: 4px;
@@ -4712,6 +4731,16 @@
                 const cls = (low.includes('war') || low.includes('election') || low.includes('lockdown')) ? 'conflict' : (low.includes('boom') || low.includes('investment') ? 'boom' : '');
                 return `<span class="bgs-state-tag ${cls}">${esc(tg.lbl)}</span>`;
               }).join('');
+              const rep = Number(f.my_reputation || 0);
+              const repPct = Math.max(0, Math.min(100, (rep + 100) / 2));
+              const repTier = rep >= 90 ? 'Allied'
+                : (rep >= 35 ? 'Friendly'
+                : (rep >= 4 ? 'Cordial'
+                : (rep <= -90 ? 'Hostile'
+                : (rep <= -35 ? 'Unfriendly' : 'Neutral'))));
+              const repFillCls = rep >= 4 ? '' : (rep <= -35 ? 'negative' : 'neutral');
+              const repColor = rep >= 4 ? 'var(--tone-emerald-text)' : (rep <= -35 ? 'var(--tone-crimson-text)' : 'var(--dim)');
+              const repText = rep > 0 ? `+${rep.toFixed(0)}` : rep.toFixed(0);
               return `
                 <div class="bgs-faction-row ${f.is_controlling ? 'controlling' : ''}">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -4719,6 +4748,11 @@
                     <strong style="color:var(--tone-cyan-text);">${infPct.toFixed(1)}%</strong>
                   </div>
                   <div class="bgs-bar-track"><div class="bgs-bar-fill" style="width:${Math.max(0, Math.min(100, infPct))}%;"></div></div>
+                  <div class="bgs-rep-row">
+                    <span>Reputation: <strong style="color:${repColor};">${repTier}</strong></span>
+                    <strong style="color:${repColor};">${repText}</strong>
+                  </div>
+                  <div class="bgs-bar-track"><div class="bgs-rep-fill ${repFillCls}" style="width:${repPct}%;"></div></div>
                   <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
                     <span style="font-size:0.68rem;color:var(--dim);">${esc(f.allegiance || '')}${f.government ? ` • ${esc(f.government)}` : ''}</span>
                     ${tagsHtml}

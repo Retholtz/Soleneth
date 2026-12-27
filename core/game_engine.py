@@ -1297,6 +1297,38 @@ class GameEngine:
             if clean_macro.startswith(agent_name.lower()):
                 clean_macro = clean_macro[len(agent_name):].strip().lstrip(",. ")
 
+            # 4.9. Zero-API Game Extension Fast-Path Voice Command Hooks
+            if self.is_game_mode_active():
+                active_prof = self.manager.get_profile(active_game) if hasattr(self.manager, "get_profile") else None
+                for ext in (getattr(self, "active_extensions", None) or {}).values():
+                    intercept_fn = getattr(ext, "intercept_voice_command", None)
+                    if not callable(intercept_fn):
+                        continue
+                    try:
+                        if hasattr(ext, "matches_game") and not ext.matches_game(active_game, active_prof):
+                            continue
+                        ext_res = intercept_fn(
+                            raw_prompt,
+                            clean_macro,
+                            game_id=active_game,
+                            game_manager=self.manager,
+                            game_engine=self,
+                            agent_name=agent_name,
+                        )
+                    except Exception as ext_err:
+                        logger.debug(f"[GAME_ENGINE] Extension voice intercept error: {ext_err}")
+                        continue
+                    if isinstance(ext_res, dict) and ext_res.get("handled"):
+                        return GameInterceptionResult(
+                            handled=True,
+                            action_type=str(ext_res.get("action_type") or "extension_fast_command"),
+                            user_message=str(ext_res.get("user_message") or ""),
+                            tts_message=ext_res.get("tts_message"),
+                            requires_context_reset=bool(ext_res.get("requires_context_reset", False)),
+                            skip_llm=bool(ext_res.get("skip_llm", True)),
+                            details=ext_res.get("details") if isinstance(ext_res.get("details"), dict) else {},
+                        )
+
             vis_cli = None
             fast_model = "gemini-3.8-flash"
             if self.engine is not None:

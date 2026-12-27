@@ -524,5 +524,11 @@ class TestEliteShoppingListAndBgs(unittest.TestCase):
         bridge.dispatch_game_extension_action.assert_called_once_with("elite_dangerous", "clear_shopping_list", {})
 
 
+    def test_companion_bgs_faction_reputation_markers(self):
+        comp_html = (REPO_ROOT / "assets" / "game_modules" / "elite_dangerous" / "companion.html").read_text(encoding="utf-8")
+        for marker in ("bgs-rep-fill", "bgs-rep-row", "f.my_reputation", "Allied", "Friendly", "Cordial", "Unfriendly", "Hostile"):
+            self.assertIn(marker, comp_html)
+
+
 if __name__ == "__main__":
     unittest.main()

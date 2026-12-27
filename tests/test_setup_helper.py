@@ -159,5 +159,43 @@ class TestInitializeWindowTrayGuard(unittest.TestCase):
             mock_win.show.assert_not_called()
 
 
+class TestSetupHelperFrontendBootstrapGuards(unittest.TestCase):
+    def _read_static(self, filename: str) -> str:
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(repo_root, "ui", "static", filename), "r", encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_app_js_waits_for_get_config_before_bootstrapping_ui(self):
+        app_js = self._read_static("app.js")
+        self.assertIn("function isPywebviewApiReady()", app_js)
+        self.assertIn('typeof window.pywebview.api.get_config === "function"', app_js)
+        self.assertIn("if (isPywebviewApiReady())", app_js)
+        # Ensure the old blind 3000ms fallback inside the bootstrap block is gone
+        start = app_js.index("function isPywebviewApiReady()")
+        end = app_js.index("function updateSilenceDisplay(")
+        bootstrap_block = app_js[start:end]
+        self.assertNotIn("setTimeout(", bootstrap_block)
+        self.assertNotIn("3000", bootstrap_block)
+
+    def test_app_js_guards_setup_helper_auto_open_on_config_loaded(self):
+        app_js = self._read_static("app.js")
+        self.assertIn("let configLoaded = await this.loadConfig();", app_js)
+        self.assertIn(
+            'if (configLoaded && this.currentConfig && typeof this.currentConfig === "object")',
+            app_js,
+        )
+        self.assertIn("Skipping Setup Helper auto-open because config could not be loaded", app_js)
+        # toggleAssistant should attempt loadConfig() if currentConfig is missing
+        self.assertIn(
+            'if (!this.currentConfig && typeof window.pywebview.api.get_config === "function")',
+            app_js,
+        )
+
+    def test_overlay_html_waits_for_populated_pywebview_api(self):
+        overlay_html = self._read_static("overlay.html")
+        self.assertIn("Object.keys(window.pywebview.api).length > 0", overlay_html)
+        self.assertIn("if (isOverlayApiReady())", overlay_html)
+
+
 if __name__ == "__main__":
     unittest.main()
