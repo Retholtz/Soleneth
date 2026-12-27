@@ -143,6 +143,10 @@ class GuiBridge:
 
         self._audio_watcher_thread = None
 
+        self._setup_mic_lock = threading.Lock()
+        self._setup_mic_stream = None
+        self._setup_mic_level = 0.0
+
         self._config = self._load_config()
 
         self._current_hud_mode = self._config.get("ui", {}).get("hud_mode", "normal")
@@ -397,6 +401,11 @@ class GuiBridge:
         """Signals background thread to terminate before shutdown."""
 
         self._stop_audio_watcher.set()
+
+        try:
+            self.stop_setup_mic_monitor()
+        except Exception:
+            pass
 
         if self._audio_watcher_thread and self._audio_watcher_thread.is_alive():
 
@@ -997,6 +1006,8 @@ class GuiBridge:
 
             cfg["start_minimized"] = self._config.get("start_minimized", False)
 
+            cfg["setup_completed"] = bool(self._config.get("setup_completed", False))
+
             cfg["auto_check_updates"] = self._config.get("auto_check_updates", True)
 
             cfg["skipped_update_version"] = self._config.get("skipped_update_version", "")
@@ -1181,7 +1192,7 @@ class GuiBridge:
 
             # Top-level wake_phrase / kill_phrase / agent_name / startup updates
 
-            for top_key in ("agent_name", "pipeline_mode", "wake_phrase", "kill_phrase", "tts_endpoint", "tts_voice", "voice_pace", "tts_speed", "voice_playback_speed", "voice_favorites", "voice_accent", "wake_word_enabled", "idle_timeout_seconds", "boot_on_startup", "start_minimized", "auto_check_updates", "skipped_update_version", "primary_model_endpoint", "ttrpg_model_endpoint", "ttrpg_thinking_level", "image_model_endpoint", "image_resolution", "chat_images_enabled", "doc_images_enabled", "max_doc_images", "max_pptx_images", "tier1_fast_model", "tier2_moderate_model", "tier2_moderate_level", "tier2_heavy_model", "tier3_heavy_model", "tier2_thinking_level", "tier3_thinking_level", "tier2_thinking_budget", "stt_model_endpoint", "tts_model_endpoint", "stt_endpoint", "always_on_mode", "mode", "ptt_type", "ptt_key", "ptt_key_display", "ptt_vk", "ptt_modifiers", "hud_mode"):
+            for top_key in ("agent_name", "pipeline_mode", "wake_phrase", "kill_phrase", "tts_endpoint", "tts_voice", "voice_pace", "tts_speed", "voice_playback_speed", "voice_favorites", "voice_accent", "wake_word_enabled", "idle_timeout_seconds", "boot_on_startup", "start_minimized", "setup_completed", "auto_check_updates", "skipped_update_version", "primary_model_endpoint", "ttrpg_model_endpoint", "ttrpg_thinking_level", "image_model_endpoint", "image_resolution", "chat_images_enabled", "doc_images_enabled", "max_doc_images", "max_pptx_images", "tier1_fast_model", "tier2_moderate_model", "tier2_moderate_level", "tier2_heavy_model", "tier3_heavy_model", "tier2_thinking_level", "tier3_thinking_level", "tier2_thinking_budget", "stt_model_endpoint", "tts_model_endpoint", "stt_endpoint", "always_on_mode", "mode", "ptt_type", "ptt_key", "ptt_key_display", "ptt_vk", "ptt_modifiers", "hud_mode"):
 
                 if top_key in new_config:
 
@@ -1437,6 +1448,10 @@ class GuiBridge:
 
                 self._config["start_minimized"] = bool(new_config["ui"]["start_minimized"])
 
+            if "setup_completed" in new_config:
+
+                self._config["setup_completed"] = bool(new_config["setup_completed"])
+
 
 
             api_cfg = new_config.get("api") or {}
@@ -1448,6 +1463,12 @@ class GuiBridge:
                 encrypted_key = protect_secret(raw_key_input)
 
                 self._config.setdefault("api", {})["api_key_encrypted"] = encrypted_key
+
+                if getattr(self, "_engine", None) is not None:
+                    try:
+                        self._engine.genai_client = None
+                    except Exception:
+                        pass
 
             
 
@@ -2445,11 +2466,294 @@ class GuiBridge:
 
 
 
+    def _mask_api_key_for_display(self, key: str) -> str:
+        s = str(key or "")
+        if not s:
+            return ""
+        if len(s) > 8:
+            return s[:4] + "************" + s[-4:]
+        return "********"
+
+    def save_setup_api_key(self, raw_key: str) -> dict:
+        """Encrypts and persists a Gemini API key pasted in the Setup Helper."""
+        cleaned = str(raw_key or "").strip().strip('"').strip("'").strip()
+        if not cleaned or cleaned.startswith("*") or cleaned.startswith("•"):
+            return {"success": False, "error": "Please enter a valid Gemini API key."}
+        try:
+            with self._config_lock:
+                encrypted_key = protect_secret(cleaned)
+                self._config.setdefault("api", {})["api_key_encrypted"] = encrypted_key
+                if getattr(self, "_engine", None) is not None:
+                    try:
+                        self._engine.genai_client = None
+                    except Exception:
+                        pass
+                save_config_atomic(self._config, self._config_path)
+            masked = self._mask_api_key_for_display(cleaned)
+            return {"success": True, "has_key": True, "api_key_display": masked}
+        except Exception as exc:
+            err_msg = str(exc).replace(cleaned, "[REDACTED]") if cleaned else str(exc)
+            return {"success": False, "error": f"Failed to save API key: {err_msg}"}
+
+    def test_gemini_api_key(self, raw_key: Optional[str] = None) -> dict:
+        """
+        Runs a minimal 1-token generate_content probe against Gemini API to verify
+        the key AND catch Free Tier / depleted prepaid credit errors.
+        Never includes the raw API key in any returned message.
+        """
+        provided = str(raw_key or "").strip().strip('"').strip("'").strip()
+        if provided and not provided.startswith("*") and not provided.startswith("•"):
+            test_key = provided
+        else:
+            with self._config_lock:
+                api_cfg = self._config.get("api") or {}
+                enc_key = api_cfg.get("api_key_encrypted") or self._config.get("api_key_encrypted") or ""
+            test_key = unprotect_secret(enc_key) if enc_key else os.environ.get("GEMINI_API_KEY", "")
+            test_key = str(test_key or "").strip()
+
+        if not test_key:
+            return {
+                "success": False,
+                "category": "missing",
+                "message": "Enter your Gemini API key first.",
+            }
+
+        def _sanitize_err(msg: str) -> str:
+            text = str(msg or "")
+            if test_key and test_key in text:
+                text = text.replace(test_key, "[REDACTED]")
+            return text[:240]
+
+        try:
+            from core.engine import _create_genai_client
+            from core.model_discovery import resolve_model_profile
+
+            client = _create_genai_client(test_key)
+            raw_mod = (self._config.get("tier2_moderate_model") or "gemini-helium") if isinstance(self._config, dict) else "gemini-helium"
+            try:
+                probe_model = resolve_model_profile(raw_mod, default_model="gemini-helium")[0]
+            except Exception:
+                probe_model = "gemini-helium"
+            if not probe_model:
+                probe_model = "gemini-helium"
+
+            try:
+                client.models.generate_content(
+                    model=probe_model,
+                    contents="Hi",
+                    config={"max_output_tokens": 1},
+                )
+            except Exception as first_err:
+                first_low = str(first_err).lower()
+                if ("404" in first_low or "not found" in first_low or "not_found" in first_low) and probe_model != "gemini-2.5-flash":
+                    client.models.generate_content(
+                        model="gemini-2.5-flash",
+                        contents="Hi",
+                        config={"max_output_tokens": 1},
+                    )
+                else:
+                    raise
+
+            return {
+                "success": True,
+                "category": "ok",
+                "message": "API key verified and ready!",
+            }
+        except Exception as exc:
+            raw_err = _sanitize_err(str(exc))
+            low = raw_err.lower()
+            status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+            try:
+                status_int = int(status_code) if status_code is not None else 0
+            except (TypeError, ValueError):
+                status_int = 0
+
+            if (
+                status_int in (402, 429)
+                or any(tok in low for tok in ("quota", "resource_exhausted", "billing", "prepayment", "credit", "402", "429"))
+            ):
+                return {
+                    "success": False,
+                    "category": "billing_or_quota",
+                    "message": "Your key is valid, but Google returned a billing/quota error. Make sure Paid Tier and a prepaid balance ($5 min) are linked to this exact project.",
+                    "billing_url": "https://aistudio.google.com/billing",
+                }
+
+            if (
+                status_int in (400, 401, 403)
+                or any(tok in low for tok in ("api_key_invalid", "api key not valid", "invalid api key", "permission_denied", "unauthenticated", "401", "403"))
+            ):
+                return {
+                    "success": False,
+                    "category": "invalid_key",
+                    "message": "Google rejected this API key. Double-check you copied the full key with no extra characters, or create a fresh key in Google AI Studio.",
+                }
+
+            if any(tok in low for tok in ("timeout", "timed out", "connect", "connection", "network", "dns", "getaddrinfo", "ssl", "certificate", "unreachable", "name or service not known")):
+                return {
+                    "success": False,
+                    "category": "network",
+                    "message": "Could not reach Google AI Studio. Check your internet connection or firewall and try again.",
+                }
+
+            return {
+                "success": False,
+                "category": "error",
+                "message": f"Key test failed: {raw_err or 'Unknown error'}",
+            }
+
+    def _resolve_setup_device_index(self, device_index: Any = None, device_name: str = "") -> Optional[int]:
+        if is_follow_windows_default(device_name) or str(device_index or "").strip() == FOLLOW_WINDOWS_DEFAULT_VALUE:
+            return None
+        if device_index is None or isinstance(device_index, bool):
+            return None
+        raw = str(device_index).strip()
+        if not raw or raw == "-1":
+            return None
+        try:
+            idx = int(raw)
+            return idx if idx >= 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    def start_setup_mic_monitor(self, device_index: Any = None, device_name: str = "") -> dict:
+        """Opens a lightweight input stream to animate the Step 2 Setup Helper mic meter."""
+        self.stop_setup_mic_monitor()
+        eng = getattr(self, "_engine", None)
+        if eng is not None and getattr(eng, "is_running", False):
+            return {"success": True, "source": "engine"}
+        try:
+            import numpy as np
+            dev_idx = self._resolve_setup_device_index(device_index, device_name)
+
+            def _mic_cb(indata, frames, time_info, status):
+                try:
+                    mono = indata[:, 0] if indata.ndim > 1 else indata
+                    rms = float(np.sqrt(np.mean(np.square(mono))))
+                    self._setup_mic_level = min(1.0, rms * 8.0)
+                except Exception:
+                    pass
+
+            stream = sd.InputStream(
+                device=dev_idx,
+                channels=1,
+                dtype="float32",
+                blocksize=1024,
+                callback=_mic_cb,
+            )
+            stream.start()
+            with self._setup_mic_lock:
+                self._setup_mic_stream = stream
+                self._setup_mic_level = 0.0
+            return {"success": True, "source": "setup"}
+        except Exception as exc:
+            with self._setup_mic_lock:
+                self._setup_mic_stream = None
+                self._setup_mic_level = 0.0
+            return {"success": False, "error": str(exc)}
+
+    def stop_setup_mic_monitor(self) -> dict:
+        """Stops and closes the temporary Setup Helper mic monitor stream."""
+        with self._setup_mic_lock:
+            stream = self._setup_mic_stream
+            self._setup_mic_stream = None
+            self._setup_mic_level = 0.0
+        if stream is not None:
+            try:
+                stream.stop()
+            except Exception:
+                pass
+            try:
+                stream.close()
+            except Exception:
+                pass
+        return {"success": True}
+
+    def get_setup_mic_level(self) -> dict:
+        """Returns normalized 0.0..1.0 microphone level for the Setup Helper meter."""
+        eng = getattr(self, "_engine", None)
+        if eng is not None and getattr(eng, "is_running", False) and getattr(eng, "audio", None) is not None:
+            return {"level": float(getattr(eng.audio, "current_mic_level", 0.0) or 0.0)}
+        return {"level": float(self._setup_mic_level or 0.0)}
+
+    def test_speaker_output(self, device_index: Any = None, device_name: str = "") -> dict:
+        """Plays a brief chime through the selected output device (or Windows Default)."""
+        try:
+            import wave
+            import numpy as np
+            from core.paths import get_app_dir, get_resource_dir
+
+            dev_idx = self._resolve_setup_device_index(device_index, device_name)
+            samples = None
+            sample_rate = 24000
+
+            candidate_paths = [
+                os.path.join(get_resource_dir(), "ui", "sounds", "wake.wav"),
+                os.path.join(get_app_dir(), "ui", "sounds", "wake.wav"),
+            ]
+            wav_path = next((p for p in candidate_paths if p and os.path.isfile(p)), "")
+            if wav_path:
+                try:
+                    with wave.open(wav_path, "rb") as wf:
+                        sample_rate = wf.getframerate() or 24000
+                        n_ch = wf.getnchannels() or 1
+                        samp_w = wf.getsampwidth()
+                        raw_bytes = wf.readframes(wf.getnframes())
+                    if samp_w == 2:
+                        arr = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                    elif samp_w == 4:
+                        arr = np.frombuffer(raw_bytes, dtype=np.int32).astype(np.float32) / 2147483648.0
+                    elif samp_w == 1:
+                        arr = (np.frombuffer(raw_bytes, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+                    else:
+                        arr = None
+                    if arr is not None and len(arr) > 0:
+                        samples = arr.reshape(-1, n_ch) if n_ch > 1 else arr
+                except Exception:
+                    samples = None
+
+            if samples is None:
+                sample_rate = 24000
+                dur_part = 0.175
+                t1 = np.linspace(0, dur_part, int(sample_rate * dur_part), endpoint=False)
+                t2 = np.linspace(0, dur_part, int(sample_rate * dur_part), endpoint=False)
+                tone1 = np.sin(2 * np.pi * 523.25 * t1)
+                tone2 = np.sin(2 * np.pi * 659.25 * t2)
+                wave_arr = np.concatenate([tone1, tone2]).astype(np.float32)
+                fade_len = min(int(sample_rate * 0.02), len(wave_arr) // 4)
+                if fade_len > 0:
+                    wave_arr[:fade_len] *= np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
+                    wave_arr[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+                samples = wave_arr * 0.28
+
+            def _play_chime():
+                try:
+                    sd.stop()
+                    if dev_idx is not None:
+                        try:
+                            sd.play(samples, samplerate=sample_rate, device=dev_idx, blocking=False)
+                            return
+                        except Exception:
+                            pass
+                    sd.play(samples, samplerate=sample_rate, blocking=False)
+                except Exception as play_err:
+                    logger.debug(f"[SETUP] Speaker test playback error: {play_err}")
+
+            threading.Thread(target=_play_chime, daemon=True, name="SetupSpeakerTest").start()
+            return {"success": True}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
     def start_assistant(self) -> dict:
 
         """Starts the Soleneth voice assistant engine."""
 
         try:
+
+            try:
+                self.stop_setup_mic_monitor()
+            except Exception:
+                pass
 
             if not self._engine.is_running:
 

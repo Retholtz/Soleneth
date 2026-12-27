@@ -818,6 +818,7 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     cfg.setdefault("boot_on_startup", False)
     cfg.setdefault("start_minimized", False)
+    cfg.setdefault("setup_completed", False)
     cfg.setdefault("auto_check_updates", True)
     cfg.setdefault("skipped_update_version", "")
 
@@ -979,6 +980,7 @@ class ConfigManager:
                 "vad_trailing_silence_ms",
                 "boot_on_startup",
                 "start_minimized",
+                "setup_completed",
                 "auto_check_updates",
                 "skipped_update_version",
                 "primary_model_endpoint",
@@ -1189,6 +1191,8 @@ class ConfigManager:
                         self.config["boot_on_startup"] = sec_copy["boot_on_startup"]
                     if "start_minimized" in sec_copy:
                         self.config["start_minimized"] = sec_copy["start_minimized"]
+                    if "setup_completed" in sec_copy:
+                        self.config["setup_completed"] = bool(sec_copy["setup_completed"])
                     if "primary_model_endpoint" in sec_copy:
                         self.config["primary_model_endpoint"] = sec_copy["primary_model_endpoint"]
                         self.config["tier1_fast_model"] = sec_copy["primary_model_endpoint"]
@@ -1295,6 +1299,21 @@ def save_config_atomic(config_data: dict, config_path: Optional[str] = None):
             apply_startup_configuration(config_data)
         except Exception as e:
             print(f"[CONFIG_MANAGER] Failed to apply startup configuration: {e}")
+
+
+def has_configured_api_key(cfg: Optional[Dict[str, Any]]) -> bool:
+    """Returns True if a non-empty Gemini API key is configured in DPAPI storage or GEMINI_API_KEY env."""
+    cfg_dict = cfg if isinstance(cfg, dict) else {}
+    api_cfg = cfg_dict.get("api") if isinstance(cfg_dict.get("api"), dict) else {}
+    enc = str(api_cfg.get("api_key_encrypted") or cfg_dict.get("api_key_encrypted") or "").strip()
+    if enc:
+        try:
+            decrypted = unprotect_secret(enc)
+            if decrypted and str(decrypted).strip():
+                return True
+        except Exception:
+            pass
+    return bool((os.environ.get("GEMINI_API_KEY") or "").strip())
 
 
 def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:

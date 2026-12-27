@@ -2955,6 +2955,7 @@
             <span style="font-size: 0.8rem; color: var(--text-muted);">Click any section header to expand or collapse settings groups. Changes save automatically.</span>
             <div style="display: flex; align-items: center; gap: 8px;">
               <span id="topSaveStatusMsg" class="save-status-text" style="font-size: 0.8rem; color: var(--accent-emerald); font-weight: 500;"></span>
+              <button type="button" id="btnOpenSetupHelper" class="hud-btn-secondary sm setup-helper-trigger-btn" title="Open the Soleneth Setup Helper">✨ Setup Helper</button>
               <button type="button" id="btnSettingsExpandAll" class="hud-btn-ghost sm">EXPAND ALL</button>
               <button type="button" id="btnSettingsCollapseAll" class="hud-btn-ghost sm">COLLAPSE ALL</button>
             </div>
@@ -6978,7 +6979,6 @@
               </div>
               <!-- DEX -->
               <div class="dnd-stat-box" style="background: var(--bg-card); border: 1px solid rgba(100, 116, 139, 0.35); border-radius: 6px; padding: 6px 4px; text-align: center;">
-                <div style="font-size: 0.72rem; font-weight: 700; color: var(--text-muted);">DEX</div>
                 <input type="number" id="input-dnd-dex" class="modal-input dnd-stat-input" data-stat="dex" style="text-align: center; font-size: 1.15rem; font-weight: 700; padding: 3px 2px; margin: 3px 0;" value="12" min="1" max="30" />
                 <div id="badge-dnd-dex-mod" class="dnd-mod-badge" style="font-size: 0.76rem; font-weight: 700; color: var(--accent-cyan); background: rgba(56, 189, 248, 0.15); border-radius: 4px; padding: 1px 6px; display: inline-block;">+1</div>
               </div>
@@ -9695,6 +9695,246 @@
     </div>
   </div>
 
+  <!-- MODAL: First-Run / Initial Setup Helper (2-Step Wizard) -->
+  <div id="modal-setup-helper" class="modal-overlay hidden setup-helper-overlay" role="dialog" aria-modal="true" aria-labelledby="setupHelperTitle" style="z-index: 100100;">
+    <div class="modal-card setup-helper-modal">
+      <div class="modal-header setup-helper-header">
+        <div class="setup-helper-title-block">
+          <h3 id="setupHelperTitle" class="setup-helper-title">✨ Soleneth Setup Helper</h3>
+          <span class="setup-helper-subtitle">Get connected and personalized in 2 quick steps</span>
+        </div>
+        <div class="setup-helper-steps" role="tablist" aria-label="Setup steps">
+          <button type="button" id="setupStepPill1" class="setup-step-pill active" data-step="1" role="tab" aria-selected="true">
+            <span class="setup-step-num">1</span>
+            <span>API Key</span>
+          </button>
+          <span class="setup-step-connector" aria-hidden="true">→</span>
+          <button type="button" id="setupStepPill2" class="setup-step-pill" data-step="2" role="tab" aria-selected="false">
+            <span class="setup-step-num">2</span>
+            <span>Quick Preferences</span>
+          </button>
+        </div>
+        <button type="button" class="modal-close-btn" id="btnCloseSetupHelper" title="Close Setup Helper">✕</button>
+      </div>
+
+      <!-- STEP 1: API Key & Verification -->
+      <div id="setupStep1Pane" class="modal-body setup-helper-body">
+        <div id="setupMissingKeyBanner" class="setup-info-banner hidden">
+          <strong>Welcome back!</strong> Your preferences are already saved, but this PC needs a Gemini API key (keys stay local per machine).
+        </div>
+
+        <div class="setup-intro-text">
+          Soleneth uses your own personal <strong>Google Gemini API Key</strong> to power live voice, chat, and desktop assistance. There is no Soleneth subscription — you pay Google directly only for what you use.
+        </div>
+
+        <div class="setup-card setup-card-primary">
+          <label for="setupApiKeyInput" class="setup-field-label">Gemini API Key</label>
+          <div class="input-with-action setup-key-row">
+            <input type="password" id="setupApiKeyInput" class="hud-input" placeholder="Paste your Gemini API key (AIza...)" autocomplete="off" spellcheck="false" />
+            <button type="button" class="hud-btn-secondary sm" id="setupToggleKeyBtn">SHOW</button>
+            <button type="button" class="hud-btn-primary sm" id="setupTestKeyBtn">TEST KEY</button>
+          </div>
+          <div class="setup-key-meta">Stored locally and encrypted via your Windows DPAPI vault. Whitespace and quotes are trimmed automatically on paste.</div>
+
+          <div id="setupKeyStatusBox" class="setup-key-status neutral" role="status" aria-live="polite">
+            <span id="setupKeyStatusIcon">ℹ️</span>
+            <span id="setupKeyStatusText">Paste your key above and click <strong>Test Key</strong> to verify both your key and billing tier.</span>
+          </div>
+          <div id="setupKeyStatusActions" class="setup-key-status-actions hidden"></div>
+        </div>
+
+        <div class="setup-links-grid">
+          <a href="https://aistudio.google.com/api-keys" id="setupAiStudioLink" class="setup-link-card" target="_blank" rel="noopener noreferrer">
+            <span class="setup-link-icon">↗</span>
+            <span class="setup-link-copy">
+              <strong>Get API Key at Google AI Studio</strong>
+              <small>aistudio.google.com/api-keys</small>
+            </span>
+          </a>
+          <button type="button" id="setupOpenKeyGuideBtn" class="setup-link-card setup-link-card-btn">
+            <span class="setup-link-icon">🔑</span>
+            <span class="setup-link-copy">
+              <strong>Step-by-Step Setup &amp; Billing Guide</strong>
+              <small>Walks through key creation, $5 prepay &amp; limits</small>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <!-- STEP 2: Quick Preferences -->
+      <div id="setupStep2Pane" class="modal-body setup-helper-body hidden">
+        <div class="setup-step2-grid">
+          <!-- Card 1: AI Voice & Preview -->
+          <div class="setup-card">
+            <div class="setup-card-title">🎙️ AI Voice &amp; Model Preview</div>
+            <div class="selected-voice-card setup-voice-card" id="setupVoiceCard">
+              <div class="selected-voice-info">
+                <div class="selected-voice-name" id="setupVoiceDisplayName">Achernar</div>
+                <div class="selected-voice-sub" id="setupVoiceSubtitle">Soft studio voice · High pitch</div>
+              </div>
+              <div class="selected-voice-actions">
+                <button type="button" id="setupTestVoiceBtn" class="vl-play-btn" title="Preview selected voice">▶</button>
+                <button type="button" id="setupBrowseVoiceBtn" class="btn-secondary-sm" style="white-space: nowrap; padding: 6px 10px;">Browse</button>
+              </div>
+            </div>
+            <div id="setupVoiceHint" class="setup-hint">Click ▶ to audition your chosen voice or Browse to explore 2,000+ Gemini voices.</div>
+          </div>
+
+          <!-- Card 2: Audio Hardware & Live Check -->
+          <div class="setup-card">
+            <div class="setup-card-title">🎧 Audio Hardware &amp; Live Check</div>
+            <div class="setup-field-group">
+              <label for="setupInputDeviceSelect" class="setup-field-label">Microphone</label>
+              <select id="setupInputDeviceSelect" class="hud-select"></select>
+              <div class="setup-mic-meter-row" title="Speak into your microphone to test input level">
+                <span class="setup-mic-label">MIC LEVEL</span>
+                <div class="meter-bar-track setup-mic-track">
+                  <div id="setupMicMeterFill" class="meter-bar-fill"></div>
+                </div>
+              </div>
+              <div id="setupNoMicWarning" class="setup-inline-warning hidden">
+                ⚠️ No microphones detected. Check Windows Settings → Privacy &amp; security → Microphone.
+              </div>
+            </div>
+            <div class="setup-field-group" style="margin-top: 8px;">
+              <label for="setupOutputDeviceSelect" class="setup-field-label">Speakers / Headset</label>
+              <div class="setup-inline-control">
+                <select id="setupOutputDeviceSelect" class="hud-select" style="flex: 1; min-width: 0;"></select>
+                <button type="button" id="setupTestSpeakerBtn" class="hud-btn-secondary sm" style="white-space: nowrap;">🔊 Test</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 3: Voice Activation Mode -->
+          <div class="setup-card">
+            <div class="setup-card-title">🗣️ Voice Activation Mode</div>
+            <div class="setup-radio-row">
+              <label class="hud-radio">
+                <input type="radio" name="setupAudioMode" value="always_on" id="setupAudioModeAlwaysOn" checked>
+                <span>Hands-Free</span>
+              </label>
+              <label class="hud-radio">
+                <input type="radio" name="setupAudioMode" value="ptt" id="setupAudioModePtt">
+                <span>Push-To-Talk</span>
+              </label>
+            </div>
+
+            <div id="setupAlwaysOnOptions" class="setup-sub-options">
+              <label for="setupAlwaysOnModeSelect" class="setup-field-label">Listening Behavior</label>
+              <select id="setupAlwaysOnModeSelect" class="hud-select">
+                <option value="wake_word" selected>Wake Phrase (Recommended)</option>
+                <option value="always_on">Always On (Continuous Open Mic)</option>
+                <option value="wake_sleep_toggle">Wake &amp; Sleep Phrase Toggle</option>
+              </select>
+              <div id="setupWakePhraseRow" class="setup-field-group" style="margin-top: 6px;">
+                <label for="setupWakePhraseInput" class="setup-field-label">Wake Phrase</label>
+                <input type="text" id="setupWakePhraseInput" class="hud-input" value="Hey Soleneth" placeholder="Hey Soleneth" />
+              </div>
+            </div>
+
+            <div id="setupPttOptions" class="setup-sub-options hidden">
+              <label for="setupPttTypeSelect" class="setup-field-label">PTT Behavior</label>
+              <select id="setupPttTypeSelect" class="hud-select">
+                <option value="hold" selected>Hold key while speaking</option>
+                <option value="toggle">Press key to toggle on/off</option>
+              </select>
+              <div class="setup-hint" style="margin-top: 4px;">
+                Active keybind: <strong id="setupPttKeyBadge" style="color: var(--accent-cyan);">Space</strong> (customizable later in Settings).
+              </div>
+            </div>
+
+            <label class="hud-checkbox setup-checkbox-compact" style="margin-top: 8px;">
+              <input type="checkbox" id="setupSoftwareGateCheck">
+              <span>I'm using open speakers (mute mic while Soleneth speaks)</span>
+            </label>
+          </div>
+
+          <!-- Card 4: Appearance & Color Theme -->
+          <div class="setup-card">
+            <div class="setup-card-title">🎨 Appearance &amp; Color Theme</div>
+            <div class="setup-field-group">
+              <label for="setupThemeSelect" class="setup-field-label">Color Theme</label>
+              <select id="setupThemeSelect" class="hud-select"></select>
+              <div class="setup-hint">Changes preview live immediately. You can create custom palettes anytime in Settings.</div>
+            </div>
+          </div>
+
+          <!-- Card 5: Floating HUD Preferences -->
+          <div class="setup-card">
+            <div class="setup-card-title">🪟 Floating HUD Preferences</div>
+            <div class="setup-field-group">
+              <label for="setupFloatingOverlayMode" class="setup-field-label">Overlay Behavior</label>
+              <select id="setupFloatingOverlayMode" class="hud-select">
+                <option value="on_minimize" selected>Show On Minimize (Recommended)</option>
+                <option value="always">Always On Top (Always Visible)</option>
+                <option value="disabled">Disabled (Hidden)</option>
+              </select>
+            </div>
+            <div class="setup-field-group" style="margin-top: 8px;">
+              <label for="setupHudModeSelect" class="setup-field-label">Default View Tier</label>
+              <select id="setupHudModeSelect" class="hud-select">
+                <option value="dot">Dot Mode (Floating Corner Indicator)</option>
+                <option value="mini">Mini Mode (Compact Pill)</option>
+                <option value="normal" selected>Normal Mode (Card Dock)</option>
+                <option value="max">Max Mode (Teleprompter Transcript)</option>
+              </select>
+              <div class="setup-hint">Press <strong>Ctrl+Space</strong> anytime to cycle HUD tiers globally.</div>
+            </div>
+            <div id="setupDotPositionGroup" class="setup-field-group hidden" style="margin-top: 8px;">
+              <label for="setupDotPositionSelect" class="setup-field-label">Dot Corner Position</label>
+              <select id="setupDotPositionSelect" class="hud-select">
+                <option value="top_left">Upper Left Corner</option>
+                <option value="top_right" selected>Upper Right Corner</option>
+                <option value="bottom_left">Lower Left Corner</option>
+                <option value="bottom_right">Lower Right Corner</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Card 6: Application Behavior -->
+          <div class="setup-card">
+            <div class="setup-card-title">⚙️ Application Behavior</div>
+            <div class="setup-toggle-list">
+              <label class="toggle-container setup-toggle-row">
+                <input type="checkbox" id="setupBootStartupCheck" />
+                <span class="toggle-slider"></span>
+                <span class="toggle-label">Launch Soleneth on Windows Startup</span>
+              </label>
+
+              <label class="toggle-container setup-toggle-row" id="setupStartMinimizedLabel">
+                <input type="checkbox" id="setupStartMinimizedCheck" />
+                <span class="toggle-slider"></span>
+                <span class="toggle-label">Start Minimized to Tray</span>
+              </label>
+
+              <label class="toggle-container setup-toggle-row" id="setupMinimizeToTrayLabel">
+                <input type="checkbox" id="setupMinimizeToTrayCheck" checked />
+                <span class="toggle-slider"></span>
+                <span class="toggle-label">Minimize Main Program to System Tray</span>
+              </label>
+            </div>
+            <div id="setupTrayLockHint" class="setup-inline-warning hidden" style="margin-top: 6px;">
+              🔒 Tray options unlock once a Gemini API key is saved in Step 1.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Footer -->
+      <div class="modal-footer setup-helper-footer">
+        <div class="setup-footer-left">
+          <button type="button" id="setupSkipBtn" class="hud-btn-ghost sm">Skip for now</button>
+          <button type="button" id="setupBackBtn" class="hud-btn-secondary sm hidden">← Back</button>
+        </div>
+        <div class="setup-footer-right">
+          <button type="button" id="setupQuickFinishBtn" class="hud-btn-secondary sm hidden">Save &amp; Finish</button>
+          <button type="button" id="setupNextBtn" class="hud-btn-primary sm">Next: Preferences →</button>
+          <button type="button" id="setupFinishBtn" class="hud-btn-primary sm hidden">Finish &amp; Start Soleneth</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="dossierPrintMount" class="dossier-print-mount" aria-hidden="true"></div>
 
   <script src="voice_library_modal.js?v=p3"></script>
@@ -9707,6 +9947,7 @@
   <script src="roleplay.js?v=p16"></script>
   <script src="main.js?v=p11"></script>
   <script src="theme_manager.js?v=7"></script>
+  <script src="setup_helper.js?v=1"></script>
   <script src="app.js?v=p22"></script>
 </body>
 </html>

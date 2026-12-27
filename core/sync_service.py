@@ -197,6 +197,7 @@ MACHINE_LOCAL_KEY_SUBSTRINGS: Tuple[str, ...] = (
     "api_key",
     "encrypted",
     "secret",
+    "setup_completed",
     "token",
     "password",
     "pin",

@@ -205,19 +205,60 @@ window.solenethUI = {
       this.startTelemetryLoop();
       this.log("Soleneth initialized and ready.");
       if (!this.currentConfig || this.currentConfig.auto_check_updates !== false) {
-        setTimeout(() => {
-          this.checkForUpdates(false);
-        }, 1200);
-        setTimeout(() => {
-          if (typeof window.runAutoUpdateModulesOnStartup === "function") {
-            window.runAutoUpdateModulesOnStartup();
-          }
-        }, 2200);
+        this._hasDeferredStartupChecks = true;
+      } else {
+        this._hasDeferredStartupChecks = false;
+      }
+      const hasApiKey = Boolean(this.currentConfig?.api?.has_key);
+      const setupCompleted = Boolean(this.currentConfig?.setup_completed);
+      const needsSetup = !hasApiKey || !setupCompleted;
+      this.syncTrayLockForApiKey(hasApiKey);
+
+      if (!hasApiKey && window.SolenethSetupHelper && typeof window.SolenethSetupHelper.open === "function") {
+        window.SolenethSetupHelper.open({ mode: "auto", startStep: 1 });
+      } else {
+        this.runDeferredStartupChecks();
       }
     } finally {
       this._isConfigLoading = false;
       this._isConfigLoaded = true;
     }
+  },
+
+  runDeferredStartupChecks: function() {
+    if (!this._hasDeferredStartupChecks || this._deferredChecksStarted) return;
+    this._deferredChecksStarted = true;
+    if (!this.currentConfig || this.currentConfig.auto_check_updates !== false) {
+      setTimeout(() => {
+        this.checkForUpdates(false);
+      }, 1200);
+      setTimeout(() => {
+        if (typeof window.runAutoUpdateModulesOnStartup === "function") {
+          window.runAutoUpdateModulesOnStartup();
+        }
+      }, 2200);
+    }
+  },
+
+  syncTrayLockForApiKey: function(overrideHasKey) {
+    const hasKey = overrideHasKey !== undefined
+      ? Boolean(overrideHasKey)
+      : Boolean(this.currentConfig?.api?.has_key);
+    const startMinEl = document.getElementById("toggle-start-minimized");
+    const minTrayEl = document.getElementById("minimizeToTrayCheck");
+    [startMinEl, minTrayEl].forEach((inputEl) => {
+      if (!inputEl) return;
+      inputEl.disabled = !hasKey;
+      const wrap = inputEl.closest(".toggle-container");
+      if (wrap) {
+        wrap.classList.toggle("setup-toggle-locked", !hasKey);
+        if (!hasKey) {
+          wrap.title = "Locked until a Gemini API key is configured";
+        } else {
+          wrap.removeAttribute("title");
+        }
+      }
+    });
   },
 
   // =========================================================================
@@ -522,6 +563,16 @@ window.solenethUI = {
     if (saveApiKeyBtn) {
       saveApiKeyBtn.addEventListener("click", () => {
         this.saveSettings(false, { skipReload: false, toastLabel: "API key encrypted & saved" });
+      });
+    }
+
+    // Reusable Setup Helper trigger button in Settings toolbar
+    const openSetupHelperBtn = document.getElementById("btnOpenSetupHelper");
+    if (openSetupHelperBtn) {
+      openSetupHelperBtn.addEventListener("click", () => {
+        if (window.SolenethSetupHelper && typeof window.SolenethSetupHelper.open === "function") {
+          window.SolenethSetupHelper.open({ mode: "manual", startStep: 1 });
+        }
       });
     }
 
@@ -2644,6 +2695,7 @@ window.solenethUI = {
         if (tagEl) tagEl.textContent = verLabel;
       }
 
+      this.syncTrayLockForApiKey(Boolean(cfg?.api?.has_key));
       this.updateTelemetryDeviceLabels();
 
     } catch (e) {
@@ -3068,6 +3120,10 @@ window.solenethUI = {
 
     try {
       if (!this.isAssistantRunning) {
+        if (!this.currentConfig?.api?.has_key && window.SolenethSetupHelper && typeof window.SolenethSetupHelper.open === "function") {
+          window.SolenethSetupHelper.open({ mode: "auto", startStep: 1 });
+          return;
+        }
         btn.disabled = true;
         label.innerText = "STARTING...";
 
@@ -3224,6 +3280,9 @@ window.solenethUI = {
     } else if (type === "voice_preview_state") {
       if (window.VoiceLibraryModal && typeof window.VoiceLibraryModal.onPreviewState === "function") {
         window.VoiceLibraryModal.onPreviewState(data);
+      }
+      if (window.SolenethSetupHelper && typeof window.SolenethSetupHelper.onVoicePreviewState === "function") {
+        window.SolenethSetupHelper.onVoicePreviewState(data);
       }
       const playing = Boolean(data && data.playing);
       const genBtn = document.getElementById("btn-test-general-voice");

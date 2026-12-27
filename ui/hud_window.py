@@ -12,6 +12,7 @@ import webview
 from pathlib import Path
 from typing import Optional
 
+from core.config_manager import has_configured_api_key
 from core.logger import get_logger
 from core.paths import get_resource_dir, get_webview_cache_dir
 from core.screen_stream import ensure_thread_desktop
@@ -2034,8 +2035,10 @@ class HudWindow:
                 logger.info("[CLOSE] Main window closing permanently (forced/OS shutdown).")
                 self._cleanup_before_window_close(destroy_main=False)
                 return True
-            cfg = self.bridge.get_raw_config().get("ui", {})
-            if cfg.get("minimize_to_tray", True):
+            raw_cfg = self.bridge.get_raw_config()
+            cfg = raw_cfg.get("ui", {})
+            has_key = has_configured_api_key(raw_cfg)
+            if has_key and cfg.get("minimize_to_tray", True):
                 logger.info("[CLOSE] Main window close intercepted by minimize_to_tray=True; hiding to tray.")
                 self.window.hide()
                 overlay_mode = cfg.get("floating_overlay", "on_minimize")
@@ -2043,16 +2046,21 @@ class HudWindow:
                     self.bridge.show_overlay()
                 return False  # Cancels window destruction to keep running in tray
             else:
-                logger.info("[CLOSE] Main window closing (minimize_to_tray=False); exiting Soleneth.")
+                if not has_key:
+                    logger.info("[CLOSE] Main window closing (no API key configured; minimize_to_tray locked); exiting Soleneth.")
+                else:
+                    logger.info("[CLOSE] Main window closing (minimize_to_tray=False); exiting Soleneth.")
                 self._cleanup_before_window_close(destroy_main=False)
                 return True
 
         def on_minimized():
-            cfg = self.bridge.get_raw_config().get("ui", {})
-            if cfg.get("minimize_to_tray", True):
+            raw_cfg = self.bridge.get_raw_config()
+            cfg = raw_cfg.get("ui", {})
+            has_key = has_configured_api_key(raw_cfg)
+            if has_key and cfg.get("minimize_to_tray", True):
                 self.window.hide()
             overlay_mode = cfg.get("floating_overlay", "on_minimize")
-            if overlay_mode == "on_minimize":
+            if has_key and overlay_mode == "on_minimize":
                 self.bridge.show_overlay()
 
         def on_restored():
@@ -2114,7 +2122,9 @@ class HudWindow:
         overlay_mode = cfg.get("floating_overlay", "on_minimize")
         raw_cfg = self.bridge.get_raw_config()
         should_show_overlay = overlay_mode == "always" or (
-            raw_cfg.get("start_minimized", False) and overlay_mode == "on_minimize"
+            raw_cfg.get("start_minimized", False)
+            and has_configured_api_key(raw_cfg)
+            and overlay_mode == "on_minimize"
         )
         if should_show_overlay:
             cur_mode = str(cfg.get("hud_mode", "normal") or "normal").lower()

@@ -11198,8 +11198,31 @@ class SolenethEngine:
                         audio_arr = np.frombuffer(play_pcm[:even_len], dtype=np.int16)
                         if len(audio_arr) == 0:
                             return
+                        out_dev = None
+                        try:
+                            audio_cfg = cfg.get("audio", {}) if isinstance(cfg, dict) else {}
+                            raw_idx = audio_cfg.get("output_device_index")
+                            raw_name = str(audio_cfg.get("output_device_name") or "").strip().lower()
+                            is_follow_def = (
+                                not raw_name
+                                or raw_name in ("default", "system default", "follow windows default", "__windows_default__")
+                                or raw_name.startswith("follow windows default")
+                                or str(raw_idx or "").strip() == "__windows_default__"
+                            )
+                            if not is_follow_def and raw_idx is not None and not isinstance(raw_idx, bool):
+                                parsed_idx = int(raw_idx)
+                                if parsed_idx >= 0:
+                                    out_dev = parsed_idx
+                        except (TypeError, ValueError):
+                            out_dev = None
                         sd.stop()
-                        sd.play(audio_arr, samplerate=24000, blocking=False)
+                        if out_dev is not None:
+                            try:
+                                sd.play(audio_arr, samplerate=24000, device=out_dev, blocking=False)
+                            except Exception:
+                                sd.play(audio_arr, samplerate=24000, blocking=False)
+                        else:
+                            sd.play(audio_arr, samplerate=24000, blocking=False)
                         total_sec = len(audio_arr) / 24000.0
                         elapsed = 0.0
                         while elapsed < total_sec and not stop_ev.is_set():

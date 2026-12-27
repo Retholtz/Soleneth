@@ -67,7 +67,7 @@ from core.api_telemetry import (
 )
 install_genai_telemetry_hooks()
 
-from core.config_manager import load_config
+from core.config_manager import has_configured_api_key, load_config
 from core.gui_bridge import GuiBridge
 from core.logger import get_logger, install_exception_hooks, setup_logging
 from core.paths import (
@@ -124,7 +124,12 @@ def initialize_window(window):
     main application window immediately.
     """
     cfg = load_config(user_data_path("config.json"))
-    should_minimize = cfg.get("start_minimized", False)
+    should_minimize = bool(cfg.get("start_minimized", False))
+    has_key = has_configured_api_key(cfg)
+
+    if should_minimize and not has_key:
+        print("[INFO] [GUI] API key not configured; overriding start_minimized so Setup Helper is visible.")
+        should_minimize = False
 
     if should_minimize:
         # If running via pywebview or standard GUI window:
