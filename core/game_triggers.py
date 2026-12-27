@@ -1400,17 +1400,17 @@ class CompanionChitChatManager:
             "idle_range": (999999.0, 999999.0),
         },
         "rare": {
-            "cooldown_range": (240.0, 420.0),
+            "cooldown_range": (300.0, 600.0),
             "event_prob": 0.22,
-            "idle_range": (360.0, 720.0),
+            "idle_range": (300.0, 600.0),
         },
         "occasional": {
-            "cooldown_range": (120.0, 220.0),
+            "cooldown_range": (180.0, 420.0),
             "event_prob": 0.42,
             "idle_range": (180.0, 420.0),
         },
         "chatty": {
-            "cooldown_range": (55.0, 110.0),
+            "cooldown_range": (60.0, 240.0),
             "event_prob": 0.65,
             "idle_range": (60.0, 240.0),
         },
@@ -1528,6 +1528,7 @@ class CompanionChitChatManager:
                 "chat_translate": True,
             }
         freq = str(prof.get("chitchat_frequency") or "off").strip().lower()
+        freq = {"moderate": "occasional", "lively": "chatty", "frequent": "chatty"}.get(freq, freq)
         if freq not in self.FREQUENCY_PROFILES:
             freq = "off"
         return {
@@ -1610,6 +1611,13 @@ class CompanionChitChatManager:
             return False
         if self._is_suppressed_by_companion(game_id):
             return False
+        if self.game_manager and hasattr(self.game_manager, "get_ambient_chatter_cooldown_remaining"):
+            try:
+                rem = self.game_manager.get_ambient_chatter_cooldown_remaining(game_id)
+                if isinstance(rem, (int, float)) and rem > 0.0:
+                    return False
+            except Exception:
+                pass
         freq = settings["frequency"]
         with self._lock:
             if self._active_freq_rolled != freq or self._next_cooldown_sec <= 0:
@@ -2939,7 +2947,7 @@ class CompanionChitChatManager:
             if gm_pet and hasattr(gm_pet, "get_ship_pet_settings"):
                 pet_cfg = gm_pet.get_ship_pet_settings(game_id) or {}
                 if pet_cfg.get("enabled"):
-                    from core.ship_pets import is_ship_pet_allowed
+                    from core.game_additional_sounds import is_ship_pet_allowed
 
                     pet_st_chk = dict(st_chk) if isinstance(st_chk, dict) else {}
                     if not isinstance(pet_st_chk.get("state_flags"), dict):
@@ -3008,7 +3016,7 @@ class CompanionChitChatManager:
             except Exception:
                 pass
 
-        settings = self.get_settings(game_id) if hasattr(self, "get_settings") else {}
+        settings = self._get_settings(game_id) if hasattr(self, "_get_settings") else {}
         prof = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else {}
         game_title = str((prof or {}).get("display_name") or game_id or "this game").strip()
         universe_name = str((prof or {}).get("universe_name") or (prof or {}).get("world_name") or "").strip()
@@ -3121,7 +3129,7 @@ class CompanionChitChatManager:
             f"Invent a fresh reaction every time — NEVER repeat generic stock lines."
             f"{emotive_part}{profanity_rule}{recent_avoid}{roster_dir}"
         )
-        return _dispatch_engine_proactive_prompt(
+        dispatched = _dispatch_engine_proactive_prompt(
             eng,
             prompt,
             voice_name=resolved_voice,
@@ -3129,6 +3137,21 @@ class CompanionChitChatManager:
             topic_hint=f"ship pet {clean_type} {beh_low}",
             character_id=chosen_char_id,
         )
+        if dispatched:
+            now_react = time.time()
+            with self._lock:
+                self._last_chitchat_ts = now_react
+                self._session_chitchat_count += 1
+                self._pending_history_tag = (game_id, "ship_pet", now_react)
+                freq = str(settings.get("frequency") or "").strip().lower()
+                if freq in self.FREQUENCY_PROFILES:
+                    self._roll_timers_locked(freq)
+            if self.game_manager and hasattr(self.game_manager, "record_ambient_chatter_activity"):
+                try:
+                    self.game_manager.record_ambient_chatter_activity(game_id, source="crew")
+                except Exception:
+                    pass
+        return dispatched
 
     @staticmethod
     def _is_routine_security_scan_chatter(code_low: str, msg_low: str, sender_low: str) -> bool:
@@ -4476,6 +4499,11 @@ class CompanionChitChatManager:
             self._recent_topics.append(f"{event_type}:{angle}")
             if len(self._recent_topics) > 60:
                 self._recent_topics = self._recent_topics[-60:]
+        if self.game_manager and hasattr(self.game_manager, "record_ambient_chatter_activity"):
+            try:
+                self.game_manager.record_ambient_chatter_activity(game_id, source="crew")
+            except Exception:
+                pass
 
         def _run_bg():
             nonlocal angle, theme_seed
@@ -4619,6 +4647,11 @@ class CompanionChitChatManager:
                 self._session_chitchat_count += 1
                 self._roll_timers_locked(settings["frequency"])
                 self._pending_history_tag = (active_id, angle, now_fire)
+            if self.game_manager and hasattr(self.game_manager, "record_ambient_chatter_activity"):
+                try:
+                    self.game_manager.record_ambient_chatter_activity(active_id, source="crew")
+                except Exception:
+                    pass
 
             loc = st.get("star_system") or st.get("zone") or st.get("region") or prof.get("display_name") or "current area"
             stn = str(st.get("station") or "").strip()

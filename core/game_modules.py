@@ -1018,6 +1018,11 @@ def validate_game_module(raw_data: Any) -> Tuple[bool, Optional[Dict[str, Any]],
             dp_val = str(raw_sp.get("default_pet")).strip()
             if dp_val:
                 clean_sp["default_pet"] = dp_val
+        if raw_sp.get("catalog_file") is not None:
+            cf_raw = str(raw_sp.get("catalog_file")).strip().replace("\\", "/")
+            cf_base = os.path.basename(cf_raw)
+            if cf_base and cf_base not in (".", "..") and cf_base == cf_raw:
+                clean_sp["catalog_file"] = cf_base
         for flag_key in ("suppress_when_flags", "require_flags"):
             if flag_key in raw_sp and isinstance(raw_sp[flag_key], list):
                 clean_sp[flag_key] = [
@@ -1029,7 +1034,21 @@ def validate_game_module(raw_data: Any) -> Tuple[bool, Optional[Dict[str, Any]],
             clean_sp["pets"] = [
                 copy.deepcopy(p) for p in raw_sp["pets"] if isinstance(p, dict)
             ]
+        for cat_key in ("event_reactions", "behavior_catalogs"):
+            if isinstance(raw_sp.get(cat_key), dict):
+                clean_sp[cat_key] = copy.deepcopy(raw_sp[cat_key])
         sanitized["ship_pets"] = clean_sp
+    if isinstance(raw_data.get("additional_sounds"), dict):
+        raw_as = raw_data["additional_sounds"]
+        clean_as: Dict[str, Any] = copy.deepcopy(raw_as)
+        if clean_as.get("catalog_file") is not None:
+            cf_raw = str(clean_as.get("catalog_file")).strip().replace("\\", "/")
+            cf_base = os.path.basename(cf_raw)
+            if cf_base and cf_base not in (".", "..") and cf_base == cf_raw:
+                clean_as["catalog_file"] = cf_base
+            else:
+                clean_as.pop("catalog_file", None)
+        sanitized["additional_sounds"] = clean_as
     for list_field in ("profile_toggles", "default_character_roster", "companion_quick_controls"):
         if isinstance(raw_data.get(list_field), list):
             sanitized[list_field] = copy.deepcopy(raw_data[list_field])

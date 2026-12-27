@@ -4331,9 +4331,9 @@ class SolenethEngine:
         needs_llm = any(
             marker in clean_prompt
             for marker in (
-                "[COMPANION CHIT-CHAT]",
+                "[COMPANION CHIT-CHAT",
                 "[IN-GAME CHAT RELAY",
-                "[IN-GAME TARGET SCAN]",
+                "[IN-GAME TARGET SCAN",
                 "[AUTO-TRIGGER CALLOUT]",
                 "[ROUTE TRADE STOP CALLOUT",
                 "Warn the ",
@@ -4419,7 +4419,7 @@ class SolenethEngine:
                 fast_model = self._get_tier1_fast_model(prefer_fast=True)
                 is_ensemble = ("3-SPEAKER" in llm_prompt) or ("4-SPEAKER" in llm_prompt)
                 is_creative_banter = (
-                    "[COMPANION CHIT-CHAT]" in llm_prompt
+                    "[COMPANION CHIT-CHAT" in llm_prompt
                     and any(
                         tok in llm_prompt
                         for tok in ("OPEN-ENDED CREATIVE FLEX", "POP CULTURE", "LIVE WEB DISCOVERY")

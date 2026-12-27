@@ -17,11 +17,13 @@ from core.game_manager import GameManager
 from core.game_triggers import CompanionChitChatManager
 from core.gui_bridge import GuiBridge
 from core.module_manager import MAX_SOUND_PACK_UNPACKED_BYTES, ModuleManager
-from core.ship_pets import (
-    CAT_BEHAVIOR_CATALOG,
+from core.game_additional_sounds import (
+    GameAdditionalSoundsManager,
     ShipPetManager,
     get_behavior_profile,
+    load_module_sound_catalog,
     parse_pet_clip_behavior,
+    resolve_event_reactions,
 )
 from core.tts_manager import TTSManager
 
@@ -62,9 +64,11 @@ class TestShipPetsAndSoundPacks(unittest.TestCase):
         clips = mgr.discover_pet_clips("elite_dangerous", "cat", use_cache=False)
         total_discovered = sum(len(v) for v in clips.values())
         self.assertEqual(total_discovered, 120)
-        # Every discovered behavior category should have an explicit catalog entry
-        missing = sorted(set(clips.keys()) - set(CAT_BEHAVIOR_CATALOG.keys()))
+        # Every discovered behavior category should have an explicit catalog entry in Elite's sound_catalog.json
+        elite_catalog = load_module_sound_catalog("elite_dangerous")["behavior_catalogs"]["cat"]
+        missing = sorted(set(clips.keys()) - set(elite_catalog.keys()))
         self.assertEqual(missing, [], f"Uncataloged cat behaviors: {missing}")
+        self.assertEqual(len(resolve_event_reactions("elite_dangerous_64")), 7)
 
     def test_parse_pet_clip_behavior(self):
         self.assertEqual(parse_pet_clip_behavior("Cat_Breaking_Glass_04.opus"), "cat_breaking_glass")
@@ -266,9 +270,9 @@ class TestShipPetsAndSoundPacks(unittest.TestCase):
             rng=lambda: 0.0,
         )
         try:
-            # Guards block on_foot, in_srv, in_fighter, in_menu_or_loading
+            # Guards block on_foot, in_srv, in_fighter, in_menu_or_loading (via Elite module.json)
             for flag in ("on_foot", "in_srv", "in_fighter", "in_menu_or_loading"):
-                self.assertFalse(mgr.is_aboard_ship({flag: True}))
+                self.assertFalse(mgr.is_pet_allowed_for_state("elite_dangerous_64", {flag: True}))
                 self.assertFalse(mgr.trigger_pet_moment("elite_dangerous_64", state_snapshot={flag: True}, start_worker=False))
 
             # Full sequence: trigger -> enqueue_audio_file -> play_item_blocking -> on_play_complete -> crew reaction
@@ -411,7 +415,7 @@ class TestShipPetsAndSoundPacks(unittest.TestCase):
         self.assertIn("test_game_ship_pet_sound", js)
 
     def test_alias_module_id_resolution_and_repo_badges(self):
-        from core.ship_pets import resolve_game_module_id
+        from core.game_additional_sounds import resolve_game_module_id
 
         gm = MagicMock()
         gm.data = {"active_profile": "elite_dangerous_64"}
@@ -757,7 +761,7 @@ class TestShipPetsAndSoundPacks(unittest.TestCase):
                 rng=lambda: 0.0,
             )
             with patch.object(mgr, "discover_pet_clips", return_value={"cat_breaking_glass": [clip_path]}), \
-                 patch("core.ship_pets.logger.info") as mock_info:
+                 patch("core.game_additional_sounds.logger.info") as mock_info:
                 ok = mgr.trigger_pet_moment("elite_dangerous_64", state_snapshot={})
                 self.assertTrue(ok)
                 captured["on_done"](True)
@@ -865,7 +869,7 @@ class TestShipPetsAndSoundPacks(unittest.TestCase):
             fake_eng.tts_manager = fake_tts
 
             mgr = ShipPetManager(gm, engine=fake_eng, start_thread=False, rng=lambda: 0.0)
-            with patch("core.ship_pets.get_module_for_game", return_value=msfs_module), \
+            with patch("core.game_additional_sounds.get_module_for_game", return_value=msfs_module), \
                  patch.object(mgr, "discover_pet_clips", return_value={"cat_purr": [clip_path]}):
                 # Suppressed by module-declared flag (top-level & nested)
                 self.assertFalse(mgr.trigger_pet_moment("msfs_2024", state_snapshot={"outside_aircraft": True, "in_cockpit": True}, start_worker=False))
@@ -1005,6 +1009,186 @@ class TestShipPetsAndSoundPacks(unittest.TestCase):
         })
         self.assertTrue(ok_empty, err_empty)
         self.assertEqual(san_empty["ship_pets"]["suppress_when_flags"], [])
+
+    def test_ship_pet_reaction_routes_through_llm_and_records_chatter_activity(self):
+        import asyncio
+        from unittest.mock import MagicMock, patch
+        from core.engine import SolenethEngine
+        from core.game_triggers import CompanionChitChatManager
+
+        # 1. inject_tactical_alert treats SHIP PET REACTION as needs_llm=True
+        eng = SolenethEngine.__new__(SolenethEngine)
+        eng.audio = None
+        eng.is_running = True
+        eng.is_speaking = False
+        eng._is_speaking = False
+        eng.is_tool_executing = False
+        eng.is_effective_game_mode_active = MagicMock(return_value=True)
+        eng.tts_manager = MagicMock()
+        eng.tts_manager.has_ambient_activity.return_value = False
+        fake_resp = MagicMock()
+        fake_resp.text = "Oliver, get off the power distribution panel!"
+        fake_cli = MagicMock()
+        fake_cli.models.generate_content.return_value = fake_resp
+        eng.genai_client = fake_cli
+        eng.config_getter = MagicMock(return_value={})
+        eng.game_mgr = None
+        eng.game_engine = None
+        eng._get_tier1_fast_model = MagicMock(return_value="gemini-test-flash")
+        eng._get_active_roster_game_id = MagicMock(return_value="")
+        eng._get_tts_playback_lock = MagicMock(return_value=MagicMock(locked=MagicMock(return_value=False)))
+        eng._synthesize_and_play_economy_tts = MagicMock()
+
+        asyncio.run(eng.inject_tactical_alert("[COMPANION CHIT-CHAT — SHIP PET REACTION] Oliver knocked over a mug."))
+        fake_cli.models.generate_content.assert_called_once()
+
+        # 2. dispatch_ship_pet_reaction calls _get_settings, updates _last_chitchat_ts, and records crew activity
+        gm = MagicMock()
+        gm.get_profile.return_value = {
+            "display_name": "Elite Dangerous",
+            "universe_name": "Milky Way",
+            "chitchat_frequency": "occasional",
+            "chitchat_emotive_voice": True,
+            "chitchat_allow_profanity": False,
+        }
+        gm.is_character_roster_enabled.return_value = False
+        gm.should_suppress_alerts.return_value = False
+        fake_eng2 = MagicMock()
+        fake_eng2.is_running = True
+        fake_eng2.is_speaking = False
+        fake_eng2._is_speaking = False
+        fake_eng2.is_user_speaking = False
+        fake_eng2._user_speaking = False
+        fake_eng2.is_tool_executing = False
+        cc = CompanionChitChatManager(gm, engine=fake_eng2)
+        try:
+            with patch("core.game_triggers._dispatch_engine_proactive_prompt", return_value=True) as mock_disp:
+                ok = cc.dispatch_ship_pet_reaction(
+                    "elite_dangerous_64",
+                    pet_name="Oliver",
+                    pet_type="cat",
+                    behavior_key="cat_push_mug_on_floor",
+                    scene_cue="Oliver shoved a mug off the console.",
+                )
+            self.assertTrue(ok)
+            self.assertGreater(cc._last_chitchat_ts, 0.0)
+            self.assertEqual(cc._session_chitchat_count, 1)
+            gm.record_ambient_chatter_activity.assert_called_once_with("elite_dangerous_64", source="crew")
+            sent_prompt = mock_disp.call_args[0][1]
+            self.assertIn("[VOCAL DELIVERY:", sent_prompt)
+        finally:
+            cc.stop()
+
+    def test_ship_pet_ambient_loop_defers_for_shared_breathing_room(self):
+        import time
+        from core.game_additional_sounds import GameAdditionalSoundsManager
+
+        gm = MagicMock()
+        gm.game_mode_enabled = True
+        gm.data = {"active_profile": "elite_dangerous_64"}
+        gm.get_ship_pet_settings.return_value = {
+            "enabled": True,
+            "pet_type": "cat",
+            "pet_name": "Oliver",
+            "frequency": "moderate",
+        }
+        gm.is_game_running.return_value = True
+        gm.get_ambient_chatter_cooldown_remaining.return_value = 45.0
+
+        eng = GameAdditionalSoundsManager(gm, engine=MagicMock(), rng=lambda: 0.5)
+        eng._next_ambient_ts = time.monotonic() - 1.0
+        eng.trigger_pet_moment = MagicMock()
+
+        waits = {"n": 0}
+
+        def _wait_once(timeout=5.0):
+            waits["n"] += 1
+            return waits["n"] >= 2
+
+        with patch.object(eng._stop_event, "wait", side_effect=_wait_once):
+            eng._ambient_loop()
+        eng.trigger_pet_moment.assert_not_called()
+        self.assertGreater(eng._next_ambient_ts, time.monotonic() + 40.0)
+
+    def test_custom_non_elite_module_declarative_catalog_and_core_cleanliness(self):
+        # 1. core/game_additional_sounds.py must contain zero Elite-specific hardcoding
+        src = Path("core/game_additional_sounds.py").read_text(encoding="utf-8").lower()
+        for forbidden in ("elite_dangerous", "interdicted", "cat_breaking_glass", "ed_event_pet_reactions"):
+            self.assertNotIn(forbidden, src, f"Found Elite-specific token '{forbidden}' in core/game_additional_sounds.py")
+
+        # 2. A custom non-Elite module can declare inline behavior_catalogs & event_reactions
+        rpg_module = {
+            "module_id": "fantasy_rpg",
+            "ship_pets": {
+                "enabled": True,
+                "suppress_when_flags": ["in_cutscene"],
+                "behavior_catalogs": {
+                    "wolf": {
+                        "wolf_growl": {
+                            "reaction_prob": 1.0,
+                            "ambient_weight": 1.0,
+                            "preferred_roles": ["scout"],
+                            "scene_cue": "The camp wolf let out a low warning growl into the fog.",
+                        }
+                    }
+                },
+                "event_reactions": {
+                    "ambush_started": {
+                        "behaviors": ["wolf_growl"],
+                        "probability": 1.0,
+                        "cooldown_sec": 30.0,
+                    }
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clip_path = os.path.join(tmpdir, "Wolf_Growl_01.opus")
+            Path(clip_path).write_bytes(b"OggS")
+
+            gm = MagicMock()
+            gm.get_profile.return_value = {"display_name": "Fantasy RPG", "module_id": "fantasy_rpg"}
+            gm.get_ship_pet_settings.return_value = {
+                "enabled": True,
+                "pet_type": "wolf",
+                "pet_name": "Fen",
+                "frequency": "moderate",
+            }
+            gm.get_chitchat_settings.return_value = {"frequency": "occasional"}
+
+            captured = {}
+
+            def _fake_enqueue(*args, **kwargs):
+                captured["on_done"] = kwargs.get("on_play_complete")
+                return True
+
+            fake_tts = MagicMock()
+            fake_tts.is_ptt_or_user_active.return_value = False
+            fake_tts.enqueue_audio_file.side_effect = _fake_enqueue
+            fake_eng = MagicMock()
+            fake_eng.tts_manager = fake_tts
+            fake_cc = MagicMock()
+
+            mgr = GameAdditionalSoundsManager(
+                gm,
+                engine=fake_eng,
+                chitchat_manager=fake_cc,
+                start_thread=False,
+                reaction_delay_sec=0.0,
+                min_reaction_cooldown_sec=0.0,
+                rng=lambda: 0.0,
+            )
+            with patch("core.game_additional_sounds.get_module_for_game", return_value=rpg_module), \
+                 patch.object(mgr, "discover_pet_clips", return_value={"wolf_growl": [clip_path]}):
+                self.assertTrue(mgr.on_telemetry_event("fantasy_rpg", "ambush_started", {}, {"in_cutscene": False}))
+                captured["on_done"](True)
+
+            fake_cc.dispatch_ship_pet_reaction.assert_called_once()
+            kwargs = fake_cc.dispatch_ship_pet_reaction.call_args.kwargs
+            self.assertEqual(kwargs["pet_name"], "Fen")
+            self.assertEqual(kwargs["pet_type"], "wolf")
+            self.assertEqual(kwargs["behavior_key"], "wolf_growl")
+            self.assertEqual(kwargs["preferred_roles"], ["scout"])
+            self.assertIn("warning growl into the fog", kwargs["scene_cue"])
 
 
 if __name__ == "__main__":

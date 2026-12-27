@@ -1608,6 +1608,7 @@
   "ship_pets": {
     "enabled": true,
     "default_pet": "cat",
+    "catalog_file": "sound_catalog.json",
     "suppress_when_flags": [
       "on_foot",
       "in_srv",

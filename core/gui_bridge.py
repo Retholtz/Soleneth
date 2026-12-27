@@ -5756,7 +5756,7 @@ class GuiBridge:
 
     def _resolve_ship_pet_module_info(self, game_id: str) -> tuple:
         from core.game_modules import get_module_for_game
-        from core.ship_pets import resolve_game_module_id
+        from core.game_additional_sounds import resolve_game_module_id
 
         gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
         prof = self.game_mgr.get_profile(gid) if (gid and hasattr(self.game_mgr, "get_profile")) else None
@@ -5872,8 +5872,8 @@ class GuiBridge:
             ge = getattr(eng, "game_engine", None) if eng is not None else None
             pet_mgr = getattr(ge, "ship_pet_manager", None) if ge is not None else None
             if pet_mgr is None:
-                from core.ship_pets import ShipPetManager
-                pet_mgr = ShipPetManager(self.game_mgr, engine=eng, start_thread=False)
+                from core.game_additional_sounds import GameAdditionalSoundsManager
+                pet_mgr = GameAdditionalSoundsManager(self.game_mgr, engine=eng, start_thread=False)
             return pet_mgr.play_test_sound(gid, pet_type=(pet_type or None))
         except Exception as e:
             return {"success": False, "error": str(e)}

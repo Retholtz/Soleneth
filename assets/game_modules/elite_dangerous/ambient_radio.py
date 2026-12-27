@@ -33,9 +33,11 @@ logger = get_logger("AmbientRadio")
 
 FREQUENCY_INTERVALS_SEC: Dict[str, Optional[Tuple[float, float]]] = {
     "off": None,
-    "rare": (240.0, 480.0),      # 4-8 min
-    "moderate": (120.0, 300.0),  # 2-5 min
-    "lively": (60.0, 180.0),     # 1-3 min
+    "rare": (300.0, 600.0),      # 5-10 min
+    "moderate": (180.0, 420.0),  # 3-7 min (Occasional)
+    "lively": (60.0, 240.0),     # 1-4 min (Chatty)
+    "occasional": (180.0, 420.0),
+    "chatty": (60.0, 240.0),
 }
 
 POP_CULTURE_CAMEO_PROB: float = 0.14
@@ -1569,6 +1571,11 @@ class AmbientRadioEngine:
                 self._next_timer_at.pop(game_id, None)
             else:
                 self._next_timer_at[game_id] = ts + random.uniform(bounds[0], bounds[1])
+
+    def _reset_ambient_timer_if_active(self, game_id: str) -> None:
+        freq = str(self._get_settings(game_id).get("frequency") or "off").strip().lower()
+        if freq != "off" and freq in FREQUENCY_INTERVALS_SEC:
+            self._roll_next_timer(game_id, freq)
 
     @staticmethod
     def _is_settlement_type(station_type: str, station_name: str = "") -> bool:
@@ -3284,7 +3291,7 @@ class AmbientRadioEngine:
                     "content": text,
                 })
 
-        return self.tts_manager.enqueue_ambient(
+        queued = self.tts_manager.enqueue_ambient(
             pcm,
             apply_bandpass=bandpass,
             sender=sender,
@@ -3295,6 +3302,12 @@ class AmbientRadioEngine:
             allow_queue_when_busy=True,
             star_system=cur_sys,
         )
+        if queued and self.game_manager and hasattr(self.game_manager, "record_ambient_chatter_activity"):
+            try:
+                self.game_manager.record_ambient_chatter_activity(game_id, source="ambient_radio")
+            except Exception:
+                pass
+        return queued
 
     # --- Telemetry Ingestion & Carrier Recognition ---
 
@@ -4755,6 +4768,7 @@ class AmbientRadioEngine:
                 return None
             self._last_station_transition_ts[dedup_key] = now_mono
 
+        self._reset_ambient_timer_if_active(game_id)
         prompt = self.build_station_transition_prompt(phase_low, standing)
         voice_name, accent = self.tts_manager.voice_selector.select_voice(sender, allegiance=allegiance)
 
@@ -4831,6 +4845,7 @@ class AmbientRadioEngine:
                 "cargo_count": ctx.get("cargo_count"),
                 "cargo_items": ctx.get("cargo_items"),
             }
+        self._reset_ambient_timer_if_active(game_id)
         raw_callsign = self.game_manager.get_callsign(game_id) if hasattr(self.game_manager, "get_callsign") else ""
         speaker = self.select_carrier_speaker(game_id, roster_kind, telemetry_ctx=telemetry_ctx)
         speaker_label = self.format_speaker_label(roster_kind, speaker["name"])
@@ -4922,6 +4937,7 @@ class AmbientRadioEngine:
                 "pad_num": pad_num,
             }
 
+        self._reset_ambient_timer_if_active(game_id)
         raw_callsign = self.game_manager.get_callsign(game_id) if hasattr(self.game_manager, "get_callsign") else ""
         speaker = self.select_carrier_speaker(game_id, roster_kind, telemetry_ctx=telemetry_ctx)
         speaker_label = self.format_speaker_label(roster_kind, speaker["name"])
@@ -5295,6 +5311,15 @@ class AmbientRadioEngine:
                     continue
 
                 if now >= target_ts:
+                    if hasattr(self.game_manager, "get_ambient_chatter_cooldown_remaining"):
+                        try:
+                            rem = self.game_manager.get_ambient_chatter_cooldown_remaining(active_id)
+                            if isinstance(rem, (int, float)) and rem > 0.0:
+                                with self._lock:
+                                    self._next_timer_at[active_id] = now + float(rem) + random.uniform(5.0, 15.0)
+                                continue
+                        except Exception:
+                            pass
                     self._roll_next_timer(active_id, freq, now=now)
                     self.trigger_ambient_tick(active_id, dispatch_async=True)
             except Exception as e:

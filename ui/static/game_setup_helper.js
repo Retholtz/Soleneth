@@ -28,10 +28,10 @@
       text: "Controls how detailed Soleneth's spoken replies are for questions, intel lookups, and advice. Concise = 1-2 short sentences; Balanced = natural 2-4 sentences; Detailed = full breakdown and context.",
     },
     chitchat_frequency: {
-      text: "How often your co-pilot starts unprompted idle banter during quiet moments in-game.",
+      text: "How often your co-pilot starts unprompted idle banter during quiet moments in-game. This applies to Crew Chit-Chat only—each enabled section (Chit-Chat, Ambient Radio, Ship Pet) runs its own timer with a ~75s breathing-room gap. Examples: 1 on Occasional (3–7m) ≈ ~5m avg; 2 on Occasional ≈ ~2.5–3m avg; all 3 on Occasional ≈ ~1.8–2.2m avg; all 3 on Rare (5–10m) ≈ ~2.5–3m avg.",
     },
     ambient_radio: {
-      text: "Low-priority background radio chatter for stations, nearby NPCs, and carriers. Automatically pauses when you speak or receive alerts.",
+      text: "Low-priority background radio chatter for stations, nearby NPCs, and carriers (automatically pauses when you speak or receive alerts). Timing applies to Ambient Radio only—each enabled section (Chit-Chat, Ambient Radio, Ship Pet) runs its own timer with a ~75s breathing-room gap. Examples: 1 on Occasional (3–7m) ≈ ~5m avg; 2 on Occasional ≈ ~2.5–3m avg; all 3 on Occasional ≈ ~1.8–2.2m avg; all 3 on Rare (5–10m) ≈ ~2.5–3m avg.",
     },
     web_discovery: {
       text: "Runs 1-2 cached low-cost web searches per session to bring fresh community news, game events, and trivia into banter.",
@@ -867,9 +867,9 @@
           <label class="setup-field-label gsh-label-with-help" for="gsh-cc-freq">Chit-Chat Frequency ${helpBtnHtml(w, "chitchat_frequency", "Chit-Chat Frequency")}</label>
           <select id="gsh-cc-freq" class="hud-select">
             <option value="off" ${freq === "off" ? "selected" : ""}>Off</option>
-            <option value="rare" ${freq === "rare" ? "selected" : ""}>Rare (8–15m)</option>
+            <option value="rare" ${freq === "rare" ? "selected" : ""}>Rare (5–10m)</option>
             <option value="occasional" ${freq === "occasional" ? "selected" : ""}>Occasional (3–7m)</option>
-            <option value="frequent" ${freq === "frequent" ? "selected" : ""}>Frequent (1–3m)</option>
+            <option value="chatty" ${freq === "chatty" ? "selected" : ""}>Chatty (1–4m)</option>
           </select>
         </div>
         ${w.include_ambient_radio ? `
@@ -877,9 +877,9 @@
             <label class="setup-field-label gsh-label-with-help" for="gsh-ar-freq">Ambient Radio Chatter ${helpBtnHtml(w, "ambient_radio", "Ambient Radio Chatter")}</label>
             <select id="gsh-ar-freq" class="hud-select">
               <option value="off" ${arFreq === "off" ? "selected" : ""}>Off</option>
-              <option value="rare" ${arFreq === "rare" ? "selected" : ""}>Rare (4–8m)</option>
-              <option value="moderate" ${arFreq === "moderate" ? "selected" : ""}>Moderate (2–5m)</option>
-              <option value="lively" ${arFreq === "lively" ? "selected" : ""}>Lively (1–3m)</option>
+              <option value="rare" ${arFreq === "rare" ? "selected" : ""}>Rare (5–10m)</option>
+              <option value="moderate" ${arFreq === "moderate" ? "selected" : ""}>Occasional (3–7m)</option>
+              <option value="lively" ${arFreq === "lively" ? "selected" : ""}>Chatty (1–4m)</option>
             </select>
           </div>
         ` : ""}

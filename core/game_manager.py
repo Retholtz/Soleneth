@@ -47,6 +47,22 @@ def is_non_profile_game_state_dict(prof: Any) -> bool:
     return False
 
 GAME_MEMORY_MAX_STORED = 500
+AMBIENT_BREATHING_ROOM_SEC: float = 75.0
+_CHITCHAT_FREQ_ALIASES: Dict[str, str] = {
+    "moderate": "occasional",
+    "lively": "chatty",
+    "frequent": "chatty",
+}
+_AMBIENT_RADIO_FREQ_ALIASES: Dict[str, str] = {
+    "occasional": "moderate",
+    "chatty": "lively",
+    "quiet": "rare",
+    "busy": "lively",
+}
+_SHIP_PET_FREQ_ALIASES: Dict[str, str] = {
+    "occasional": "moderate",
+    "chatty": "lively",
+}
 VALID_AMBIENT_RADIO_FREQUENCIES = ("off", "rare", "moderate", "lively")
 DEFAULT_AMBIENT_RADIO_SETTINGS: Dict[str, Any] = {
     "frequency": "off",
@@ -373,6 +389,7 @@ class GameManager:
         self._module_stt_cache: Dict[str, Tuple[str, float, Dict[str, str]]] = {}
         self._voice_utterance_seq: int = 0
         self._auto_learned_keys: set = set()
+        self._last_ambient_chatter_mono: Dict[str, Tuple[float, str]] = {}
         from core.game_extensions import load_bundled_submodule
         _ed_plotter_mod = load_bundled_submodule("elite_dangerous", "plotter")
         _eddn_mod = load_bundled_submodule("elite_dangerous", "eddn_sync")
@@ -5331,6 +5348,45 @@ class GameManager:
 
     # --- Companion Chit-Chat Settings (100% Game-Agnostic) ---
 
+    def record_ambient_chatter_activity(
+        self,
+        game_id: str,
+        source: str = "generic",
+        now_mono: Optional[float] = None,
+    ) -> None:
+        """Records the last ambient/proactive chatter timestamp for shared breathing-room gating."""
+        gid = str(game_id or self.data.get("active_profile") or "").strip()
+        if not gid:
+            return
+        ts = time.monotonic() if now_mono is None else float(now_mono)
+        src = str(source or "generic").strip().lower() or "generic"
+        with self._lock:
+            self._last_ambient_chatter_mono[gid] = (ts, src)
+
+    def get_ambient_chatter_cooldown_remaining(
+        self,
+        game_id: str,
+        *,
+        min_gap_sec: Optional[float] = None,
+        exclude_source: Optional[str] = None,
+        now_mono: Optional[float] = None,
+    ) -> float:
+        """Returns remaining seconds before another ambient/chatter source should fire."""
+        gid = str(game_id or self.data.get("active_profile") or "").strip()
+        if not gid:
+            return 0.0
+        with self._lock:
+            entry = self._last_ambient_chatter_mono.get(gid)
+        if not entry:
+            return 0.0
+        last_ts, last_src = entry
+        if exclude_source and last_src == str(exclude_source).strip().lower():
+            return 0.0
+        gap = AMBIENT_BREATHING_ROOM_SEC if min_gap_sec is None else max(0.0, float(min_gap_sec))
+        now = time.monotonic() if now_mono is None else float(now_mono)
+        elapsed = max(0.0, now - last_ts)
+        return max(0.0, gap - elapsed)
+
     def get_chitchat_settings(self, game_id: str) -> Dict[str, Any]:
         profile = self.get_profile(game_id)
         if not profile:
@@ -5352,6 +5408,7 @@ class GameManager:
                 "chat_translate": True,
             }
         freq = str(profile.get("chitchat_frequency") or "off").strip().lower()
+        freq = _CHITCHAT_FREQ_ALIASES.get(freq, freq)
         if freq not in ("off", "rare", "occasional", "chatty"):
             freq = "off"
         return {
@@ -5395,6 +5452,7 @@ class GameManager:
         if not profile:
             return {"success": False, "error": f"Game profile '{game_id}' not found."}
         freq = str(frequency or "off").strip().lower()
+        freq = _CHITCHAT_FREQ_ALIASES.get(freq, freq)
         if freq not in ("off", "rare", "occasional", "chatty"):
             freq = "off"
         profile["chitchat_frequency"] = freq
@@ -5554,6 +5612,7 @@ class GameManager:
         if not isinstance(raw, dict):
             return dict(DEFAULT_AMBIENT_RADIO_SETTINGS)
         freq = str(raw.get("frequency") or "off").strip().lower()
+        freq = _AMBIENT_RADIO_FREQ_ALIASES.get(freq, freq)
         if freq not in VALID_AMBIENT_RADIO_FREQUENCIES:
             freq = "off"
         return {
@@ -5580,6 +5639,7 @@ class GameManager:
         cur = self.get_ambient_radio_settings(game_id)
         if frequency is not None:
             freq = str(frequency or "off").strip().lower()
+            freq = _AMBIENT_RADIO_FREQ_ALIASES.get(freq, freq)
             cur["frequency"] = freq if freq in VALID_AMBIENT_RADIO_FREQUENCIES else "off"
         if station_enabled is not None:
             cur["station_enabled"] = bool(station_enabled)
@@ -5604,6 +5664,7 @@ class GameManager:
         pet_type = re.sub(r"[^a-z0-9_-]", "", str(raw.get("pet_type") or "cat").strip().lower()) or "cat"
         pet_name = re.sub(r"[\x00-\x1f\x7f]", "", str(raw.get("pet_name") or "").strip())[:40]
         freq = str(raw.get("frequency") or "moderate").strip().lower()
+        freq = _SHIP_PET_FREQ_ALIASES.get(freq, freq)
         if freq not in VALID_SHIP_PET_FREQUENCIES:
             freq = "moderate"
         return {
@@ -5635,6 +5696,7 @@ class GameManager:
             cur["pet_name"] = re.sub(r"[\x00-\x1f\x7f]", "", str(pet_name or "").strip())[:40]
         if frequency is not None:
             freq = str(frequency or "moderate").strip().lower()
+            freq = _SHIP_PET_FREQ_ALIASES.get(freq, freq)
             cur["frequency"] = freq if freq in VALID_SHIP_PET_FREQUENCIES else "moderate"
         profile["ship_pet"] = dict(cur)
         self._save_profiles(self.data, target_game_id=game_id)

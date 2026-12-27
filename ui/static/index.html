@@ -422,10 +422,21 @@
                         <label for="select-game-chitchat-freq" class="game-setting-label" title="How often Soleneth makes unprompted in-character remarks using randomized natural intervals.">Chit-Chat:</label>
                         <select id="select-game-chitchat-freq" class="hud-select" style="width: auto; min-width: 175px;">
                           <option value="off">🔇 Off</option>
-                          <option value="rare">💬 Rare (6–12m)</option>
+                          <option value="rare">💬 Rare (5–10m)</option>
                           <option value="occasional">💬 Occasional (3–7m)</option>
                           <option value="chatty">🗣️ Chatty (1–4m)</option>
                         </select>
+                        <span class="soleneth-help-wrap">
+                          <button type="button" class="soleneth-help-btn" aria-label="Chit-Chat Frequency Timing Help">?</button>
+                          <span class="soleneth-help-popover soleneth-help-popover--below" role="tooltip">
+                            <strong>Per-section timing:</strong> Applies to <strong>Crew Chit-Chat</strong> only. When multiple sections are enabled (Chit-Chat, Ambient Radio, Ship Pet), each runs its own timer—so <strong>Occasional (3–7m)</strong> is 3–7m <em>each</em>, not combined (a ~75s breathing-room gap still prevents back-to-back collisions).<br><br>
+                            <strong>Typical combined averages:</strong><br>
+                            &bull; 1 section on Occasional (3–7m): <strong>~5m</strong> avg<br>
+                            &bull; 2 sections on Occasional <em>(Chit-Chat + Radio)</em>: <strong>~2.5–3m</strong> avg<br>
+                            &bull; All 3 on Occasional <em>(Chit-Chat + Radio + Pet)</em>: <strong>~1.8–2.2m</strong> avg<br>
+                            &bull; All 3 on Rare (5–10m): <strong>~2.5–3m</strong> avg <em>(relaxed mix)</em>
+                          </span>
+                        </span>
                       </div>
                       <label class="game-multi-char-label" for="chk-game-chitchat-profanity" title="Allows sparse, natural casual swearing only during genuinely intense or startling moments (never back-to-back).">
                         <input type="checkbox" id="chk-game-chitchat-profanity" />
@@ -499,10 +510,21 @@
                         <label for="select-game-ambient-radio-freq" class="game-setting-label" title="Low-priority preemptible ambient radio chatter for stations, settlements, nearby NPCs, and owned carriers.">Ambient Radio:</label>
                         <select id="select-game-ambient-radio-freq" class="hud-select" style="width: auto; min-width: 175px;">
                           <option value="off">🔇 Off</option>
-                          <option value="rare">📻 Rare (4–8m)</option>
-                          <option value="moderate">📻 Moderate (2–5m)</option>
-                          <option value="lively">📡 Lively (1–3m)</option>
+                          <option value="rare">📻 Rare (5–10m)</option>
+                          <option value="moderate">📻 Occasional (3–7m)</option>
+                          <option value="lively">📡 Chatty (1–4m)</option>
                         </select>
+                        <span class="soleneth-help-wrap">
+                          <button type="button" class="soleneth-help-btn" aria-label="Ambient Radio Frequency Timing Help">?</button>
+                          <span class="soleneth-help-popover soleneth-help-popover--below" role="tooltip">
+                            <strong>Per-section timing:</strong> Applies to <strong>Ambient Radio</strong> only. When multiple sections are enabled (Chit-Chat, Ambient Radio, Ship Pet), each runs its own timer—so <strong>Occasional (3–7m)</strong> is 3–7m <em>each</em>, not combined (a ~75s breathing-room gap still prevents back-to-back collisions).<br><br>
+                            <strong>Typical combined averages:</strong><br>
+                            &bull; 1 section on Occasional (3–7m): <strong>~5m</strong> avg<br>
+                            &bull; 2 sections on Occasional <em>(Chit-Chat + Radio)</em>: <strong>~2.5–3m</strong> avg<br>
+                            &bull; All 3 on Occasional <em>(Chit-Chat + Radio + Pet)</em>: <strong>~1.8–2.2m</strong> avg<br>
+                            &bull; All 3 on Rare (5–10m): <strong>~2.5–3m</strong> avg <em>(relaxed mix)</em>
+                          </span>
+                        </span>
                       </div>
                       <label class="game-multi-char-label" for="chk-game-ambient-station" title="Ambient ATC, pad maintenance, and customs radio chatter when docked or near stations/settlements.">
                         <input type="checkbox" id="chk-game-ambient-station" checked />
@@ -538,10 +560,21 @@
                       <div class="game-setting-field">
                         <label for="select-game-ship-pet-freq" class="game-setting-label" style="min-width: auto;">Activity:</label>
                         <select id="select-game-ship-pet-freq" class="hud-select" style="width: auto; min-width: 165px;">
-                          <option value="rare">🐾 Rare (4–8m)</option>
-                          <option value="moderate" selected>🐾 Moderate (2–4.5m)</option>
-                          <option value="lively">🐾 Lively (1–2.5m)</option>
+                          <option value="rare">🐾 Rare (5–10m)</option>
+                          <option value="moderate" selected>🐾 Occasional (3–7m)</option>
+                          <option value="lively">🐾 Chatty (1–4m)</option>
                         </select>
+                        <span class="soleneth-help-wrap">
+                          <button type="button" class="soleneth-help-btn" aria-label="Ship Pet Activity Timing Help">?</button>
+                          <span class="soleneth-help-popover soleneth-help-popover--below" role="tooltip">
+                            <strong>Per-section timing:</strong> Applies to <strong>Ship Pet</strong> only. When multiple sections are enabled (Chit-Chat, Ambient Radio, Ship Pet), each runs its own timer—so <strong>Occasional (3–7m)</strong> is 3–7m <em>each</em>, not combined (a ~75s breathing-room gap still prevents back-to-back collisions).<br><br>
+                            <strong>Typical combined averages:</strong><br>
+                            &bull; 1 section on Occasional (3–7m): <strong>~5m</strong> avg<br>
+                            &bull; 2 sections on Occasional <em>(Chit-Chat + Radio)</em>: <strong>~2.5–3m</strong> avg<br>
+                            &bull; All 3 on Occasional <em>(Chit-Chat + Radio + Pet)</em>: <strong>~1.8–2.2m</strong> avg<br>
+                            &bull; All 3 on Rare (5–10m): <strong>~2.5–3m</strong> avg <em>(relaxed mix)</em>
+                          </span>
+                        </span>
                       </div>
                       <button type="button" id="btn-download-ship-pet-sounds" class="btn-secondary-sm hidden" title="Download and extract the sound pack for this pet from Soleneth-Modules.">⬇ Download Sounds</button>
                       <button type="button" id="btn-test-ship-pet-sound" class="btn-secondary-sm" title="Play a random pet sound clip">🔊 Test</button>

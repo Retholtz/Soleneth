@@ -1,0 +1,371 @@
+{
+  "schema_version": 1,
+  "behavior_catalogs": {
+    "cat": {
+      "cat_breaking_glass": {
+        "reaction_prob": 0.9,
+        "ambient_weight": 0.4,
+        "preferred_roles": [
+          "first_officer",
+          "science"
+        ],
+        "scene_cue": "The ship's cat just knocked over and shattered something glass inside the ship."
+      },
+      "cat_push_mug_on_floor": {
+        "reaction_prob": 0.85,
+        "ambient_weight": 0.45,
+        "preferred_roles": [
+          "first_officer",
+          "navigation"
+        ],
+        "scene_cue": "The ship's cat deliberately shoved a mug straight off a console or shelf onto the deck."
+      },
+      "cat_jump_control_panel_alarm": {
+        "reaction_prob": 0.9,
+        "ambient_weight": 0.35,
+        "preferred_roles": [
+          "navigation",
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat leaped right onto the control panel and set off a momentary cockpit warning beep/alarm."
+      },
+      "cat_computer_panel": {
+        "reaction_prob": 0.8,
+        "ambient_weight": 0.45,
+        "preferred_roles": [
+          "navigation",
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat is walking across and tapping buttons on a bridge computer console."
+      },
+      "cat_computer_panel_angry": {
+        "reaction_prob": 0.85,
+        "ambient_weight": 0.4,
+        "preferred_roles": [
+          "navigation",
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat got irritated and swatted/hissed angrily right on top of the bridge computer panel."
+      },
+      "cat_instrument_cluster_scratching": {
+        "reaction_prob": 0.8,
+        "ambient_weight": 0.4,
+        "preferred_roles": [
+          "navigation",
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat is audibly scratching at the flight instrument cluster."
+      },
+      "cat_shock_wire": {
+        "reaction_prob": 0.9,
+        "ambient_weight": 0.35,
+        "preferred_roles": [
+          "tactical",
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat bit or pawed a live wire/conduit behind a panel and got a loud static zap (okay, just startled and indignant!)."
+      },
+      "cat_playing_no_good_cables": {
+        "reaction_prob": 0.8,
+        "ambient_weight": 0.45,
+        "preferred_roles": [
+          "tactical",
+          "navigation"
+        ],
+        "scene_cue": "The ship's cat is rummaging behind the console and batting/chewing on important ship cables."
+      },
+      "cat_playing_no_good": {
+        "reaction_prob": 0.7,
+        "ambient_weight": 0.5,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat is up to sneaky mischief somewhere aboard the bridge where it definitely shouldn't be."
+      },
+      "cat_vent": {
+        "reaction_prob": 0.85,
+        "ambient_weight": 0.45,
+        "preferred_roles": [
+          "first_officer",
+          "science"
+        ],
+        "scene_cue": "The ship's cat is rattling and echoing around inside the ship's ventilation ducts."
+      },
+      "cat_crash": {
+        "reaction_prob": 0.85,
+        "ambient_weight": 0.4,
+        "preferred_roles": [
+          "first_officer",
+          "tactical"
+        ],
+        "scene_cue": "A loud crash just echoed from elsewhere on the ship as the cat knocked something heavy over."
+      },
+      "cat_running_hall_crash": {
+        "reaction_prob": 0.85,
+        "ambient_weight": 0.4,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat sprinted down the corridor at top speed and crashed noisily into loose gear."
+      },
+      "cat_zoomie_crash": {
+        "reaction_prob": 0.85,
+        "ambient_weight": 0.4,
+        "preferred_roles": [
+          "first_officer",
+          "tactical"
+        ],
+        "scene_cue": "The ship's cat had full-throttle zoomies and wiped out with a loud thud and clatter."
+      },
+      "cat_scratching_door": {
+        "reaction_prob": 0.7,
+        "ambient_weight": 0.55,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat is loudly scratching at the closed bridge/cabin door demanding to be let in."
+      },
+      "cat_control_panel_purr": {
+        "reaction_prob": 0.6,
+        "ambient_weight": 0.75,
+        "preferred_roles": [
+          "navigation",
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat curled up purring loudly right on top of the warm control panel, blocking the instruments."
+      },
+      "cat_zoomie": {
+        "reaction_prob": 0.55,
+        "ambient_weight": 0.8,
+        "preferred_roles": [
+          "first_officer",
+          "science"
+        ],
+        "scene_cue": "The ship's cat just erupted into wild, frantic zoomies tearing across the ship deck."
+      },
+      "cat_running_halls": {
+        "reaction_prob": 0.45,
+        "ambient_weight": 0.85,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The rapid patter of the ship's cat galloping down the metal corridor just echoed past the bridge."
+      },
+      "cat_mylar_ratio_playing": {
+        "reaction_prob": 0.55,
+        "ambient_weight": 0.75,
+        "preferred_roles": [
+          "first_officer",
+          "science"
+        ],
+        "scene_cue": "The ship's cat is noisily batting and crinkling an empty metallic mylar ration pouch across the floor."
+      },
+      "cat_playing_ball": {
+        "reaction_prob": 0.35,
+        "ambient_weight": 0.9,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat is happily chasing and batting a toy ball across the deck."
+      },
+      "cat_hungry": {
+        "reaction_prob": 0.5,
+        "ambient_weight": 0.8,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat is pacing near the galley making dramatic, pleading hungry cries for dinner."
+      },
+      "cat_meow_demanding_attention": {
+        "reaction_prob": 0.45,
+        "ambient_weight": 0.85,
+        "preferred_roles": [
+          "first_officer",
+          "navigation"
+        ],
+        "scene_cue": "The ship's cat just let out an insistent, demanding meow asking the crew for attention right now."
+      },
+      "cat_scratching": {
+        "reaction_prob": 0.4,
+        "ambient_weight": 0.85,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat is vigorously sharpening its claws on the ship's upholstery or bulkhead padding."
+      },
+      "cat_hallway_echo": {
+        "reaction_prob": 0.45,
+        "ambient_weight": 0.75,
+        "preferred_roles": [
+          "science",
+          "first_officer"
+        ],
+        "scene_cue": "A strangely loud, echoing meow from the ship's cat just bounced down the empty metal corridor."
+      },
+      "cat_litter_box": {
+        "reaction_prob": 0.4,
+        "ambient_weight": 0.7,
+        "preferred_roles": [
+          "first_officer",
+          "science"
+        ],
+        "scene_cue": "The ship's cat is enthusiastically digging around in the zero-G litter box down the hall."
+      },
+      "cat_hiss": {
+        "reaction_prob": 0.65,
+        "ambient_weight": 0.55,
+        "preferred_roles": [
+          "tactical",
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat just let out a sharp, defensive hiss at something."
+      },
+      "cat_startle": {
+        "reaction_prob": 0.6,
+        "ambient_weight": 0.55,
+        "preferred_roles": [
+          "tactical",
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat was visibly startled and bolted with a yelp."
+      },
+      "cat_grumpy": {
+        "reaction_prob": 0.45,
+        "ambient_weight": 0.75,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat let out a low, grumpy yowl clearly unimpressed with current flight operations."
+      },
+      "cat_meow": {
+        "reaction_prob": 0.1,
+        "ambient_weight": 1.6,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat let out a casual meow nearby on the bridge."
+      },
+      "cat_quiet_meow": {
+        "reaction_prob": 0.05,
+        "ambient_weight": 1.5,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat gave a soft, quiet little meow in the background."
+      },
+      "cat_purr": {
+        "reaction_prob": 0.12,
+        "ambient_weight": 1.8,
+        "preferred_roles": [
+          "first_officer",
+          "science"
+        ],
+        "scene_cue": "The ship's cat is peacefully purring nearby on the bridge."
+      },
+      "cat_sleepy_meow": {
+        "reaction_prob": 0.1,
+        "ambient_weight": 1.4,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat let out a drowsy, sleepy meow while napping."
+      },
+      "cat_chirps": {
+        "reaction_prob": 0.12,
+        "ambient_weight": 1.5,
+        "preferred_roles": [
+          "science",
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat made cute little chattering chirps watching something flicker on the canopy."
+      },
+      "cat_trill": {
+        "reaction_prob": 0.1,
+        "ambient_weight": 1.5,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat let out a friendly little greeting trill."
+      },
+      "cat_eating": {
+        "reaction_prob": 0.08,
+        "ambient_weight": 1.3,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat is crunching away happily at its food bowl."
+      },
+      "cat_water_dish": {
+        "reaction_prob": 0.05,
+        "ambient_weight": 1.3,
+        "preferred_roles": [
+          "first_officer"
+        ],
+        "scene_cue": "The ship's cat is lapping quietly from its water dish."
+      }
+    }
+  },
+  "event_reactions": {
+    "interdicted": {
+      "behaviors": [
+        "cat_startle",
+        "cat_hiss"
+      ],
+      "probability": 0.7,
+      "cooldown_sec": 90.0
+    },
+    "underattack": {
+      "behaviors": [
+        "cat_startle",
+        "cat_hiss"
+      ],
+      "probability": 0.65,
+      "cooldown_sec": 90.0
+    },
+    "hulldamage": {
+      "behaviors": [
+        "cat_startle",
+        "cat_hiss",
+        "cat_crash"
+      ],
+      "probability": 0.65,
+      "cooldown_sec": 90.0
+    },
+    "heatwarning": {
+      "behaviors": [
+        "cat_grumpy",
+        "cat_hiss",
+        "cat_startle"
+      ],
+      "probability": 0.55,
+      "cooldown_sec": 120.0
+    },
+    "jetconeboost": {
+      "behaviors": [
+        "cat_startle",
+        "cat_grumpy"
+      ],
+      "probability": 0.4,
+      "cooldown_sec": 180.0
+    },
+    "docked": {
+      "behaviors": [
+        "cat_purr",
+        "cat_trill",
+        "cat_sleepy_meow",
+        "cat_chirps"
+      ],
+      "probability": 0.35,
+      "cooldown_sec": 180.0
+    },
+    "touchdown": {
+      "behaviors": [
+        "cat_purr",
+        "cat_trill",
+        "cat_grumpy"
+      ],
+      "probability": 0.35,
+      "cooldown_sec": 180.0
+    }
+  }
+}

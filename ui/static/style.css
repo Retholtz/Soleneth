@@ -4885,6 +4885,16 @@ select option,
   transition: opacity 0.15s ease, visibility 0.15s ease;
 }
 
+.soleneth-help-popover--below {
+  top: calc(100% + 8px);
+  bottom: auto;
+  left: -12px;
+  transform: none;
+  width: 330px;
+  white-space: normal;
+  text-align: left;
+}
+
 .soleneth-help-wrap:hover .soleneth-help-popover,
 .soleneth-help-wrap:focus-within .soleneth-help-popover {
   opacity: 1;

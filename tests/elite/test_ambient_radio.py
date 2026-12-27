@@ -3248,6 +3248,153 @@ class TestAmbientRadio(unittest.TestCase):
         self.assertFalse(_ambient_mod.is_celestial_body_name("Orbital Construction Site: Col 285 Sector ZK-O d6-149 2", "Col 285 Sector ZK-O d6-149"))
         self.assertFalse(_ambient_mod.is_celestial_body_name("SQD-777", "Sol"))
 
+    def test_unified_chatter_tiers_aliases_and_breathing_room(self):
+        from unittest.mock import MagicMock, patch
+        from core.game_triggers import CompanionChitChatManager
+        from core.game_additional_sounds import ADDITIONAL_SOUND_FREQUENCY_INTERVALS, SHIP_PET_FREQUENCY_INTERVALS
+        self.assertIs(ADDITIONAL_SOUND_FREQUENCY_INTERVALS, SHIP_PET_FREQUENCY_INTERVALS)
+
+        # 1. Unified tier ranges across Crew, Ambient Radio, and Ship Pets
+        expected = {
+            "rare": (300.0, 600.0),
+            "occasional": (180.0, 420.0),
+            "chatty": (60.0, 240.0),
+        }
+        for tier, bounds in expected.items():
+            prof = CompanionChitChatManager.FREQUENCY_PROFILES[tier]
+            self.assertEqual(prof["cooldown_range"], bounds)
+            self.assertEqual(prof["idle_range"], bounds)
+
+        self.assertEqual(_ambient_mod.FREQUENCY_INTERVALS_SEC["rare"], (300.0, 600.0))
+        self.assertEqual(_ambient_mod.FREQUENCY_INTERVALS_SEC["moderate"], (180.0, 420.0))
+        self.assertEqual(_ambient_mod.FREQUENCY_INTERVALS_SEC["occasional"], (180.0, 420.0))
+        self.assertEqual(_ambient_mod.FREQUENCY_INTERVALS_SEC["lively"], (60.0, 240.0))
+        self.assertEqual(_ambient_mod.FREQUENCY_INTERVALS_SEC["chatty"], (60.0, 240.0))
+
+        self.assertEqual(SHIP_PET_FREQUENCY_INTERVALS["rare"], (300.0, 600.0))
+        self.assertEqual(SHIP_PET_FREQUENCY_INTERVALS["moderate"], (180.0, 420.0))
+        self.assertEqual(SHIP_PET_FREQUENCY_INTERVALS["occasional"], (180.0, 420.0))
+        self.assertEqual(SHIP_PET_FREQUENCY_INTERVALS["lively"], (60.0, 240.0))
+        self.assertEqual(SHIP_PET_FREQUENCY_INTERVALS["chatty"], (60.0, 240.0))
+
+        # 2. Alias normalization preserves canonical stored keys
+        self.gm.set_chitchat_settings("elite_dangerous_64", frequency="moderate")
+        self.assertEqual(self.gm.get_chitchat_settings("elite_dangerous_64")["frequency"], "occasional")
+        self.gm.set_chitchat_settings("elite_dangerous_64", frequency="lively")
+        self.assertEqual(self.gm.get_chitchat_settings("elite_dangerous_64")["frequency"], "chatty")
+
+        self.gm.set_ambient_radio_settings("elite_dangerous_64", frequency="occasional")
+        self.assertEqual(self.gm.get_ambient_radio_settings("elite_dangerous_64")["frequency"], "moderate")
+        self.gm.set_ambient_radio_settings("elite_dangerous_64", frequency="chatty")
+        self.assertEqual(self.gm.get_ambient_radio_settings("elite_dangerous_64")["frequency"], "lively")
+
+        self.gm.set_ship_pet_settings("elite_dangerous_64", frequency="occasional")
+        self.assertEqual(self.gm.get_ship_pet_settings("elite_dangerous_64")["frequency"], "moderate")
+        self.gm.set_ship_pet_settings("elite_dangerous_64", frequency="chatty")
+        self.assertEqual(self.gm.get_ship_pet_settings("elite_dangerous_64")["frequency"], "lively")
+
+        # 3. Shared breathing-room cooldown blocks Crew while active, then clears
+        base_mono = 1000.0
+        self.gm.record_ambient_chatter_activity("elite_dangerous_64", source="ambient_radio", now_mono=base_mono)
+        rem = self.gm.get_ambient_chatter_cooldown_remaining("elite_dangerous_64", now_mono=base_mono + 20.0)
+        self.assertAlmostEqual(rem, 55.0, places=2)
+        self.assertEqual(
+            self.gm.get_ambient_chatter_cooldown_remaining(
+                "elite_dangerous_64", exclude_source="ambient_radio", now_mono=base_mono + 20.0
+            ),
+            0.0,
+        )
+        self.assertEqual(
+            self.gm.get_ambient_chatter_cooldown_remaining("elite_dangerous_64", now_mono=base_mono + 80.0),
+            0.0,
+        )
+
+        # Crew _can_chitchat_now honors shared breathing room
+        self.gm.set_chitchat_settings("elite_dangerous_64", frequency="occasional")
+        self.gm.game_mode_enabled = True
+        fake_eng = MagicMock()
+        fake_eng.is_running = True
+        fake_eng.is_speaking = False
+        fake_eng._is_speaking = False
+        fake_eng.is_user_speaking = False
+        fake_eng._user_speaking = False
+        cc = CompanionChitChatManager(self.gm, engine=fake_eng)
+        try:
+            with patch("core.game_triggers._is_game_process_actively_running", return_value=True):
+                self.gm.record_ambient_chatter_activity("elite_dangerous_64", source="ambient_radio")
+                self.assertFalse(cc._can_chitchat_now("elite_dangerous_64", cc._get_settings("elite_dangerous_64")))
+                self.gm.record_ambient_chatter_activity(
+                    "elite_dangerous_64", source="ambient_radio", now_mono=time.monotonic() - 120.0
+                )
+                self.assertTrue(cc._can_chitchat_now("elite_dangerous_64", cc._get_settings("elite_dangerous_64")))
+        finally:
+            cc.stop()
+
+    def test_ambient_radio_transitions_reset_timer_and_loop_defers(self):
+        from unittest.mock import MagicMock, patch
+        self.gm.set_ambient_radio_settings(
+            "elite_dangerous_64",
+            frequency="moderate",
+            station_enabled=True,
+            npc_enabled=True,
+            carrier_enabled=True,
+        )
+        self.gm.game_mode_enabled = True
+        self.gm.is_game_running = MagicMock(return_value=True)
+        tts = TTSManager(engine=None, playback_callback=lambda chunk, sr: None)
+        ar = _ambient_mod.AmbientRadioEngine(
+            self.gm,
+            tts,
+            llm_generator=lambda p, m: "Cleared to dock, Commander.",
+            tts_synthesizer=lambda t, v, a, p: b"\x00\x00" * 100,
+        )
+        try:
+            # Station transition resets _next_timer_at forward into [180, 420]
+            ar._next_timer_at["elite_dangerous_64"] = time.time() - 10.0
+            before = time.time()
+            ar.trigger_station_transition_callout(
+                "elite_dangerous_64",
+                "docked",
+                {"station_name": "Jameson Memorial", "station_type": "Orbis", "star_system": "Shinrarta Dezhra"},
+                dispatch_async=False,
+            )
+            self.assertGreaterEqual(ar._next_timer_at["elite_dangerous_64"] - before, 175.0)
+            self.assertLessEqual(ar._next_timer_at["elite_dangerous_64"] - before, 425.0)
+
+            # Carrier departure resets _next_timer_at forward
+            ar._next_timer_at["elite_dangerous_64"] = time.time() - 10.0
+            before = time.time()
+            ar.trigger_carrier_departure("elite_dangerous_64", "fleet_carrier", "TEST CARRIER (AAA-111)", dispatch_async=False)
+            self.assertGreaterEqual(ar._next_timer_at["elite_dangerous_64"] - before, 175.0)
+
+            # Carrier welcome resets _next_timer_at forward
+            ar._next_timer_at["elite_dangerous_64"] = time.time() - 10.0
+            before = time.time()
+            ar.trigger_carrier_welcome("elite_dangerous_64", "fleet_carrier", "TEST CARRIER (AAA-111)", dispatch_async=False)
+            self.assertGreaterEqual(ar._next_timer_at["elite_dangerous_64"] - before, 175.0)
+
+            # Timer loop defers when shared breathing room is active
+            ar._next_timer_at["elite_dangerous_64"] = time.time() - 5.0
+            self.gm.record_ambient_chatter_activity("elite_dangerous_64", source="crew")
+            ar.trigger_ambient_tick = MagicMock()
+            real_sleep = time.sleep
+            calls = {"n": 0}
+
+            def _once_sleep(_secs):
+                calls["n"] += 1
+                if calls["n"] >= 2:
+                    ar._running = False
+
+            with patch.object(_ambient_mod.time, "sleep", side_effect=_once_sleep):
+                ar._running = True
+                ar._timer_loop()
+            ar.trigger_ambient_tick.assert_not_called()
+            self.assertGreater(ar._next_timer_at["elite_dangerous_64"], time.time() + 50.0)
+            _ = real_sleep
+        finally:
+            ar.stop()
+            tts.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

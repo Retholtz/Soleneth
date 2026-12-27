@@ -116,17 +116,18 @@ class GameEngine:
         if self.engine is not None:
             self.manager.vision_client = getattr(self.engine, "genai_client", None) or getattr(self.engine, "client", None)
 
-        # Initialize 100% game-agnostic Event Triggers (When/If -> Then), Companion Chit-Chat & Ship Pets engines
+        # Initialize 100% game-agnostic Event Triggers (When/If -> Then), Companion Chit-Chat & Additional Sounds engines
         from core.game_triggers import GameTriggerEngine, CompanionChitChatManager
         from core.game_extensions import load_all_active_extensions
-        from core.ship_pets import ShipPetManager
+        from core.game_additional_sounds import GameAdditionalSoundsManager
         self.trigger_engine = GameTriggerEngine(self.manager, engine=self.engine)
         self.chitchat_manager = CompanionChitChatManager(self.manager, engine=self.engine)
-        self.ship_pet_manager = ShipPetManager(
+        self.additional_sounds_manager = GameAdditionalSoundsManager(
             self.manager,
             engine=self.engine,
             chitchat_manager=self.chitchat_manager,
         )
+        self.ship_pet_manager = self.additional_sounds_manager
         self._trade_ledgers: Dict[str, Any] = {}
         self._trade_ledger_lock = threading.Lock()
         self.manager.get_trade_ledger = self.get_trade_ledger
@@ -1651,8 +1652,8 @@ class GameEngine:
                     new_freq = "off"
                 else:
                     prev_freq = str(prof.get("ambient_radio_previous_frequency") or "").strip().lower()
-                    new_freq = prev_freq if prev_freq in ("quiet", "moderate", "busy") else (
-                        cur_freq if cur_freq in ("quiet", "moderate", "busy") else "moderate"
+                    new_freq = prev_freq if prev_freq in ("rare", "moderate", "lively", "occasional", "chatty") else (
+                        cur_freq if cur_freq in ("rare", "moderate", "lively", "occasional", "chatty") else "moderate"
                     )
                 ar_res = self.manager.set_ambient_radio_settings(game_id, frequency=new_freq)
                 _notify_chatter_sync({"ambient_radio": ar_res})
