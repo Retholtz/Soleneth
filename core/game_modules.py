@@ -900,6 +900,11 @@ def validate_game_module(raw_data: Any) -> Tuple[bool, Optional[Dict[str, Any]],
         si_str = str(raw_data["special_instructions"]).strip()
         if si_str:
             sanitized["special_instructions"] = si_str
+    if raw_data.get("setup_helper") is not None:
+        from core.game_setup_helper import sanitize_setup_helper
+        clean_helper = sanitize_setup_helper(raw_data.get("setup_helper"))
+        if clean_helper is not None:
+            sanitized["setup_helper"] = clean_helper
     if isinstance(raw_data.get("default_pois"), list):
         clean_pois = []
         for item in raw_data["default_pois"]:
@@ -1426,6 +1431,11 @@ Return ONLY a single valid JSON object (no markdown fences, no commentary before
 - `"keybinds"`: `{{"voice phrase": {{"key": "m", "modifiers": [], "description": "Open Map", "aliases": ["map"]}}}}`
 - `"sequences"`: `{{"macro voice phrase": {{"description": "...", "aliases": ["..."], "condition": "", "steps": [{{"action": "press", "key": "w", "repeat": 3, "interval_ms": 150}}, {{"action": "press", "key": "space"}}]}}}}`
   - Valid step actions: `"press"`, `"trigger_bind"`, `"vision_click"`, `"click"`, `"type"`, `"paste"`, `"wait"`
+
+### OPTIONAL `setup_helper` (Guided First-Run Wizard, Pure JSON — Zero Code)
+- `"title"`, `"subtitle"`, `"auto_open_on_first_install"` (boolean)
+- `"steps"`: array of up to 6 step objects (`"id"`, `"short_label"`, `"title"`, `"description"`, `"widgets"`)
+- Whitelisted widget `"type"` values: `"performance_mode"`, `"keybind_check"` (`"rules": [{{"action_id", "label", "expected_keys", "conflict_keys"}}]`), `"sync_checklist"` (`"tasks"` with `"type"`: `"sync_keybinds" | "scan_pois" | "extension_action" | "detect_carrier"`), `"eddn_prefs"`, `"profile_prefs"`, `"chitchat"`, `"callouts"`, `"rosters"`, `"info_note"`
 
 ### OPTIONAL `intel_endpoints` (Public HTTPS REST APIs Only!)
 - Security rule: EVERY `"url"` MUST be a public `https://` URL (no `http://`, no localhost, no private IPs).

@@ -458,6 +458,184 @@
     }
   },
   "special_instructions": "In order for Soleneth to complete Galaxy Map navigation cleanly, open Options -> General Controls -> Interface Mode and change UI Panel navigation keybinds:\n  W -> Up Arrow\n  S -> Down Arrow\n  A -> Left Arrow\n  D -> Right Arrow\n\n*** This resolves the redundant default keybind conflict between UI Interface Mode and Galaxy Camera Controls. After changing these in-game, click 'Scan / Sync Keybinds' on the Controls & Extensions tab. ***",
+  "setup_helper": {
+    "title": "Elite Dangerous Setup Helper",
+    "subtitle": "Configure Galaxy Map keybinds, sync Commander data, and tune your bridge crew in 3 quick steps",
+    "auto_open_on_first_install": true,
+    "steps": [
+      {
+        "id": "prereqs",
+        "short_label": "Performance & Controls",
+        "title": "Performance & Galaxy Map Controls",
+        "description": "Set cost-saving & fast-voice defaults, and verify your UI Panel Navigation keybinds won't conflict with Galaxy Camera controls.",
+        "widgets": [
+          {
+            "type": "performance_mode",
+            "recommend_economy": true,
+            "economy_note": "Economy Mode is preferred for Elite Dangerous — it dramatically reduces API token costs during long sessions with minimal latency trade-off.",
+            "recommend_local_stt": true,
+            "local_stt_note": "Parakeet Local STT (offline CPU, ~482 MB) is strongly recommended for English speakers for instant ~80ms ship keybind execution at $0.00 STT cost.",
+            "include_telemetry": true,
+            "field_hints": {
+              "telemetry": {
+                "text": "Same setting as the TELEMETRY ON/OFF toggle in the top banner. Streams live Status.json, Journal, Cargo, and Market updates so Soleneth tracks your ship, fires real-time callouts, updates routes, and powers the Bridge/HUD.",
+                "recommended": "ON (Required for live co-pilot callouts, route tracking & Bridge dashboard)"
+              }
+            }
+          },
+          {
+            "type": "keybind_check",
+            "id": "ed_galaxy_map_ui_nav",
+            "title": "Galaxy Map UI Navigation Keybind Check",
+            "description": "Soleneth scans your active Elite Dangerous .binds file to make sure UI Panel Navigation uses Arrow Keys instead of W/A/S/D (preventing Galaxy Camera conflicts).",
+            "show_special_instructions": true,
+            "rules": [
+              {
+                "action_id": "UI_Up",
+                "label": "UI Panel Up",
+                "expected_keys": ["up"],
+                "conflict_keys": ["w"]
+              },
+              {
+                "action_id": "UI_Down",
+                "label": "UI Panel Down",
+                "expected_keys": ["down"],
+                "conflict_keys": ["s"]
+              },
+              {
+                "action_id": "UI_Left",
+                "label": "UI Panel Left",
+                "expected_keys": ["left"],
+                "conflict_keys": ["a"]
+              },
+              {
+                "action_id": "UI_Right",
+                "label": "UI Panel Right",
+                "expected_keys": ["right"],
+                "conflict_keys": ["d"]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "sync",
+        "short_label": "Sync Game Data",
+        "title": "Sync Keybinds, POIs, Journals & Carriers",
+        "description": "Run these one-click syncs so Soleneth knows your ship bindings, commander history, points of interest, and carriers.",
+        "widgets": [
+          {
+            "type": "sync_checklist",
+            "title": "One-Click Data Sync",
+            "description": "Run all sync steps below (or click Sync All) so your co-pilot has complete context.",
+            "allow_sync_all": true,
+            "tasks": [
+              {
+                "id": "sync_keybinds",
+                "type": "sync_keybinds",
+                "label": "Sync Keybinds",
+                "description": "Imports all ship, SRV, and on-foot bindings from your active .binds file.",
+                "optional": false
+              },
+              {
+                "id": "scan_pois",
+                "type": "scan_pois",
+                "label": "Scan POIs (Run at Least Once)",
+                "description": "Loads notable systems/engineers and scans recent journals for mobile assets.",
+                "optional": false
+              },
+              {
+                "id": "sync_journal",
+                "type": "extension_action",
+                "action": "get_commander_history_stats",
+                "label": "Sync Journal & Commander Data",
+                "description": "Indexes your Elite Dangerous journal history (Commander profile, ships, ranks & visited systems).",
+                "optional": false
+              },
+              {
+                "id": "detect_fc",
+                "type": "detect_carrier",
+                "roster_kind": "fleet_carrier",
+                "label": "Auto-Detect Fleet Carrier",
+                "description": "Scans journals for your personal Fleet Carrier callsign & name.",
+                "optional": true
+              },
+              {
+                "id": "detect_sc",
+                "type": "detect_carrier",
+                "roster_kind": "squadron_carrier",
+                "label": "Auto-Detect Squadron Carrier",
+                "description": "Scans journals for your Squadron Carrier identifier.",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "type": "eddn_prefs",
+            "title": "EDDN Community Data Sync",
+            "description": "Contribute live market, shipyard, and exploration telemetry to the Elite Dangerous Data Network."
+          }
+        ]
+      },
+      {
+        "id": "copilot",
+        "short_label": "Co-Pilot & Voices",
+        "title": "Co-Pilot Personality, Callouts & Voices",
+        "description": "Customize how your ship crew, Fleet Carrier, and Squadron Carrier sound, banter, and deliver callouts.",
+        "widgets": [
+          {
+            "type": "profile_prefs",
+            "include_callsign": true,
+            "include_nav_mode": true,
+            "include_guidance": true,
+            "include_confirmations": true,
+            "include_response_length": true,
+            "field_hints": {
+              "navigation_mode": {
+                "text": "Controls how Soleneth operates the in-game Galaxy Map to plot routes and target bookmarks.",
+                "recommended": "Mouse & Keyboard (Supported interface for Elite Dangerous)"
+              },
+              "guidance_level": {
+                "text": "Controls how directly Soleneth helps with quests, mechanics, and puzzles (Companion = subtle hints; Tactical = mechanics & clues; Walkthrough = direct step-by-step guide). Live intel lookups (markets, stations, systems) always answer directly.",
+                "recommended": "Walkthrough (Full Guide) for Elite Dangerous"
+              },
+              "confirmation_level": {
+                "text": "Controls the brief spoken audio acknowledgement after fast voice commands (e.g. landing gear, FSD, lights). Silent = quietest/lowest cost; Succinct = short 1-line ack; Verbose = conversational crew ack. Does not affect Chit-Chat or answers to questions."
+              },
+              "response_length": {
+                "text": "Controls how detailed Soleneth's spoken replies are when you ask questions, look up trade/intel, or ask for advice. Concise = 1-2 short sentences (headline only); Balanced = natural 2-4 sentences; Detailed = full breakdown and context."
+              }
+            }
+          },
+          {
+            "type": "chitchat",
+            "include_ambient_radio": true,
+            "field_hints": {
+              "web_discovery": {
+                "text": "Runs 1-2 cached low-cost web searches per session to bring fresh Community Goals, colonization news, space/astronomy headlines, and on-this-day history into crew banter."
+              },
+              "translate_english": {
+                "text": "Automatically translates foreign-language player messages from the in-game chat window into English before summarizing them aloud."
+              },
+              "radio_bandpass": {
+                "text": "Applies a 300Hz-3kHz radio filter and subtle squelch to external ambient radio traffic (stations, nearby NPCs, carriers) so it sounds like authentic ship comms. Never applied to your main Ship Crew / Co-Pilot."
+              }
+            }
+          },
+          {
+            "type": "callouts",
+            "title": "Live Co-Pilot Callouts",
+            "description": "Choose which in-flight telemetry alerts and callouts your crew speaks aloud."
+          },
+          {
+            "type": "rosters",
+            "include_character_roster": true,
+            "carrier_kinds": ["fleet_carrier", "squadron_carrier"]
+          }
+        ]
+      }
+    ]
+  },
   "default_pois": [
     {
       "id": "felicity_farseer",

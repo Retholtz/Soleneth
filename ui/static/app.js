@@ -3284,6 +3284,9 @@ window.solenethUI = {
       if (window.SolenethSetupHelper && typeof window.SolenethSetupHelper.onVoicePreviewState === "function") {
         window.SolenethSetupHelper.onVoicePreviewState(data);
       }
+      if (window.SolenethGameSetupHelper && typeof window.SolenethGameSetupHelper.onVoicePreviewState === "function") {
+        window.SolenethGameSetupHelper.onVoicePreviewState(data);
+      }
       const playing = Boolean(data && data.playing);
       const genBtn = document.getElementById("btn-test-general-voice");
       if (genBtn) {

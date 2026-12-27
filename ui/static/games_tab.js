@@ -841,6 +841,21 @@ function renderActiveGameDetail() {
     closeRenameGameInline();
     const titleEl = document.getElementById('game-active-title');
     if (titleEl) titleEl.textContent = profile.display_name || activeGameId;
+    const setupHelperBtn = document.getElementById('btn-game-setup-helper');
+    if (setupHelperBtn) {
+        const displayName = profile.display_name || activeGameId;
+        setupHelperBtn.classList.remove('hidden');
+        setupHelperBtn.textContent = `✨ Setup ${displayName}`;
+        setupHelperBtn.title = `Open Setup Helper for ${displayName}`;
+        setupHelperBtn.onclick = () => {
+            if (window.SolenethGameSetupHelper && typeof window.SolenethGameSetupHelper.open === 'function') {
+                window.SolenethGameSetupHelper.open(activeGameId, { mode: 'manual' });
+            }
+        };
+    }
+    if (window.SolenethGameSetupHelper && typeof window.SolenethGameSetupHelper.checkAutoOpen === 'function') {
+        window.SolenethGameSetupHelper.checkAutoOpen(activeGameId);
+    }
     refreshCustomPanelForActiveGame(activeGameId);
 
     const uiCapsEarly = (currentGamesData?.ui_capabilities || {})[activeGameId] || {};

@@ -1008,6 +1008,8 @@ class GuiBridge:
 
             cfg["setup_completed"] = bool(self._config.get("setup_completed", False))
 
+            cfg["game_setup_completed"] = dict(self._config.get("game_setup_completed") or {}) if isinstance(self._config.get("game_setup_completed"), dict) else {}
+
             cfg["auto_check_updates"] = self._config.get("auto_check_updates", True)
 
             cfg["skipped_update_version"] = self._config.get("skipped_update_version", "")
@@ -1451,6 +1453,15 @@ class GuiBridge:
             if "setup_completed" in new_config:
 
                 self._config["setup_completed"] = bool(new_config["setup_completed"])
+
+            if "game_setup_completed" in new_config and isinstance(new_config["game_setup_completed"], dict):
+
+                cur_map = self._config.get("game_setup_completed")
+                merged_map = dict(cur_map) if isinstance(cur_map, dict) else {}
+                for gk, gv in new_config["game_setup_completed"].items():
+                    if gk:
+                        merged_map[str(gk).strip()] = bool(gv)
+                self._config["game_setup_completed"] = merged_map
 
 
 
@@ -5397,6 +5408,78 @@ class GuiBridge:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    def get_game_setup_helper(self, game_id: str = "") -> dict:
+        """Returns the declarative Setup Helper spec, keybind checks, and machine-local status for `game_id`."""
+        try:
+            from core.game_modules import get_module_for_game
+            from core.game_setup_helper import build_game_setup_state
+
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            if not gid:
+                return {"success": False, "error": "No game selected."}
+            profiles = (self.game_mgr.data or {}).get("profiles", {}) if self.game_mgr is not None else {}
+            profile = profiles.get(gid) if isinstance(profiles, dict) else None
+            if not isinstance(profile, dict):
+                return {"success": False, "error": f"Game profile '{gid}' not found."}
+            module_data = get_module_for_game(gid, profile=profile)
+            ext = self._get_active_extension_for_game(gid)
+            with self._config_lock:
+                cfg_snap = dict(self._config)
+            state = build_game_setup_state(gid, self.game_mgr, module_data, cfg_snap, extension=ext)
+            state["local_stt_status"] = self.get_local_game_stt_status()
+            return {"success": True, **state}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def check_game_setup_keybinds(self, game_id: str = "") -> dict:
+        """Re-scans live keybind files and re-evaluates `keybind_check` rules for `game_id`."""
+        try:
+            from core.game_modules import get_module_for_game
+            from core.game_setup_helper import build_default_setup_helper, evaluate_keybind_checks, sanitize_setup_helper
+
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            if not gid:
+                return {"success": False, "error": "No game selected.", "keybind_checks": {}}
+            profiles = (self.game_mgr.data or {}).get("profiles", {}) if self.game_mgr is not None else {}
+            profile = profiles.get(gid) if isinstance(profiles, dict) else {}
+            if not isinstance(profile, dict):
+                return {"success": False, "error": f"Game profile '{gid}' not found.", "keybind_checks": {}}
+            module_data = get_module_for_game(gid, profile=profile) or {}
+            helper_spec = sanitize_setup_helper(module_data.get("setup_helper")) if module_data.get("setup_helper") else None
+            if helper_spec is None:
+                helper_spec = build_default_setup_helper(module_data, profile)
+            check_widgets = [
+                w
+                for step in (helper_spec.get("steps") or [])
+                for w in (step.get("widgets") or [])
+                if isinstance(w, dict) and w.get("type") == "keybind_check"
+            ]
+            checks = evaluate_keybind_checks(profile, module_data, check_widgets)
+            return {"success": True, "game_id": gid, "keybind_checks": checks}
+        except Exception as e:
+            return {"success": False, "error": str(e), "keybind_checks": {}}
+
+    def set_game_setup_completed(self, game_id: str, completed: bool = True) -> dict:
+        """Persists machine-local per-game setup completion status in config.json."""
+        try:
+            gid = (game_id or "").strip()
+            if not gid:
+                return {"success": False, "error": "No game specified."}
+            with self._config_lock:
+                cur_map = self._config.get("game_setup_completed")
+                updated_map = dict(cur_map) if isinstance(cur_map, dict) else {}
+                updated_map[gid] = bool(completed)
+                self._config["game_setup_completed"] = updated_map
+                save_config_atomic(self._config, self._config_path)
+            return {
+                "success": True,
+                "game_id": gid,
+                "completed": bool(completed),
+                "game_setup_completed": dict(updated_map),
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     def get_local_game_stt_status(self) -> dict:
         """Returns install and download progress status for the optional local CPU Game Mode STT engine."""
         try:
@@ -7514,13 +7597,12 @@ class GuiBridge:
 
         if res.get("success"):
 
-            if hasattr(self, "_engine") and self._engine and hasattr(self._engine, "_reset_context_flag"):
-
-                self._engine._reset_context_flag = True
-
-            elif hasattr(self, "engine") and self.engine and hasattr(self.engine, "_reset_context_flag"):
-
-                self.engine._reset_context_flag = True
+            eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+            if eng is not None:
+                if hasattr(eng, "_reset_context_flag"):
+                    eng._reset_context_flag = True
+                if hasattr(eng, "_frozen_economy_sys_inst"):
+                    eng._frozen_economy_sys_inst = ""
 
         return res
 
@@ -7544,13 +7626,12 @@ class GuiBridge:
 
         if res.get("success"):
 
-            if hasattr(self, "_engine") and self._engine and hasattr(self._engine, "_reset_context_flag"):
-
-                self._engine._reset_context_flag = True
-
-            elif hasattr(self, "engine") and self.engine and hasattr(self.engine, "_reset_context_flag"):
-
-                self.engine._reset_context_flag = True
+            eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+            if eng is not None:
+                if hasattr(eng, "_reset_context_flag"):
+                    eng._reset_context_flag = True
+                if hasattr(eng, "_frozen_economy_sys_inst"):
+                    eng._frozen_economy_sys_inst = ""
 
         return res
 

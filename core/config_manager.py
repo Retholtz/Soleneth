@@ -819,6 +819,8 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     cfg.setdefault("boot_on_startup", False)
     cfg.setdefault("start_minimized", False)
     cfg.setdefault("setup_completed", False)
+    if not isinstance(cfg.get("game_setup_completed"), dict):
+        cfg["game_setup_completed"] = {}
     cfg.setdefault("auto_check_updates", True)
     cfg.setdefault("skipped_update_version", "")
 
@@ -981,6 +983,7 @@ class ConfigManager:
                 "boot_on_startup",
                 "start_minimized",
                 "setup_completed",
+                "game_setup_completed",
                 "auto_check_updates",
                 "skipped_update_version",
                 "primary_model_endpoint",
@@ -1193,6 +1196,8 @@ class ConfigManager:
                         self.config["start_minimized"] = sec_copy["start_minimized"]
                     if "setup_completed" in sec_copy:
                         self.config["setup_completed"] = bool(sec_copy["setup_completed"])
+                    if "game_setup_completed" in sec_copy and isinstance(sec_copy["game_setup_completed"], dict):
+                        self.config["game_setup_completed"] = dict(sec_copy["game_setup_completed"])
                     if "primary_model_endpoint" in sec_copy:
                         self.config["primary_model_endpoint"] = sec_copy["primary_model_endpoint"]
                         self.config["tier1_fast_model"] = sec_copy["primary_model_endpoint"]

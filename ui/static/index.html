@@ -205,6 +205,7 @@
                   <button type="button" id="btn-bridge-fullscreen" class="bridge-fullscreen-btn hidden" title="Expand panel to fullscreen (Esc to exit)" aria-pressed="false">⛶ Enter Fullscreen</button>
                 </div>
                 <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px;">
+                  <button type="button" id="btn-game-setup-helper" class="hud-btn-secondary sm setup-helper-trigger-btn game-setup-trigger-btn hidden" title="Open Guided Setup Helper for this game">✨ Setup Game</button>
                   <button type="button" id="fps-toggle-btn" class="fps-pill-btn active" onclick="handleToggleFpsMonitoring(event)" title="Toggle PresentMon FPS tracking for this game">
                     <span class="pill-icon">⚡</span>
                     <span class="pill-text">FPS: ON</span>
@@ -6977,8 +6978,6 @@
                 <input type="number" id="input-dnd-str" class="modal-input dnd-stat-input" data-stat="str" style="text-align: center; font-size: 1.15rem; font-weight: 700; padding: 3px 2px; margin: 3px 0;" value="15" min="1" max="30" />
                 <div id="badge-dnd-str-mod" class="dnd-mod-badge" style="font-size: 0.76rem; font-weight: 700; color: var(--accent-cyan); background: rgba(56, 189, 248, 0.15); border-radius: 4px; padding: 1px 6px; display: inline-block;">+2</div>
               </div>
-              <!-- DEX -->
-              <div class="dnd-stat-box" style="background: var(--bg-card); border: 1px solid rgba(100, 116, 139, 0.35); border-radius: 6px; padding: 6px 4px; text-align: center;">
                 <input type="number" id="input-dnd-dex" class="modal-input dnd-stat-input" data-stat="dex" style="text-align: center; font-size: 1.15rem; font-weight: 700; padding: 3px 2px; margin: 3px 0;" value="12" min="1" max="30" />
                 <div id="badge-dnd-dex-mod" class="dnd-mod-badge" style="font-size: 0.76rem; font-weight: 700; color: var(--accent-cyan); background: rgba(56, 189, 248, 0.15); border-radius: 4px; padding: 1px 6px; display: inline-block;">+1</div>
               </div>
@@ -9935,6 +9934,33 @@
     </div>
   </div>
 
+  <!-- MODAL: Generic Game Setup Helper (Driven by module.json `setup_helper`) -->
+  <div id="modal-game-setup-helper" class="modal-overlay hidden setup-helper-overlay" role="dialog" aria-modal="true" aria-labelledby="gameSetupTitle" style="z-index: 100110;">
+    <div class="modal-card setup-helper-modal game-setup-modal">
+      <div class="modal-header setup-helper-header">
+        <div class="setup-helper-title-block">
+          <h3 id="gameSetupTitle" class="setup-helper-title">✨ Game Setup Helper</h3>
+          <span id="gameSetupSubtitle" class="setup-helper-subtitle">Configure this game on your PC</span>
+        </div>
+        <div id="gameSetupStepsBar" class="setup-helper-steps" role="tablist" aria-label="Game setup steps"></div>
+        <button type="button" class="modal-close-btn" id="btnCloseGameSetupHelper" title="Close Game Setup Helper">✕</button>
+      </div>
+
+      <div id="gameSetupBody" class="modal-body setup-helper-body gsh-body"></div>
+
+      <div class="modal-footer setup-helper-footer">
+        <div class="setup-footer-left">
+          <button type="button" id="gameSetupSkipBtn" class="hud-btn-ghost sm">Skip for now</button>
+          <button type="button" id="gameSetupBackBtn" class="hud-btn-secondary sm hidden">← Back</button>
+        </div>
+        <div class="setup-footer-right">
+          <button type="button" id="gameSetupNextBtn" class="hud-btn-primary sm">Next →</button>
+          <button type="button" id="gameSetupFinishBtn" class="hud-btn-primary sm hidden">✓ Finish Setup</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="dossierPrintMount" class="dossier-print-mount" aria-hidden="true"></div>
 
   <script src="voice_library_modal.js?v=p3"></script>
@@ -9948,6 +9974,7 @@
   <script src="main.js?v=p11"></script>
   <script src="theme_manager.js?v=7"></script>
   <script src="setup_helper.js?v=1"></script>
+  <script src="game_setup_helper.js?v=1"></script>
   <script src="app.js?v=p22"></script>
 </body>
 </html>

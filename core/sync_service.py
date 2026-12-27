@@ -198,6 +198,7 @@ MACHINE_LOCAL_KEY_SUBSTRINGS: Tuple[str, ...] = (
     "encrypted",
     "secret",
     "setup_completed",
+    "game_setup_completed",
     "token",
     "password",
     "pin",

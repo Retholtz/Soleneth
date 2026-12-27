@@ -8308,3 +8308,333 @@ body.bridge-fullscreen-active #game-active-banner {
     margin-left: 0;
   }
 }
+
+/* ==========================================================================
+   GAME-AGNOSTIC SETUP HELPER (MODULE.JSON DRIVEN)
+   ========================================================================== */
+.game-setup-trigger-btn.needs-setup {
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+}
+
+.game-setup-modal {
+  max-width: 880px;
+}
+
+.gsh-step-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gsh-step-heading h4 {
+  margin: 0;
+  font-size: 0.96rem;
+  color: var(--text-main);
+}
+
+.gsh-step-heading p {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.gsh-card-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.gsh-perf-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gsh-perf-item {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gsh-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.gsh-badge.ok {
+  border-color: var(--accent-emerald);
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--accent-emerald);
+}
+
+.gsh-badge.conflict,
+.gsh-badge.error {
+  border-color: var(--accent-rose);
+  background: rgba(244, 63, 94, 0.12);
+  color: var(--accent-rose);
+}
+
+.gsh-badge.warning,
+.gsh-badge.rec {
+  border-color: var(--accent-amber);
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--accent-amber);
+}
+
+.gsh-badge.info {
+  border-color: var(--accent-cyan);
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--accent-cyan);
+}
+
+.gsh-check-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.gsh-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  font-size: 0.8rem;
+}
+
+.gsh-check-row-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.gsh-check-row-meta strong {
+  color: var(--text-main);
+  font-size: 0.8rem;
+}
+
+.gsh-check-row-meta small {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.gsh-special-box {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  background: rgba(56, 189, 248, 0.08);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  line-height: 1.48;
+  white-space: pre-wrap;
+}
+
+.gsh-special-details summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent-cyan);
+  user-select: none;
+  margin-top: 4px;
+}
+
+.gsh-sync-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.gsh-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  flex-wrap: wrap;
+}
+
+.gsh-sync-info {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gsh-sync-info strong {
+  font-size: 0.84rem;
+  color: var(--text-main);
+}
+
+.gsh-sync-info small {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.gsh-sync-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gsh-sync-status {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.gsh-sync-status.ok { color: var(--accent-emerald); }
+.gsh-sync-status.warn { color: var(--accent-amber); }
+.gsh-sync-status.err { color: var(--accent-rose); }
+.gsh-sync-status.info { color: var(--accent-cyan); }
+
+.gsh-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gsh-checkbox-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 7px 12px;
+  margin-top: 4px;
+}
+
+.gsh-checkbox-item {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 0.79rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.gsh-roster-section {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg-input);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gsh-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gsh-roster-member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.79rem;
+}
+
+.gsh-roster-member-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.gsh-roster-member-info strong {
+  color: var(--text-main);
+  font-size: 0.8rem;
+}
+
+.gsh-roster-member-info small {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.gsh-roster-member-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 720px) {
+  .gsh-perf-grid,
+  .gsh-check-grid,
+  .gsh-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.gsh-label-with-help,
+.gsh-check-with-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.gsh-help-btn {
+  width: 16px;
+  height: 16px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.gsh-floating-popover {
+  position: fixed;
+  z-index: 100300;
+  width: 300px;
+  max-width: calc(100vw - 20px);
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.6);
+  color: var(--text-main);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  pointer-events: auto;
+}
+
+.gsh-floating-popover.hidden {
+  display: none !important;
+}
+
+.gsh-help-rec {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--accent-emerald);
+  font-weight: 600;
+  font-size: 0.74rem;
+}
