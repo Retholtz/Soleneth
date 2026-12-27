@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import csv
+import datetime
 import html
 import json
 import os
@@ -36,6 +37,8 @@ logger = get_logger("DocumentViewer")
 # Process-wide state tracking whichever document is currently open in the Documents viewer panel
 _ACTIVE_VIEWER_DOC: Optional[Dict[str, str]] = None
 _DRIVE_SYNC_LEDGER_LOCK = threading.RLock()
+DRIVE_SYNC_LEDGER_FILENAME = "drive_sync_ledger.json"
+DRIVE_SYNC_LEDGER_SCHEMA_VERSION = 2
 
 # Lazy loopback-only HTTP server for streaming local PDFs into Edge WebView2's native PDF viewer
 _PDF_SERVER_LOCK = threading.RLock()
@@ -374,47 +377,217 @@ def safe_document_path(category: str, filename: str) -> Optional[str]:
 
 
 def _get_drive_sync_ledger_path() -> str:
-    """Returns the resolved path to the machine-local Google Drive document sync ledger."""
-    return os.path.abspath(user_data_path("data", "drive_sync_ledger.json"))
+    """Returns the resolved path to the Google Drive document sync ledger."""
+    return os.path.abspath(user_data_path("data", DRIVE_SYNC_LEDGER_FILENAME))
 
 
 def _drive_sync_key(category: str, filename: str) -> str:
     return f"{normalize_category(category)}::{os.path.basename(str(filename or '').strip())}"
 
 
-def _load_drive_sync_ledger() -> Dict[str, Dict[str, Any]]:
-    """Loads the persisted document sync ledger safely (returning `{}` if missing or corrupt)."""
-    ledger_path = _get_drive_sync_ledger_path()
-    with _DRIVE_SYNC_LEDGER_LOCK:
-        if not os.path.isfile(ledger_path):
-            return {}
+def _utc_iso_from_ts(ts: float) -> str:
+    """Returns an ISO-8601 UTC string (`YYYY-MM-DDTHH:MM:SSZ`) for `ts > 0`, else empty string."""
+    try:
+        val = float(ts or 0.0)
+    except (TypeError, ValueError):
+        return ""
+    if val <= 0.0:
+        return ""
+    return datetime.datetime.fromtimestamp(val, tz=datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def parse_drive_sync_ledger_payload(raw: Any) -> Dict[str, Any]:
+    """
+    Normalizes a Drive sync ledger payload into the v2 timestamped envelope:
+      {"schema_version": 2, "updated_at": <float>, "updated_at_utc": <str>, "entries": {...}}
+    Accepts bytes, str, or dict, and remains backwards-compatible with legacy v1 flat dicts.
+    """
+    data: Any = raw
+    if isinstance(raw, (bytes, bytearray)):
         try:
-            with open(ledger_path, "r", encoding="utf-8") as f:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            data = {}
+    elif isinstance(raw, str):
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = {}
+
+    if not isinstance(data, dict):
+        return {
+            "schema_version": DRIVE_SYNC_LEDGER_SCHEMA_VERSION,
+            "updated_at": 0.0,
+            "updated_at_utc": "",
+            "entries": {},
+        }
+
+    is_v2 = isinstance(data.get("entries"), dict)
+    raw_entries = data["entries"] if is_v2 else data
+    entries: Dict[str, Dict[str, Any]] = {
+        str(k): dict(v)
+        for k, v in raw_entries.items()
+        if isinstance(v, dict)
+    }
+
+    updated_at = 0.0
+    updated_at_utc = ""
+    if is_v2:
+        raw_ts = data.get("updated_at")
+        if raw_ts is not None:
+            try:
+                parsed_ts = float(raw_ts)
+                if parsed_ts > 0.0:
+                    updated_at = parsed_ts
+            except (TypeError, ValueError):
+                pass
+        raw_utc = str(data.get("updated_at_utc") or "").strip()
+        if raw_utc:
+            updated_at_utc = raw_utc
+            if updated_at <= 0.0:
+                try:
+                    updated_at = datetime.datetime.fromisoformat(raw_utc.replace("Z", "+00:00")).timestamp()
+                except Exception:
+                    updated_at = 0.0
+
+    if updated_at <= 0.0 and entries:
+        synced_times = []
+        for e in entries.values():
+            try:
+                synced_times.append(float(e.get("synced_at") or 0.0))
+            except (TypeError, ValueError):
+                pass
+        if synced_times:
+            updated_at = max(synced_times)
+
+    if not updated_at_utc and updated_at > 0.0:
+        updated_at_utc = _utc_iso_from_ts(updated_at)
+
+    return {
+        "schema_version": DRIVE_SYNC_LEDGER_SCHEMA_VERSION,
+        "updated_at": updated_at,
+        "updated_at_utc": updated_at_utc,
+        "entries": entries,
+    }
+
+
+def get_drive_sync_ledger_envelope(ledger_path: Optional[str] = None) -> Dict[str, Any]:
+    """Loads the persisted timestamped Drive sync ledger envelope safely."""
+    target_path = os.path.abspath(ledger_path) if ledger_path else _get_drive_sync_ledger_path()
+    with _DRIVE_SYNC_LEDGER_LOCK:
+        if not os.path.isfile(target_path):
+            return {
+                "schema_version": DRIVE_SYNC_LEDGER_SCHEMA_VERSION,
+                "updated_at": 0.0,
+                "updated_at_utc": "",
+                "entries": {},
+            }
+        try:
+            with open(target_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if isinstance(data, dict):
-                return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+            env = parse_drive_sync_ledger_payload(data)
+            if env["updated_at"] <= 0.0 and env["entries"]:
+                try:
+                    mtime = float(os.path.getmtime(target_path))
+                except OSError:
+                    mtime = 0.0
+                if mtime > 0.0:
+                    env["updated_at"] = mtime
+                    env["updated_at_utc"] = _utc_iso_from_ts(mtime)
+            return env
         except Exception as e:
             logger.warning(f"[DOC_VIEWER] Failed reading Drive sync ledger: {e}")
-        return {}
+            return {
+                "schema_version": DRIVE_SYNC_LEDGER_SCHEMA_VERSION,
+                "updated_at": 0.0,
+                "updated_at_utc": "",
+                "entries": {},
+            }
 
 
-def _save_drive_sync_ledger(entries: Dict[str, Dict[str, Any]]) -> None:
-    """Atomically persists the document sync ledger."""
-    ledger_path = _get_drive_sync_ledger_path()
-    parent_dir = os.path.dirname(ledger_path)
-    tmp_path = f"{ledger_path}.tmp.{os.getpid()}.{threading.get_ident()}"
+def save_drive_sync_ledger_envelope(envelope: Dict[str, Any], ledger_path: Optional[str] = None) -> Dict[str, Any]:
+    """Atomically persists a normalized v2 Drive sync ledger envelope preserving its timestamp."""
+    normalized = parse_drive_sync_ledger_payload(envelope)
+    target_path = os.path.abspath(ledger_path) if ledger_path else _get_drive_sync_ledger_path()
+    parent_dir = os.path.dirname(target_path)
+    tmp_path = f"{target_path}.tmp.{os.getpid()}.{threading.get_ident()}"
     with _DRIVE_SYNC_LEDGER_LOCK:
         os.makedirs(parent_dir, exist_ok=True)
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(entries, f, indent=2, ensure_ascii=False)
-            os.replace(tmp_path, ledger_path)
+                json.dump(normalized, f, indent=2, ensure_ascii=False, sort_keys=True)
+            os.replace(tmp_path, target_path)
         finally:
             if os.path.exists(tmp_path):
                 try:
                     os.remove(tmp_path)
                 except OSError:
                     pass
+    return normalized
+
+
+def _load_drive_sync_ledger(ledger_path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """Loads the persisted document sync ledger entries safely (returning `{}` if missing or corrupt)."""
+    return dict(get_drive_sync_ledger_envelope(ledger_path=ledger_path)["entries"])
+
+
+def _save_drive_sync_ledger(
+    entries: Dict[str, Dict[str, Any]],
+    *,
+    updated_at: Optional[float] = None,
+    ledger_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Atomically persists the document sync ledger wrapped in a monotonically timestamped v2 envelope."""
+    with _DRIVE_SYNC_LEDGER_LOCK:
+        if updated_at is None:
+            prev_ts = float(get_drive_sync_ledger_envelope(ledger_path=ledger_path).get("updated_at") or 0.0)
+            ts = max(time.time(), prev_ts + 0.001)
+        else:
+            ts = float(updated_at)
+        envelope = {
+            "schema_version": DRIVE_SYNC_LEDGER_SCHEMA_VERSION,
+            "updated_at": ts,
+            "updated_at_utc": _utc_iso_from_ts(ts),
+            "entries": entries,
+        }
+        return save_drive_sync_ledger_envelope(envelope, ledger_path=ledger_path)
+
+
+def reconcile_drive_sync_ledger_envelopes(
+    local_env: Dict[str, Any],
+    remote_env: Optional[Dict[str, Any]],
+) -> Tuple[str, Dict[str, Any]]:
+    """
+    Compares local and remote `drive_sync_ledger.json` envelopes by timestamp to pick the Source of Truth.
+    Returns `(action, chosen_envelope)` where `action` is `'pull'`, `'push'`, or `'noop'`.
+    """
+    local_norm = parse_drive_sync_ledger_payload(local_env)
+    if remote_env is None:
+        if local_norm["updated_at"] > 0.0 or local_norm["entries"]:
+            if local_norm["updated_at"] <= 0.0:
+                now = time.time()
+                local_norm["updated_at"] = now
+                local_norm["updated_at_utc"] = _utc_iso_from_ts(now)
+            return ("push", local_norm)
+        return ("noop", local_norm)
+
+    remote_norm = parse_drive_sync_ledger_payload(remote_env)
+    local_ts = float(local_norm["updated_at"] or 0.0)
+    remote_ts = float(remote_norm["updated_at"] or 0.0)
+
+    if remote_ts > local_ts + 0.001:
+        return ("pull", remote_norm)
+    if local_ts > remote_ts + 0.001:
+        return ("push", local_norm)
+
+    # Tie-breaker (within 1 ms)
+    if remote_norm["entries"] == local_norm["entries"]:
+        return ("noop", local_norm)
+    if remote_norm["entries"] and not local_norm["entries"]:
+        return ("pull", remote_norm)
+    if local_norm["entries"] and not remote_norm["entries"]:
+        return ("push", local_norm)
+    return ("pull", remote_norm)
 
 
 def get_drive_sync_entry(category: str, filename: str) -> Optional[Dict[str, Any]]:

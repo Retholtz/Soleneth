@@ -162,6 +162,7 @@ def upload_pptx_to_google_slides(
     lecture_spec_path: str = "",
     project_name: str = "",
     existing_file_id: str = "",
+    sync_ledger: bool = True,
 ) -> Dict[str, Any]:
     """
     Uploads a local .pptx/.ppt/.odp presentation to Google Drive and converts it natively
@@ -194,6 +195,11 @@ def upload_pptx_to_google_slides(
         project_name=project_name or None,
         existing_file_id=existing_file_id or None,
     )
+    if res.get("success") and sync_ledger and callable(getattr(mgr, "sync_drive_ledger_with_cloud", None)):
+        try:
+            mgr.sync_drive_ledger_with_cloud(force_push=True)
+        except Exception:
+            pass
     if res.get("success") and open_in_browser and res.get("slides_url"):
         try:
             from tools.os_controls import navigate_browser
@@ -214,6 +220,7 @@ def upload_docx_to_google_docs(
     project_name: str = "",
     folder_category: str = "",
     existing_file_id: str = "",
+    sync_ledger: bool = True,
 ) -> Dict[str, Any]:
     """
     Uploads a local .docx/.doc/.odt/.rtf document or handout to Google Drive and converts it
@@ -247,6 +254,11 @@ def upload_docx_to_google_docs(
         folder_category=folder_category or None,
         existing_file_id=existing_file_id or None,
     )
+    if res.get("success") and sync_ledger and callable(getattr(mgr, "sync_drive_ledger_with_cloud", None)):
+        try:
+            mgr.sync_drive_ledger_with_cloud(force_push=True)
+        except Exception:
+            pass
     if res.get("success") and open_in_browser and res.get("docs_url"):
         try:
             from tools.os_controls import navigate_browser
@@ -265,6 +277,7 @@ def upload_xlsx_to_google_sheets(
     browser_app: str = "chrome",
     project_name: str = "",
     existing_file_id: str = "",
+    sync_ledger: bool = True,
 ) -> Dict[str, Any]:
     """
     Uploads a local spreadsheet (.xlsx, .xlsm, .xls, .ods, .csv — by default saved in data/xlsx/)
@@ -278,6 +291,11 @@ def upload_xlsx_to_google_sheets(
         project_name=project_name or None,
         existing_file_id=existing_file_id or None,
     )
+    if res.get("success") and sync_ledger and callable(getattr(mgr, "sync_drive_ledger_with_cloud", None)):
+        try:
+            mgr.sync_drive_ledger_with_cloud(force_push=True)
+        except Exception:
+            pass
     if res.get("success") and open_in_browser and res.get("sheets_url"):
         try:
             from tools.os_controls import navigate_browser

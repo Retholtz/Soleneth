@@ -5099,6 +5099,11 @@ handleDesktopNotification: function(notif) {
       });
     }
 
+    const removeDriveBtn = document.getElementById("removeDocFromDriveBtn");
+    if (removeDriveBtn) {
+      removeDriveBtn.addEventListener("click", () => this.removeDocumentFromDrive());
+    }
+
     const renameBtn = document.getElementById("renameDocBtn");
     if (renameBtn) {
       renameBtn.addEventListener("click", () => this.startInlineDocRename());
@@ -5378,6 +5383,8 @@ handleDesktopNotification: function(notif) {
     this.selectedDocDriveUrl = "";
     const openDriveBtn = document.getElementById("openDocInDriveBtn");
     if (openDriveBtn) openDriveBtn.classList.add("hidden");
+    const removeDriveBtn = document.getElementById("removeDocFromDriveBtn");
+    if (removeDriveBtn) removeDriveBtn.classList.add("hidden");
     const pageEl = document.getElementById("dossierPaperPage");
     if (pageEl) {
       pageEl.innerHTML = "";
@@ -5507,6 +5514,15 @@ handleDesktopNotification: function(notif) {
     if (openDriveBtn) {
       openDriveBtn.classList.toggle("hidden", !this.selectedDocDriveUrl);
     }
+    const isSynced = Boolean(
+      doc && (doc.drive_synced || doc.drive_file_id || doc.drive_url || state === "synced" || state === "outdated")
+    );
+    const removeDriveBtn = document.getElementById("removeDocFromDriveBtn");
+    if (removeDriveBtn) {
+      removeDriveBtn.classList.toggle("hidden", !isSynced);
+      removeDriveBtn.disabled = false;
+      removeDriveBtn.innerText = "☁️ REMOVE FROM DRIVE";
+    }
   },
 
   syncDocumentToDrive: async function() {
@@ -5556,6 +5572,58 @@ handleDesktopNotification: function(notif) {
         btn.disabled = false;
       }
       alert(`Google Drive Sync error: ${e}`);
+    }
+  },
+
+  removeDocumentFromDrive: async function() {
+    const cat = this.activeDocCategory || "dossiers";
+    const api = window.pywebview?.api;
+    if (!this.selectedDossierFilename || !api || !api.remove_document_from_drive) return;
+    const targetFile = this.selectedDossierFilename;
+    if (!confirm(`Remove "${targetFile}" from Google Drive?\n\nYour local copy in Soleneth will be kept.`)) {
+      return;
+    }
+    const btn = document.getElementById("removeDocFromDriveBtn");
+    const orig = btn ? btn.innerText : "☁️ REMOVE FROM DRIVE";
+    if (btn) {
+      btn.disabled = true;
+      btn.innerText = "☁️ REMOVING...";
+    }
+    try {
+      const res = await api.remove_document_from_drive(cat, targetFile);
+      if (res && res.success) {
+        if (Array.isArray(this.dossiers)) {
+          const item = this.dossiers.find(d => d.filename === targetFile);
+          if (item) {
+            item.drive_synced = false;
+            item.drive_sync_state = "unsynced";
+            item.drive_url = "";
+            item.drive_file_id = "";
+            item.drive_folder = "";
+          }
+          this.renderDossiersList(this.dossiers, cat);
+        }
+        this.updateDocDriveSyncUI({
+          drive_synced: false,
+          drive_sync_state: "unsynced",
+          drive_url: "",
+          drive_file_id: "",
+        });
+        this.log(`Removed '${targetFile}' from Google Drive (local copy kept).`);
+      } else {
+        if (btn) {
+          btn.innerText = orig;
+          btn.disabled = false;
+        }
+        alert(`Remove from Drive failed:\n${res?.error || "Unknown error"}`);
+      }
+    } catch (e) {
+      console.error("Remove from Drive error:", e);
+      if (btn) {
+        btn.innerText = orig;
+        btn.disabled = false;
+      }
+      alert(`Remove from Drive error: ${e}`);
     }
   },
 

@@ -1183,6 +1183,7 @@ class DriveSyncService:
                     updated_sync["drive_folder_id"] = folder_id
                     self._save_config(updated_cfg)
 
+                    ledger_res = self._sync_document_drive_ledger()
                     self._conflict_details = None
                     self._state = "idle"
                     if callable(self._on_state_pulled):
@@ -1190,7 +1191,7 @@ class DriveSyncService:
                             self._on_state_pulled()
                         except Exception as cb_err:
                             logger.debug("[SYNC] on_state_pulled callback error: %s", cb_err)
-                    return {
+                    out_pulled: Dict[str, Any] = {
                         "success": True,
                         "action": "pulled",
                         "state": "idle",
@@ -1198,6 +1199,9 @@ class DriveSyncService:
                         "backup_path": backup_path,
                         "last_sync_utc": updated_sync["last_synced_utc"],
                     }
+                    if ledger_res is not None:
+                        out_pulled["ledger_sync"] = ledger_res
+                    return out_pulled
 
                 # Clean Push or Force Keep Local
                 if force_resolution == "keep_local" or (local_changed and not cloud_changed):
@@ -1259,15 +1263,19 @@ class DriveSyncService:
                     sync_cfg["drive_folder_id"] = folder_id
                     self._save_config(cfg)
 
+                    ledger_res = self._sync_document_drive_ledger()
                     self._conflict_details = None
                     self._state = "idle"
-                    return {
+                    out_pushed: Dict[str, Any] = {
                         "success": True,
                         "action": "pushed",
                         "state": "idle",
                         "uploaded_bundles": uploaded,
                         "last_sync_utc": now_utc,
                     }
+                    if ledger_res is not None:
+                        out_pushed["ledger_sync"] = ledger_res
+                    return out_pushed
 
                 # Up-to-date (no-op)
                 if cloud_ts and cloud_ts != last_synced_utc:
@@ -1275,14 +1283,18 @@ class DriveSyncService:
                     sync_cfg["last_synced_hashes"] = dict(local_hashes)
                     sync_cfg["drive_folder_id"] = folder_id
                     self._save_config(cfg)
+                ledger_res = self._sync_document_drive_ledger()
                 self._conflict_details = None
                 self._state = "idle"
-                return {
+                out_noop: Dict[str, Any] = {
                     "success": True,
                     "action": "noop",
                     "state": "idle",
                     "last_sync_utc": str(sync_cfg.get("last_synced_utc") or cloud_ts),
                 }
+                if ledger_res is not None:
+                    out_noop["ledger_sync"] = ledger_res
+                return out_noop
             except Exception as exc:
                 self._state = "error"
                 self._last_error = str(exc)
@@ -1293,6 +1305,19 @@ class DriveSyncService:
                     "state": "error",
                     "error": self._last_error,
                 }
+
+    def _sync_document_drive_ledger(self) -> Optional[Dict[str, Any]]:
+        """Reconciles `drive_sync_ledger.json` with `Drive/Soleneth/drive_sync_ledger.json` by timestamp."""
+        sync_fn = getattr(self.oauth_manager, "sync_drive_ledger_with_cloud", None) if self.oauth_manager is not None else None
+        if not callable(sync_fn):
+            return None
+        try:
+            ledger_path = os.path.join(self._user_data_dir, "data", "drive_sync_ledger.json")
+            res = sync_fn(ledger_path=ledger_path)
+            return dict(res) if isinstance(res, dict) else None
+        except Exception as exc:
+            logger.warning("[SYNC] Document Drive ledger sync failed: %s", exc)
+            return {"success": False, "action": "error", "error": str(exc)}
 
     def resolve_conflict(self, resolution: str) -> Dict[str, Any]:
         """Resolves a pending sync conflict using `'keep_local'` or `'keep_cloud'`."""

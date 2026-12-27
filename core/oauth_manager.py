@@ -3633,6 +3633,282 @@ class OAuthManager:
             logger.error(f"[OAUTH] Google Sheets Drive upload failed: {e}")
             return {"status": "error", "success": False, "local_file_path": abs_path, "error": f"Google Sheets upload failed: {e}"}
 
+    def remove_file_from_google_drive(self, file_id: str, *, permanent: bool = False) -> Dict[str, Any]:
+        """
+        Removes a Soleneth-synced file from Google Drive (moves to Drive Trash by default,
+        or permanently deletes when `permanent=True`). Leaves local files untouched.
+        """
+        clean_id = str(file_id or "").strip()
+        if not clean_id:
+            return {"status": "error", "success": False, "error": "Google Drive file_id is required."}
+
+        headers = self._google_headers()
+        if not headers:
+            return {
+                "status": "error",
+                "success": False,
+                "needs_reauth": True,
+                "error": "Google account is not connected or access token expired.",
+            }
+
+        try:
+            url = f"https://www.googleapis.com/drive/v3/files/{clean_id}"
+            if permanent:
+                r = requests.delete(url, headers=headers, timeout=30)
+            else:
+                r = requests.patch(
+                    url,
+                    headers={**headers, "Content-Type": "application/json; charset=UTF-8"},
+                    params={"fields": "id,name,trashed"},
+                    json={"trashed": True},
+                    timeout=30,
+                )
+
+            if r.status_code == 404:
+                return {
+                    "status": "success",
+                    "success": True,
+                    "file_id": clean_id,
+                    "already_missing": True,
+                    "trashed": False,
+                    "message": "File was already removed from Google Drive.",
+                }
+
+            if r.status_code in (401, 403):
+                err_text = r.text[:400]
+                err_low = err_text.lower()
+                needs_reauth = any(
+                    k in err_low for k in ("insufficient", "scope", "permission", "unauthorized", "invalid_grant")
+                )
+                return {
+                    "status": "error",
+                    "success": False,
+                    "needs_reauth": needs_reauth,
+                    "http_status": r.status_code,
+                    "error": f"Google Drive permission error ({r.status_code}): {err_text}",
+                }
+
+            if not r.ok:
+                return {
+                    "status": "error",
+                    "success": False,
+                    "http_status": r.status_code,
+                    "error": f"Failed to remove file from Google Drive ({r.status_code}): {r.text[:350]}",
+                }
+
+            verb = "Permanently deleted" if permanent else "Moved to Trash"
+            logger.info(f"[OAUTH] {verb} Google Drive file id={clean_id}")
+            return {
+                "status": "success",
+                "success": True,
+                "file_id": clean_id,
+                "already_missing": False,
+                "trashed": not permanent,
+                "message": "Removed file from Google Drive.",
+            }
+        except Exception as e:
+            logger.error(f"[OAUTH] Failed removing Google Drive file '{clean_id}': {e}")
+            return {
+                "status": "error",
+                "success": False,
+                "error": f"Failed to remove file from Google Drive: {e}",
+            }
+
+    def sync_drive_ledger_with_cloud(
+        self,
+        *,
+        force_push: bool = False,
+        ledger_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Synchronizes `drive_sync_ledger.json` directly in the root `Drive/Soleneth/` folder,
+        comparing timestamps so multiple PCs always adopt the newest ledger as Source of Truth.
+        """
+        from core.document_viewer import (
+            DRIVE_SYNC_LEDGER_FILENAME,
+            _utc_iso_from_ts,
+            get_drive_sync_ledger_envelope,
+            parse_drive_sync_ledger_payload,
+            reconcile_drive_sync_ledger_envelopes,
+            save_drive_sync_ledger_envelope,
+        )
+
+        headers = self._google_headers()
+        if not headers:
+            return {
+                "success": False,
+                "skipped": True,
+                "action": "skipped",
+                "reason": "not_connected",
+            }
+
+        soleneth_folder_id = self._ensure_drive_folder_path(["Soleneth"], headers)
+        if not soleneth_folder_id:
+            return {
+                "success": False,
+                "action": "error",
+                "error": "Could not locate or create 'Soleneth' root folder in Google Drive.",
+            }
+
+        drive_path = f"Soleneth/{DRIVE_SYNC_LEDGER_FILENAME}"
+
+        def _upload_ledger(envelope_dict: Dict[str, Any], existing_id: Optional[str]) -> Tuple[requests.Response, str]:
+            raw_bytes = json.dumps(envelope_dict, indent=2, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            if existing_id:
+                r_up = requests.patch(
+                    f"https://www.googleapis.com/upload/drive/v3/files/{existing_id}",
+                    headers={**headers, "Content-Type": "application/json; charset=UTF-8"},
+                    params={"uploadType": "media", "fields": "id,name,modifiedTime"},
+                    data=raw_bytes,
+                    timeout=30,
+                )
+            else:
+                boundary = f"soleneth_ledger_{secrets.token_hex(12)}"
+                meta_json = json.dumps(
+                    {"name": DRIVE_SYNC_LEDGER_FILENAME, "parents": [soleneth_folder_id]},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                body = (
+                    f"--{boundary}\r\n"
+                    f"Content-Type: application/json; charset=UTF-8\r\n\r\n"
+                ).encode("utf-8") + meta_json + (
+                    f"\r\n--{boundary}\r\n"
+                    f"Content-Type: application/json; charset=UTF-8\r\n\r\n"
+                ).encode("utf-8") + raw_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+                r_up = requests.post(
+                    "https://www.googleapis.com/upload/drive/v3/files",
+                    headers={**headers, "Content-Type": f"multipart/related; boundary={boundary}"},
+                    params={"uploadType": "multipart", "fields": "id,name,modifiedTime"},
+                    data=body,
+                    timeout=30,
+                )
+            new_id = str(existing_id or "")
+            if r_up.ok and r_up.content:
+                try:
+                    new_id = str((r_up.json() or {}).get("id") or new_id).strip()
+                except Exception:
+                    pass
+            return r_up, new_id
+
+        try:
+            escaped_name = DRIVE_SYNC_LEDGER_FILENAME.replace("\\", "\\\\").replace("'", "\\'")
+            escaped_folder = str(soleneth_folder_id).replace("\\", "\\\\").replace("'", "\\'")
+            q = f"name = '{escaped_name}' and '{escaped_folder}' in parents and trashed = false"
+            r_list = requests.get(
+                "https://www.googleapis.com/drive/v3/files",
+                headers=headers,
+                params={
+                    "q": q,
+                    "orderBy": "modifiedTime desc",
+                    "pageSize": 1,
+                    "fields": "files(id,name,modifiedTime)",
+                },
+                timeout=20,
+            )
+            remote_id: Optional[str] = None
+            if r_list.ok and r_list.content:
+                files = (r_list.json() or {}).get("files") or []
+                if files and isinstance(files[0], dict) and files[0].get("id"):
+                    remote_id = str(files[0]["id"]).strip() or None
+
+            local_env = get_drive_sync_ledger_envelope(ledger_path=ledger_path)
+
+            if force_push:
+                if float(local_env.get("updated_at") or 0.0) <= 0.0:
+                    now = time.time()
+                    local_env["updated_at"] = now
+                    local_env["updated_at_utc"] = _utc_iso_from_ts(now)
+                    local_env = save_drive_sync_ledger_envelope(local_env, ledger_path=ledger_path)
+                r_up, out_id = _upload_ledger(local_env, remote_id)
+                if not r_up.ok:
+                    return {
+                        "success": False,
+                        "action": "error",
+                        "http_status": r_up.status_code,
+                        "error": f"Failed uploading {drive_path} ({r_up.status_code}): {r_up.text[:300]}",
+                    }
+                logger.info(f"[OAUTH] Pushed {drive_path} (id={out_id}, entries={len(local_env['entries'])})")
+                return {
+                    "success": True,
+                    "action": "pushed",
+                    "file_id": out_id,
+                    "drive_path": drive_path,
+                    "updated_at": local_env["updated_at"],
+                    "updated_at_utc": local_env["updated_at_utc"],
+                    "entry_count": len(local_env["entries"]),
+                }
+
+            remote_env: Optional[Dict[str, Any]] = None
+            if remote_id:
+                r_dl = requests.get(
+                    f"https://www.googleapis.com/drive/v3/files/{remote_id}",
+                    headers=headers,
+                    params={"alt": "media"},
+                    timeout=20,
+                )
+                if r_dl.status_code == 404:
+                    remote_id = None
+                    remote_env = None
+                elif r_dl.ok:
+                    remote_env = parse_drive_sync_ledger_payload(r_dl.content)
+                else:
+                    return {
+                        "success": False,
+                        "action": "error",
+                        "http_status": r_dl.status_code,
+                        "error": f"Failed downloading {drive_path} ({r_dl.status_code}): {r_dl.text[:300]}",
+                    }
+
+            action, chosen_env = reconcile_drive_sync_ledger_envelopes(local_env, remote_env)
+            if action == "pull":
+                saved = save_drive_sync_ledger_envelope(chosen_env, ledger_path=ledger_path)
+                logger.info(f"[OAUTH] Pulled newer {drive_path} (entries={len(saved['entries'])})")
+                return {
+                    "success": True,
+                    "action": "pulled",
+                    "file_id": remote_id or "",
+                    "drive_path": drive_path,
+                    "updated_at": saved["updated_at"],
+                    "updated_at_utc": saved["updated_at_utc"],
+                    "entry_count": len(saved["entries"]),
+                }
+            if action == "push":
+                r_up, out_id = _upload_ledger(chosen_env, remote_id)
+                if not r_up.ok:
+                    return {
+                        "success": False,
+                        "action": "error",
+                        "http_status": r_up.status_code,
+                        "error": f"Failed uploading {drive_path} ({r_up.status_code}): {r_up.text[:300]}",
+                    }
+                logger.info(f"[OAUTH] Pushed {drive_path} (id={out_id}, entries={len(chosen_env['entries'])})")
+                return {
+                    "success": True,
+                    "action": "pushed",
+                    "file_id": out_id,
+                    "drive_path": drive_path,
+                    "updated_at": chosen_env["updated_at"],
+                    "updated_at_utc": chosen_env["updated_at_utc"],
+                    "entry_count": len(chosen_env["entries"]),
+                }
+
+            return {
+                "success": True,
+                "action": "noop",
+                "file_id": remote_id or "",
+                "drive_path": drive_path,
+                "updated_at": chosen_env["updated_at"],
+                "updated_at_utc": chosen_env["updated_at_utc"],
+                "entry_count": len(chosen_env["entries"]),
+            }
+        except Exception as e:
+            logger.warning(f"[OAUTH] Failed syncing {drive_path}: {e}")
+            return {
+                "success": False,
+                "action": "error",
+                "error": str(e),
+            }
+
 
 # Singleton accessor for engine, tools, and GUI bridge
 _GLOBAL_OAUTH_MANAGER: Optional[OAuthManager] = None

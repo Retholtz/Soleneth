@@ -5690,10 +5690,13 @@ class GuiBridge:
     def delete_document(self, category: str, filename: str) -> dict:
         """Deletes a saved document strictly inside data/<category>/."""
         try:
-            from core.document_viewer import delete_document_file, normalize_category
+            from core.document_viewer import delete_document_file, get_drive_sync_entry, normalize_category
             cat = normalize_category(category)
+            had_drive_entry = get_drive_sync_entry(cat, os.path.basename(str(filename or "").strip())) is not None
             res = delete_document_file(cat, filename)
             if res.get("status") == "success":
+                if had_drive_entry:
+                    self._sync_doc_drive_ledger_safe(force_push=True, background=True)
                 return {"success": True, "category": cat, "result": res}
             return {"success": False, "error": res.get("message", "Document not found.")}
         except Exception as e:
@@ -5703,15 +5706,18 @@ class GuiBridge:
     def rename_document(self, category: str, filename: str, new_title: str) -> dict:
         """Renames a saved document and updates its display title (and H1 heading for dossiers)."""
         try:
-            from core.document_viewer import rename_document_file, normalize_category
+            from core.document_viewer import get_drive_sync_entry, normalize_category, rename_document_file
             cat = normalize_category(category)
             res = rename_document_file(cat, filename, new_title)
             if res.get("status") == "success":
+                new_fn = res.get("new_filename")
+                if new_fn and get_drive_sync_entry(cat, new_fn) is not None:
+                    self._sync_doc_drive_ledger_safe(force_push=True, background=True)
                 return {
                     "success": True,
                     "category": cat,
                     "old_filename": res.get("old_filename"),
-                    "new_filename": res.get("new_filename"),
+                    "new_filename": new_fn,
                     "title": res.get("title"),
                 }
             return {"success": False, "error": res.get("message", "Could not rename document.")}
@@ -5828,6 +5834,26 @@ class GuiBridge:
             logger.error(f"[BRIDGE ERROR] copy_document_rich_html({category}, {filename}): {e}")
             return {"success": False, "error": str(e)}
 
+    def _sync_doc_drive_ledger_safe(self, *, force_push: bool = False, background: bool = False) -> Optional[dict]:
+        """Safely reconciles or pushes `Drive/Soleneth/drive_sync_ledger.json` via OAuthManager."""
+        oauth_mgr = getattr(self, "_oauth_mgr", None)
+        sync_fn = getattr(oauth_mgr, "sync_drive_ledger_with_cloud", None) if oauth_mgr is not None else None
+        if not callable(sync_fn):
+            return None
+
+        def _run() -> Optional[dict]:
+            try:
+                res = sync_fn(force_push=force_push)
+                return dict(res) if isinstance(res, dict) else None
+            except Exception as exc:
+                logger.debug(f"[BRIDGE] Drive ledger sync skipped: {exc}")
+                return None
+
+        if background:
+            threading.Thread(target=_run, name="DriveLedgerSync", daemon=True).start()
+            return None
+        return _run()
+
     def sync_document_to_drive(
         self,
         category: str,
@@ -5862,6 +5888,7 @@ class GuiBridge:
             clean_title = _clean_title_from_filename(base_name)
             proj = str(project_name or "").strip()
             open_browser = bool(open_in_browser)
+            self._sync_doc_drive_ledger_safe(force_push=False)
             existing_entry = get_drive_sync_entry(cat, base_name)
             existing_file_id = str((existing_entry or {}).get("drive_file_id") or "").strip()
 
@@ -5872,6 +5899,7 @@ class GuiBridge:
                     open_in_browser=open_browser,
                     project_name=proj,
                     existing_file_id=existing_file_id,
+                    sync_ledger=False,
                 )
             elif cat == "xlsx":
                 res = upload_xlsx_to_google_sheets(
@@ -5880,6 +5908,7 @@ class GuiBridge:
                     open_in_browser=open_browser,
                     project_name=proj,
                     existing_file_id=existing_file_id,
+                    sync_ledger=False,
                 )
             elif cat == "dossiers":
                 res = upload_docx_to_google_docs(
@@ -5889,6 +5918,7 @@ class GuiBridge:
                     project_name=proj,
                     folder_category="dossiers",
                     existing_file_id=existing_file_id,
+                    sync_ledger=False,
                 )
             else:
                 res = upload_docx_to_google_docs(
@@ -5898,6 +5928,7 @@ class GuiBridge:
                     project_name=proj,
                     folder_category="docs",
                     existing_file_id=existing_file_id,
+                    sync_ledger=False,
                 )
 
             if res.get("success"):
@@ -5919,6 +5950,7 @@ class GuiBridge:
                     drive_title=str(res.get("title") or clean_title),
                     file_path=fpath,
                 )
+                self._sync_doc_drive_ledger_safe(force_push=True)
                 return {
                     "success": True,
                     "file_id": file_id,
@@ -5937,6 +5969,54 @@ class GuiBridge:
             }
         except Exception as e:
             logger.error(f"[BRIDGE ERROR] sync_document_to_drive({category}, {filename}): {e}")
+            return {"success": False, "error": str(e)}
+
+    def remove_document_from_drive(self, category: str, filename: str) -> dict:
+        """
+        Removes the synced copy of a document from Google Drive (moves to Drive Trash),
+        keeps the local copy on disk, deletes its ledger entry, and pushes the updated
+        timestamped ledger to `Drive/Soleneth/drive_sync_ledger.json`.
+        """
+        try:
+            from core.document_viewer import (
+                get_drive_sync_entry,
+                normalize_category,
+                remove_drive_sync_entry,
+                safe_document_path,
+            )
+
+            cat = normalize_category(category)
+            fpath = safe_document_path(cat, filename)
+            if not fpath or not os.path.isfile(fpath):
+                return {"success": False, "error": f"Document not found: {filename}"}
+
+            base_name = os.path.basename(fpath)
+            self._sync_doc_drive_ledger_safe(force_push=False)
+            existing_entry = get_drive_sync_entry(cat, base_name)
+            drive_file_id = str((existing_entry or {}).get("drive_file_id") or "").strip()
+            if not drive_file_id:
+                return {"success": False, "error": "This document is not currently synced to Google Drive."}
+
+            res = self._oauth_mgr.remove_file_from_google_drive(drive_file_id)
+            if res.get("success"):
+                remove_drive_sync_entry(cat, base_name)
+                self._sync_doc_drive_ledger_safe(force_push=True)
+                return {
+                    "success": True,
+                    "removed": True,
+                    "already_missing": bool(res.get("already_missing", False)),
+                    "file_id": drive_file_id,
+                    "drive_synced": False,
+                    "drive_sync_state": "unsynced",
+                    "message": res.get("message", "Removed from Google Drive."),
+                }
+            return {
+                "success": False,
+                "error": res.get("error") or "Failed to remove document from Google Drive.",
+                "needs_reauth": bool(res.get("needs_reauth", False)),
+            }
+        except Exception as e:
+            logger.error(f"[BRIDGE ERROR] remove_document_from_drive({category}, {filename}): {e}")
             return {"success": False, "error": str(e)}
 
     # --- GAMES SUBSYSTEM BRIDGES ---
@@ -9078,6 +9158,8 @@ class GuiBridge:
         """Runs an immediate conflict-safe incremental sync with Google Drive."""
         try:
             res = self._get_sync_service().sync_now()
+            if isinstance(res, dict) and (res.get("ledger_sync") or {}).get("action") == "pulled":
+                self._on_engine_event("documents_updated", {"source": "drive_ledger_sync"})
             self._on_engine_event("drive_sync_status", self.get_drive_sync_status())
             return res
         except Exception as e:
@@ -9087,6 +9169,8 @@ class GuiBridge:
         """Resolves a pending sync conflict using `'keep_local'` or `'keep_cloud'`."""
         try:
             res = self._get_sync_service().resolve_conflict(str(resolution or ""))
+            if isinstance(res, dict) and (res.get("ledger_sync") or {}).get("action") == "pulled":
+                self._on_engine_event("documents_updated", {"source": "drive_ledger_sync"})
             self._on_engine_event("drive_sync_status", self.get_drive_sync_status())
             return res
         except Exception as e:
