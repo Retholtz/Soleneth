@@ -4221,11 +4221,21 @@
       <!-- TAB 3: USER PREFERENCES & KNOWLEDGE MEMORY                     -->
       <!-- ============================================================= -->
       <section id="tab-preferences" class="tab-pane hidden" tabindex="0">
+        <div class="settings-toolbar">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">Click any section header to expand or collapse preference groups.</span>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <button type="button" id="btnPreferencesExpandAll" class="hud-btn-ghost sm">EXPAND ALL</button>
+            <button type="button" id="btnPreferencesCollapseAll" class="hud-btn-ghost sm">COLLAPSE ALL</button>
+          </div>
+        </div>
         
         <!-- Card: User Identity & Callsign -->
-        <div class="hud-card">
-          <div class="card-header">
-            <span class="card-title">USER IDENTITY & CALLSIGN</span>
+        <div class="hud-card settings-accordion" data-settings-section="pref_identity">
+          <div class="card-header" role="button" tabindex="0" aria-expanded="true">
+            <div class="settings-title-wrap">
+              <span class="settings-accordion-chevron">▾</span>
+              <span class="card-title">USER IDENTITY & CALLSIGN</span>
+            </div>
             <span class="card-tag secure">PERSONALIZATION</span>
           </div>
           <div class="card-body">
@@ -4261,9 +4271,12 @@
         </div>
 
         <!-- Card: Proactive Briefing Notification Preferences -->
-        <div class="hud-card">
-          <div class="card-header">
-            <span class="card-title">PROACTIVE BRIEFINGS & NOTIFICATION PREFERENCES</span>
+        <div class="hud-card settings-accordion collapsed" data-settings-section="pref_briefings">
+          <div class="card-header" role="button" tabindex="0" aria-expanded="false">
+            <div class="settings-title-wrap">
+              <span class="settings-accordion-chevron">▾</span>
+              <span class="card-title">PROACTIVE BRIEFINGS & NOTIFICATION PREFERENCES</span>
+            </div>
             <span class="card-tag secure">STARTUP INTELLIGENCE</span>
           </div>
           <div class="card-body">
@@ -4356,9 +4369,12 @@
         </div>
 
         <!-- Card: Stored User Facts & Long-Term Memory Profile -->
-        <div class="hud-card">
-          <div class="card-header">
-            <span class="card-title">STORED USER KNOWLEDGE & PROFILE MEMORY</span>
+        <div class="hud-card settings-accordion collapsed" data-settings-section="pref_facts">
+          <div class="card-header" role="button" tabindex="0" aria-expanded="false">
+            <div class="settings-title-wrap">
+              <span class="settings-accordion-chevron">▾</span>
+              <span class="card-title">STORED USER KNOWLEDGE & PROFILE MEMORY</span>
+            </div>
             <div class="card-header-actions">
               <span id="factsCountBadge" class="card-tag">0 FACTS</span>
             </div>
@@ -4458,9 +4474,12 @@
         </div>
 
         <!-- Card: Custom Lexicon & Phonetic Dictionary -->
-        <div class="hud-card">
-          <div class="card-header">
-            <span class="card-title">CUSTOM LEXICON & PHONETIC DICTIONARY</span>
+        <div class="hud-card settings-accordion collapsed" data-settings-section="pref_dictionary">
+          <div class="card-header" role="button" tabindex="0" aria-expanded="false">
+            <div class="settings-title-wrap">
+              <span class="settings-accordion-chevron">▾</span>
+              <span class="card-title">CUSTOM LEXICON & PHONETIC DICTIONARY</span>
+            </div>
             <div class="card-header-actions">
               <span id="dictCountBadge" class="card-tag">0 WORDS</span>
             </div>
@@ -4552,10 +4571,20 @@
       <!-- TAB: USER ACCOUNTS                                            -->
       <!-- ============================================================= -->
       <section id="tab-accounts" class="tab-pane hidden" tabindex="0">
+        <div class="settings-toolbar">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">Click any section header to expand or collapse account groups.</span>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <button type="button" id="btnAccountsExpandAll" class="hud-btn-ghost sm">EXPAND ALL</button>
+            <button type="button" id="btnAccountsCollapseAll" class="hud-btn-ghost sm">COLLAPSE ALL</button>
+          </div>
+        </div>
         <!-- CONNECTED EMAIL & CALENDAR ACCOUNTS -->
-          <div class="settings-card hud-card" id="connectedAccountsCard" style="margin-top: 16px;">
-            <div class="settings-card-header card-header">
-              <h3 class="card-title">CONNECTED EMAIL &amp; CALENDAR ACCOUNTS</h3>
+          <div class="settings-card hud-card settings-accordion" id="connectedAccountsCard" data-settings-section="acct_email">
+            <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="true">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <h3 class="card-title">CONNECTED EMAIL &amp; CALENDAR ACCOUNTS</h3>
+              </div>
               <span class="card-tag">DPAPI VAULT</span>
             </div>
             <div class="card-body">
@@ -4700,9 +4729,12 @@
           </div>
 
           <!-- CONNECTED GAMING ACCOUNTS (VALVE STEAM) -->
-          <div class="settings-card hud-card" id="connectedGamingCard" style="margin-top: 16px;">
-            <div class="settings-card-header card-header">
-              <h3 class="card-title">CONNECTED GAMING ACCOUNTS</h3>
+          <div class="settings-card hud-card settings-accordion collapsed" id="connectedGamingCard" data-settings-section="acct_gaming">
+            <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <h3 class="card-title">CONNECTED GAMING ACCOUNTS</h3>
+              </div>
               <span class="card-tag">VALVE STEAMWORKS</span>
             </div>
             <div class="card-body">
@@ -4777,9 +4809,12 @@
           </div>
 
           <!-- CONNECTED CHAT & NOTIFICATIONS (DISCORD & UNIVERSAL DESKTOP WATCHER) -->
-          <div class="settings-card hud-card" id="connectedDiscordCard" style="margin-top: 16px;">
-            <div class="settings-card-header card-header">
-              <h3 class="card-title">DISCORD &amp; DESKTOP NOTIFICATIONS</h3>
+          <div class="settings-card hud-card settings-accordion collapsed" id="connectedDiscordCard" data-settings-section="acct_discord">
+            <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <h3 class="card-title">DISCORD &amp; DESKTOP NOTIFICATIONS</h3>
+              </div>
               <span class="card-tag">WINRT LISTENER</span>
             </div>
             <div class="card-body">
@@ -4879,9 +4914,12 @@
           </div>
 
           <!-- LIVE STREAMING & BROADCASTER WATCHLIST (TWITCH & YOUTUBE) -->
-          <div class="settings-card hud-card" id="connectedStreamingCard" style="margin-top: 16px;">
-            <div class="settings-card-header card-header">
-              <h3 class="card-title">LIVE STREAMING &amp; BROADCASTER WATCHLIST</h3>
+          <div class="settings-card hud-card settings-accordion collapsed" id="connectedStreamingCard" data-settings-section="acct_streaming">
+            <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <h3 class="card-title">LIVE STREAMING &amp; BROADCASTER WATCHLIST</h3>
+              </div>
               <span class="card-tag">TWITCH &amp; YOUTUBE</span>
             </div>
             <div class="card-body">
@@ -5020,9 +5058,10 @@
           </div>
 
           <!-- INSTANT REPLAY CAPTURE ("SOLENETH, CLIP THAT!") -->
-          <div class="settings-card hud-card" id="replayCaptureCard" style="margin-top: 16px;">
-            <div class="card-header-row">
-              <div class="card-title-group">
+          <div class="settings-card hud-card settings-accordion collapsed" id="replayCaptureCard" data-settings-section="acct_replay">
+            <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
                 <span class="card-icon">🎬</span>
                 <h3 class="card-title">INSTANT REPLAY CAPTURE ("SOLENETH, CLIP THAT!")</h3>
               </div>
@@ -5091,9 +5130,12 @@
           </div>
 
           <!-- CARD: PHONE / TABLET COMPANION DECK (LAN PWA) -->
-          <div class="settings-card hud-card" id="companionDeckCard" style="margin-top: 16px;">
-            <div class="settings-card-header card-header">
-              <h3 class="card-title">PHONE / TABLET COMPANION DECK</h3>
+          <div class="settings-card hud-card settings-accordion collapsed" id="companionDeckCard" data-settings-section="acct_companion">
+            <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <h3 class="card-title">PHONE / TABLET COMPANION DECK</h3>
+              </div>
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                 <button type="button" id="btn-open-companion-setup" class="hud-btn-secondary sm setup-helper-trigger-btn" title="Open the Phone / Tablet Companion Setup Wizard">✨ Setup Helper</button>
                 <span id="companion-connected-badge" class="step-status-pill pending">0 devices connected</span>
@@ -5268,9 +5310,12 @@
           </div>
 
         <!-- STREAMING MUSIC & VIDEO ACCOUNTS (IN-APP PLAYER) -->
-        <div class="settings-card hud-card" id="streamingAccountsCard" style="margin-top: 16px;">
-          <div class="settings-card-header card-header">
-            <h3 class="card-title">STREAMING MUSIC &amp; VIDEO ACCOUNTS</h3>
+        <div class="settings-card hud-card settings-accordion collapsed" id="streamingAccountsCard" data-settings-section="acct_media">
+          <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="false">
+            <div class="settings-title-wrap">
+              <span class="settings-accordion-chevron">▾</span>
+              <h3 class="card-title">STREAMING MUSIC &amp; VIDEO ACCOUNTS</h3>
+            </div>
             <span class="card-tag">IN-APP PLAYER</span>
           </div>
           <div class="card-body">

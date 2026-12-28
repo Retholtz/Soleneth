@@ -3384,6 +3384,7 @@ function _writeSettingsAccordionState(state) {
 function wireSettingsAccordions() {
   if (typeof document === 'undefined') return;
   const saved = _readSettingsAccordionState();
+  const DEFAULT_OPEN_SECTIONS = new Set(['identity', 'pref_identity', 'acct_email']);
 
   const applySectionState = (el, isOpen) => {
     if (!el) return;
@@ -3405,7 +3406,7 @@ function wireSettingsAccordions() {
     if (Object.prototype.hasOwnProperty.call(saved, key)) {
       isOpen = Boolean(saved[key]);
     } else {
-      isOpen = key === 'identity';
+      isOpen = DEFAULT_OPEN_SECTIONS.has(key);
     }
     applySectionState(sec, isOpen);
 
@@ -3414,49 +3415,74 @@ function wireSettingsAccordions() {
       : sec.querySelector(':scope > .card-header');
     if (header && !header.dataset.wiredAccordion) {
       header.dataset.wiredAccordion = '1';
-      header.addEventListener('click', (e) => {
-        if (e.target && e.target.closest('button, input, select, a, label')) return;
+      const toggleSection = () => {
         const nextOpen = sec.classList.contains('collapsed');
         applySectionState(sec, nextOpen);
         const st = _readSettingsAccordionState();
         st[key] = nextOpen;
         _writeSettingsAccordionState(st);
+      };
+      header.addEventListener('click', (e) => {
+        if (e.target && e.target.closest('button, input, select, textarea, a, label')) return;
+        toggleSection();
+      });
+      header.addEventListener('keydown', (e) => {
+        if (e.target && e.target !== header && e.target.closest('button, input, select, textarea, a, label')) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          toggleSection();
+        }
       });
     }
   });
 
-  const btnExpandAll = document.getElementById('btnSettingsExpandAll');
-  if (btnExpandAll && !btnExpandAll.dataset.wiredAccordion) {
-    btnExpandAll.dataset.wiredAccordion = '1';
-    btnExpandAll.addEventListener('click', () => {
-      const st = _readSettingsAccordionState();
-      document.querySelectorAll('.settings-accordion[data-settings-section]').forEach((sec) => {
-        const key = sec.dataset.settingsSection;
-        applySectionState(sec, true);
-        if (key) st[key] = true;
-      });
-      // Keep nested VR accordion collapsed unless already open so double-collapse UX holds
-      const vrNested = document.getElementById('settings-vr-accordion');
-      if (vrNested && vrNested.classList.contains('collapsed')) {
-        st['hud_vr'] = false;
-      }
-      _writeSettingsAccordionState(st);
-    });
-  }
+  const wireTabAccordionButtons = (tabId, expandBtnId, collapseBtnId, opts = {}) => {
+    const root = document.getElementById(tabId) || document;
+    const preserveCollapsedNestedIds = Array.isArray(opts.preserveCollapsedNestedIds)
+      ? opts.preserveCollapsedNestedIds
+      : [];
 
-  const btnCollapseAll = document.getElementById('btnSettingsCollapseAll');
-  if (btnCollapseAll && !btnCollapseAll.dataset.wiredAccordion) {
-    btnCollapseAll.dataset.wiredAccordion = '1';
-    btnCollapseAll.addEventListener('click', () => {
-      const st = _readSettingsAccordionState();
-      document.querySelectorAll('.settings-accordion[data-settings-section], .settings-nested-accordion[data-settings-section]').forEach((sec) => {
-        const key = sec.dataset.settingsSection;
-        applySectionState(sec, false);
-        if (key) st[key] = false;
+    const btnExpandAll = document.getElementById(expandBtnId);
+    if (btnExpandAll && !btnExpandAll.dataset.wiredAccordion) {
+      btnExpandAll.dataset.wiredAccordion = '1';
+      btnExpandAll.addEventListener('click', () => {
+        const st = _readSettingsAccordionState();
+        root.querySelectorAll('.settings-accordion[data-settings-section]').forEach((sec) => {
+          const key = sec.dataset.settingsSection;
+          applySectionState(sec, true);
+          if (key) st[key] = true;
+        });
+        // Keep nested accordions collapsed unless already open so double-collapse UX holds
+        preserveCollapsedNestedIds.forEach((nestedId) => {
+          const nested = document.getElementById(nestedId);
+          if (nested && nested.classList.contains('collapsed') && nested.dataset.settingsSection) {
+            st[nested.dataset.settingsSection] = false;
+          }
+        });
+        _writeSettingsAccordionState(st);
       });
-      _writeSettingsAccordionState(st);
-    });
-  }
+    }
+
+    const btnCollapseAll = document.getElementById(collapseBtnId);
+    if (btnCollapseAll && !btnCollapseAll.dataset.wiredAccordion) {
+      btnCollapseAll.dataset.wiredAccordion = '1';
+      btnCollapseAll.addEventListener('click', () => {
+        const st = _readSettingsAccordionState();
+        root.querySelectorAll('.settings-accordion[data-settings-section], .settings-nested-accordion[data-settings-section]').forEach((sec) => {
+          const key = sec.dataset.settingsSection;
+          applySectionState(sec, false);
+          if (key) st[key] = false;
+        });
+        _writeSettingsAccordionState(st);
+      });
+    }
+  };
+
+  wireTabAccordionButtons('tab-settings', 'btnSettingsExpandAll', 'btnSettingsCollapseAll', {
+    preserveCollapsedNestedIds: ['settings-vr-accordion'],
+  });
+  wireTabAccordionButtons('tab-preferences', 'btnPreferencesExpandAll', 'btnPreferencesCollapseAll');
+  wireTabAccordionButtons('tab-accounts', 'btnAccountsExpandAll', 'btnAccountsCollapseAll');
 }
 
 // =========================================================================
