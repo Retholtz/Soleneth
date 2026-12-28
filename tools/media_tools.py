@@ -84,10 +84,11 @@ def register_media_tools(dispatcher, service: MediaControllerService, in_app_ser
             return await asyncio.to_thread(in_app_service.play_query, clean_q, svc)
 
         # 2. Automatic browser fallback for unconfigured services
+        radio_only = in_app_service.is_radio_audio_only() if in_app_service is not None else True
         video_id = None
         if svc in ("youtube_music", "youtube"):
             prefer_music = svc != "youtube"
-            resolved = await asyncio.to_thread(resolve_youtube_target, clean_q, prefer_music)
+            resolved = await asyncio.to_thread(resolve_youtube_target, clean_q, prefer_music, radio_only and prefer_music)
             video_id = resolved.get("video_id")
             target_url = resolved.get("url") or (
                 f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(clean_q)}"
@@ -95,7 +96,11 @@ def register_media_tools(dispatcher, service: MediaControllerService, in_app_ser
                 else f"https://music.youtube.com/search?q={urllib.parse.quote_plus(clean_q)}"
             )
         elif svc == "spotify":
-            target_url = f"https://open.spotify.com/search/{urllib.parse.quote(clean_q)}"
+            target_url = (
+                f"https://open.spotify.com/search/{urllib.parse.quote(clean_q)}/tracks"
+                if radio_only
+                else f"https://open.spotify.com/search/{urllib.parse.quote(clean_q)}"
+            )
         elif svc == "pandora":
             target_url = (
                 f"https://www.pandora.com/search/{urllib.parse.quote(clean_q)}/all"

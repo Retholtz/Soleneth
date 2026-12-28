@@ -28,10 +28,60 @@ class TestStreamingDefaultsAndClassification(unittest.TestCase):
     def test_default_services_are_all_disabled_for_browser_fallback(self):
         streaming = DEFAULT_SETTINGS["integrations"]["media_controller"]["in_app_streaming"]
         self.assertEqual(streaming["default_service"], "youtube_music")
+        self.assertTrue(streaming["radio_audio_only"])
         for key in SERVICE_ORDER:
             self.assertIn(key, streaming["services"])
             self.assertFalse(streaming["services"][key]["enabled"])
             self.assertFalse(streaming["services"][key]["signed_in"])
+
+    def test_radio_audio_only_setting_and_resolver(self):
+        from core.in_app_media_service import resolve_youtube_target
+
+        # Legacy settings missing the key default to True
+        legacy_settings = {"integrations": {"media_controller": {"in_app_streaming": {"services": {}}}}}
+        in_app = InAppMediaService(settings=legacy_settings)
+        self.assertTrue(in_app.is_radio_audio_only())
+        self.assertTrue(in_app.get_accounts_status()["radio_audio_only"])
+
+        with patch.object(in_app, "_persist_settings") as mock_persist:
+            res_off = in_app.set_radio_audio_only(False)
+            self.assertTrue(res_off["success"])
+            self.assertFalse(res_off["radio_audio_only"])
+            self.assertFalse(in_app.is_radio_audio_only())
+            res_on = in_app.set_radio_audio_only(True)
+            self.assertTrue(res_on["radio_audio_only"])
+            self.assertEqual(mock_persist.call_count, 2)
+
+        # Radio/Audio-Only ON prefers MUSIC_VIDEO_TYPE_ATV over MUSIC_VIDEO_TYPE_OMV
+        fake_post = MagicMock()
+        fake_post.ok = True
+        fake_post.text = (
+            '{"videoId":"omv12345678","musicVideoType":"MUSIC_VIDEO_TYPE_OMV"}'
+            '{"videoId":"atv98765432","musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}'
+        )
+        with patch("core.in_app_media_service.requests.post", return_value=fake_post) as mock_post, \
+             patch("core.in_app_media_service.requests.get") as mock_get:
+            r_on = resolve_youtube_target("Sting", prefer_music=True, radio_audio_only=True)
+        self.assertEqual(r_on["video_id"], "atv98765432")
+        self.assertTrue(r_on["is_mix"])
+        self.assertTrue(r_on["audio_only"])
+        self.assertEqual(r_on["url"], "https://music.youtube.com/watch?v=atv98765432&list=RDAMVMatv98765432")
+        mock_post.assert_called_once()
+        mock_get.assert_not_called()
+
+        # Radio/Audio-Only OFF uses standard search and does not force RDAMVM for artist-only query
+        fake_get = MagicMock()
+        fake_get.ok = True
+        fake_get.text = '{"videoId":"vid11111111"}'
+        with patch("core.in_app_media_service.requests.post") as mock_post, \
+             patch("core.in_app_media_service.requests.get", return_value=fake_get) as mock_get:
+            r_off = resolve_youtube_target("Sting", prefer_music=True, radio_audio_only=False)
+        self.assertEqual(r_off["video_id"], "vid11111111")
+        self.assertFalse(r_off["is_mix"])
+        self.assertFalse(r_off["audio_only"])
+        self.assertEqual(r_off["url"], "https://music.youtube.com/watch?v=vid11111111")
+        mock_post.assert_not_called()
+        mock_get.assert_called_once()
 
     def test_classify_media_kind_music_vs_video(self):
         self.assertEqual(classify_media_kind("chrome.exe", "Moonlight - YouTube Music", "", "Video"), "music")

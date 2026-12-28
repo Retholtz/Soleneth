@@ -753,6 +753,12 @@ class GuiBridge:
             return {"success": False, "error": "Streaming media service is not initialized."}
         return svc.set_default_service(service_key)
 
+    def set_streaming_radio_audio_only(self, enabled: bool) -> dict:
+        svc = self._get_in_app_media_service()
+        if svc is None:
+            return {"success": False, "error": "Streaming media service is not initialized."}
+        return svc.set_radio_audio_only(bool(enabled))
+
     def get_media_hub_data(self) -> dict:
         svc = self._get_in_app_media_service()
         if svc is None:

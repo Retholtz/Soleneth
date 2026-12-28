@@ -765,10 +765,67 @@ def _attach_media_webmessage_hook(core_wv2: Any, form: Any, service: Optional["I
         logger.debug(f"[IN-APP MEDIA] Failed attaching WebMessageReceived: {exc}")
 
 
-def resolve_youtube_target(query: str, prefer_music: bool = True) -> Dict[str, Any]:
+def _resolve_ytmusic_audio_song(query: str) -> Optional[str]:
+    """
+    Queries YouTube Music's Songs-only search endpoint (WEB_REMIX) to pick an
+    official studio audio track (MUSIC_VIDEO_TYPE_ATV) and avoid music videos.
+    """
+    clean_q = str(query or "").strip()
+    if not clean_q:
+        return None
+    try:
+        resp = requests.post(
+            "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+            json={
+                "context": {
+                    "client": {
+                        "clientName": "WEB_REMIX",
+                        "clientVersion": "1.20250101.01.00",
+                        "hl": "en",
+                        "gl": "US",
+                    }
+                },
+                "query": clean_q,
+                "params": "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D",
+            },
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                ),
+                "Origin": "https://music.youtube.com",
+                "Referer": "https://music.youtube.com/",
+            },
+            timeout=6,
+        )
+        if not resp.ok or not resp.text:
+            return None
+        text = resp.text
+        pairs = re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"[^\}]{0,300}"musicVideoType":"([A-Z_]+)"', text)
+        omv_ids = {vid for vid, mtype in pairs if mtype == "MUSIC_VIDEO_TYPE_OMV"}
+        for vid, mtype in pairs:
+            if mtype == "MUSIC_VIDEO_TYPE_ATV":
+                return vid
+        for vid in dict.fromkeys(re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', text)):
+            if vid not in omv_ids:
+                return vid
+        return None
+    except Exception as exc:
+        logger.debug(f"[IN-APP MEDIA] YTMusic Songs-only resolve failed for '{clean_q}': {exc}")
+        return None
+
+
+def resolve_youtube_target(
+    query: str,
+    prefer_music: bool = True,
+    radio_audio_only: bool = True,
+) -> Dict[str, Any]:
     """
     Lightweight HTTP resolver (<1s) returning a videoId, optional playlistId,
     and whether the query represents a mood/genre/playlist mix.
+    When prefer_music=True and radio_audio_only=True, queries YouTube Music's
+    Songs-only index first to prefer studio audio tracks (ATV) with a continuous
+    Radio queue (&list=RDAMVM<id>) and avoid music videos.
     """
     clean_q = str(query or "").strip()
     if not clean_q:
@@ -776,8 +833,23 @@ def resolve_youtube_target(query: str, prefer_music: bool = True) -> Dict[str, A
 
     q_lower = clean_q.lower()
     is_mix = any(re.search(rf"\b{re.escape(kw)}\b", q_lower) for kw in _MOOD_KEYWORDS)
+    audio_mode = bool(prefer_music and radio_audio_only)
+
+    if audio_mode:
+        atv_id = _resolve_ytmusic_audio_song(clean_q)
+        if atv_id:
+            return {
+                "video_id": atv_id,
+                "playlist_id": f"RDAMVM{atv_id}",
+                "is_mix": True,
+                "audio_only": True,
+                "url": f"https://music.youtube.com/watch?v={atv_id}&list=RDAMVM{atv_id}",
+            }
+
     search_q = clean_q
-    if prefer_music and not any(tok in q_lower for tok in ("song", "audio", "music", "playlist", "mix")):
+    if audio_mode and not any(tok in q_lower for tok in ("audio", "song", "music", "playlist", "mix")):
+        search_q = f"{clean_q} official audio"
+    elif prefer_music and not any(tok in q_lower for tok in ("song", "audio", "music", "playlist", "mix")):
         search_q = f"{clean_q} song"
 
     try:
@@ -794,7 +866,7 @@ def resolve_youtube_target(query: str, prefer_music: bool = True) -> Dict[str, A
             timeout=6,
         )
         if not resp.ok or not resp.text:
-            return {"video_id": None, "playlist_id": None, "is_mix": is_mix, "url": ""}
+            return {"video_id": None, "playlist_id": None, "is_mix": is_mix or audio_mode, "audio_only": audio_mode, "url": ""}
 
         text = resp.text
         vids = list(dict.fromkeys(re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', text)))
@@ -807,8 +879,11 @@ def resolve_youtube_target(query: str, prefer_music: bool = True) -> Dict[str, A
                 playlist_id = pids[0]
 
         if prefer_music:
-            if video_id and is_mix:
+            if video_id and (is_mix or audio_mode):
                 target_url = f"https://music.youtube.com/watch?v={video_id}&list=RDAMVM{video_id}"
+                if audio_mode:
+                    playlist_id = f"RDAMVM{video_id}"
+                    is_mix = True
             elif video_id:
                 target_url = f"https://music.youtube.com/watch?v={video_id}"
             elif playlist_id:
@@ -825,11 +900,12 @@ def resolve_youtube_target(query: str, prefer_music: bool = True) -> Dict[str, A
             "video_id": video_id,
             "playlist_id": playlist_id,
             "is_mix": is_mix,
+            "audio_only": audio_mode,
             "url": target_url,
         }
     except Exception as exc:
         logger.debug(f"[IN-APP MEDIA] YouTube resolve failed for '{clean_q}': {exc}")
-        return {"video_id": None, "playlist_id": None, "is_mix": is_mix, "url": ""}
+        return {"video_id": None, "playlist_id": None, "is_mix": is_mix or audio_mode, "audio_only": audio_mode, "url": ""}
 
 
 _PIP_CSS_TEXT = r"""
@@ -929,6 +1005,7 @@ class InAppMediaService:
         media_cfg = integrations.setdefault("media_controller", {})
         streaming_cfg = media_cfg.setdefault("in_app_streaming", {})
         streaming_cfg.setdefault("default_service", "youtube_music")
+        streaming_cfg.setdefault("radio_audio_only", True)
         svcs = streaming_cfg.setdefault("services", {})
         for k in SERVICE_ORDER:
             entry = svcs.setdefault(k, {})
@@ -1307,6 +1384,16 @@ class InAppMediaService:
         val = normalize_service_key(cfg.get("default_service"), default="youtube_music")
         return val if val in STREAMING_SERVICES else "youtube_music"
 
+    def is_radio_audio_only(self) -> bool:
+        cfg = self._ensure_streaming_cfg()
+        return bool(cfg.get("radio_audio_only", True))
+
+    def set_radio_audio_only(self, enabled: bool) -> Dict[str, Any]:
+        cfg = self._ensure_streaming_cfg()
+        cfg["radio_audio_only"] = bool(enabled)
+        self._persist_settings()
+        return {"success": True, **self.get_accounts_status()}
+
     def is_service_enabled(self, service_key: str) -> bool:
         key = normalize_service_key(service_key)
         cfg = self._ensure_streaming_cfg()
@@ -1336,6 +1423,7 @@ class InAppMediaService:
             })
         return {
             "default_service": self.get_default_service(),
+            "radio_audio_only": self.is_radio_audio_only(),
             "services": services_out,
         }
 
@@ -1633,6 +1721,24 @@ class InAppMediaService:
         """
         return bool(self._eval_js(js))
 
+    def _ensure_ytmusic_song_mode_js(self) -> bool:
+        """Flips YouTube Music's Song | Video toggle to Song mode when currently on Video."""
+        js = """
+        (function() {
+            var toggle = document.querySelector('ytmusic-av-toggle');
+            var btn = document.querySelector('ytmusic-av-toggle .song-button, ytmusic-av-toggle button[aria-label*="Song"], #av-id .song-button');
+            if (!btn) return false;
+            var pressed = btn.getAttribute('aria-pressed');
+            var mode = toggle ? (toggle.getAttribute('playback-mode') || '') : '';
+            if (pressed === 'false' || mode === 'OMV_PREFERRED') {
+                btn.click();
+                return true;
+            }
+            return false;
+        })();
+        """
+        return bool(self._eval_js(js))
+
     def play_query(self, query: str, service_key: Optional[str] = None) -> Dict[str, Any]:
         if self._core_wv2 is None and self._child_wv is None and self._window is None:
             return {"status": "error", "message": "Embedded media player is not ready yet."}
@@ -1642,20 +1748,22 @@ class InAppMediaService:
         if svc not in STREAMING_SERVICES:
             svc = self.get_default_service()
         meta = STREAMING_SERVICES[svc]
+        radio_only = self.is_radio_audio_only()
 
         resolved: Dict[str, Any] = {}
         target_url = meta["url"]
         if svc == "youtube_music":
             if clean_q:
-                resolved = resolve_youtube_target(clean_q, prefer_music=True)
+                resolved = resolve_youtube_target(clean_q, prefer_music=True, radio_audio_only=radio_only)
                 target_url = resolved.get("url") or f"https://music.youtube.com/search?q={urllib.parse.quote_plus(clean_q)}"
         elif svc == "youtube":
             if clean_q:
-                resolved = resolve_youtube_target(clean_q, prefer_music=False)
+                resolved = resolve_youtube_target(clean_q, prefer_music=False, radio_audio_only=False)
                 target_url = resolved.get("url") or f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(clean_q)}"
         elif svc == "spotify":
             if clean_q:
-                target_url = f"https://open.spotify.com/search/{urllib.parse.quote(clean_q)}"
+                suffix = "/tracks" if radio_only else ""
+                target_url = f"https://open.spotify.com/search/{urllib.parse.quote(clean_q)}{suffix}"
         elif svc == "pandora":
             if clean_q:
                 target_url = f"https://www.pandora.com/search/{urllib.parse.quote(clean_q)}/all"
@@ -1703,6 +1811,7 @@ class InAppMediaService:
             self.sync_child_webview_layout(visible=False)
 
         verified = False
+        song_mode_checked = False
         if svc != "youtube_tv" and not is_video_streamer:
             max_wait = 6.0 if svc in ("spotify", "pandora") else 4.5
             deadline = time.time() + max_wait
@@ -1710,6 +1819,9 @@ class InAppMediaService:
             while time.time() < deadline:
                 try:
                     self._apply_volume_js(self._volume_pct)
+                    if svc == "youtube_music" and radio_only and not song_mode_checked:
+                        if self._ensure_ytmusic_song_mode_js():
+                            song_mode_checked = True
                     clicked = self._try_autoplay_service_js(svc)
                     st = self.get_now_playing_state()
                     if st and st.get("playback_status") == "Playing":

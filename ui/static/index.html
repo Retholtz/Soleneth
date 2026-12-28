@@ -5324,14 +5324,20 @@
             </p>
 
             <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; background: var(--bg-deep); border: 1px solid rgba(56, 189, 248, 0.18); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px;">
-              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                <strong style="color: var(--text-main); font-size: 0.88rem;">Default Music Service</strong>
-                <select id="streamingDefaultServiceSelect" class="hud-select" style="padding: 4px 10px; font-size: 0.82rem; border-radius: 6px; background: var(--bg-panel); border: 1px solid rgba(56, 189, 248, 0.25); color: var(--text-main); cursor: pointer;">
-                  <option value="youtube_music">YouTube Music</option>
-                  <option value="pandora">Pandora</option>
-                  <option value="spotify">Spotify</option>
-                  <option value="apple_music">Apple Music</option>
-                </select>
+              <div style="display: flex; align-items: center; gap: 20px; flex-wrap: wrap;">
+                <div style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: nowrap; white-space: nowrap;">
+                  <strong style="color: var(--text-main); font-size: 0.86rem;">Default Music Service:</strong>
+                  <select id="streamingDefaultServiceSelect" class="hud-select" style="width: auto; min-width: 155px; flex-shrink: 0; padding: 5px 28px 5px 10px; font-size: 0.82rem; border-radius: 6px; background: var(--bg-panel); border: 1px solid rgba(56, 189, 248, 0.25); color: var(--text-main); cursor: pointer;">
+                    <option value="youtube_music">YouTube Music</option>
+                    <option value="pandora">Pandora</option>
+                    <option value="spotify">Spotify</option>
+                    <option value="apple_music">Apple Music</option>
+                  </select>
+                </div>
+                <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.84rem; color: var(--text-main); user-select: none; white-space: nowrap;" title="Prefer official studio audio tracks and continuous radio stations on music services; exclude music videos">
+                  <input type="checkbox" id="chkStreamingRadioAudioOnly" checked style="accent-color: var(--win-accent); width: 15px; height: 15px; cursor: pointer; flex-shrink: 0;" />
+                  <strong>Radio / Audio-Only Mode</strong>
+                </label>
               </div>
               <span id="streamingAccountsStatusMsg" class="input-hint" style="margin: 0; font-size: 0.78rem;"></span>
             </div>

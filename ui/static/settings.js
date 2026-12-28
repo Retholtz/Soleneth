@@ -3648,8 +3648,12 @@ function _setStreamingStatusMsg(msg, isError) {
 function _renderStreamingAccounts(data) {
   const listEl = document.getElementById('streamingServicesList');
   const defSel = document.getElementById('streamingDefaultServiceSelect');
+  const radioChk = document.getElementById('chkStreamingRadioAudioOnly');
   if (defSel && data && data.default_service) {
     defSel.value = data.default_service;
+  }
+  if (radioChk && data) {
+    radioChk.checked = data.radio_audio_only !== false;
   }
   if (!listEl) return;
   const services = (data && Array.isArray(data.services)) ? data.services : [];
@@ -3785,6 +3789,27 @@ async function loadStreamingAccountsUI() {
         }
       } catch (e) {
         _setStreamingStatusMsg('Failed saving default service.', true);
+      }
+    });
+  }
+  const radioChk = document.getElementById('chkStreamingRadioAudioOnly');
+  if (radioChk && radioChk.dataset.wired !== '1') {
+    radioChk.dataset.wired = '1';
+    radioChk.addEventListener('change', async () => {
+      if (!window.pywebview?.api?.set_streaming_radio_audio_only) return;
+      try {
+        const res = await window.pywebview.api.set_streaming_radio_audio_only(radioChk.checked);
+        if (res && res.success) {
+          _renderStreamingAccounts(res);
+          _setStreamingStatusMsg(
+            radioChk.checked
+              ? 'Radio / Audio-Only Mode enabled (music videos skipped).'
+              : 'Radio / Audio-Only Mode disabled.',
+            false
+          );
+        }
+      } catch (e) {
+        _setStreamingStatusMsg('Failed saving Radio / Audio-Only preference.', true);
       }
     });
   }

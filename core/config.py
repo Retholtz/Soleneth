@@ -96,6 +96,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
             ],
             "in_app_streaming": {
                 "default_service": "youtube_music",
+                "radio_audio_only": True,
                 "services": {
                     "youtube_music": {"enabled": False, "signed_in": False},
                     "pandora": {"enabled": False, "signed_in": False},
