@@ -1179,11 +1179,10 @@ class InAppMediaService:
             cw = int(cs.Width)
             ch = int(cs.Height)
 
+            pad = max(6, int(round(6 * scale)))
             if sub == "pip":
-                pad = max(3, int(round(4 * scale)))
                 top_y = pad
             else:
-                pad = max(4, int(round(6 * scale)))
                 top_y = max(34, int(round(38 * scale)))
 
             bw = max(1, cw - 2 * pad)
@@ -1193,6 +1192,11 @@ class InAppMediaService:
             child.BringToFront()
         except Exception as exc:
             logger.debug(f"[IN-APP MEDIA] _apply_child_bounds_ui failed: {exc}")
+
+    def refresh_child_bounds(self) -> None:
+        """Lightweight bounds update during interactive resize without re-injecting PiP CSS."""
+        if self._child_visible and self._form is not None and self._child_wv is not None:
+            self._begin_invoke_ui(self._apply_child_bounds_ui)
 
     def sync_child_webview_layout(self, visible: bool, submode: Optional[str] = None) -> None:
         """Shows/hides and positions the embedded child Media WebView2 inside the HUD overlay."""

@@ -711,9 +711,12 @@ class GuiBridge:
             self._on_engine_event("media_hub_updated", self.get_media_hub_data())
         elif act == "save_media_position":
             hb = getattr(self, "_hud_bridge", None)
-            if hb is not None and hasattr(hb, "save_hud_position"):
+            if hb is not None:
                 try:
-                    hb.save_hud_position(mode="media")
+                    if hasattr(hb, "clamp_and_save_hud_position"):
+                        hb.clamp_and_save_hud_position(mode="media", margin=8)
+                    elif hasattr(hb, "save_hud_position"):
+                        hb.save_hud_position(mode="media")
                 except Exception:
                     pass
 

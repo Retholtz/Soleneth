@@ -614,6 +614,98 @@ class TestEmbeddedMediaModeIntegration(unittest.TestCase):
         self.assertEqual(observed["action"], "exit_media_mode")
         self.assertEqual(observed["payload"], {"from": "pip"})
 
+    def test_media_size_persistence_and_lightweight_bounds_refresh(self):
+        import threading
+        from core.gui_bridge import GuiBridge
+
+        svc = InAppMediaService(settings=copy.deepcopy(DEFAULT_SETTINGS))
+        svc._form = MagicMock()
+        svc._child_wv = MagicMock()
+        svc._child_visible = True
+
+        with patch.object(svc, "_begin_invoke_ui") as mock_invoke, \
+             patch.object(svc, "_apply_pip_css") as mock_css:
+            svc.refresh_child_bounds()
+            mock_invoke.assert_called_once_with(svc._apply_child_bounds_ui)
+            mock_css.assert_not_called()
+
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge._config_lock = threading.Lock()
+        bridge._config = {"ui": {}}
+        bridge._config_path = None
+        bridge._get_in_app_media_service = lambda: svc
+
+        svc._media_submode = "full"
+        r_full = bridge.save_hud_size("media", 960, 620)
+        self.assertTrue(r_full["success"])
+        self.assertEqual(bridge._config["ui"]["hud_media_size"], [960, 620])
+        self.assertNotIn("hud_media_pip_size", bridge._config["ui"])
+
+        svc._media_submode = "pip"
+        r_pip = bridge.save_hud_size("media", 520, 292)
+        self.assertTrue(r_pip["success"])
+        self.assertEqual(bridge._config["ui"]["hud_media_pip_size"], [520, 292])
+        self.assertEqual(bridge._config["ui"]["hud_media_size"], [960, 620])
+
+    def test_clamp_and_save_hud_position_pops_pip_back_onscreen(self):
+        from core.gui_bridge import GuiBridge
+        from ui.hud_window import HUDBridge
+
+        hb = HUDBridge.__new__(HUDBridge)
+        hb._window = MagicMock()
+        hb._last_applied_mode = "media"
+        hb._suppress_move_save_until = 0.0
+        saved = []
+        hb._save_bridge_overlay_pos = lambda x, y, mode=None: saved.append((x, y, mode)) or {"success": True}
+
+        fake_monitors = [{"left": 0, "top": 0, "right": 1920, "bottom": 1080, "is_primary": True}]
+        with patch("ui.hud_window.get_monitor_work_areas", return_value=fake_monitors), \
+             patch("ui.hud_window._get_overlay_physical_rect", return_value=(-180, -90, 480, 270)), \
+             patch("ui.hud_window.move_overlay_physical") as mock_move:
+            res = hb.clamp_and_save_hud_position(mode="media", margin=8)
+        self.assertTrue(res["success"])
+        self.assertTrue(res["clamped"])
+        self.assertEqual((res["x"], res["y"]), (8, 8))
+        mock_move.assert_called_once_with(hb._window, 8, 8)
+        self.assertEqual(saved[-1], (8, 8, "media"))
+
+        with patch("ui.hud_window.get_monitor_work_areas", return_value=fake_monitors), \
+             patch("ui.hud_window._get_overlay_physical_rect", return_value=(100, 120, 480, 270)), \
+             patch("ui.hud_window.move_overlay_physical") as mock_move:
+            res2 = hb.clamp_and_save_hud_position(mode="media", margin=8)
+        self.assertTrue(res2["success"])
+        self.assertFalse(res2["clamped"])
+        mock_move.assert_not_called()
+        self.assertEqual(saved[-1], (100, 120, "media"))
+
+        bridge = GuiBridge.__new__(GuiBridge)
+        fake_hb = MagicMock()
+        bridge._hud_bridge = fake_hb
+        bridge._handle_in_app_media_ui_action("save_media_position", {})
+        fake_hb.clamp_and_save_hud_position.assert_called_once_with(mode="media", margin=8)
+
+    def test_fit_media_size_16_9_locks_inner_viewport(self):
+        from ui.hud_window import HUDBridge, _fit_media_size_16_9
+
+        pw, ph = _fit_media_size_16_9(480, "pip")
+        self.assertEqual((pw, ph), (480, 275))
+        self.assertAlmostEqual((pw - 12) / (ph - 12), 16 / 9, delta=0.01)
+
+        fw, fh = _fit_media_size_16_9(880, "full")
+        self.assertEqual((fw, fh), (880, 532))
+        self.assertAlmostEqual((fw - 12) / (fh - 44), 16 / 9, delta=0.01)
+
+        fake_bridge = MagicMock()
+        fake_bridge.get_raw_config.return_value = {
+            "ui": {
+                "hud_media_pip_size": [480, 270],
+                "hud_media_size": [880, 560],
+            }
+        }
+        hb = HUDBridge(None, fake_bridge)
+        self.assertEqual(hb._media_pip_size, (480, 275))
+        self.assertEqual(hb._media_size, (880, 532))
+
 
 if __name__ == "__main__":
     unittest.main()

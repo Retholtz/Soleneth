@@ -520,6 +520,17 @@ def clamp_window_position(
     return (int(clamped_x), int(clamped_y))
 
 
+def _fit_media_size_16_9(width: int, submode: str = "pip") -> tuple[int, int]:
+    """Returns (width, height) whose embedded video viewport is exact 16:9 after chrome insets."""
+    is_pip = str(submode or "pip").strip().lower() == "pip"
+    min_w, max_w = (240, 1600) if is_pip else (480, 1920)
+    chrome_w = 12
+    chrome_h = 12 if is_pip else 44
+    w = max(min_w, min(max_w, int(round(float(width)))))
+    h = int(round(((w - chrome_w) * 9.0) / 16.0)) + chrome_h
+    return (w, h)
+
+
 class HUDBridge:
     """
     Exposes HUD-specific view mode and window resizing APIs to PyWebView.
@@ -553,14 +564,14 @@ class HUDBridge:
             else (560, 480)
         )
         self._media_size = (
-            (max(320, int(media_raw[0])), max(200, int(media_raw[1])))
+            _fit_media_size_16_9(media_raw[0], "full")
             if isinstance(media_raw, (list, tuple)) and len(media_raw) == 2
-            else (880, 560)
+            else _fit_media_size_16_9(880, "full")
         )
         self._media_pip_size = (
-            (max(240, int(media_pip_raw[0])), max(135, int(media_pip_raw[1])))
+            _fit_media_size_16_9(media_pip_raw[0], "pip")
             if isinstance(media_pip_raw, (list, tuple)) and len(media_pip_raw) == 2
-            else (480, 270)
+            else _fit_media_size_16_9(480, "pip")
         )
         self._dot_state = "standby"
         self._dot_colors = None
@@ -709,6 +720,33 @@ class HUDBridge:
         except Exception as e:
             return {"success": False, "error": str(e)}
         return {"success": False, "error": "Invalid coordinates"}
+
+    def clamp_and_save_hud_position(self, mode: Optional[str] = None, margin: int = 8) -> dict:
+        """Clamps the overlay back onto the nearest monitor work area if dragged/resized off-screen, then saves."""
+        try:
+            target_mode = str(
+                mode or getattr(self, "_last_applied_mode", None) or self.get_hud_mode().get("mode", "normal")
+            ).strip().lower()
+            if not self._window:
+                return {"success": False, "error": "Window not initialized"}
+            rect = _get_overlay_physical_rect(self._window)
+            if rect:
+                x, y, w, h = rect
+            else:
+                scale = _get_dpi_scale_for_window(self._window)
+                x = int(getattr(self._window, "x", 0) or 0)
+                y = int(getattr(self._window, "y", 0) or 0)
+                w = int(round((getattr(self._window, "width", None) or 480) * scale))
+                h = int(round((getattr(self._window, "height", None) or 270) * scale))
+            cx, cy = clamp_window_position(x, y, width=w, height=h, margin=int(margin))
+            clamped = (cx != x or cy != y)
+            if clamped:
+                move_overlay_physical(self._window, cx, cy)
+                self._suppress_move_save_until = time.monotonic() + 0.6
+            self._save_bridge_overlay_pos(cx, cy, mode=target_mode)
+            return {"success": True, "x": cx, "y": cy, "clamped": clamped}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
 
     def _get_ui_dispatcher_form(self):
         """Returns a live WinForms Form on the pywebview UI thread for safe BeginInvoke calls."""
@@ -1550,23 +1588,26 @@ class HUDBridge:
                 phys_w = int(round(w * scale))
                 phys_h = int(round(h * scale))
                 if sys.platform == "win32" and _get_overlay_hwnd(self._window):
-                    if x is not None and y is not None:
-                        phys_x = int(round(int(x) * scale))
-                        phys_y = int(round(int(y) * scale))
+                    rect = _get_overlay_physical_rect(self._window)
+                    if x is not None or y is not None:
+                        base_x = rect[0] if rect else 0
+                        base_y = rect[1] if rect else 0
+                        phys_x = int(round(int(x) * scale)) if x is not None else base_x
+                        phys_y = int(round(int(y) * scale)) if y is not None else base_y
                         cx, cy = clamp_window_position(phys_x, phys_y, width=phys_w, height=phys_h)
                         set_overlay_bounds_physical(self._window, cx, cy, phys_w, phys_h)
                         self._save_bridge_overlay_pos(cx, cy, mode=cur_mode)
+                    elif rect:
+                        set_overlay_bounds_physical(self._window, rect[0], rect[1], phys_w, phys_h)
                     else:
-                        rect = _get_overlay_physical_rect(self._window)
-                        if rect:
-                            set_overlay_bounds_physical(self._window, rect[0], rect[1], phys_w, phys_h)
-                        else:
-                            self._window.resize(w, h)
+                        self._window.resize(w, h)
                 else:
                     self._window.resize(w, h)
-                    if x is not None and y is not None:
-                        phys_x = int(round(int(x) * scale))
-                        phys_y = int(round(int(y) * scale))
+                    if x is not None or y is not None:
+                        cur_x = int(getattr(self._window, "x", 0) or 0)
+                        cur_y = int(getattr(self._window, "y", 0) or 0)
+                        phys_x = int(round((int(x) if x is not None else cur_x) * scale))
+                        phys_y = int(round((int(y) if y is not None else cur_y) * scale))
                         cx, cy = clamp_window_position(
                             phys_x, phys_y,
                             width=phys_w,
@@ -1577,8 +1618,11 @@ class HUDBridge:
                 apply_hud_window_shape(self._window, cur_mode)
                 if cur_mode == "media":
                     svc = self._get_in_app_media_service()
-                    hub_open = bool(svc is not None and hasattr(svc, "is_showing_hub") and svc.is_showing_hub())
-                    self._sync_embedded_media_webview(visible=(not hub_open))
+                    if svc is not None and hasattr(svc, "refresh_child_bounds"):
+                        svc.refresh_child_bounds()
+                    elif svc is not None:
+                        hub_open = bool(hasattr(svc, "is_showing_hub") and svc.is_showing_hub())
+                        self._sync_embedded_media_webview(visible=(not hub_open))
                 self._suppress_move_save_until = time.monotonic() + 0.75
                 return {"success": True, "width": w, "height": h}
         except Exception as e:
@@ -1597,13 +1641,17 @@ class HUDBridge:
             elif mode == "media":
                 svc = self._get_in_app_media_service()
                 sub = svc.get_media_submode() if svc is not None else "pip"
+                w, h = _fit_media_size_16_9(w, sub)
                 if sub == "pip":
-                    self._media_pip_size = (max(240, w), max(135, h))
+                    self._media_pip_size = (w, h)
                 else:
-                    self._media_size = (max(320, w), max(200, h))
+                    self._media_size = (w, h)
             if mode in ("normal", "max", "media") and hasattr(self._bridge, "save_hud_size"):
                 self._bridge.save_hud_size(mode, w, h)
-            self.save_hud_position(mode=mode)
+            if mode == "media":
+                self.clamp_and_save_hud_position(mode="media", margin=8)
+            else:
+                self.save_hud_position(mode=mode)
             apply_hud_window_shape(self._window, mode)
             return {"success": True, "mode": mode, "width": w, "height": h}
         except Exception as e:
@@ -1730,7 +1778,8 @@ class HUDBridge:
                     pass
 
                 drag_mode = getattr(self, "_last_applied_mode", None) or self.get_hud_mode().get("mode", "normal")
-                cx, cy = clamp_window_position(last_x, last_y, width=win_w, height=win_h)
+                margin = 8 if drag_mode == "media" else 16
+                cx, cy = clamp_window_position(last_x, last_y, width=win_w, height=win_h, margin=margin)
                 if cx != last_x or cy != last_y:
                     user32.SetWindowPos(int(hwnd), 0, cx, cy, 0, 0, SWP_FLAGS)
                 self._suppress_move_save_until = time.monotonic() + 0.6

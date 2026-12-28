@@ -961,8 +961,21 @@
     }
 
     body.mode-normal .hud-resizer,
-    body.mode-max .hud-resizer {
+    body.mode-max .hud-resizer,
+    body.mode-media .hud-resizer {
       display: block;
+    }
+
+    body.mode-media .resizer-edge-top,
+    body.mode-media .resizer-edge-bottom {
+      height: 7px;
+    }
+    body.mode-media .resizer-edge-left,
+    body.mode-media .resizer-edge-right {
+      width: 7px;
+    }
+    body.mode-media .resize-grip-icon {
+      opacity: 0.45;
     }
 
     body.mode-mini .hud-resizer {
@@ -2395,6 +2408,8 @@
       let resizeStartH = 0;
       let resizeStartWinX = 0;
       let resizeStartWinY = 0;
+      let lastResizeW = 0;
+      let lastResizeH = 0;
       let pendingResize = null;
 
       document.querySelectorAll(".hud-resizer").forEach(el => {
@@ -2418,6 +2433,8 @@
           resizeStartH = window.innerHeight;
           resizeStartWinX = window.screenX || 0;
           resizeStartWinY = window.screenY || 0;
+          lastResizeW = 0;
+          lastResizeH = 0;
 
           if (activeResizePointerId !== null && el.setPointerCapture) {
             try {
@@ -2456,41 +2473,90 @@
         const dx = e.screenX - resizeStartX;
         const dy = e.screenY - resizeStartY;
 
-        const minW = currentMode === "max" ? 360 : (currentMode === "media" ? 280 : 320);
-        const minH = currentMode === "max" ? 220 : (currentMode === "media" ? 160 : 130);
-
         let newW = resizeStartW;
         let newH = resizeStartH;
         let newX = null;
         let newY = null;
 
-        // Horizontal sizing
-        if (resizeDir.includes("r")) {
-          newW = Math.max(minW, resizeStartW + dx);
-        } else if (resizeDir.includes("l")) {
-          const candW = resizeStartW - dx;
-          if (candW >= minW) {
-            newW = candW;
-            newX = resizeStartWinX + dx;
+        if (currentMode === "media") {
+          const aspect = 16 / 9;
+          const isPip = (currentMediaSubmode === "pip");
+          const chromeW = 12;
+          const chromeH = isPip ? 12 : 44;
+          const minW = isPip ? 240 : 480;
+          const maxW = isPip ? 1600 : 1920;
+          const heightForW = (w) => Math.round(((w - chromeW) * 9) / 16) + chromeH;
+          const widthForH = (h) => Math.round(((h - chromeH) * 16) / 9) + chromeW;
+          const minH = heightForW(minW);
+          const maxH = heightForW(maxW);
+
+          const isHorizOnly = (resizeDir === "l" || resizeDir === "r");
+          const isVertOnly = (resizeDir === "t" || resizeDir === "b");
+          let candW = resizeStartW;
+
+          if (isHorizOnly) {
+            candW = resizeDir === "r" ? (resizeStartW + dx) : (resizeStartW - dx);
+          } else if (isVertOnly) {
+            const candH = resizeDir === "b" ? (resizeStartH + dy) : (resizeStartH - dy);
+            candW = widthForH(candH);
+          } else if (Math.abs(dx) >= Math.abs(dy) * aspect) {
+            candW = resizeDir.includes("r") ? (resizeStartW + dx) : (resizeStartW - dx);
           } else {
-            newW = minW;
-            newX = resizeStartWinX + (resizeStartW - minW);
+            const candH = resizeDir.includes("b") ? (resizeStartH + dy) : (resizeStartH - dy);
+            candW = widthForH(candH);
+          }
+
+          newW = Math.max(minW, Math.min(maxW, Math.round(candW)));
+          newH = heightForW(newW);
+          if (newH > maxH) {
+            newH = maxH;
+            newW = Math.max(minW, Math.min(maxW, widthForH(newH)));
+          } else if (newH < minH) {
+            newH = minH;
+            newW = Math.max(minW, Math.min(maxW, widthForH(newH)));
+          }
+
+          if (resizeDir.includes("l")) {
+            newX = resizeStartWinX + (resizeStartW - newW);
+          }
+          if (resizeDir.includes("t")) {
+            newY = resizeStartWinY + (resizeStartH - newH);
+          }
+        } else {
+          const minW = currentMode === "max" ? 360 : 320;
+          const minH = currentMode === "max" ? 220 : 130;
+
+          // Horizontal sizing
+          if (resizeDir.includes("r")) {
+            newW = Math.max(minW, resizeStartW + dx);
+          } else if (resizeDir.includes("l")) {
+            const candW = resizeStartW - dx;
+            if (candW >= minW) {
+              newW = candW;
+              newX = resizeStartWinX + dx;
+            } else {
+              newW = minW;
+              newX = resizeStartWinX + (resizeStartW - minW);
+            }
+          }
+
+          // Vertical sizing
+          if (resizeDir.includes("b")) {
+            newH = Math.max(minH, resizeStartH + dy);
+          } else if (resizeDir.includes("t")) {
+            const candH = resizeStartH - dy;
+            if (candH >= minH) {
+              newH = candH;
+              newY = resizeStartWinY + dy;
+            } else {
+              newH = minH;
+              newY = resizeStartWinY + (resizeStartH - minH);
+            }
           }
         }
 
-        // Vertical sizing
-        if (resizeDir.includes("b")) {
-          newH = Math.max(minH, resizeStartH + dy);
-        } else if (resizeDir.includes("t")) {
-          const candH = resizeStartH - dy;
-          if (candH >= minH) {
-            newH = candH;
-            newY = resizeStartWinY + dy;
-          } else {
-            newH = minH;
-            newY = resizeStartWinY + (resizeStartH - minH);
-          }
-        }
+        lastResizeW = newW;
+        lastResizeH = newH;
 
         if (!pendingResize) {
           pendingResize = requestAnimationFrame(() => {
@@ -2531,8 +2597,10 @@
           } catch (_) {}
         }
 
-        const finalW = window.innerWidth;
-        const finalH = window.innerHeight;
+        const finalW = lastResizeW || window.innerWidth;
+        const finalH = lastResizeH || window.innerHeight;
+        lastResizeW = 0;
+        lastResizeH = 0;
         if (window.pywebview && window.pywebview.api && window.pywebview.api.save_hud_size) {
           window.pywebview.api.save_hud_size(currentMode, finalW, finalH);
         }
