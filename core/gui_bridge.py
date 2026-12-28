@@ -3788,7 +3788,7 @@ class GuiBridge:
                     hud_b.apply_dot_layout(active_game_process=self._active_game_process_for_dot)
                 except Exception:
                     pass
-        elif getattr(self, "_current_hud_mode", "normal") in ("mini", "normal", "max") and getattr(self, "_overlay_visible", False):
+        elif getattr(self, "_current_hud_mode", "normal") in ("mini", "normal", "max", "media") and getattr(self, "_overlay_visible", False):
             if hud_b is not None and hasattr(hud_b, "apply_vr_hud_layout"):
                 try:
                     hud_b.apply_vr_hud_layout(mode=getattr(self, "_current_hud_mode", "normal"), show=True)
@@ -4014,7 +4014,7 @@ class GuiBridge:
                     )
                 if hasattr(hud_b, "apply_vr_hud_layout"):
                     hud_b.apply_vr_hud_layout(
-                        mode=cur_mode if cur_mode in ("mini", "normal", "max") else None,
+                        mode=cur_mode if cur_mode in ("mini", "normal", "max", "media") else None,
                         vr_hud_enabled=bool(updates["vr_hud_enabled"]) if "vr_hud_enabled" in updates else None,
                         vr_hud_anchor=normalize_vr_hud_anchor(updates["vr_hud_anchor"]) if "vr_hud_anchor" in updates else None,
                         vr_hud_depth=normalize_vr_hud_depth(updates["vr_hud_depth"]) if "vr_hud_depth" in updates else None,
@@ -4030,7 +4030,7 @@ class GuiBridge:
                         vr_wrist_smoothing=normalize_vr_wrist_smoothing(updates["vr_wrist_smoothing"]) if "vr_wrist_smoothing" in updates else None,
                         vr_hmd_smoothing=normalize_vr_hmd_smoothing(updates["vr_hmd_smoothing"]) if "vr_hmd_smoothing" in updates else None,
                         vr_runtime=str(updates["vr_runtime"]) if "vr_runtime" in updates else None,
-                        show=(cur_mode in ("mini", "normal", "max")),
+                        show=(cur_mode in ("mini", "normal", "max", "media")),
                     )
             if vr_norm_updates and hud_b is not None and getattr(hud_b, "_vr_manager", None) is not None:
                 try:

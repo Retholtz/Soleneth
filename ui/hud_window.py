@@ -1234,7 +1234,7 @@ class HUDBridge:
                 hmd_smoothing=vr_hmd_smoothing if vr_hmd_smoothing is not None else ui_cfg.get("vr_hmd_smoothing", 0.60),
                 vr_runtime=vr_runtime if vr_runtime is not None else ui_cfg.get("vr_runtime", "auto"),
             )
-            if show and enabled and eff_mode in ("mini", "normal", "max"):
+            if show and enabled and eff_mode in ("mini", "normal", "max", "media"):
                 mgr.show_hud(mode=eff_mode)
             else:
                 mgr.hide_hud()

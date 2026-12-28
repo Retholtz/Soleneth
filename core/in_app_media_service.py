@@ -588,10 +588,34 @@ def _create_embedded_media_webview(parent_edge: Any, parent_form: Any, parent_wv
                 return
             core = sender.CoreWebView2
             settings = core.Settings
-            settings.AreDefaultScriptDialogsEnabled = True
+            settings.AreDefaultScriptDialogsEnabled = False
             settings.IsScriptEnabled = True
             settings.IsWebMessageEnabled = True
             settings.IsZoomControlEnabled = True
+
+            def _on_script_dialog(s, a):
+                try:
+                    kind_s = str(getattr(a, "Kind", ""))
+                    if any(tok in kind_s for tok in ("Beforeunload", "Confirm", "Alert")):
+                        a.Accept()
+                        logger.debug(f"[IN-APP MEDIA] Auto-accepted WebView2 dialog ({kind_s}).")
+                except Exception as ex:
+                    logger.debug(f"[IN-APP MEDIA] ScriptDialogOpening error: {ex}")
+
+            try:
+                core.ScriptDialogOpening += _on_script_dialog
+            except Exception as ex:
+                logger.debug(f"[IN-APP MEDIA] Could not hook ScriptDialogOpening: {ex}")
+
+            try:
+                core.AddScriptToExecuteOnDocumentCreatedAsync(
+                    "(function(){"
+                    "try{Object.defineProperty(window,'onbeforeunload',{get:function(){return null;},set:function(){},configurable:true});}catch(_){}"
+                    "try{var _origAdd=window.addEventListener;window.addEventListener=function(t,l,o){if(String(t).toLowerCase()==='beforeunload')return;return _origAdd.apply(this,arguments);};}catch(_){}"
+                    "})();"
+                )
+            except Exception as ex:
+                logger.debug(f"[IN-APP MEDIA] Could not install beforeunload guard: {ex}")
 
             def _on_new_win(s, a):
                 try:
@@ -765,6 +789,115 @@ def _attach_media_webmessage_hook(core_wv2: Any, form: Any, service: Optional["I
         logger.debug(f"[IN-APP MEDIA] Failed attaching WebMessageReceived: {exc}")
 
 
+def _normalize_playlist_match_key(text: str) -> str:
+    """Lowercases and strips non-alphanumeric chars so 'Cardio Pop' matches 'CardioPop'."""
+    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+
+
+def _normalize_ytmusic_playlist_url(href: str) -> str:
+    """Normalizes YouTube Music playlist links (including browse/VL<id>) to canonical playlist URLs."""
+    raw = str(href or "").strip()
+    if not raw:
+        return ""
+    m_vl = re.search(r"browse/VL([A-Za-z0-9_-]+)", raw)
+    if m_vl:
+        return f"https://music.youtube.com/playlist?list={m_vl.group(1)}"
+    if raw.startswith("/"):
+        return f"https://music.youtube.com{raw}"
+    if raw.startswith("http"):
+        return raw
+    return f"https://music.youtube.com/{raw.lstrip('/')}"
+
+
+def _match_playlist_in_map(
+    playlists: Dict[str, Dict[str, str]],
+    query_name: str,
+    allow_substring: bool = True,
+) -> Optional[Dict[str, str]]:
+    """Matches query_name against cached/scanned playlists, prioritizing exact normalized matches."""
+    if not playlists or not query_name:
+        return None
+    q_clean = str(query_name or "").strip()
+    cand_keys = []
+    full_key = _normalize_playlist_match_key(q_clean)
+    if full_key:
+        cand_keys.append(full_key)
+    stripped_my = re.sub(r"^my\s+", "", q_clean, flags=re.IGNORECASE).strip()
+    if stripped_my and stripped_my != q_clean:
+        my_key = _normalize_playlist_match_key(stripped_my)
+        if my_key and my_key not in cand_keys:
+            cand_keys.append(my_key)
+    if not cand_keys:
+        return None
+
+    for ck in cand_keys:
+        if ck in playlists:
+            return playlists[ck]
+
+    if not allow_substring:
+        return None
+
+    best_match = None
+    best_diff = None
+    for ck in cand_keys:
+        for pk, entry in playlists.items():
+            if ck in pk or pk in ck:
+                diff = abs(len(pk) - len(ck))
+                if best_diff is None or diff < best_diff:
+                    best_diff = diff
+                    best_match = entry
+    return best_match
+
+
+def classify_personal_playlist_query(query: str, is_playlist: bool = False) -> Tuple[str, str, bool]:
+    """
+    Classifies a music query as a personal library playlist request.
+    Returns (kind, playlist_name, wants_shuffle) where kind in ('liked', 'custom', 'none').
+    """
+    clean_q = str(query or "").strip()
+    if not clean_q:
+        return ("none", "", False)
+    q_lower = clean_q.lower()
+    wants_shuffle = bool(re.search(r"\bshuffle\b", q_lower))
+
+    if (
+        re.search(r"\b(?:my\s+)?(?:liked|thumbs?\s*up|favou?rite)s?\s+(?:songs?|music|tracks?|playlist|videos?)\b", q_lower)
+        or re.fullmatch(r"(?:(?:play|shuffle|open|start|switch\s+to|put\s+on)\s+)?(?:my\s+)?liked(?:\s+playlist)?", q_lower)
+    ):
+        return ("liked", "Liked Music", wants_shuffle)
+
+    stripped = re.sub(
+        r"^(?:play|shuffle|open|start|switch\s+to|change\s+to|put\s+on)\s+",
+        "",
+        clean_q,
+        flags=re.IGNORECASE,
+    ).strip()
+
+    if is_playlist:
+        pl_name = re.sub(r"\s+playlist$", "", stripped, flags=re.IGNORECASE).strip(" '\" \t.,!?")
+        if pl_name:
+            return ("custom", pl_name, wants_shuffle)
+
+    patterns = (
+        r"^(?:my\s+)?playlist\s+(?:called|named)\s+(.+)$",
+        r"^my\s+playlist\s+(.+)$",
+        r"^my\s+(.+?)\s+playlist$",
+        r"^(.+?)\s+playlist$",
+    )
+    for pat in patterns:
+        m = re.match(pat, stripped, flags=re.IGNORECASE)
+        if m:
+            name = m.group(1).strip(" '\" \t.,!?")
+            if name:
+                return ("custom", name, wants_shuffle)
+
+    # LLM often strips the word 'playlist' from "Switch to our music playlist" -> "our music"
+    if re.match(r"^(?:my|our)\s+\S", stripped, flags=re.IGNORECASE):
+        return ("custom", stripped.strip(" '\" \t.,!?"), wants_shuffle)
+
+    return ("none", clean_q, wants_shuffle)
+
+
 def _resolve_ytmusic_audio_song(query: str) -> Optional[str]:
     """
     Queries YouTube Music's Songs-only search endpoint (WEB_REMIX) to pick an
@@ -815,10 +948,24 @@ def _resolve_ytmusic_audio_song(query: str) -> Optional[str]:
         return None
 
 
+def _parse_duration_seconds(label: str) -> Optional[int]:
+    """Parses YouTube length labels like '4:32' or '2:15:10' into total seconds."""
+    raw = str(label or "").strip()
+    if not raw or not re.fullmatch(r"\d+(?::\d{1,2}){1,2}", raw):
+        return None
+    parts = [int(p) for p in raw.split(":")]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    if len(parts) == 3:
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    return None
+
+
 def resolve_youtube_target(
     query: str,
     prefer_music: bool = True,
     radio_audio_only: bool = True,
+    prefer_guide: bool = False,
 ) -> Dict[str, Any]:
     """
     Lightweight HTTP resolver (<1s) returning a videoId, optional playlistId,
@@ -826,6 +973,8 @@ def resolve_youtube_target(
     When prefer_music=True and radio_audio_only=True, queries YouTube Music's
     Songs-only index first to prefer studio audio tracks (ATV) with a continuous
     Radio queue (&list=RDAMVM<id>) and avoid music videos.
+    When prefer_music=False and prefer_guide=True, skips multi-hour livestreams/VODs
+    and prefers the first concise walkthrough clip (30s–25m).
     """
     clean_q = str(query or "").strip()
     if not clean_q:
@@ -871,6 +1020,22 @@ def resolve_youtube_target(
         text = resp.text
         vids = list(dict.fromkeys(re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', text)))
         video_id = vids[0] if vids else None
+
+        if not prefer_music and prefer_guide and vids:
+            seen_vids = set()
+            for m in re.finditer(r'"videoId":"([A-Za-z0-9_-]{11})"', text):
+                cand = m.group(1)
+                if cand in seen_vids:
+                    continue
+                seen_vids.add(cand)
+                window = text[m.end():m.end() + 4000]
+                lm = re.search(r'"lengthText"\s*:\s*\{\s*(?:"accessibility"[^}]*\}\s*,\s*)?"simpleText"\s*:\s*"(\d+(?::\d{1,2}){1,2})"', window)
+                if not lm:
+                    lm = re.search(r'"lengthText"\s*:[\s\S]{0,400}?"simpleText"\s*:\s*"(\d+(?::\d{1,2}){1,2})"', window)
+                dur = _parse_duration_seconds(lm.group(1)) if lm else None
+                if dur is not None and 30 <= dur <= 1500:
+                    video_id = cand
+                    break
 
         playlist_id = None
         if is_mix:
@@ -990,10 +1155,14 @@ class InAppMediaService:
         self._child_visible: bool = False
         self._hub_view: bool = False
         self._volume_pct: int = 80
+        self._pre_mute_volume_pct: int = 80
+        self._muted: bool = False
         self._last_title: str = ""
         self._last_artist: str = ""
         self._last_artwork: str = ""
         self._last_liked: bool = False
+        self._ytmusic_playlist_cache: Dict[str, Dict[str, str]] = {}
+        self._ytmusic_playlist_cache_ts: float = 0.0
 
         register_active_media_service(self)
 
@@ -1743,12 +1912,240 @@ class InAppMediaService:
         """
         return bool(self._eval_js(js))
 
-    def play_query(self, query: str, service_key: Optional[str] = None) -> Dict[str, Any]:
+    def _try_autoplay_playlist_js(self, service_key: str, shuffle: bool = False) -> bool:
+        """Clicks the Play or Shuffle button on a YouTube Music or Spotify playlist page."""
+        js = f"""
+        (function() {{
+            var svc = {json.dumps(service_key)};
+            var wantsShuffle = {"true" if shuffle else "false"};
+            var playing = false;
+            document.querySelectorAll('audio,video').forEach(function(el) {{
+                if (!el.paused && !el.ended && el.readyState >= 2) playing = true;
+            }});
+            if (playing) return true;
+
+            var sels = [];
+            if (svc === 'youtube_music') {{
+                if (wantsShuffle) {{
+                    sels.push(
+                        'ytmusic-responsive-header-renderer button[aria-label="Shuffle" i]',
+                        'ytmusic-responsive-header-renderer button[aria-label^="Shuffle " i]',
+                        'button[aria-label="Shuffle" i]'
+                    );
+                }}
+                sels.push(
+                    'ytmusic-responsive-header-renderer ytmusic-play-button-renderer button',
+                    'ytmusic-responsive-header-renderer ytmusic-play-button-renderer',
+                    'ytmusic-responsive-header-renderer button[aria-label="Play" i]',
+                    'ytmusic-responsive-header-renderer button[aria-label="Play all" i]',
+                    'ytmusic-detail-header-renderer button[aria-label="Play" i]',
+                    'ytmusic-detail-header-renderer button[aria-label="Play all" i]',
+                    'button[aria-label="Play all" i]',
+                    'ytmusic-responsive-list-item-renderer ytmusic-play-button-renderer button',
+                    'ytmusic-responsive-list-item-renderer ytmusic-play-button-renderer'
+                );
+            }} else if (svc === 'spotify') {{
+                sels.push(
+                    '[data-testid="action-bar-row"] [data-testid="play-button"]',
+                    '[data-testid="play-button"]'
+                );
+            }}
+            var blocked = ['edit', 'playlist', 'add', 'save', 'share', 'download', 'delete'];
+            for (var i = 0; i < sels.length; i++) {{
+                var matches = document.querySelectorAll(sels[i]);
+                for (var j = 0; j < matches.length; j++) {{
+                    var btn = matches[j];
+                    var lbl = (btn.getAttribute('aria-label') || '').toLowerCase();
+                    if (!lbl) {{
+                        var innerBtn = btn.querySelector && btn.querySelector('button');
+                        if (innerBtn) lbl = (innerBtn.getAttribute('aria-label') || '').toLowerCase();
+                    }}
+                    var skip = false;
+                    for (var k = 0; k < blocked.length; k++) {{
+                        if (lbl.indexOf(blocked[k]) !== -1) {{ skip = true; break; }}
+                    }}
+                    if (skip) continue;
+                    btn.click();
+                    return true;
+                }}
+            }}
+            return false;
+        }})();
+        """
+        return bool(self._eval_js(js))
+
+    def _find_ytmusic_library_playlist(self, playlist_name: str, timeout_sec: float = 5.0) -> Optional[Dict[str, str]]:
+        """Scans (and caches) signed-in YouTube Music library playlists for a fuzzy title match."""
+        target_key = _normalize_playlist_match_key(playlist_name)
+        if not target_key:
+            return None
+
+        # Fast path: check fresh in-memory cache first (<1ms, zero navigation)
+        if self._ytmusic_playlist_cache and (time.time() - self._ytmusic_playlist_cache_ts) < 600.0:
+            cached = _match_playlist_in_map(self._ytmusic_playlist_cache, playlist_name, allow_substring=True)
+            if cached:
+                return cached
+
+        try:
+            self._eval_js("window.onbeforeunload = null;", timeout=0.6)
+            self._navigate_url("https://music.youtube.com/library/playlists")
+        except Exception as exc:
+            logger.debug(f"[IN-APP MEDIA] Failed navigating to YTM library playlists: {exc}")
+            return None
+
+        deadline = time.time() + max(1.0, float(timeout_sec))
+        scrolled = False
+        time.sleep(1.0)
+        scan_js = """
+        (function() {
+            var out = [];
+            var seen = {};
+            var cards = document.querySelectorAll('ytmusic-two-row-item-renderer');
+            for (var i = 0; i < cards.length; i++) {
+                var a = cards[i].querySelector('a[href*="playlist?list="], a[href*="browse/VL"]');
+                var t = cards[i].querySelector('.title, yt-formatted-string.title');
+                if (a && t) {
+                    var href = a.getAttribute('href') || '';
+                    var title = (t.textContent || '').trim();
+                    if (href && title && !seen[href]) {
+                        seen[href] = 1;
+                        out.push({title: title, href: href});
+                    }
+                }
+            }
+            var links = document.querySelectorAll('a[href*="playlist?list="], a[href*="browse/VL"]');
+            for (var j = 0; j < links.length; j++) {
+                var lh = links[j].getAttribute('href') || '';
+                var lt = (links[j].textContent || '').trim();
+                if (lh && lt && !seen[lh]) {
+                    seen[lh] = 1;
+                    out.push({title: lt, href: lh});
+                }
+            }
+            return JSON.stringify(out);
+        })();
+        """
+        while time.time() < deadline:
+            raw = self._eval_js(scan_js)
+            items = []
+            if isinstance(raw, str) and raw.strip():
+                try:
+                    items = json.loads(raw)
+                except Exception:
+                    items = []
+            elif isinstance(raw, list):
+                items = raw
+
+            if items:
+                scanned: Dict[str, Dict[str, str]] = {}
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    title = str(it.get("title") or "").strip()
+                    href = str(it.get("href") or "").strip()
+                    cand_key = _normalize_playlist_match_key(title)
+                    full_url = _normalize_ytmusic_playlist_url(href)
+                    if cand_key and full_url and cand_key not in scanned:
+                        scanned[cand_key] = {"title": title, "url": full_url}
+                if scanned:
+                    self._ytmusic_playlist_cache = scanned
+                    self._ytmusic_playlist_cache_ts = time.time()
+                    hit = _match_playlist_in_map(scanned, playlist_name, allow_substring=True)
+                    if hit:
+                        return hit
+            if not scrolled and (deadline - time.time()) < (timeout_sec * 0.55):
+                scrolled = True
+                try:
+                    self._eval_js("window.scrollTo(0, document.body.scrollHeight || 1200);", timeout=0.6)
+                except Exception:
+                    pass
+            time.sleep(0.5)
+        return None
+
+    def _find_spotify_library_playlist(self, playlist_name: str, timeout_sec: float = 4.0) -> Optional[Dict[str, str]]:
+        """Scans the signed-in Spotify web player library sidebar for a fuzzy playlist match."""
+        target_key = _normalize_playlist_match_key(playlist_name)
+        if not target_key:
+            return None
+        try:
+            cur_url = str(self._eval_js("location.href || ''", timeout=1.0) or "")
+            if "open.spotify.com" not in cur_url.lower():
+                self._navigate_url("https://open.spotify.com")
+                time.sleep(1.2)
+        except Exception:
+            pass
+
+        deadline = time.time() + max(1.0, float(timeout_sec))
+        scan_js = """
+        (function() {
+            var out = [];
+            var seen = {};
+            var links = document.querySelectorAll('a[href*="/playlist/"]');
+            for (var i = 0; i < links.length; i++) {
+                var href = links[i].getAttribute('href') || '';
+                var title = (links[i].textContent || links[i].getAttribute('aria-label') || '').trim();
+                if (href && title && !seen[href]) {
+                    seen[href] = 1;
+                    out.push({title: title, href: href});
+                }
+            }
+            return JSON.stringify(out);
+        })();
+        """
+        while time.time() < deadline:
+            raw = self._eval_js(scan_js)
+            items = []
+            if isinstance(raw, str) and raw.strip():
+                try:
+                    items = json.loads(raw)
+                except Exception:
+                    items = []
+            elif isinstance(raw, list):
+                items = raw
+            if items:
+                exact_match = None
+                substr_match = None
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    title = str(it.get("title") or "").strip()
+                    href = str(it.get("href") or "").strip()
+                    cand_key = _normalize_playlist_match_key(title)
+                    if not cand_key or not href:
+                        continue
+                    full_url = f"https://open.spotify.com{href}" if href.startswith("/") else href
+                    if cand_key == target_key:
+                        exact_match = {"title": title, "url": full_url}
+                        break
+                    if substr_match is None and (target_key in cand_key or cand_key in target_key):
+                        substr_match = {"title": title, "url": full_url}
+                if exact_match:
+                    return exact_match
+                if substr_match:
+                    return substr_match
+            time.sleep(0.5)
+        return None
+
+    def play_query(
+        self,
+        query: str,
+        service_key: Optional[str] = None,
+        open_pip: Optional[bool] = None,
+        direct_url: Optional[str] = None,
+        prefer_guide: bool = False,
+        is_playlist: bool = False,
+    ) -> Dict[str, Any]:
         if self._core_wv2 is None and self._child_wv is None and self._window is None:
             return {"status": "error", "message": "Embedded media player is not ready yet."}
 
         clean_q = str(query or "").strip()
-        svc = normalize_service_key(service_key, default=self.get_default_service())
+        clean_direct_url = str(direct_url or "").strip()
+        has_direct_url = clean_direct_url.lower().startswith(("http://", "https://"))
+        inferred_svc = detect_service_from_url(clean_direct_url) if has_direct_url else None
+        if inferred_svc and (not service_key or str(service_key).strip().lower() in ("", "default", "auto")):
+            svc = inferred_svc
+        else:
+            svc = normalize_service_key(service_key, default=self.get_default_service())
         if svc not in STREAMING_SERVICES:
             svc = self.get_default_service()
         meta = STREAMING_SERVICES[svc]
@@ -1756,18 +2153,63 @@ class InAppMediaService:
 
         resolved: Dict[str, Any] = {}
         target_url = meta["url"]
-        if svc == "youtube_music":
+        is_personal_playlist = False
+        matched_playlist_title = ""
+        wants_shuffle = False
+        if has_direct_url:
+            target_url = clean_direct_url
+        elif svc == "youtube_music":
             if clean_q:
-                resolved = resolve_youtube_target(clean_q, prefer_music=True, radio_audio_only=radio_only)
-                target_url = resolved.get("url") or f"https://music.youtube.com/search?q={urllib.parse.quote_plus(clean_q)}"
+                pl_kind, pl_name, wants_shuffle = classify_personal_playlist_query(clean_q, is_playlist=is_playlist)
+                if pl_kind == "liked":
+                    target_url = "https://music.youtube.com/playlist?list=LM"
+                    is_personal_playlist = True
+                    matched_playlist_title = "Liked Music"
+                elif pl_kind == "custom":
+                    found = self._find_ytmusic_library_playlist(pl_name)
+                    if found:
+                        target_url = found["url"]
+                        is_personal_playlist = True
+                        matched_playlist_title = found["title"]
+                    else:
+                        resolved = resolve_youtube_target(clean_q, prefer_music=True, radio_audio_only=radio_only)
+                        target_url = resolved.get("url") or f"https://music.youtube.com/search?q={urllib.parse.quote_plus(clean_q)}"
+                else:
+                    cached_exact = (
+                        _match_playlist_in_map(self._ytmusic_playlist_cache, clean_q, allow_substring=False)
+                        if self._ytmusic_playlist_cache
+                        else None
+                    )
+                    if cached_exact:
+                        target_url = cached_exact["url"]
+                        is_personal_playlist = True
+                        matched_playlist_title = cached_exact["title"]
+                    else:
+                        resolved = resolve_youtube_target(clean_q, prefer_music=True, radio_audio_only=radio_only)
+                        target_url = resolved.get("url") or f"https://music.youtube.com/search?q={urllib.parse.quote_plus(clean_q)}"
         elif svc == "youtube":
             if clean_q:
-                resolved = resolve_youtube_target(clean_q, prefer_music=False, radio_audio_only=False)
+                resolved = resolve_youtube_target(clean_q, prefer_music=False, radio_audio_only=False, prefer_guide=prefer_guide)
                 target_url = resolved.get("url") or f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(clean_q)}"
         elif svc == "spotify":
             if clean_q:
-                suffix = "/tracks" if radio_only else ""
-                target_url = f"https://open.spotify.com/search/{urllib.parse.quote(clean_q)}{suffix}"
+                pl_kind, pl_name, wants_shuffle = classify_personal_playlist_query(clean_q)
+                if pl_kind == "liked":
+                    target_url = "https://open.spotify.com/collection/tracks"
+                    is_personal_playlist = True
+                    matched_playlist_title = "Liked Songs"
+                elif pl_kind == "custom":
+                    found = self._find_spotify_library_playlist(pl_name)
+                    if found:
+                        target_url = found["url"]
+                        is_personal_playlist = True
+                        matched_playlist_title = found["title"]
+                    else:
+                        suffix = "/tracks" if radio_only else ""
+                        target_url = f"https://open.spotify.com/search/{urllib.parse.quote(clean_q)}{suffix}"
+                else:
+                    suffix = "/tracks" if radio_only else ""
+                    target_url = f"https://open.spotify.com/search/{urllib.parse.quote(clean_q)}{suffix}"
         elif svc == "pandora":
             if clean_q:
                 target_url = f"https://www.pandora.com/search/{urllib.parse.quote(clean_q)}/all"
@@ -1800,16 +2242,25 @@ class InAppMediaService:
             self._last_liked = False
 
         try:
+            self._eval_js("window.onbeforeunload = null;", timeout=0.6)
             self._navigate_url(target_url)
         except Exception as exc:
             logger.error(f"[IN-APP MEDIA] Failed loading '{target_url}': {exc}")
             return {"status": "error", "message": f"Failed loading {meta['label']}: {exc}"}
 
-        # YouTube TV opens in PiP; TV/Movie apps open in Full Media Mode to pick a show/game; music stays hidden
+        # YouTube / YouTube TV auto-open in 16:9 PiP without stealing focus; TV/Movie apps open in Full Media Mode; music stays hidden
         is_video_streamer = svc in _VIDEO_STREAMERS
-        if svc == "youtube_tv":
+        if open_pip is True or (open_pip is None and svc in ("youtube_tv", "youtube")):
+            with self._lock:
+                self._media_submode = "pip"
             self._emit_ui_action("enter_media_mode", {"submode": "pip", "activate": False})
+        elif open_pip is False and svc == "youtube":
+            with self._lock:
+                self._media_submode = "full"
+            self._emit_ui_action("enter_media_mode", {"submode": "full", "activate": True})
         elif is_video_streamer:
+            with self._lock:
+                self._media_submode = "full"
             self._emit_ui_action("enter_media_mode", {"submode": "full", "activate": True})
         elif not self._child_visible:
             self.sync_child_webview_layout(visible=False)
@@ -1826,7 +2277,13 @@ class InAppMediaService:
                     if svc == "youtube_music" and radio_only and not song_mode_checked:
                         if self._ensure_ytmusic_song_mode_js():
                             song_mode_checked = True
-                    clicked = self._try_autoplay_service_js(svc)
+                    clicked = (
+                        self._try_autoplay_playlist_js(svc, shuffle=wants_shuffle)
+                        if is_personal_playlist
+                        else False
+                    )
+                    if not clicked:
+                        clicked = self._try_autoplay_service_js(svc)
                     st = self.get_now_playing_state()
                     if st and st.get("playback_status") == "Playing":
                         verified = True
@@ -1848,6 +2305,8 @@ class InAppMediaService:
         display_artist = state.get("artist") or meta["label"]
         if svc == "youtube_tv" or is_video_streamer:
             msg = f"Opened {meta['label']} in HUD Media Mode."
+        elif matched_playlist_title:
+            msg = f"Playing your playlist '{matched_playlist_title}' in-app on {meta['label']}."
         elif verified:
             msg = f"Playing '{display_title}' by {display_artist} in-app on {meta['label']}."
         else:
@@ -1881,6 +2340,9 @@ class InAppMediaService:
         clamped = max(0, min(100, int(pct)))
         with self._lock:
             self._volume_pct = clamped
+            self._muted = (clamped <= 0)
+            if clamped > 0:
+                self._pre_mute_volume_pct = clamped
         if self._active:
             self._apply_volume_js(clamped)
             self._emit_state()
@@ -1902,8 +2364,22 @@ class InAppMediaService:
         self._emit_state()
         return {"ok": True, "is_pip": enter_pip}
 
-    def control(self, action: str) -> Tuple[bool, str]:
-        act = str(action or "").strip().lower()
+    def control(self, action: str, value: Optional[int] = None) -> Tuple[bool, str]:
+        raw_act = str(action or "").strip().lower()
+        act = raw_act
+        parsed_val = value
+        if ":" in raw_act:
+            act_part, val_part = raw_act.split(":", 1)
+            act = act_part.strip()
+            if parsed_val is None:
+                try:
+                    parsed_val = int(float(val_part.strip()))
+                except Exception:
+                    parsed_val = None
+
+        if act in ("show_hub", "media_hub"):
+            self.show_media_hub()
+            return True, "Opened Media Hub."
         if act in ("show_pip", "pip_on"):
             self._emit_ui_action("enter_media_mode", {"submode": "pip", "activate": False})
             self._emit_state()
@@ -1912,7 +2388,7 @@ class InAppMediaService:
             self._emit_ui_action("enter_media_mode", {"submode": "full", "activate": True})
             self._emit_state()
             return True, "Switched HUD to Full Media Mode."
-        if act in ("hide_pip", "pip_off", "exit_media"):
+        if act in ("hide_pip", "pip_off", "exit_media", "exit_media_mode"):
             self._emit_ui_action("exit_media_mode", {})
             self._emit_state()
             return True, "Returned to HUD (audio continues in background)."
@@ -1943,6 +2419,59 @@ class InAppMediaService:
 
         if not self._active:
             return False, "No in-app media session is active."
+
+        if act in ("seek_forward", "fast_forward"):
+            delta = max(1, min(300, int(parsed_val if parsed_val is not None else 15)))
+            self._eval_js(
+                f"document.querySelectorAll('video,audio').forEach(function(el){{try{{if(isFinite(el.duration))el.currentTime=Math.min(el.duration,el.currentTime+{delta});else el.currentTime+={delta};}}catch(_){{}}}});"
+            )
+            return True, f"Skipped ahead {delta} seconds."
+
+        if act in ("seek_back", "rewind"):
+            delta = max(1, min(300, int(parsed_val if parsed_val is not None else 15)))
+            self._eval_js(
+                f"document.querySelectorAll('video,audio').forEach(function(el){{try{{el.currentTime=Math.max(0,el.currentTime-{delta});}}catch(_){{}}}});"
+            )
+            return True, f"Rewound {delta} seconds."
+
+        if act in ("restart", "start_over"):
+            self._eval_js(
+                "document.querySelectorAll('video,audio').forEach(function(el){try{el.currentTime=0;}catch(_){}});"
+            )
+            return True, "Restarted playback."
+
+        if act == "mute":
+            with self._lock:
+                if self._volume_pct > 0:
+                    self._pre_mute_volume_pct = self._volume_pct
+                self._muted = True
+            self._eval_js("document.querySelectorAll('video,audio').forEach(function(el){try{el.muted=true;}catch(_){}});")
+            self._emit_state()
+            return True, "Muted media."
+
+        if act == "unmute":
+            with self._lock:
+                self._muted = False
+                restore_vol = self._volume_pct if self._volume_pct > 0 else (self._pre_mute_volume_pct or 80)
+                self._volume_pct = restore_vol
+            self._apply_volume_js(restore_vol)
+            self._emit_state()
+            return True, "Unmuted media."
+
+        if act == "volume_up":
+            delta = max(1, min(100, int(parsed_val if parsed_val is not None else 15)))
+            new_vol = self.set_volume(self._volume_pct + delta)
+            return True, f"Media volume set to {new_vol}%."
+
+        if act == "volume_down":
+            delta = max(1, min(100, int(parsed_val if parsed_val is not None else 15)))
+            new_vol = self.set_volume(self._volume_pct - delta)
+            return True, f"Media volume set to {new_vol}%."
+
+        if act == "set_volume":
+            target = 80 if parsed_val is None else int(parsed_val)
+            new_vol = self.set_volume(target)
+            return True, f"Media volume set to {new_vol}%."
 
         svc = self._active_service
         if act in ("play", "resume"):

@@ -816,6 +816,8 @@ def render_vr_hud_fallback_rgba(
         w, h = 360, 112
     elif m == "max":
         w, h = 720, 540
+    elif m == "media":
+        w, h = 720, 405
     else:
         w, h = 640, 260
 
@@ -2905,7 +2907,7 @@ class VROverlayManager:
                         self._logged_no_hmd_pose = True
                         logger.warning("VR cockpit auto-anchor skipped: get_hmd_pose() returned None; using raw TrackingUniverseSeated origin.")
 
-                eff_curv = hud_curv if hud_mode in ("normal", "max") else 0.0
+                eff_curv = hud_curv if hud_mode in ("normal", "max", "media") else 0.0
                 hud_uses_smoothed_hmd = (hud_anchor == "hmd" and hmd_smoothing > 0.0 and self._smoothed_hmd_pose is not None)
                 if hud_pose_dirty or self._last_hud_local_mat is None:
                     mat, width_m = resolve_vr_hud_transform(
@@ -3059,7 +3061,8 @@ class VROverlayManager:
                         if hasattr(self._backend, "set_overlay_alpha"):
                             self._backend.set_overlay_alpha(self.HUD_KEY, opacity)
 
-                    if capture_fn is not None and (need_initial_hud_show or force_hud_frame or (now_t - self._last_hud_frame_t >= 0.08)):
+                    hud_frame_interval = 0.033 if hud_mode == "media" else 0.08
+                    if capture_fn is not None and (need_initial_hud_show or force_hud_frame or (now_t - self._last_hud_frame_t >= hud_frame_interval)):
                         frame = capture_fn()
                         if frame is not None:
                             rgba_bytes, fw, fh = frame

@@ -3545,10 +3545,18 @@
         if (nBtn) nBtn.classList.add("has-unread");
       }
 
+      function isHudGameContextActive() {
+        return Boolean(
+          hudTabsMeta.length ||
+          mountedHudGameId ||
+          (gameModeState.is_running && gameModeState.enabled && gameModeState.game_id)
+        );
+      }
+
       function renderHudTabBarButtons() {
         if (!hudTabBar) return;
         hudTabBar.innerHTML = "";
-        const hasGame = Boolean(hudTabsMeta.length || mountedHudGameId || (gameModeState.is_running && gameModeState.enabled && gameModeState.game_id));
+        const hasGame = isHudGameContextActive();
         const hasMedia = Boolean(hudMediaState && hudMediaState.active);
         if (!hasGame && !hasMedia) {
           document.body.classList.remove("has-hud-tabs");
@@ -3583,12 +3591,13 @@
 
       function setActiveHudTab(tabId) {
         const target = String(tabId || "chat").trim().toLowerCase();
+        const hasGame = isHudGameContextActive();
         const hasMedia = Boolean(hudMediaState && hudMediaState.active);
         const valid = (
           target === "chat" ||
-          target === "notes" ||
+          (target === "notes" && hasGame) ||
           (target === "media" && hasMedia) ||
-          hudTabsMeta.some((t) => t.id === target)
+          (hasGame && hudTabsMeta.some((t) => t.id === target))
         );
         const resolved = valid ? target : "chat";
         activeHudTab = resolved;
@@ -3643,7 +3652,7 @@
 
       function cycleHudTab() {
         if (currentMode !== "normal" && currentMode !== "max") return;
-        const hasGame = Boolean(mountedHudGameId || hudTabsMeta.length || gameModeState.game_id);
+        const hasGame = isHudGameContextActive();
         const hasMedia = Boolean(hudMediaState && hudMediaState.active);
         if (!hasGame && !hasMedia) return;
         const order = [

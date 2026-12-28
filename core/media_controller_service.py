@@ -173,6 +173,7 @@ class MediaControllerService:
         self.in_app_service = None
         self._state_change_cb: Optional[Callable[[Dict[str, Any]], None]] = None
         self._dismissed_external_sig: Optional[Tuple[str, str]] = None
+        self._external_pre_mute_vol: Dict[str, int] = {}
         self._thumb_cache: "OrderedDict[Tuple[str, str, str], str]" = OrderedDict()
 
     def _get_async_lock(self) -> asyncio.Lock:
@@ -585,9 +586,11 @@ class MediaControllerService:
             return "Stopped media playback."
         elif action in ("like", "thumbs_up"):
             return "Liked track."
+        elif action in ("show_media_full", "media_full", "open_media_full"):
+            return "Switched to Full Media Mode."
         elif action in ("show_pip", "pip_on"):
             return "Showing video Picture-in-Picture."
-        elif action in ("hide_pip", "pip_off"):
+        elif action in ("hide_pip", "pip_off", "exit_media", "exit_media_mode"):
             return "Video hidden."
         return f"Executed {action}."
 
@@ -925,25 +928,57 @@ class MediaControllerService:
                 logger.debug(f"[MEDIA] get_hud_media_state failed: {exc}")
                 return in_app_state if (in_app_state and in_app_state.get("active")) else {"active": False}
 
+    @staticmethod
+    def _parse_action_and_value(action: str) -> Tuple[str, Optional[int]]:
+        raw = str(action or "").strip().lower()
+        if ":" not in raw:
+            return raw, None
+        act, val_s = raw.split(":", 1)
+        try:
+            return act.strip(), int(float(val_s.strip()))
+        except Exception:
+            return act.strip(), None
+
+    @staticmethod
+    def _timedelta_to_ticks(val: Any) -> Optional[int]:
+        if val is None:
+            return None
+        try:
+            if hasattr(val, "total_seconds"):
+                return int(round(val.total_seconds() * 10_000_000))
+            if hasattr(val, "duration"):
+                return int(val.duration)
+            return int(val)
+        except Exception:
+            return None
+
     # --- Transport Commands ---
     async def execute_transport_command(self, action: str, fallback_to_media_key: bool = True) -> Tuple[bool, str]:
         """
         Executes a playback transport action:
-        action in ('play', 'pause', 'toggle', 'next', 'previous', 'stop', 'close',
-                   'like', 'thumbs_up', 'show_pip', 'hide_pip', 'toggle_pip')
+        Supports play, pause, toggle, next, previous, stop, close, like, thumbs_up,
+        show_pip, hide_pip, toggle_pip, show_media_full, show_hub, seek_forward[:sec],
+        seek_back[:sec], restart, mute, unmute, volume_up[:delta], volume_down[:delta],
+        and set_volume[:pct].
         Returns (success: bool, status_message: str)
         """
-        action = action.lower().strip()
-        msg = self._get_action_success_msg(action)
+        raw_action = str(action or "").strip().lower()
+        base_action, val = self._parse_action_and_value(raw_action)
+        msg = self._get_action_success_msg(base_action)
 
-        # 0. In-app player takes priority whenever active (or for PiP actions / stop while loaded)
+        # 0. In-app player takes priority whenever active (or for HUD media actions / stop while loaded)
+        hud_actions = (
+            "show_pip", "hide_pip", "toggle_pip", "pip_on", "pip_off",
+            "exit_media", "exit_media_mode",
+            "show_media_full", "media_full", "open_media_full", "show_hub", "media_hub",
+        )
         if self.in_app_service is not None and (
             self.in_app_service.is_active()
-            or action in ("show_pip", "hide_pip", "toggle_pip", "pip_on", "pip_off")
-            or (action in ("stop", "close") and bool(getattr(self.in_app_service, "_loaded_service", "")))
+            or base_action in hud_actions
+            or (base_action in ("stop", "close") and bool(getattr(self.in_app_service, "_loaded_service", "")))
         ):
-            ok, in_app_msg = await asyncio.to_thread(self.in_app_service.control, action)
-            if ok or action in ("like", "thumbs_up", "show_pip", "hide_pip", "toggle_pip", "stop", "close"):
+            ok, in_app_msg = await asyncio.to_thread(self.in_app_service.control, raw_action)
+            if ok or base_action in hud_actions or base_action in ("like", "thumbs_up", "stop", "close"):
                 return ok, in_app_msg
 
         if not self.is_supported() and not fallback_to_media_key:
@@ -965,19 +1000,66 @@ class MediaControllerService:
                         except Exception:
                             pass
 
-                        if action in ("play", "resume"):
+                        if base_action in ("play", "resume"):
                             self._dismissed_external_sig = None
                             success = await session.try_play_async()
-                        elif action == "pause":
+                        elif base_action == "pause":
                             success = await session.try_pause_async()
-                        elif action in ("toggle", "toggle_play_pause"):
+                        elif base_action in ("toggle", "toggle_play_pause"):
                             self._dismissed_external_sig = None
                             success = await session.try_toggle_play_pause_async()
-                        elif action in ("next", "skip", "next_track"):
+                        elif base_action in ("next", "skip", "next_track"):
                             success = await session.try_skip_next_async()
-                        elif action in ("previous", "prev", "previous_track"):
+                        elif base_action in ("previous", "prev", "previous_track"):
                             success = await session.try_skip_previous_async()
-                        elif action in ("stop", "close"):
+                        elif base_action in ("seek_forward", "fast_forward", "seek_back", "rewind", "restart", "start_over"):
+                            tl = session.get_timeline_properties()
+                            pos_ticks = self._timedelta_to_ticks(getattr(tl, "position", None))
+                            start_ticks = self._timedelta_to_ticks(getattr(tl, "start_time", None)) or 0
+                            end_ticks = self._timedelta_to_ticks(getattr(tl, "end_time", None))
+                            if base_action in ("restart", "start_over"):
+                                target_ticks = start_ticks
+                                msg = "Restarted playback."
+                            elif pos_ticks is not None:
+                                secs = max(1, min(300, int(val if val is not None else 15)))
+                                delta_ticks = secs * 10_000_000
+                                if base_action in ("seek_forward", "fast_forward"):
+                                    target_ticks = pos_ticks + delta_ticks
+                                    if end_ticks is not None and end_ticks > start_ticks:
+                                        target_ticks = min(end_ticks, target_ticks)
+                                    msg = f"Skipped ahead {secs} seconds."
+                                else:
+                                    target_ticks = max(start_ticks, pos_ticks - delta_ticks)
+                                    msg = f"Rewound {secs} seconds."
+                            else:
+                                return False, "Active media player does not report timeline position."
+                            success = bool(await session.try_change_playback_position_async(int(target_ticks)))
+                        elif base_action in ("mute", "unmute", "volume_up", "volume_down", "set_volume"):
+                            cur_vol = await asyncio.to_thread(self.get_external_app_volume, app_id)
+                            if cur_vol is None:
+                                cur_vol = 80
+                            if base_action == "mute":
+                                if cur_vol > 0:
+                                    self._external_pre_mute_vol[app_id] = int(cur_vol)
+                                target_vol = 0
+                                msg = "Muted media."
+                            elif base_action == "unmute":
+                                target_vol = self._external_pre_mute_vol.get(app_id, cur_vol if cur_vol > 0 else 80)
+                                msg = "Unmuted media."
+                            elif base_action == "volume_up":
+                                delta = max(1, min(100, int(val if val is not None else 15)))
+                                target_vol = min(100, int(cur_vol) + delta)
+                                msg = f"Media volume set to {target_vol}%."
+                            elif base_action == "volume_down":
+                                delta = max(1, min(100, int(val if val is not None else 15)))
+                                target_vol = max(0, int(cur_vol) - delta)
+                                msg = f"Media volume set to {target_vol}%."
+                            else:
+                                target_vol = max(0, min(100, int(val if val is not None else 80)))
+                                msg = f"Media volume set to {target_vol}%."
+                            await asyncio.to_thread(self.set_external_app_volume, app_id, target_vol)
+                            return True, msg
+                        elif base_action in ("stop", "close"):
                             self._dismissed_external_sig = (app_id, title)
                             try:
                                 success = await session.try_pause_async()
@@ -990,13 +1072,13 @@ class MediaControllerService:
                                     success = False
                             # Dismiss HUD tab immediately even if external app already paused
                             self._emit_state({"active": False})
-                            logger.info(f"[MEDIA] External media dismissed via '{action}'.")
+                            logger.info(f"[MEDIA] External media dismissed via '{raw_action}'.")
                             return True, msg
                         else:
-                            return False, f"Unsupported media command: '{action}'."
+                            return False, f"Unsupported media command: '{raw_action}'."
 
                         if success:
-                            logger.info(f"[MEDIA] Command '{action}' succeeded via WinRT SMTC.")
+                            logger.info(f"[MEDIA] Command '{raw_action}' succeeded via WinRT SMTC.")
                             return True, msg
                     except Exception as e:
                         logger.debug(f"[MEDIA] SMTC transport failed: {e}")
@@ -1004,14 +1086,14 @@ class MediaControllerService:
         # 2. Fallback: Direct WM_APPCOMMAND to target media window + hardware media key
         if fallback_to_media_key:
             target_hwnd, info = self._find_media_window()
-            if action in ("stop", "close"):
+            if base_action in ("stop", "close"):
                 if info:
                     self._dismissed_external_sig = ((info.source_app_id or "").lower(), (info.title or "").lower())
                 self._send_media_command("stop", target_hwnd=target_hwnd)
                 self._emit_state({"active": False})
                 return True, msg
-            if self._send_media_command(action, target_hwnd=target_hwnd):
-                logger.info(f"[MEDIA] Command '{action}' succeeded via direct media command (HWND: {target_hwnd}).")
+            if self._send_media_command(base_action, target_hwnd=target_hwnd):
+                logger.info(f"[MEDIA] Command '{raw_action}' succeeded via direct media command (HWND: {target_hwnd}).")
                 return True, msg
 
         return False, "No active media playback session detected."

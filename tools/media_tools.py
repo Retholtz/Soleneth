@@ -12,7 +12,12 @@ from typing import Dict, Any, Optional
 import requests
 
 from core.media_controller_service import MediaControllerService
-from core.in_app_media_service import normalize_service_key, resolve_youtube_target
+from core.in_app_media_service import (
+    classify_personal_playlist_query,
+    detect_service_from_url,
+    normalize_service_key,
+    resolve_youtube_target,
+)
 from tools.os_controls import navigate_browser
 
 
@@ -43,17 +48,99 @@ def register_media_tools(dispatcher, service: MediaControllerService, in_app_ser
             "summary": f"'{info.title}' by {info.artist} ({info.playback_status})"
         }
 
-    async def control_media_playback(action: str) -> Dict[str, Any]:
+    async def control_media_playback(action: str, value: Optional[int] = None) -> Dict[str, Any]:
         """
         Controls active media playback (in-app or external SMTC).
-        Action must be one of: 'play', 'pause', 'toggle', 'next', 'previous',
-        'stop', 'close', 'like', 'show_pip', 'hide_pip'.
+        Supports play, pause, toggle, next, previous, stop, close, like,
+        show_pip, hide_pip, show_media_full, show_hub, seek_forward, seek_back,
+        restart, mute, unmute, volume_up, volume_down, and set_volume.
         """
-        success, message = await service.execute_transport_command(action, fallback_to_media_key=True)
+        cmd = str(action or "").strip().lower()
+        if value is not None and ":" not in cmd:
+            cmd = f"{cmd}:{int(value)}"
+        success, message = await service.execute_transport_command(cmd, fallback_to_media_key=True)
         return {
             "status": "success" if success else "error",
-            "action": action,
+            "action": cmd,
             "message": message
+        }
+
+    async def watch_video(
+        query: str = "",
+        url: Optional[str] = None,
+        service_name: str = "youtube",
+        open_pip: bool = True,
+        app_name: str = "chrome",
+        monitor: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Opens a video, game walkthrough/puzzle guide, or streaming video directly in
+        Soleneth's 16:9 Picture-in-Picture HUD overlay without stealing focus from
+        the active game/app (falls back to Chrome if the service is not enabled in-app).
+        Accepts either a search query or a direct video URL (preserving ?t=... timestamps).
+        """
+        clean_q = str(query or "").strip()
+        clean_url = str(url or "").strip()
+        raw_svc = str(service_name or "").strip().lower()
+        inferred = detect_service_from_url(clean_url) if clean_url.startswith(("http://", "https://")) else None
+        if inferred and raw_svc in ("", "default", "auto", "youtube"):
+            svc = inferred
+        else:
+            svc = normalize_service_key(service_name, default="youtube")
+
+        no_query_ok = {
+            "youtube_tv", "netflix", "amazon_prime", "disney_plus",
+            "hulu", "espn", "twitch", "max", "peacock", "paramount_plus", "apple_tv",
+        }
+        if not clean_q and not clean_url and svc not in no_query_ok:
+            return {"status": "error", "message": "A video search query or direct URL is required."}
+
+        # 1. In-app streaming player path (opens straight into PiP without stealing focus)
+        if in_app_service is not None and in_app_service.is_service_enabled(svc):
+            return await asyncio.to_thread(
+                in_app_service.play_query,
+                clean_q,
+                svc,
+                open_pip,
+                clean_url or None,
+                True,
+            )
+
+        # 2. Browser fallback when service is not enabled in-app
+        if clean_url.startswith(("http://", "https://")):
+            target_url = clean_url
+            video_id = None
+        elif svc == "youtube":
+            resolved = await asyncio.to_thread(resolve_youtube_target, clean_q, False, False, True)
+            video_id = resolved.get("video_id")
+            target_url = resolved.get("url") or f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(clean_q)}"
+        elif svc == "youtube_tv":
+            target_url, video_id = "https://tv.youtube.com", None
+        elif svc == "twitch":
+            target_url, video_id = (
+                f"https://www.twitch.tv/search?term={urllib.parse.quote(clean_q)}" if clean_q else "https://www.twitch.tv",
+                None,
+            )
+        else:
+            return await play_music(query=clean_q, service_name=svc, app_name=app_name, monitor=monitor)
+
+        nav_res = await asyncio.to_thread(
+            navigate_browser,
+            target_url,
+            app_name=app_name or "chrome",
+            monitor=monitor,
+        )
+        if nav_res.get("status") == "error":
+            return nav_res
+        return {
+            "status": "success",
+            "action": "watch_video",
+            "mode": "browser_fallback",
+            "service": svc,
+            "query": clean_q,
+            "video_id": video_id,
+            "url": target_url,
+            "message": f"Opened video '{clean_q or target_url}' in {app_name}.",
         }
 
     async def play_music(
@@ -61,6 +148,7 @@ def register_media_tools(dispatcher, service: MediaControllerService, in_app_ser
         service_name: Optional[str] = None,
         app_name: str = "chrome",
         monitor: Optional[int] = None,
+        is_playlist: bool = False,
     ) -> Dict[str, Any]:
         """
         Deterministically searches and starts playing a song, artist, playlist/mood mix,
@@ -81,12 +169,19 @@ def register_media_tools(dispatcher, service: MediaControllerService, in_app_ser
 
         # 1. In-app streaming player path (when enabled under User Accounts)
         if in_app_service is not None and in_app_service.is_service_enabled(svc):
+            if is_playlist:
+                return await asyncio.to_thread(in_app_service.play_query, clean_q, svc, is_playlist=True)
             return await asyncio.to_thread(in_app_service.play_query, clean_q, svc)
 
         # 2. Automatic browser fallback for unconfigured services
         radio_only = in_app_service.is_radio_audio_only() if in_app_service is not None else True
+        pl_kind, _, _ = classify_personal_playlist_query(clean_q)
         video_id = None
-        if svc in ("youtube_music", "youtube"):
+        if svc == "youtube_music" and pl_kind == "liked":
+            target_url = "https://music.youtube.com/playlist?list=LM"
+        elif svc == "spotify" and pl_kind == "liked":
+            target_url = "https://open.spotify.com/collection/tracks"
+        elif svc in ("youtube_music", "youtube"):
             prefer_music = svc != "youtube"
             resolved = await asyncio.to_thread(resolve_youtube_target, clean_q, prefer_music, radio_only and prefer_music)
             video_id = resolved.get("video_id")
@@ -222,21 +317,86 @@ def register_media_tools(dispatcher, service: MediaControllerService, in_app_ser
     _safe_register(
         name="control_media_playback",
         description=(
-            "Controls media playback (play, pause, toggle, next, previous, stop, close, like, "
-            "show_pip, hide_pip) for Soleneth's in-app player and active external Windows players."
+            "Universal background media controls for Soleneth's in-app player and active external "
+            "Windows players: play, pause, toggle, next, previous, stop, close, like, show_pip, "
+            "exit_media_mode, show_media_full, show_hub, seek_forward, seek_back, restart, mute, unmute, "
+            "volume_up, volume_down, set_volume. Mode guidance: 'show_media_full' switches to Full "
+            "Media Mode (exit PiP / leave PiP / expand video); 'show_pip' enters "
+            "compact 16:9 Picture-in-Picture mode ('enter PiP' / 'show PiP'); 'exit_media_mode' exits "
+            "Media Mode and returns to the Normal HUD while audio continues ('exit media mode' / "
+            "'hide video' / 'close PiP' / 'back to HUD')."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["play", "pause", "toggle", "next", "previous", "stop", "close", "like", "show_pip", "hide_pip"],
-                    "description": "Transport or window action to send to the active media player."
+                    "enum": [
+                        "play", "pause", "toggle", "next", "previous", "stop", "close",
+                        "like", "show_pip", "exit_media_mode", "show_media_full", "show_hub",
+                        "seek_forward", "seek_back", "restart", "mute", "unmute",
+                        "volume_up", "volume_down", "set_volume"
+                    ],
+                    "description": (
+                        "Transport, seek, volume, or HUD window action to send to the active media player. "
+                        "Use 'show_media_full' to exit PiP / leave PiP / expand to Full Media Mode, "
+                        "'show_pip' for 'enter PiP' / 'show PiP', and 'exit_media_mode' to exit Media Mode "
+                        "and return to the Normal HUD while audio continues ('exit media mode' / 'hide video' / 'close PiP' / 'back to HUD')."
+                    )
+                },
+                "value": {
+                    "type": "integer",
+                    "description": "Optional numeric argument: seconds for seek_forward/seek_back (default 15) or percentage (0-100) for set_volume/volume_up/volume_down."
                 }
             },
             "required": ["action"]
         },
         handler=control_media_playback
+    )
+
+    _safe_register(
+        name="watch_video",
+        description=(
+            "Opens a YouTube video, game puzzle/quest walkthrough guide, or streaming video "
+            "directly inside Soleneth's 16:9 Picture-in-Picture (PiP) HUD overlay without stealing "
+            "focus from the active game or application. Supports direct URLs (including ?t= timestamps) "
+            "or targeted search queries (automatically prefers concise walkthroughs over multi-hour streams). "
+            "Falls back to the web browser if the service is not enabled under User Accounts."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Video or walkthrough search query (e.g. 'Crimson Desert ancient rune puzzle guide')."
+                },
+                "url": {
+                    "type": "string",
+                    "description": "Optional direct video URL (e.g. from Google Search, preserving ?t=... timestamp)."
+                },
+                "service_name": {
+                    "type": "string",
+                    "enum": [
+                        "youtube", "youtube_tv", "netflix", "amazon_prime", "disney_plus",
+                        "hulu", "espn", "twitch", "max", "peacock", "paramount_plus", "apple_tv"
+                    ],
+                    "description": "Video streaming service. Default is 'youtube'."
+                },
+                "open_pip": {
+                    "type": "boolean",
+                    "description": "If true (default), pop straight into 16:9 PiP without stealing focus."
+                },
+                "app_name": {
+                    "type": "string",
+                    "description": "Browser to use if falling back to browser mode. Default is 'chrome'."
+                },
+                "monitor": {
+                    "type": "integer",
+                    "description": "Optional 1-based monitor number for browser fallback."
+                }
+            }
+        },
+        handler=watch_video
     )
 
     _safe_register(
@@ -253,7 +413,11 @@ def register_media_tools(dispatcher, service: MediaControllerService, in_app_ser
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Song title, artist, genre/mood mix, show/movie search, or blank to open the service home."
+                    "description": "Song title, artist, genre/mood mix, playlist name (e.g. 'Our music', 'CardioPop', 'Liked Music'), show/movie search, or blank to open the service home."
+                },
+                "is_playlist": {
+                    "type": "boolean",
+                    "description": "Set true whenever the user asks to play or switch to a playlist so Soleneth searches their signed-in library first."
                 },
                 "service_name": {
                     "type": "string",

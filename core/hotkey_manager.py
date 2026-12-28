@@ -769,23 +769,21 @@ class HotkeyManager:
                     elif is_up:
                         self._is_vr_reset_key_down = False
 
-                # 2c. Check HUD Tab Cycle Hotkey (only fires when Game Mode is active)
+                # 2c. Check HUD Tab Cycle Hotkey (universal global hotkey across desktop & games)
                 if self.hud_tab_cycle_vk is not None and vk == self.hud_tab_cycle_vk:
                     if is_down:
-                        if self._check_modifiers(self.hud_tab_cycle_modifiers):
+                        typing_blk = (
+                            self._input_focused
+                            and self._is_soleneth_foreground()
+                            and not self.hud_tab_cycle_modifiers
+                        )
+                        if not typing_blk and self._check_modifiers(self.hud_tab_cycle_modifiers):
                             if not self._is_hud_tab_key_down:
-                                gm_active = True
-                                if callable(self.is_game_mode_active):
-                                    try:
-                                        gm_active = bool(self.is_game_mode_active())
-                                    except Exception:
-                                        gm_active = False
-                                if gm_active:
-                                    self._is_hud_tab_key_down = True
-                                    self._dispatch_callback(
-                                        self.on_hud_tab_cycle,
-                                        log_msg="[HUD TAB HOTKEY] Key down -> Cycle HUD Tab",
-                                    )
+                                self._is_hud_tab_key_down = True
+                                self._dispatch_callback(
+                                    self.on_hud_tab_cycle,
+                                    log_msg="[HUD TAB HOTKEY] Key down -> Cycle HUD Tab",
+                                )
                     elif is_up:
                         self._is_hud_tab_key_down = False
 
@@ -1045,25 +1043,18 @@ class HotkeyManager:
         elif self._is_gamepad_down:
             self._is_gamepad_down = False
 
-        # Slot 2: Cycle HUD Tab (works in Always-On and PTT modes alike, gated to active Game Mode)
+        # Slot 2: Cycle HUD Tab (universal global binding across Always-On/PTT and desktop/games)
         tab_binding = str(self.hud_tab_cycle_controller_binding or "").strip()
         if tab_binding:
             pressed = self._is_binding_pressed(tab_binding, 0, xinput_dll, winmm_dll)
             prev_down = bool(self._controller_action_down.get("hud_tab_cycle", False))
             if pressed and not prev_down:
                 self._controller_action_down["hud_tab_cycle"] = True
-                gm_active = True
-                if callable(self.is_game_mode_active):
-                    try:
-                        gm_active = bool(self.is_game_mode_active())
-                    except Exception:
-                        gm_active = False
-                if gm_active:
-                    lbl = self.hud_tab_cycle_controller_display or tab_binding
-                    self._dispatch_callback(
-                        self.on_hud_tab_cycle,
-                        log_msg=f"[HUD TAB] Controller ({lbl}) pressed -> Cycle HUD Tab",
-                    )
+                lbl = self.hud_tab_cycle_controller_display or tab_binding
+                self._dispatch_callback(
+                    self.on_hud_tab_cycle,
+                    log_msg=f"[HUD TAB] Controller ({lbl}) pressed -> Cycle HUD Tab",
+                )
             elif not pressed and prev_down:
                 self._controller_action_down["hud_tab_cycle"] = False
         elif self._controller_action_down.get("hud_tab_cycle"):

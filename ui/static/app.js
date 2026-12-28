@@ -884,12 +884,9 @@ window.solenethUI = {
     if (hudModeBtn) {
       hudModeBtn.addEventListener("click", () => {
         if (this.isRecordingHudTabCycleKeybind) {
-        e.preventDefault();
-        e.stopPropagation();
-        this.handleRecordedHudTabCycleKey(e);
-        return;
-      }
-      if (this.isRecordingHudModeKeybind) {
+          this.stopHudTabCycleKeybindRecording(this.hudTabCycleKeyDisplay || "Not Set");
+        }
+        if (this.isRecordingHudModeKeybind) {
           this.stopHudModeKeybindRecording();
         } else {
           this.startHudModeKeybindRecording();
@@ -908,6 +905,48 @@ window.solenethUI = {
         if (disp) disp.innerText = "Ctrl+Space";
         this.saveSettings(true);
         this.log("HUD Mode Keybind reset to default (Ctrl+Space).");
+      });
+    }
+
+    // Universal Cycle HUD Tab Keybind Recorder Controls (Settings <-> Games synced)
+    const settingsTabCycleBtn = document.getElementById("settingsHudTabCycleKeybindBtn");
+    if (settingsTabCycleBtn) {
+      settingsTabCycleBtn.addEventListener("click", () => {
+        if (this.isRecordingHudTabCycleKeybind) {
+          this.stopHudTabCycleKeybindRecording(this.hudTabCycleKeyDisplay || "Not Set");
+          return;
+        }
+        this.startHudTabCycleKeybindRecording(async (rec) => {
+          if (!rec) {
+            this.syncHudTabCycleKeybindUI(this.hudTabCycleKeyDisplay || "Not Set");
+            return;
+          }
+          if (window.pywebview?.api?.set_hud_tab_cycle_hotkey) {
+            const res = await window.pywebview.api.set_hud_tab_cycle_hotkey(rec.hotkey, rec.vk, rec.modifiers);
+            if (res && res.success) {
+              this.syncHudTabCycleKeybindUI(rec.hotkey);
+              this.showSettingsToast("✓ Cycle HUD Tab hotkey saved");
+              if (typeof window.refreshGameHudTabSettings === "function") {
+                try { await window.refreshGameHudTabSettings(); } catch (_) {}
+              }
+            }
+          }
+        }, "settingsHudTabCycleKeybindBtn", "settingsHudTabCycleKeybindDisplay");
+      });
+    }
+
+    const settingsTabCycleResetBtn = document.getElementById("settingsHudTabCycleKeybindResetBtn");
+    if (settingsTabCycleResetBtn) {
+      settingsTabCycleResetBtn.addEventListener("click", async () => {
+        this.stopHudTabCycleKeybindRecording("Not Set");
+        if (window.pywebview?.api?.reset_hud_tab_cycle_hotkey) {
+          await window.pywebview.api.reset_hud_tab_cycle_hotkey();
+        }
+        this.syncHudTabCycleKeybindUI("Not Set");
+        this.showSettingsToast("✓ Cycle HUD Tab hotkey cleared");
+        if (typeof window.refreshGameHudTabSettings === "function") {
+          try { await window.refreshGameHudTabSettings(); } catch (_) {}
+        }
       });
     }
 
@@ -1589,24 +1628,38 @@ window.solenethUI = {
     this.log(`HUD Mode Keybind set to: ${this.hudModeKeyDisplay}`);
   },
 
-  startHudTabCycleKeybindRecording: function(onRecorded) {
+  syncHudTabCycleKeybindUI: function(displayText) {
+    const val = String(displayText || "").trim() || "Not Set";
+    this.hudTabCycleKeyDisplay = val;
+    ["hudTabCycleKeybindDisplay", "settingsHudTabCycleKeybindDisplay"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.innerText = val;
+    });
+  },
+
+  startHudTabCycleKeybindRecording: function(onRecorded, targetBtnId = "hudTabCycleKeybindBtn", targetDisplayId = "hudTabCycleKeybindDisplay") {
     this.isRecordingHudTabCycleKeybind = true;
     this._hudTabCycleCallback = typeof onRecorded === "function" ? onRecorded : null;
     this.stopKeybindRecording();
     this.stopHudModeKeybindRecording();
-    const btn = document.getElementById("hudTabCycleKeybindBtn");
-    const display = document.getElementById("hudTabCycleKeybindDisplay");
+    ["hudTabCycleKeybindBtn", "settingsHudTabCycleKeybindBtn"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.classList.remove("recording");
+    });
+    const btn = document.getElementById(targetBtnId);
+    const display = document.getElementById(targetDisplayId);
     if (btn) btn.classList.add("recording");
     if (display) display.innerText = "PRESS ANY KEY COMBO...";
   },
 
   stopHudTabCycleKeybindRecording: function(fallbackDisplay = null) {
     this.isRecordingHudTabCycleKeybind = false;
-    const btn = document.getElementById("hudTabCycleKeybindBtn");
-    const display = document.getElementById("hudTabCycleKeybindDisplay");
-    if (btn) btn.classList.remove("recording");
-    if (display && fallbackDisplay !== null) {
-      display.innerText = fallbackDisplay || "Not Set";
+    ["hudTabCycleKeybindBtn", "settingsHudTabCycleKeybindBtn"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.classList.remove("recording");
+    });
+    if (fallbackDisplay !== null) {
+      this.syncHudTabCycleKeybindUI(fallbackDisplay || "Not Set");
     }
   },
 
@@ -2652,6 +2705,9 @@ window.solenethUI = {
         } else if (cfg.hud_mode_modifiers) {
           this.hudModeModifiers = cfg.hud_mode_modifiers;
         }
+
+        const resolvedTabCycleDisplay = cfg.ui?.hud_tab_cycle_key_display || cfg.ui?.hud_tab_cycle_hotkey || "";
+        this.syncHudTabCycleKeybindUI(resolvedTabCycleDisplay || "Not Set");
       }
 
       // Hardware Telemetry & Thermal Warnings

@@ -5686,6 +5686,39 @@ class SolenethEngine:
                     print(f"[ERROR] [RECEIVE_LOOP] Unexpected stream error: {e}")
                     self.conn_mgr.set_disconnected(reason=f"Exception: {e}")
 
+    def _reconcile_live_media_tool_action(
+        self, fn_args: Dict[str, Any], user_speech: str, agent_name: str = "Soleneth"
+    ) -> Dict[str, Any]:
+        """Deterministically reconciles HUD media-mode actions (show_pip / show_media_full / exit_media_mode / show_hub)
+        against the user's actual utterance so Live minimal-thinking tool calls never misroute 'Exit PiP'."""
+        if not isinstance(fn_args, dict) or not user_speech or not getattr(self, "game_engine", None):
+            return fn_args
+        raw_act = str(fn_args.get("action") or "").strip().lower()
+        hud_mode_actions = {
+            "show_pip", "pip_on", "hide_pip", "pip_off", "exit_media", "exit_media_mode",
+            "show_media_full", "media_full", "open_media_full", "show_hub", "media_hub",
+        }
+        if raw_act not in hud_mode_actions:
+            return fn_args
+        intercept = self.game_engine.intercept_voice_turn(user_speech, agent_name=agent_name)
+        if not intercept.handled:
+            return fn_args
+        target_map = {
+            "media_full": "show_media_full",
+            "media_pip_show": "show_pip",
+            "media_pip_hide": "exit_media_mode",
+            "media_show_hub": "show_hub",
+        }
+        expected = target_map.get(intercept.action_type)
+        if expected and raw_act != expected:
+            logger.info(
+                f"[MEDIA VOICE OVERRIDE] Corrected control_media_playback action '{raw_act}' -> '{expected}' for '{user_speech}'"
+            )
+            patched = dict(fn_args)
+            patched["action"] = expected
+            return patched
+        return fn_args
+
     async def _handle_finalized_live_user_speech(self, raw_speech: str, agent_name: str = "Soleneth") -> bool:
         """
         Finalizes buffered Native Live WebSocket user transcription: applies active-game STT
@@ -5709,6 +5742,7 @@ class SolenethEngine:
         })
         if hasattr(self, "session_lifecycle") and self.session_lifecycle:
             self.session_lifecycle.record_turn("user", clean_user_speech)
+        self._last_live_turn_user_speech = clean_user_speech
         self.current_user_speech = ""
 
         handled_by_intercept = False
@@ -5737,8 +5771,14 @@ class SolenethEngine:
                     self._suppress_live_turn_audio = True
                     self.kill_audio()
                     action = intercept.action_type[len("media_"):]
-                    action_map = {"pip_show": "show_pip", "pip_hide": "hide_pip", "full": "show_media_full"}
+                    action_map = {
+                        "pip_show": "show_pip",
+                        "pip_hide": "hide_pip",
+                        "full": "show_media_full",
+                        "show_hub": "show_hub",
+                    }
                     action = action_map.get(action, action)
+                    self._last_fast_path_media_action = action
                     if action == "query":
                         info = await self.media_service.get_current_media_info()
                         if info and info.title != "Unknown Title":
@@ -5940,6 +5980,8 @@ class SolenethEngine:
             self._turn_audio_bytes = 0
             self._turn_audio_peak = 0.0
             self._turn_intercept_fired = False
+            self._last_live_turn_user_speech = ""
+            self._last_fast_path_media_action = ""
             prev_live_audio_tokens = 0
             prev_live_image_tokens = 0
             tracked_session = (self.session is session)
@@ -6014,6 +6056,7 @@ class SolenethEngine:
                             })
                             self.session_lifecycle.record_turn("user", clean_user_speech)
                             self._record_routable_user_prompt(clean_user_speech)
+                            self._last_live_turn_user_speech = clean_user_speech
                             self.current_user_speech = ""
                         try:
                             function_responses = []
@@ -6022,6 +6065,12 @@ class SolenethEngine:
                                 fn_name = fc.name
                                 fn_args = fc.args or {}
                                 fc_id = fc.id
+                                if fn_name == "control_media_playback":
+                                    fn_args = self._reconcile_live_media_tool_action(
+                                        fn_args,
+                                        getattr(self, "_last_live_turn_user_speech", ""),
+                                        agent_name=agent_name,
+                                    )
                                 print(f"[TOOL CALL] Function: {fn_name}, Args: {fn_args}, ID: {fc_id}")
                                 if fn_name not in self.current_turn_tools:
                                     self.current_turn_tools.append(fn_name)
@@ -6103,6 +6152,24 @@ class SolenethEngine:
                                                 "SUCCESS: This command JUST executed moments ago via instant voice fast-path. "
                                                 "Do NOT call trigger_game_action again; simply confirm the action naturally in-character "
                                                 "(do NOT say 'it was already on' or 'I already did that')."
+                                            ),
+                                        }
+                                    elif fn_name == "control_media_playback" and (
+                                        getattr(self, "_macro_fired_in_current_turn", False)
+                                        and bool(getattr(self, "_last_fast_path_media_action", ""))
+                                    ):
+                                        last_m_act = getattr(self, "_last_fast_path_media_action", "")
+                                        logger.info(
+                                            f"[MEDIA VOICE DEDUP] Skipping duplicate control_media_playback({fn_args}) "
+                                            f"— already executed '{last_m_act}' via fast-path in this turn."
+                                        )
+                                        result = {
+                                            "status": "executed",
+                                            "fast_path": True,
+                                            "action": last_m_act,
+                                            "message": (
+                                                f"SUCCESS: Media action '{last_m_act}' already executed via fast-path for this turn. "
+                                                "Do NOT call control_media_playback again; confirm the result naturally."
                                             ),
                                         }
                                     elif exact_call_cnt >= (
@@ -6404,6 +6471,8 @@ class SolenethEngine:
                         self._macro_suppressed_turn = False
                         self._macro_fired_in_current_turn = False
                         self._turn_intercept_fired = False
+                        self._last_live_turn_user_speech = ""
+                        self._last_fast_path_media_action = ""
                         self._live_tool_exact_calls.clear()
                         self.kill_audio()
                         self._in_active_turn = False
@@ -6423,6 +6492,7 @@ class SolenethEngine:
                             })
                             self.session_lifecycle.record_turn("user", clean_user_speech)
                             self._record_routable_user_prompt(clean_user_speech)
+                            self._last_live_turn_user_speech = clean_user_speech
                             self.current_user_speech = ""
 
                     # 6. Turn Complete
@@ -6439,6 +6509,8 @@ class SolenethEngine:
                         # a real user-facing response or suppressed fast-path macro turn (not on silent tool-only loops)
                         if was_suppressed or getattr(self, "_turn_audio_chunks", 0) > 0 or bool((self.current_turn_text or "").strip()):
                             self._macro_fired_in_current_turn = False
+                            self._last_live_turn_user_speech = ""
+                            self._last_fast_path_media_action = ""
                             self._live_tool_exact_calls.clear()
                         deferred_override_prompt = getattr(self, "_deferred_tier_override_prompt", None)
                         self._deferred_tier_override_prompt = None
@@ -8840,25 +8912,32 @@ class SolenethEngine:
             "  * `focus_window(app_name)`, `maximize_window(app_name)`, `minimize_window(app_name)`, `restore_window(app_name)`: Fast Win32 window management.\n"
             "  * `tile_windows(left_app, right_app, monitor)`, `snap_window(app_name, position, monitor)`: Native Windows 11 split-screen / side-by-side window tiling and snapping with verification.\n"
             "  * `navigate_browser(query_or_url, app_name='chrome')`: Deterministic browser search and URL navigation via omnibox.\n"
-            "  * `play_music(query, service_name='youtube_music', app_name='chrome')`: Instant direct-play tool for songs/artists on YouTube Music or YouTube (resolves track URL directly without vision clicking).\n"
+            "  * `play_music(query, service_name='youtube_music', app_name='chrome')`: Instant direct-play tool for songs/artists on music services (Audio/Radio-Only preferred when enabled).\n"
+            "  * `watch_video(query, url=None, service_name='youtube', open_pip=True)`: Opens a video, YouTube walkthrough/guide, or streaming show directly in a 16:9 Picture-in-Picture HUD overlay without stealing focus from the active game (falls back to Chrome if unconfigured).\n"
             "  * `find_and_click_element(target_description, app_name)`: Visual grounding element locator and clicker.\n"
             "  * `type_text(text, app_name, press_enter)`: Foreground window typing with formatting.\n"
             "  * `press_key(key_combo)`: Keyboard hotkeys and shortcuts.\n"
             "  * `mouse_click(x, y, app_name)`: 0-1000 normalized desktop coordinate clicks.\n"
             "  * `inspect_screen_context(target='active_window')`: On-demand visual grounding of the focused active window or full primary display. Call this whenever the user says 'look at my screen', 'what error is this', 'read this code', 'summarize the document open in my browser', or refers to anything currently visible.\n"
             "  * `capture_screen_snapshot(monitor)`: High-detail screen capture.\n"
-            "  * `control_media_playback(action)`: Universal background media transport controls ('play', 'pause', 'toggle', 'next', 'previous', 'stop', 'close', 'like', 'show_pip', 'hide_pip') for Soleneth's in-app player and external Windows SMTC players.\n"
+            "  * `control_media_playback(action, value=None)`: Universal background media transport controls ('play', 'pause', 'toggle', 'next', 'previous', 'stop', 'close', 'like', 'show_pip', 'exit_media_mode', 'show_media_full', 'show_hub', 'seek_forward', 'seek_back', 'restart', 'mute', 'unmute', 'volume_up', 'volume_down', 'set_volume') for Soleneth's in-app player and external Windows SMTC players.\n"
             "  * `get_current_playing_media()`: Inspects currently playing track title, artist, and playback status.\n"
             "  * `read_saved_skill(skill_name)`: Inspects and returns full source code of any saved skill from library.\n\n"
             "UNIVERSAL MEDIA PLAYBACK & VERIFICATION DIRECTIVE:\n"
-            "- Whenever the user asks to pause, resume, play, skip, go back, stop/close, like/thumbs-up, or show/hide video PiP, or asks what song/track is playing:\n"
-            "  * ALWAYS invoke `control_media_playback(action=...)` or `get_current_playing_media()`.\n"
-            "  * NEVER bring browser or media player windows to the foreground, and NEVER use `find_and_click_element` or mouse clicks to pause, play, skip, or stop media. The media controller executes in the background seamlessly.\n"
+            "- Whenever the user asks to pause, resume, play, skip, go back, rewind, fast-forward, restart, mute/unmute media, change media volume, stop/close, like/thumbs-up, open Media Hub, or show/hide video PiP, or asks what song/track/video is playing:\n"
+            "  * ALWAYS invoke `control_media_playback(action=..., value=...)` or `get_current_playing_media()`.\n"
+            "  * HUD Media/PiP mode mapping: 'exit PiP' / 'leave PiP' / 'full media mode' -> 'show_media_full'; 'enter PiP' / 'show PiP' -> 'show_pip'; 'exit media mode' / 'hide video' / 'close PiP' -> 'exit_media_mode' (returns to Normal HUD).\n"
+            "  * NEVER bring browser or media player windows to the foreground, and NEVER use `find_and_click_element` or mouse clicks to pause, play, skip, seek, or stop media. The media controller executes in the background seamlessly.\n"
             "- FAST DIRECT STREAMING MUSIC & VIDEO PLAYBACK:\n"
-            "  * Supported services: `youtube_music`, `pandora`, `spotify`, `apple_music`, `youtube`, `youtube_tv`, `netflix`, `amazon_prime`, `disney_plus`, `hulu`, `espn`, `twitch`, `max`, `peacock`, `paramount_plus` (omit `service_name` to use the user's configured default music service).\n"
-            "  * When asked to play music, a mood/genre mix, or open a streaming video service (e.g. 'Play classical string music on YouTube Music', 'Open Netflix', 'Search for The Expanse on Amazon Prime'):\n"
-            "    1. ALWAYS call `play_music(query='<song, mood, search, or blank>', service_name='...')` FIRST. If the user configured that service under User Accounts it plays inside Soleneth's HUD Media Mode; otherwise it automatically falls back to their web browser.\n"
+            "  * Supported services: `youtube_music`, `pandora`, `spotify`, `apple_music`, `youtube`, `youtube_tv`, `netflix`, `amazon_prime`, `disney_plus`, `hulu`, `espn`, `twitch`, `max`, `peacock`, `paramount_plus`, `apple_tv` (omit `service_name` to use the user's configured default music service).\n"
+            "  * When asked to play music, a mood/genre mix, a personal playlist, or open a streaming video service (e.g. 'Play classical string music on YouTube Music', 'Play my liked playlist', 'Switch to my CardioPop playlist', 'Switch to Our music playlist', 'Open Netflix'):\n"
+            "    1. ALWAYS call `play_music(query='<song, mood, or playlist name>', service_name='...', is_playlist=True/False)` FIRST. Set `is_playlist=True` whenever the user asks to play or switch to a playlist (e.g. `query='Our music', is_playlist=True`, `query='CardioPop', is_playlist=True`, `query='Liked Music', is_playlist=True`).\n"
             "    2. Only fall back to `control_media_playback('play')` if `play_music` reports `playback_verified: False`.\n"
+            "- GAME-AGNOSTIC VISUAL HELP & VIDEO WALKTHROUGH DIRECTIVE:\n"
+            "  * Whenever the user is in ANY game and asks for help with something on screen (e.g. 'how do I solve this puzzle?', 'open a video showing how to beat this boss', 'find a walkthrough for this quest'):\n"
+            "    1. Capture the screen FIRST via `capture_screen_snapshot` or `inspect_screen_context` to read the quest name, location, HUD text, and puzzle clues alongside the active game title.\n"
+            "    2. Run `google_search` (or `delegate_moderate_task(task_type='analysis', use_google_search=True, ...)`) to confirm the exact solution steps and any direct YouTube walkthrough URL (including timestamp if available).\n"
+            "    3. Give a brief spoken summary of the solution AND, if the user asked for a video/guide/walkthrough, call `watch_video(query='<game> <exact puzzle/quest> guide', url='<direct youtube url if found>', open_pip=True)` to pop the video straight into a 16:9 PiP overlay without stealing game focus.\n"
             "- SYSTEM SOUND SAFETY RULE:\n"
             "  * NEVER launch, open, or click Windows Sound Control Panel (`mmsys.cpl`), `control.exe mmsys.cpl`, Windows Audio Troubleshooter (`control.exe /name Microsoft.Troubleshooting`, `msdt.exe`), or Device Manager (`devmgmt.msc`). Modifying Windows Sound endpoints or running troubleshooters restarts the Windows Audio Service and terminates active hardware audio output.\n\n"
             "PERMANENT SKILL LIBRARY (REUSABLE AUTOMATIONS):\n"

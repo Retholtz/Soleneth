@@ -352,6 +352,7 @@ class TestPauseVsStopLifecycle(unittest.TestCase):
 class TestGameEngineMediaVoiceIntercepts(unittest.TestCase):
     def setUp(self):
         self.ge = GameEngine.__new__(GameEngine)
+        self.ge.manager = None
 
     def test_voice_intercepts_for_music_and_video(self):
         cases = [
@@ -366,6 +367,16 @@ class TestGameEngineMediaVoiceIntercepts(unittest.TestCase):
             ("hide video", "media_pip_hide"),
             ("close picture in picture", "media_pip_hide"),
             ("exit media", "media_pip_hide"),
+            ("exit media mode", "media_pip_hide"),
+            ("exit pip", "media_full"),
+            ("leave pip", "media_full"),
+            ("exit pip mode", "media_full"),
+            ("exit picture in picture", "media_full"),
+            ("expand pip", "media_full"),
+            ("enter pip", "media_pip_show"),
+            ("enter picture in picture", "media_pip_show"),
+            ("switch to pip", "media_pip_show"),
+            ("pip mode", "media_pip_show"),
             ("media mode", "media_full"),
             ("full media", "media_full"),
             ("expand video", "media_full"),
@@ -414,9 +425,39 @@ class TestEmbeddedMediaModeIntegration(unittest.TestCase):
         self.assertIn(("exit_media_mode", {}), events)
 
         events.clear()
+        ok_exit_mode, _ = in_app.control("exit_media_mode")
+        self.assertTrue(ok_exit_mode)
+        self.assertIn(("exit_media_mode", {}), events)
+
+        events.clear()
+        ok_full, _ = in_app.control("show_media_full")
+        self.assertTrue(ok_full)
+        self.assertIn(("enter_media_mode", {"submode": "full", "activate": True}), events)
+
+        events.clear()
         ok_stop, _ = in_app.control("stop")
         self.assertTrue(ok_stop)
         self.assertIn(("exit_media_mode_if_active", {}), events)
+
+    def test_reconcile_live_media_tool_action(self):
+        from core.engine import SolenethEngine
+
+        eng = SolenethEngine.__new__(SolenethEngine)
+        ge = GameEngine.__new__(GameEngine)
+        ge.manager = None
+        eng.game_engine = ge
+
+        cases = [
+            ("Exit PiP.", {"action": "hide_pip"}, {"action": "show_media_full"}),
+            ("Exit PiP.", {"action": "exit_media_mode"}, {"action": "show_media_full"}),
+            ("Leave picture in picture", {"action": "exit_media_mode"}, {"action": "show_media_full"}),
+            ("Exit media mode", {"action": "show_media_full"}, {"action": "exit_media_mode"}),
+            ("Enter PiP", {"action": "show_media_full"}, {"action": "show_pip"}),
+            ("Stop video.", {"action": "stop"}, {"action": "stop"}),
+        ]
+        for speech, raw_args, expected in cases:
+            with self.subTest(speech=speech, raw_args=raw_args):
+                self.assertEqual(eng._reconcile_live_media_tool_action(raw_args, speech), expected)
 
     def test_cycle_hud_mode_includes_media_only_when_active(self):
         from core.gui_bridge import GuiBridge
@@ -705,6 +746,306 @@ class TestEmbeddedMediaModeIntegration(unittest.TestCase):
         hb = HUDBridge(None, fake_bridge)
         self.assertEqual(hb._media_pip_size, (480, 275))
         self.assertEqual(hb._media_size, (880, 532))
+
+
+class TestUniversalMediaControlsAndGuideEngine(unittest.TestCase):
+    def setUp(self):
+        self.ge = GameEngine.__new__(GameEngine)
+        fake_mgr = MagicMock()
+        fake_mgr.data = {}
+        fake_mgr.get_active_profile.return_value = None
+        fake_mgr.profiles = {}
+        self.ge.manager = fake_mgr
+
+    def test_universal_media_voice_intercepts_and_negative_guards(self):
+        cases = [
+            ("rewind 20 seconds", "media_seek_back:20"),
+            ("rewind thirty seconds", "media_seek_back:30"),
+            ("go back 10 seconds", "media_seek_back:10"),
+            ("fast forward 30 seconds", "media_seek_forward:30"),
+            ("skip ahead 1 minute", "media_seek_forward:60"),
+            ("restart the video", "media_restart"),
+            ("mute the video", "media_mute"),
+            ("unmute the music", "media_unmute"),
+            ("turn down the media volume", "media_volume_down:15"),
+            ("turn up the video volume", "media_volume_up:15"),
+            ("set media volume to 45 percent", "media_set_volume:45"),
+            ("open media hub", "media_show_hub"),
+            ("next video", "media_next"),
+            ("previous episode", "media_previous"),
+        ]
+        for phrase, expected in cases:
+            with self.subTest(phrase=phrase):
+                res = self.ge.intercept_voice_turn(phrase)
+                self.assertTrue(res.handled, f"Expected handled for '{phrase}'")
+                self.assertEqual(res.action_type, expected)
+
+        for phrase in ("mute my mic", "mute microphone", "turn down the game"):
+            with self.subTest(negative=phrase):
+                res = self.ge.intercept_voice_turn(phrase)
+                self.assertFalse(
+                    res.handled and str(res.action_type).startswith("media_"),
+                    f"Did not expect media intercept for '{phrase}'",
+                )
+
+    def test_in_app_seek_restart_mute_volume_and_hub_controls(self):
+        events = []
+        in_app = InAppMediaService(
+            settings=copy.deepcopy(DEFAULT_SETTINGS),
+            on_ui_action=lambda act, payload: events.append((act, payload)),
+        )
+        fake_win = MagicMock()
+        fake_win.evaluate_js.return_value = None
+        in_app.set_window(fake_win)
+        in_app._active = True
+        in_app._active_service = "youtube"
+        in_app._volume_pct = 70
+
+        self.assertTrue(in_app.control("seek_forward:20")[0])
+        self.assertTrue(in_app.control("seek_back:15")[0])
+        self.assertTrue(in_app.control("restart")[0])
+        self.assertTrue(in_app.control("mute")[0])
+        self.assertTrue(in_app._muted)
+        self.assertTrue(in_app.control("unmute")[0])
+        self.assertFalse(in_app._muted)
+        self.assertTrue(in_app.control("volume_up:15")[0])
+        self.assertEqual(in_app.get_volume(), 85)
+        self.assertTrue(in_app.control("volume_down:15")[0])
+        self.assertEqual(in_app.get_volume(), 70)
+        self.assertTrue(in_app.control("set_volume:40")[0])
+        self.assertEqual(in_app.get_volume(), 40)
+        self.assertTrue(in_app.control("show_hub")[0])
+        self.assertIn(("show_media_hub", {}), events)
+
+    def test_watch_video_opens_pip_without_stealing_focus_and_prefers_concise_guides(self):
+        from core.in_app_media_service import resolve_youtube_target
+
+        # Guide resolver skips 3-hour VOD and picks 4:32 walkthrough
+        fake_get = MagicMock()
+        fake_get.ok = True
+        fake_get.text = (
+            '{"videoId":"longvod1234","lengthText":{"simpleText":"3:12:45"}}'
+            '{"videoId":"guide987654","lengthText":{"simpleText":"4:32"}}'
+        )
+        with patch("core.in_app_media_service.requests.get", return_value=fake_get):
+            r = resolve_youtube_target(
+                "Crimson Desert rune puzzle guide",
+                prefer_music=False,
+                radio_audio_only=False,
+                prefer_guide=True,
+            )
+        self.assertEqual(r["video_id"], "guide987654")
+        self.assertEqual(r["url"], "https://www.youtube.com/watch?v=guide987654")
+
+        # Direct URL with timestamp opens straight in PiP (activate=False) when enabled in-app
+        settings = copy.deepcopy(DEFAULT_SETTINGS)
+        settings["integrations"]["media_controller"]["in_app_streaming"]["services"]["youtube"]["enabled"] = True
+        events = []
+        in_app = InAppMediaService(
+            settings=settings,
+            on_ui_action=lambda act, payload: events.append((act, payload)),
+        )
+        fake_win = MagicMock()
+        fake_win.evaluate_js.return_value = None
+        in_app.set_window(fake_win)
+        media_svc = MediaControllerService()
+        media_svc.attach_in_app_service(in_app)
+        dispatcher = FakeDispatcher()
+        register_media_tools(dispatcher, media_svc, in_app_service=in_app)
+        watch_video = dispatcher.tools["watch_video"]
+
+        with patch("time.sleep"):
+            res = asyncio.run(
+                watch_video(
+                    query="Crimson Desert puzzle",
+                    url="https://www.youtube.com/watch?v=guide987654&t=95s",
+                    open_pip=True,
+                )
+            )
+        self.assertEqual(res["url"], "https://www.youtube.com/watch?v=guide987654&t=95s")
+        self.assertIn(("enter_media_mode", {"submode": "pip", "activate": False}), events)
+
+        # Falls back to browser when YouTube is disabled
+        settings["integrations"]["media_controller"]["in_app_streaming"]["services"]["youtube"]["enabled"] = False
+        with patch("tools.media_tools.navigate_browser", return_value={"status": "success"}) as mock_nav:
+            fb = asyncio.run(
+                watch_video(
+                    query="Crimson Desert puzzle",
+                    url="https://www.youtube.com/watch?v=guide987654&t=95s",
+                )
+            )
+        self.assertEqual(fb["mode"], "browser_fallback")
+        mock_nav.assert_called_once()
+
+    def test_external_smtc_seek_and_volume_controls(self):
+        import datetime
+
+        svc = MediaControllerService()
+        fake_session = MagicMock()
+        fake_session.source_app_user_model_id = "Spotify.exe"
+        fake_mprops = MagicMock()
+        fake_mprops.title = "Track X"
+        fake_session.try_get_media_properties_async = AsyncMock(return_value=fake_mprops)
+        fake_tl = MagicMock()
+        fake_tl.position = datetime.timedelta(seconds=60)
+        fake_tl.start_time = datetime.timedelta(seconds=0)
+        fake_tl.end_time = datetime.timedelta(seconds=240)
+        fake_session.get_timeline_properties.return_value = fake_tl
+        fake_session.try_change_playback_position_async = AsyncMock(return_value=True)
+
+        with patch.object(svc, "is_supported", return_value=True), \
+             patch.object(svc, "_resolve_session", AsyncMock(return_value=fake_session)), \
+             patch.object(svc, "get_external_app_volume", return_value=75), \
+             patch.object(svc, "set_external_app_volume") as mock_set_vol:
+            ok_fwd, _ = asyncio.run(svc.execute_transport_command("seek_forward:20"))
+            self.assertTrue(ok_fwd)
+            fake_session.try_change_playback_position_async.assert_called_with(80 * 10_000_000)
+
+            ok_back, _ = asyncio.run(svc.execute_transport_command("seek_back:15"))
+            self.assertTrue(ok_back)
+            fake_session.try_change_playback_position_async.assert_called_with(45 * 10_000_000)
+
+            ok_mute, _ = asyncio.run(svc.execute_transport_command("mute"))
+            self.assertTrue(ok_mute)
+            mock_set_vol.assert_called_with("spotify.exe", 0)
+
+            ok_unmute, _ = asyncio.run(svc.execute_transport_command("unmute"))
+            self.assertTrue(ok_unmute)
+            mock_set_vol.assert_called_with("spotify.exe", 75)
+
+            ok_set, _ = asyncio.run(svc.execute_transport_command("set_volume:55"))
+            self.assertTrue(ok_set)
+            mock_set_vol.assert_called_with("spotify.exe", 55)
+
+    def test_apply_vr_hud_layout_shows_media_mode_in_vr(self):
+        from ui.hud_window import HUDBridge
+
+        hb = HUDBridge.__new__(HUDBridge)
+        hb._last_applied_mode = "media"
+        hb._bridge = MagicMock()
+        hb._bridge.get_raw_config.return_value = {"ui": {"vr_hud_enabled": True, "hud_mode": "media"}}
+        fake_mgr = MagicMock()
+        hb._get_vr_manager = lambda: fake_mgr
+
+        res = hb.apply_vr_hud_layout(mode="media", vr_hud_enabled=True, show=True)
+        self.assertTrue(res["success"])
+        self.assertEqual(res["mode"], "media")
+        fake_mgr.show_hud.assert_called_once_with(mode="media")
+        fake_mgr.hide_hud.assert_not_called()
+
+    def test_hud_tab_cycle_hotkey_fires_globally_outside_game_mode(self):
+        import ctypes
+        from core.hotkey_manager import HotkeyManager, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_KEYUP
+
+        fired = []
+        hm = HotkeyManager(
+            on_hud_tab_cycle=lambda: fired.append("cycle"),
+            is_game_mode_active=lambda: False,
+        )
+        hm._running = True
+        hm.hud_tab_cycle_vk = 0xDC  # Backslash
+        hm.hud_tab_cycle_modifiers = []
+        hm._input_focused = False
+
+        kb = KBDLLHOOKSTRUCT()
+        kb.vkCode = 0xDC
+        addr = ctypes.addressof(kb)
+
+        with patch.object(hm, "_dispatch_callback", side_effect=lambda fn, **kw: fn()), \
+             patch.object(hm, "_check_modifiers", return_value=True), \
+             patch.object(ctypes.windll.user32, "CallNextHookEx", return_value=0):
+            hm._low_level_keyboard_proc(0, WM_KEYDOWN, addr)
+            hm._low_level_keyboard_proc(0, WM_KEYUP, addr)
+
+        self.assertEqual(fired, ["cycle"])
+
+    def test_personal_playlist_classification_and_library_lookup(self):
+        import json as _json
+        from core.in_app_media_service import (
+            _normalize_ytmusic_playlist_url,
+            classify_personal_playlist_query,
+        )
+
+        self.assertEqual(
+            _normalize_ytmusic_playlist_url("browse/VLPLabc123"),
+            "https://music.youtube.com/playlist?list=PLabc123",
+        )
+        self.assertEqual(
+            _normalize_ytmusic_playlist_url("/browse/VLPLabc123"),
+            "https://music.youtube.com/playlist?list=PLabc123",
+        )
+        self.assertEqual(
+            _normalize_ytmusic_playlist_url("https://music.youtube.com/browse/VLLM"),
+            "https://music.youtube.com/playlist?list=LM",
+        )
+        self.assertEqual(
+            _normalize_ytmusic_playlist_url("playlist?list=PLxyz"),
+            "https://music.youtube.com/playlist?list=PLxyz",
+        )
+
+        self.assertEqual(classify_personal_playlist_query("my liked playlist"), ("liked", "Liked Music", False))
+        self.assertEqual(classify_personal_playlist_query("shuffle my liked songs"), ("liked", "Liked Music", True))
+        self.assertEqual(classify_personal_playlist_query("my CardioPop playlist"), ("custom", "CardioPop", False))
+        self.assertEqual(classify_personal_playlist_query("CardioPop playlist"), ("custom", "CardioPop", False))
+        self.assertEqual(classify_personal_playlist_query("our music"), ("custom", "our music", False))
+        self.assertEqual(classify_personal_playlist_query("CardioPop", is_playlist=True), ("custom", "CardioPop", False))
+        self.assertEqual(classify_personal_playlist_query("classical string music"), ("none", "classical string music", False))
+
+        settings = copy.deepcopy(DEFAULT_SETTINGS)
+        in_app = InAppMediaService(settings=settings)
+        fake_win = MagicMock()
+        in_app.set_window(fake_win)
+
+        # Liked Music navigates directly to list=LM
+        with patch("time.sleep"):
+            r_liked = in_app.play_query("my liked playlist", "youtube_music")
+        self.assertEqual(r_liked["url"], "https://music.youtube.com/playlist?list=LM")
+        self.assertIn("Liked Music", r_liked["message"])
+
+        # Custom library playlist normalizes browse/VL links and caches results
+        fake_win.load_url.reset_mock()
+        fake_win.evaluate_js.side_effect = [
+            None,  # clear onbeforeunload before /library/playlists
+            _json.dumps([
+                {"title": "Our music", "href": "browse/VLPLour123"},
+                {"title": "Cardio Pop", "href": "playlist?list=PLcardio999"},
+            ]),
+            None,  # clear onbeforeunload before target_url
+            False,
+            None,
+            None,
+            False,
+            None,
+            None,
+            None,
+        ]
+        with patch("time.sleep"):
+            r_custom = in_app.play_query("our music", "youtube_music")
+        self.assertEqual(r_custom["url"], "https://music.youtube.com/playlist?list=PLour123")
+        self.assertIn("Our music", r_custom["message"])
+
+        # Follow-up without 'playlist' or is_playlist=True hits the cache immediately
+        fake_win.load_url.reset_mock()
+        fake_win.evaluate_js.side_effect = None
+        fake_win.evaluate_js.return_value = None
+        with patch("time.sleep"):
+            r_cached = in_app.play_query("cardiopop", "youtube_music")
+        self.assertEqual(r_cached["url"], "https://music.youtube.com/playlist?list=PLcardio999")
+        self.assertIn("Cardio Pop", r_cached["message"])
+        fake_win.load_url.assert_called_once_with("https://music.youtube.com/playlist?list=PLcardio999")
+
+        # Falls back cleanly to public search when no personal playlist matches
+        fake_win.evaluate_js.side_effect = None
+        fake_win.evaluate_js.return_value = None
+        with patch("time.sleep"), \
+             patch.object(in_app, "_find_ytmusic_library_playlist", return_value=None), \
+             patch(
+                 "core.in_app_media_service.resolve_youtube_target",
+                 return_value={"video_id": "abc123def45", "is_mix": True, "url": "https://music.youtube.com/watch?v=abc123def45"},
+             ) as mock_res:
+            r_fb = in_app.play_query("90s rock playlist", "youtube_music")
+        mock_res.assert_called_once()
+        self.assertEqual(r_fb["url"], "https://music.youtube.com/watch?v=abc123def45")
 
 
 if __name__ == "__main__":

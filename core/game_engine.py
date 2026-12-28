@@ -90,6 +90,7 @@ class GameEngine:
         "get_current_playing_media",
         "control_media_playback",
         "play_music",
+        "watch_video",
         "get_hardware_telemetry",
     }
 
@@ -694,6 +695,38 @@ class GameEngine:
             **(res if isinstance(res, dict) else {}),
         }
 
+    @staticmethod
+    def _parse_spoken_number(raw: str) -> Optional[int]:
+        """Parses digits or common spoken English numbers (e.g. 'fifteen', 'twenty five') into an int."""
+        s = re.sub(r"[-]+", " ", str(raw or "").strip().lower())
+        if not s:
+            return None
+        if s.isdigit():
+            return int(s)
+        ones = {
+            "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+            "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+            "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+            "seventeen": 17, "eighteen": 18, "nineteen": 19,
+        }
+        tens = {
+            "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+            "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+        }
+        if s == "hundred":
+            return 100
+        parts = s.split()
+        if len(parts) == 1:
+            if parts[0] in ones:
+                return ones[parts[0]]
+            if parts[0] in tens:
+                return tens[parts[0]]
+        elif len(parts) == 2 and parts[0] in tens and parts[1] in ones:
+            return tens[parts[0]] + ones[parts[1]]
+        elif len(parts) == 2 and parts[0] == "one" and parts[1] == "hundred":
+            return 100
+        return None
+
     def intercept_voice_turn(self, raw_prompt: str, agent_name: str = "Soleneth") -> GameInterceptionResult:
         """
         Inspects incoming speech prior to LLM submission.
@@ -759,8 +792,34 @@ class GameEngine:
                 skip_llm=True
             )
 
-        # 2d. Show / Hide Video PiP or Full Media Mode
-        if re.search(r'\b(media\s+mode|full\s+media|expand\s+(the\s+)?video|large\s+media)\b', clean_voice_cmd):
+        # 2d. Show / Hide Video PiP, Media Hub, or Full Media Mode
+        if re.search(r'\b(open|show|go\s+to)\s+(the\s+)?media\s+hub\b', clean_voice_cmd):
+            return GameInterceptionResult(
+                handled=True,
+                action_type="media_show_hub",
+                user_message="🏠 [Media] Opening Media Hub.",
+                tts_message="Opening media hub.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
+        if re.search(
+            r'\b((hide|close|minimize)\s+(the\s+)?(pip|picture\s+in\s+picture)|hide\s+(the\s+)?video|(exit|leave)\s+(the\s+)?media(\s+mode)?)\b',
+            clean_voice_cmd
+        ):
+            return GameInterceptionResult(
+                handled=True,
+                action_type="media_pip_hide",
+                user_message="📺 [Media] Video hidden.",
+                tts_message="Video hidden.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
+        if re.search(
+            r'\b((exit|leave)\s+(the\s+)?(pip|picture\s+in\s+picture)(\s+mode)?|full\s+media(\s+mode)?|media\s+mode|expand\s+(the\s+)?(video|pip|picture\s+in\s+picture)|large\s+media)\b',
+            clean_voice_cmd
+        ):
             return GameInterceptionResult(
                 handled=True,
                 action_type="media_full",
@@ -770,7 +829,10 @@ class GameEngine:
                 skip_llm=True
             )
 
-        if re.search(r'\b(show|open|pop\s+out)\s+(the\s+)?(video|pip|picture\s+in\s+picture)\b', clean_voice_cmd):
+        if re.search(
+            r'\b((show|open|enter|pop\s+out|switch\s+to|go\s+to)\s+(the\s+)?(pip|picture\s+in\s+picture)(\s+mode)?|(show|open|pop\s+out)\s+(the\s+)?video|pip\s+mode)\b',
+            clean_voice_cmd
+        ):
             return GameInterceptionResult(
                 handled=True,
                 action_type="media_pip_show",
@@ -780,12 +842,117 @@ class GameEngine:
                 skip_llm=True
             )
 
-        if re.search(r'\b((hide|close|minimize)\s+(the\s+)?(pip|picture\s+in\s+picture)|hide\s+(the\s+)?video|exit\s+media(\s+mode)?)\b', clean_voice_cmd):
+        # 2e. Universal Seek / Restart (works for music, videos, walkthroughs, TV, podcasts)
+        _num_pat = r'(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty(?:\s+five)?|thirty(?:\s+five)?|forty(?:\s+five)?|fifty|sixty|seventy|eighty|ninety|a|an)'
+        m_back = re.search(
+            rf'\b(rewind|skip\s+back|go\s+back|jump\s+back)(?:\s+(?:the\s+)?(?:video|song|track|music|media|show|movie|episode|clip))?(?:\s+({_num_pat})\s*(seconds?|secs?|minutes?|mins?))?\b',
+            clean_voice_cmd,
+        )
+        if m_back and (m_back.group(1) == "rewind" or m_back.group(2) is not None or re.search(r'\b(video|song|track|music|media|show|movie|episode|clip)\b', clean_voice_cmd)):
+            raw_amt = m_back.group(2)
+            unit = m_back.group(3) or "seconds"
+            amt = self._parse_spoken_number(raw_amt) if raw_amt else 15
+            secs = max(1, min(300, (amt or 15) * (60 if unit.startswith("min") else 1)))
             return GameInterceptionResult(
                 handled=True,
-                action_type="media_pip_hide",
-                user_message="📺 [Media] Video hidden.",
-                tts_message="Video hidden.",
+                action_type=f"media_seek_back:{secs}",
+                user_message=f"⏪ [Media] Rewound {secs}s.",
+                tts_message=f"Rewound {secs} seconds.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
+        m_fwd = re.search(
+            rf'\b(fast\s+forward|skip\s+forward|skip\s+ahead|jump\s+ahead|jump\s+forward)(?:\s+(?:the\s+)?(?:video|song|track|music|media|show|movie|episode|clip))?(?:\s+({_num_pat})\s*(seconds?|secs?|minutes?|mins?))?\b',
+            clean_voice_cmd,
+        )
+        if m_fwd:
+            raw_amt = m_fwd.group(2)
+            unit = m_fwd.group(3) or "seconds"
+            amt = self._parse_spoken_number(raw_amt) if raw_amt else 15
+            secs = max(1, min(300, (amt or 15) * (60 if unit.startswith("min") else 1)))
+            return GameInterceptionResult(
+                handled=True,
+                action_type=f"media_seek_forward:{secs}",
+                user_message=f"⏩ [Media] Skipped ahead {secs}s.",
+                tts_message=f"Skipped ahead {secs} seconds.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
+        if (
+            re.search(r'\b(restart|start\s+over)\s+(the\s+)?(video|song|track|music|media|episode|show|movie|clip)\b', clean_voice_cmd)
+            or re.search(r'\bstart\s+(the\s+)?(video|song|track|music|media|episode|show|movie|clip)\s+over\b', clean_voice_cmd)
+        ):
+            return GameInterceptionResult(
+                handled=True,
+                action_type="media_restart",
+                user_message="↩️ [Media] Restarted playback.",
+                tts_message="Restarted.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
+        # 2f. Universal Media Mute / Unmute / Volume (requires media noun so mic mute is never hijacked)
+        if re.search(r'\bunmute\s+(the\s+)?(music|song|track|video|media|player|stream|show|movie)\b', clean_voice_cmd):
+            return GameInterceptionResult(
+                handled=True,
+                action_type="media_unmute",
+                user_message="🔊 [Media] Unmuted.",
+                tts_message="Media unmuted.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
+        if re.search(r'\b(mute|silence)\s+(the\s+)?(music|song|track|video|media|player|stream|show|movie)\b', clean_voice_cmd):
+            return GameInterceptionResult(
+                handled=True,
+                action_type="media_mute",
+                user_message="🔇 [Media] Muted.",
+                tts_message="Media muted.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
+        m_vol_set = re.search(
+            rf'\b(?:set\s+(?:the\s+)?(?:music|video|media|player)\s+volume\s+to|(?:music|video|media|player)\s+volume(?:\s+to)?)\s+({_num_pat})(?:\s*(?:%|percent))?\b',
+            clean_voice_cmd,
+        )
+        if m_vol_set:
+            vol_val = self._parse_spoken_number(m_vol_set.group(1))
+            if vol_val is not None:
+                vol = max(0, min(100, vol_val))
+                return GameInterceptionResult(
+                    handled=True,
+                    action_type=f"media_set_volume:{vol}",
+                    user_message=f"🔊 [Media] Volume set to {vol}%.",
+                    tts_message=f"Media volume {vol} percent.",
+                    requires_context_reset=False,
+                    skip_llm=True
+                )
+
+        if (
+            re.search(r'\b(turn\s+up|raise|increase|boost)\s+(the\s+)?(music|video|media|player)\s+volume\b', clean_voice_cmd)
+            or re.search(r'\b(music|video|media|player)\s+(volume\s+up|louder)\b', clean_voice_cmd)
+        ):
+            return GameInterceptionResult(
+                handled=True,
+                action_type="media_volume_up:15",
+                user_message="🔊 [Media] Volume up.",
+                tts_message="Media volume up.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
+        if (
+            re.search(r'\b(turn\s+down|lower|decrease|reduce)\s+(the\s+)?(music|video|media|player)\s+volume\b', clean_voice_cmd)
+            or re.search(r'\b(music|video|media|player)\s+(volume\s+down|quieter|softer)\b', clean_voice_cmd)
+        ):
+            return GameInterceptionResult(
+                handled=True,
+                action_type="media_volume_down:15",
+                user_message="🔉 [Media] Volume down.",
+                tts_message="Media volume down.",
                 requires_context_reset=False,
                 skip_llm=True
             )
@@ -803,7 +970,7 @@ class GameEngine:
 
         # 4. Next / Skip (anchor standalone 'skip' so sentences like "let's skip this quest" are not hijacked)
         if (
-            re.search(r'\b(next\s+(song|track)|skip\s+(this\s+)?(song|track))\b', clean_voice_cmd)
+            re.search(r'\b(next\s+(song|track|video|episode)|skip\s+(this\s+)?(song|track|video|episode))\b', clean_voice_cmd)
             or re.fullmatch(r'(?:please\s+)?skip(?:\s+please)?', clean_voice_cmd)
         ):
             return GameInterceptionResult(
@@ -816,7 +983,7 @@ class GameEngine:
             )
 
         # 5. Previous
-        if re.search(r'\b(previous\s+(song|track)|prev\s+(song|track)|go\s+back\s+a\s+track)\b', clean_voice_cmd):
+        if re.search(r'\b(previous\s+(song|track|video|episode)|prev\s+(song|track|video|episode)|go\s+back\s+a\s+(track|song|video|episode))\b', clean_voice_cmd):
             return GameInterceptionResult(
                 handled=True,
                 action_type="media_previous",

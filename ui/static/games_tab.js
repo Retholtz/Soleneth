@@ -3456,9 +3456,13 @@ function _showHudTabFeedback(msg, isError = false) {
 
 function renderGameHudTabSettings(data) {
     _lastHudTabSettings = data || null;
+    const kbVal = (data && data.cycle_hotkey) ? data.cycle_hotkey : 'Not Set';
     const kbDisp = document.getElementById('hudTabCycleKeybindDisplay');
     if (kbDisp) {
-        kbDisp.textContent = (data && data.cycle_hotkey) ? data.cycle_hotkey : 'Not Set';
+        kbDisp.textContent = kbVal;
+    }
+    if (window.solenethUI && typeof window.solenethUI.syncHudTabCycleKeybindUI === 'function') {
+        window.solenethUI.syncHudTabCycleKeybindUI(kbVal);
     }
     const ctrlDisp = document.getElementById('hudTabCycleControllerBindDisplay');
     if (ctrlDisp) {
