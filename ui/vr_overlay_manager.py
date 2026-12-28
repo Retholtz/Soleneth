@@ -124,6 +124,7 @@ _HUD_BASE_WIDTH_M: Dict[str, float] = {
     "mini": 0.34,
     "normal": 0.62,
     "max": 0.78,
+    "media": 0.82,
 }
 
 
@@ -1943,7 +1944,7 @@ class VROverlayManager:
                 self._hud_enabled = bool(enabled)
             if mode is not None:
                 clean_m = str(mode or "normal").strip().lower()
-                if clean_m in ("mini", "normal", "max"):
+                if clean_m in ("mini", "normal", "max", "media"):
                     self._hud_mode = clean_m
                     self._hud_pose_dirty = True
             if anchor is not None:
@@ -2032,7 +2033,7 @@ class VROverlayManager:
         with self._lock:
             if self._destroyed:
                 return
-            if mode in ("mini", "normal", "max"):
+            if mode in ("mini", "normal", "max", "media"):
                 self._hud_mode = mode
             self._hud_visible = True
             self._hud_pose_dirty = True
@@ -2161,7 +2162,7 @@ class VROverlayManager:
             self._wrist_smoothing = normalize_vr_wrist_smoothing(data["vr_wrist_smoothing"])
         if "vr_hmd_smoothing" in data:
             self._hmd_smoothing = normalize_vr_hmd_smoothing(data["vr_hmd_smoothing"])
-        if data.get("hud_mode") in ("mini", "normal", "max"):
+        if data.get("hud_mode") in ("mini", "normal", "max", "media"):
             self._hud_mode = str(data["hud_mode"])
         self._hud_pose_dirty = True
         self._dot_pose_dirty = True

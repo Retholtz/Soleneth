@@ -719,7 +719,7 @@ class GameEngine:
 
         # 2. Pause (anchor standalone 'pause' so sentences like 'pause the game' are not hijacked)
         if (
-            re.search(r'\b(pause\s+(the\s+)?(music|track|song|media|playback))\b', clean_voice_cmd)
+            re.search(r'\b(pause\s+(the\s+)?(music|track|song|video|media|playback))\b', clean_voice_cmd)
             or re.fullmatch(r'(?:please\s+)?pause(?:\s+please)?', clean_voice_cmd)
         ):
             return GameInterceptionResult(
@@ -731,8 +731,67 @@ class GameEngine:
                 skip_llm=True
             )
 
+        # 2b. Stop / Close Music or Video (hides dynamic [Music]/[Video] HUD tab)
+        if re.search(
+            r'\b(close\s+and\s+stop|stop\s+and\s+close|stop|close|turn\s+off|shut\s+off)\s+(the\s+)?(music|song|track|video|media|playback|player)\b',
+            clean_voice_cmd
+        ):
+            return GameInterceptionResult(
+                handled=True,
+                action_type="media_stop",
+                user_message="⏹️ [Media] Stopped and closed.",
+                tts_message="Stopped.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
+        # 2c. Like / Thumbs-Up current track (in-app player)
+        if (
+            re.search(r'\b(like|thumbs\s+up)\s+(this|the)\s+(song|track|music|video)\b', clean_voice_cmd)
+            or re.fullmatch(r'(?:please\s+)?thumbs\s+up(?:\s+please)?', clean_voice_cmd)
+        ):
+            return GameInterceptionResult(
+                handled=True,
+                action_type="media_like",
+                user_message="👍 [Media] Liked track.",
+                tts_message="Liked.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
+        # 2d. Show / Hide Video PiP or Full Media Mode
+        if re.search(r'\b(media\s+mode|full\s+media|expand\s+(the\s+)?video|large\s+media)\b', clean_voice_cmd):
+            return GameInterceptionResult(
+                handled=True,
+                action_type="media_full",
+                user_message="📺 [Media] Opening Full Media Mode.",
+                tts_message="Opening media mode.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
+        if re.search(r'\b(show|open|pop\s+out)\s+(the\s+)?(video|pip|picture\s+in\s+picture)\b', clean_voice_cmd):
+            return GameInterceptionResult(
+                handled=True,
+                action_type="media_pip_show",
+                user_message="📺 [Media] Showing video PiP.",
+                tts_message="Showing video.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
+        if re.search(r'\b((hide|close|minimize)\s+(the\s+)?(pip|picture\s+in\s+picture)|hide\s+(the\s+)?video|exit\s+media(\s+mode)?)\b', clean_voice_cmd):
+            return GameInterceptionResult(
+                handled=True,
+                action_type="media_pip_hide",
+                user_message="📺 [Media] Video hidden.",
+                tts_message="Video hidden.",
+                requires_context_reset=False,
+                skip_llm=True
+            )
+
         # 3. Resume / Play
-        if re.search(r'\b(resume\s+(the\s+)?(music|track|song|media|playback)|play\s+music|unpause)\b', clean_voice_cmd):
+        if re.search(r'\b(resume\s+(the\s+)?(music|track|song|video|media|playback)|play\s+(music|video)|unpause)\b', clean_voice_cmd):
             return GameInterceptionResult(
                 handled=True,
                 action_type="media_play",

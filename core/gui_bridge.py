@@ -124,6 +124,8 @@ class GuiBridge:
 
         self._overlay_window = None
 
+        self._media_window = None
+
         self._overlay_visible = False
 
         self._hud_bridge = None
@@ -131,6 +133,7 @@ class GuiBridge:
         self._update_in_progress = False
 
         self._current_hud_mode = "normal"
+        self._pre_media_hud_mode = "normal"
 
         self._js_lock = threading.Lock()
         self._js_event_queue: "queue.Queue[Optional[str]]" = queue.Queue()
@@ -640,6 +643,188 @@ class GuiBridge:
         if self._engine:
 
             self._engine.hud_window = window
+        self._get_in_app_media_service()
+
+    def set_media_window(self, window):
+        """Legacy no-op kept for backwards compatibility; media is embedded in overlay_window."""
+        self._media_window = window
+        self._get_in_app_media_service()
+
+    def _get_in_app_media_service(self):
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        svc = getattr(eng, "in_app_media_service", None) if eng is not None else None
+        if svc is not None and hasattr(svc, "set_ui_action_callback"):
+            svc.set_ui_action_callback(self._handle_in_app_media_ui_action)
+        return svc
+
+    def _handle_in_app_media_ui_action(self, action: str, payload: Optional[dict] = None) -> None:
+        act = str(action or "").strip().lower()
+        pl = payload if isinstance(payload, dict) else {}
+        in_app = self._get_in_app_media_service()
+
+        if act == "enter_media_mode":
+            submode = "full" if str(pl.get("submode") or "").lower() == "full" else "pip"
+            activate = bool(pl.get("activate", False))
+            cur = getattr(self, "_current_hud_mode", "normal")
+            if cur != "media":
+                self._pre_media_hud_mode = cur if cur in ("dot", "mini", "normal", "max") else "normal"
+            if in_app is not None:
+                in_app.set_media_submode(submode)
+            self._overlay_visible = True
+            self.set_mode("media", persist=False)
+            if activate and getattr(self, "_overlay_window", None) is not None:
+                try:
+                    native = getattr(self._overlay_window, "native", None)
+                    if native is not None and hasattr(native, "BeginInvoke"):
+                        from System import Action
+
+                        def _act():
+                            try:
+                                if not native.Visible:
+                                    native.Show()
+                                native.Activate()
+                            except Exception:
+                                pass
+
+                        if getattr(native, "InvokeRequired", True):
+                            native.BeginInvoke(Action(_act))
+                        else:
+                            _act()
+                except Exception:
+                    pass
+        elif act == "set_media_submode":
+            submode = "full" if str(pl.get("submode") or "").lower() == "full" else "pip"
+            self.set_media_submode(submode)
+        elif act == "exit_media_mode":
+            self.exit_media_mode()
+        elif act == "exit_media_mode_if_active":
+            if getattr(self, "_current_hud_mode", "normal") == "media":
+                self.exit_media_mode()
+        elif act == "save_media_position":
+            hb = getattr(self, "_hud_bridge", None)
+            if hb is not None and hasattr(hb, "save_hud_position"):
+                try:
+                    hb.save_hud_position(mode="media")
+                except Exception:
+                    pass
+
+    def set_media_submode(self, submode: str) -> dict:
+        norm = "full" if str(submode or "").strip().lower() == "full" else "pip"
+        in_app = self._get_in_app_media_service()
+        if in_app is not None:
+            in_app.set_media_submode(norm)
+        if getattr(self, "_current_hud_mode", "normal") == "media":
+            self.set_mode("media", persist=False)
+        return {"success": True, "submode": norm}
+
+    def exit_media_mode(self) -> dict:
+        target = getattr(self, "_pre_media_hud_mode", "normal")
+        if target not in ("dot", "mini", "normal", "max"):
+            target = "normal"
+        in_app = self._get_in_app_media_service()
+        if in_app is not None:
+            in_app.sync_child_webview_layout(visible=False)
+        self.set_mode(target, persist=False)
+        return {"success": True, "mode": target}
+
+    def _get_media_controller_service(self):
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        return getattr(eng, "media_service", None) if eng is not None else None
+
+    def get_streaming_accounts_status(self) -> dict:
+        svc = self._get_in_app_media_service()
+        if svc is None:
+            from core.in_app_media_service import InAppMediaService
+            svc = InAppMediaService(settings=self.get_raw_config())
+        return {"success": True, **svc.get_accounts_status()}
+
+    def set_streaming_default_service(self, service_key: str) -> dict:
+        svc = self._get_in_app_media_service()
+        if svc is None:
+            return {"success": False, "error": "Streaming media service is not initialized."}
+        return svc.set_default_service(service_key)
+
+    def set_streaming_service_enabled(self, service_key: str, enabled: bool) -> dict:
+        svc = self._get_in_app_media_service()
+        if svc is None:
+            return {"success": False, "error": "Streaming media service is not initialized."}
+        return svc.set_service_enabled(service_key, bool(enabled))
+
+    def open_streaming_service_signin(self, service_key: str) -> dict:
+        svc = self._get_in_app_media_service()
+        if svc is None:
+            return {"success": False, "error": "Streaming media service is not initialized."}
+        return svc.open_service_signin(service_key)
+
+    def open_streaming_player_window(self, service_key: str = "") -> dict:
+        svc = self._get_in_app_media_service()
+        if svc is None:
+            return {"success": False, "error": "Streaming media service is not initialized."}
+        return svc.open_player_window(service_key or None)
+
+    def disconnect_streaming_service(self, service_key: str) -> dict:
+        svc = self._get_in_app_media_service()
+        if svc is None:
+            return {"success": False, "error": "Streaming media service is not initialized."}
+        return svc.disconnect_service(service_key)
+
+    def get_hud_media_state(self) -> dict:
+        media_svc = self._get_media_controller_service()
+        if media_svc is None:
+            in_app = self._get_in_app_media_service()
+            if in_app is not None and in_app.is_active():
+                st = in_app.get_now_playing_state()
+                return st if st else {"active": False}
+            return {"active": False}
+        try:
+            res = self._run_async_coro(media_svc.get_hud_media_state(), timeout=4.0)
+            return res if isinstance(res, dict) else {"active": False}
+        except Exception:
+            return {"active": False}
+
+    def hud_media_action(self, action: str, payload: Optional[dict] = None) -> dict:
+        act = str(action or "").strip().lower()
+        pl = payload if isinstance(payload, dict) else {}
+        media_svc = self._get_media_controller_service()
+        in_app = self._get_in_app_media_service()
+
+        if act == "set_volume":
+            try:
+                pct = max(0, min(100, int(pl.get("volume", 80))))
+            except Exception:
+                pct = 80
+            source = str(pl.get("source") or "").strip().lower()
+            app_id = str(pl.get("source_app_id") or "").strip()
+            if source == "in_app" and in_app is not None:
+                applied = in_app.set_volume(pct)
+                return {"success": True, "volume": applied}
+            if media_svc is not None and app_id:
+                ok = media_svc.set_external_app_volume(app_id, pct)
+                return {"success": ok, "volume": pct}
+            if in_app is not None and in_app.is_active():
+                applied = in_app.set_volume(pct)
+                return {"success": True, "volume": applied}
+            return {"success": False, "error": "No controllable audio session found."}
+
+        if media_svc is not None:
+            try:
+                ok, msg = self._run_async_coro(
+                    media_svc.execute_transport_command(act, fallback_to_media_key=True),
+                    timeout=5.0,
+                )
+                state = self.get_hud_media_state()
+                self._on_engine_event("media_state_updated", {"state": state})
+                return {"success": bool(ok), "message": msg, "state": state}
+            except Exception as exc:
+                return {"success": False, "error": str(exc)}
+
+        if in_app is not None:
+            ok, msg = in_app.control(act)
+            state = in_app.get_now_playing_state() or {"active": False}
+            self._on_engine_event("media_state_updated", {"state": state})
+            return {"success": bool(ok), "message": msg, "state": state}
+
+        return {"success": False, "error": "Media controller unavailable."}
 
 
 
@@ -4385,13 +4570,21 @@ class GuiBridge:
         if norm_mode == "max":
             sz = ui_cur.get("hud_max_size") or [560, 480]
             return (int(sz[0]), int(sz[1]))
+        if norm_mode == "media":
+            in_app = self._get_in_app_media_service()
+            sub = in_app.get_media_submode() if in_app is not None else "pip"
+            if sub == "pip":
+                sz = ui_cur.get("hud_media_pip_size") or [480, 270]
+            else:
+                sz = ui_cur.get("hud_media_size") or [880, 560]
+            return (int(sz[0]), int(sz[1]))
         sz = ui_cur.get("hud_normal_size") or [440, 180]
         return (int(sz[0]), int(sz[1]))
 
     def get_overlay_position(self, mode: Optional[str] = None) -> tuple[Optional[int], Optional[int]]:
         """Returns the saved physical (x, y) anchor for the requested HUD card mode, or (None, None)."""
         norm_mode = str(mode or getattr(self, "_current_hud_mode", "normal") or "normal").strip().lower()
-        if norm_mode not in ("mini", "normal", "max"):
+        if norm_mode not in ("mini", "normal", "max", "media"):
             return (None, None)
         ui_cur = (self.get_raw_config().get("ui", {}) if hasattr(self, "get_raw_config") else {}) or {}
         positions = ui_cur.get("hud_positions")
@@ -4408,11 +4601,18 @@ class GuiBridge:
         """Persists user-resized Normal or Max HUD dimensions to config.json across sessions."""
         try:
             norm_mode = str(mode or "normal").strip().lower()
-            if norm_mode not in ("normal", "max"):
+            if norm_mode not in ("normal", "max", "media"):
                 return {"success": True, "mode": norm_mode}
             w = max(200, min(1920, int(round(float(width)))))
             h = max(80, min(1200, int(round(float(height)))))
-            key = "hud_normal_size" if norm_mode == "normal" else "hud_max_size"
+            if norm_mode == "normal":
+                key = "hud_normal_size"
+            elif norm_mode == "max":
+                key = "hud_max_size"
+            else:
+                in_app = self._get_in_app_media_service()
+                sub = in_app.get_media_submode() if in_app is not None else "pip"
+                key = "hud_media_pip_size" if sub == "pip" else "hud_media_size"
             with self._config_lock:
                 ui_cfg = self._config.setdefault("ui", {})
                 if ui_cfg.get(key) == [w, h]:
@@ -4434,7 +4634,7 @@ class GuiBridge:
             from ui.hud_window import clamp_window_position, _get_dpi_scale_for_window
 
             cur_mode = str(mode or getattr(self, "_current_hud_mode", "normal") or "normal").strip().lower()
-            if cur_mode not in ("mini", "normal", "max"):
+            if cur_mode not in ("mini", "normal", "max", "media"):
                 return {"success": True, "mode": cur_mode}
             w, h = self.get_hud_size(cur_mode)
             scale = _get_dpi_scale_for_window(getattr(self, "_overlay_window", None))
@@ -4505,13 +4705,17 @@ class GuiBridge:
 
     def set_mode(self, mode: str, persist: bool = True) -> dict:
 
-        """Sets the HUD overlay view mode (dot, mini, normal, max) and updates the active overlay window."""
+        """Sets the HUD overlay view mode (dot, mini, normal, max, media) and updates the active overlay window."""
 
         mode = mode.lower() if mode else "normal"
 
-        if mode not in ("dot", "mini", "normal", "max"):
+        if mode not in ("dot", "mini", "normal", "max", "media"):
 
             mode = "normal"
+
+        prev_mode = getattr(self, "_current_hud_mode", "normal")
+        if mode == "media" and prev_mode != "media" and prev_mode in ("dot", "mini", "normal", "max"):
+            self._pre_media_hud_mode = prev_mode
 
         self._current_hud_mode = mode
 
@@ -4611,26 +4815,27 @@ class GuiBridge:
 
 
     def cycle_hud_mode(self) -> str:
-
-        """Cycles through HUD modes: dot -> mini -> normal -> max -> dot."""
-
-        order = ["dot", "mini", "normal", "max"]
-
+        """
+        Cycles through HUD modes:
+          - No media active: dot -> mini -> normal -> max -> dot
+          - Media active (or already in media mode): dot -> mini -> normal -> max -> media -> dot
+        """
         cur = getattr(self, "_current_hud_mode", "normal")
+        in_app = self._get_in_app_media_service()
+        media_available = bool(
+            cur == "media"
+            or (in_app is not None and in_app.has_media_session())
+        )
+        order = ["dot", "mini", "normal", "max", "media"] if media_available else ["dot", "mini", "normal", "max"]
 
         try:
-
             next_idx = (order.index(cur) + 1) % len(order)
-
             next_mode = order[next_idx]
-
         except ValueError:
-
             next_mode = "normal"
 
         self._overlay_visible = True
-        self.set_mode(next_mode)
-
+        self.set_mode(next_mode, persist=(next_mode != "media"))
         return next_mode
 
 
@@ -4641,7 +4846,7 @@ class GuiBridge:
 
         clean_mode = str(mode or "normal").lower().strip()
 
-        if clean_mode not in ("dot", "mini", "normal", "max"):
+        if clean_mode not in ("dot", "mini", "normal", "max", "media"):
 
             clean_mode = "normal"
 
@@ -4659,6 +4864,12 @@ class GuiBridge:
                     js_code = f"if (window.solenethOverlay && window.solenethOverlay.setMode) {{ window.solenethOverlay.setMode('{clean_mode}'); }}"
 
                     self._overlay_window.evaluate_js(js_code)
+                    if clean_mode == "media":
+                        in_app = self._get_in_app_media_service()
+                        sub = in_app.get_media_submode() if in_app is not None else "pip"
+                        self._overlay_window.evaluate_js(
+                            f"if (window.solenethOverlay && window.solenethOverlay.setMediaSubmode) {{ window.solenethOverlay.setMediaSubmode('{sub}'); }}"
+                        )
 
                 except Exception:
 

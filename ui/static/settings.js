@@ -3603,6 +3603,150 @@ if (typeof document !== 'undefined') {
   }
 }
 
+// =========================================================================
+// STREAMING MUSIC & VIDEO ACCOUNTS (USER ACCOUNTS -> IN-APP PLAYER)
+// =========================================================================
+function _escapeStreamingHtml(str) {
+  return String(str || '').replace(/[&<>"']/g, function(ch) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+  });
+}
+
+function _setStreamingStatusMsg(msg, isError) {
+  const el = document.getElementById('streamingAccountsStatusMsg');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.style.color = isError ? 'var(--accent-rose, #f87171)' : 'var(--text-muted, #93a1b8)';
+}
+
+function _renderStreamingAccounts(data) {
+  const listEl = document.getElementById('streamingServicesList');
+  const defSel = document.getElementById('streamingDefaultServiceSelect');
+  if (defSel && data && data.default_service) {
+    defSel.value = data.default_service;
+  }
+  if (!listEl) return;
+  const services = (data && Array.isArray(data.services)) ? data.services : [];
+  if (!services.length) {
+    listEl.innerHTML = '<div class="input-hint">No streaming services available.</div>';
+    return;
+  }
+  listEl.innerHTML = services.map(svc => {
+    const enabled = Boolean(svc.enabled);
+    const kindLabel = svc.media_kind === 'video' ? 'Video' : 'Music';
+    const badgeCls = enabled ? 'step-status-pill done' : 'step-status-pill pending';
+    const badgeTxt = enabled ? 'In-App Active' : 'Browser Fallback';
+    const discBtn = enabled
+      ? `<button type="button" class="hud-btn-ghost sm btn-stream-disconnect" data-svc="${_escapeStreamingHtml(svc.key)}" style="color: var(--accent-rose, #f87171);">Disconnect</button>`
+      : '';
+    return `
+      <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; background: var(--bg-panel); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px 14px;">
+        <div style="display: flex; align-items: center; gap: 10px; min-width: 210px;">
+          <span style="font-size: 1.15rem;">${_escapeStreamingHtml(svc.icon || '🎵')}</span>
+          <div style="display: flex; flex-direction: column; gap: 2px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <strong style="color: var(--text-main); font-size: 0.88rem;">${_escapeStreamingHtml(svc.label)}</strong>
+              <span style="font-size: 0.68rem; padding: 1px 6px; border-radius: 999px; background: rgba(148,163,184,0.14); color: var(--text-secondary);">${kindLabel}</span>
+              <span class="${badgeCls}" style="font-size: 0.66rem; padding: 1px 7px;">${badgeTxt}</span>
+            </div>
+            <span class="input-hint" style="margin: 0; font-size: 0.72rem;">${_escapeStreamingHtml(svc.url)}</span>
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.78rem; color: var(--text-secondary); user-select: none;">
+            <input type="checkbox" class="chk-stream-enable" data-svc="${_escapeStreamingHtml(svc.key)}" ${enabled ? 'checked' : ''} style="accent-color: var(--win-accent); width: 15px; height: 15px; cursor: pointer;" />
+            <span>In-App</span>
+          </label>
+          <button type="button" class="hud-btn-secondary sm btn-stream-signin" data-svc="${_escapeStreamingHtml(svc.key)}">${enabled ? 'Open / Sign In' : 'Connect & Sign In'}</button>
+          ${discBtn}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('.chk-stream-enable').forEach(chk => {
+    chk.addEventListener('change', async () => {
+      const key = chk.getAttribute('data-svc');
+      if (!window.pywebview?.api?.set_streaming_service_enabled) return;
+      try {
+        const res = await window.pywebview.api.set_streaming_service_enabled(key, chk.checked);
+        if (res && res.success) {
+          _renderStreamingAccounts(res);
+          _setStreamingStatusMsg(chk.checked ? 'Enabled in-app playback.' : 'Switched to browser fallback.', false);
+        }
+      } catch (e) {
+        _setStreamingStatusMsg('Failed updating service state.', true);
+      }
+    });
+  });
+
+  listEl.querySelectorAll('.btn-stream-signin').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const key = btn.getAttribute('data-svc');
+      if (!window.pywebview?.api?.open_streaming_service_signin) return;
+      try {
+        const res = await window.pywebview.api.open_streaming_service_signin(key);
+        if (res && res.success) {
+          _renderStreamingAccounts(res);
+          _setStreamingStatusMsg(res.message || 'Sign-in window opened.', false);
+        } else {
+          _setStreamingStatusMsg((res && res.error) || 'Could not open sign-in window.', true);
+        }
+      } catch (e) {
+        _setStreamingStatusMsg('Failed opening sign-in window.', true);
+      }
+    });
+  });
+
+  listEl.querySelectorAll('.btn-stream-disconnect').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const key = btn.getAttribute('data-svc');
+      if (!window.pywebview?.api?.disconnect_streaming_service) return;
+      try {
+        const res = await window.pywebview.api.disconnect_streaming_service(key);
+        if (res && res.success) {
+          _renderStreamingAccounts(res);
+          _setStreamingStatusMsg('Disconnected. Service will fall back to your web browser.', false);
+        }
+      } catch (e) {
+        _setStreamingStatusMsg('Failed disconnecting service.', true);
+      }
+    });
+  });
+}
+
+async function loadStreamingAccountsUI() {
+  const defSel = document.getElementById('streamingDefaultServiceSelect');
+  if (defSel && defSel.dataset.wired !== '1') {
+    defSel.dataset.wired = '1';
+    defSel.addEventListener('change', async () => {
+      if (!window.pywebview?.api?.set_streaming_default_service) return;
+      try {
+        const res = await window.pywebview.api.set_streaming_default_service(defSel.value);
+        if (res && res.success) {
+          _renderStreamingAccounts(res);
+          _setStreamingStatusMsg('Saved default music service.', false);
+        }
+      } catch (e) {
+        _setStreamingStatusMsg('Failed saving default service.', true);
+      }
+    });
+  }
+  if (!window.pywebview?.api?.get_streaming_accounts_status) return;
+  try {
+    const res = await window.pywebview.api.get_streaming_accounts_status();
+    if (res && res.success) {
+      _renderStreamingAccounts(res);
+    }
+  } catch (e) {
+    _setStreamingStatusMsg('Could not load streaming services.', true);
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.loadStreamingAccountsUI = loadStreamingAccountsUI;
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     DEFAULT_CHAT_MODELS,

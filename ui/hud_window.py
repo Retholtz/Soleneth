@@ -540,6 +540,8 @@ class HUDBridge:
         ui_cfg = (bridge.get_raw_config().get("ui", {}) if (bridge and hasattr(bridge, "get_raw_config")) else {}) or {}
         norm_raw = ui_cfg.get("hud_normal_size")
         max_raw = ui_cfg.get("hud_max_size")
+        media_raw = ui_cfg.get("hud_media_size")
+        media_pip_raw = ui_cfg.get("hud_media_pip_size")
         self._normal_size = (
             (max(200, int(norm_raw[0])), max(80, int(norm_raw[1])))
             if isinstance(norm_raw, (list, tuple)) and len(norm_raw) == 2
@@ -549,6 +551,16 @@ class HUDBridge:
             (max(200, int(max_raw[0])), max(80, int(max_raw[1])))
             if isinstance(max_raw, (list, tuple)) and len(max_raw) == 2
             else (560, 480)
+        )
+        self._media_size = (
+            (max(320, int(media_raw[0])), max(200, int(media_raw[1])))
+            if isinstance(media_raw, (list, tuple)) and len(media_raw) == 2
+            else (880, 560)
+        )
+        self._media_pip_size = (
+            (max(240, int(media_pip_raw[0])), max(135, int(media_pip_raw[1])))
+            if isinstance(media_pip_raw, (list, tuple)) and len(media_pip_raw) == 2
+            else (480, 270)
         )
         self._dot_state = "standby"
         self._dot_colors = None
@@ -639,10 +651,27 @@ class HUDBridge:
         except TypeError:
             return self._bridge.save_overlay_position(int(x), int(y))
 
+    def _get_in_app_media_service(self):
+        eng = getattr(self._bridge, "_engine", None) or getattr(self._bridge, "engine", None)
+        return getattr(eng, "in_app_media_service", None) if eng is not None else None
+
+    def _get_media_target_size(self) -> tuple[int, int]:
+        svc = self._get_in_app_media_service()
+        sub = svc.get_media_submode() if svc is not None else "pip"
+        return self._media_pip_size if sub == "pip" else self._media_size
+
+    def _sync_embedded_media_webview(self, visible: bool, submode: Optional[str] = None) -> None:
+        svc = self._get_in_app_media_service()
+        if svc is not None:
+            try:
+                svc.sync_child_webview_layout(visible=visible, submode=submode)
+            except Exception:
+                pass
+
     def _get_saved_mode_position(self, mode: str) -> tuple[Optional[int], Optional[int]]:
-        """Reads the saved physical (x, y) position for a specific card mode ('mini', 'normal', 'max')."""
+        """Reads the saved physical (x, y) position for a specific card mode ('mini', 'normal', 'max', 'media')."""
         norm_mode = str(mode or "normal").strip().lower()
-        if norm_mode not in ("mini", "normal", "max"):
+        if norm_mode not in ("mini", "normal", "max", "media"):
             return (None, None)
         if hasattr(self._bridge, "get_overlay_position"):
             try:
@@ -666,7 +695,7 @@ class HUDBridge:
             target_mode = str(
                 mode or getattr(self, "_last_applied_mode", None) or self.get_hud_mode().get("mode", "normal")
             ).strip().lower()
-            if target_mode not in ("mini", "normal", "max"):
+            if target_mode not in ("mini", "normal", "max", "media"):
                 return {"success": True, "mode": target_mode}
             if x is None or y is None:
                 rect = _get_overlay_physical_rect(self._window)
@@ -922,7 +951,7 @@ class HUDBridge:
         ui_cfg = cfg.get("ui", {}) or {}
         agent_name = cfg.get("api", {}).get("agent_name", "Soleneth")
         mode = getattr(self, "_last_applied_mode", None) or ui_cfg.get("hud_mode", "normal")
-        if mode not in ("mini", "normal", "max"):
+        if mode not in ("mini", "normal", "max", "media"):
             mode = "normal"
         colors = self._dot_colors if isinstance(self._dot_colors, dict) else ui_cfg.get("hud_colors")
         return render_vr_hud_fallback_rgba(
@@ -1151,7 +1180,7 @@ class HUDBridge:
             mgr = self._get_vr_manager()
             mgr.configure_hud(
                 enabled=enabled,
-                mode=eff_mode if eff_mode in ("mini", "normal", "max") else None,
+                mode=eff_mode if eff_mode in ("mini", "normal", "max", "media") else None,
                 anchor=vr_hud_anchor if vr_hud_anchor is not None else ui_cfg.get("vr_hud_anchor", "cockpit"),
                 depth_m=vr_hud_depth if vr_hud_depth is not None else ui_cfg.get("vr_hud_depth", 1.25),
                 scale=vr_hud_scale if vr_hud_scale is not None else ui_cfg.get("vr_hud_scale", 1.00),
@@ -1357,7 +1386,7 @@ class HUDBridge:
         1 frame of the previous mode's outline.
         """
         norm_mode = str(mode or "normal").strip().lower()
-        if norm_mode not in ("mini", "normal", "max") or not self._window:
+        if norm_mode not in ("mini", "normal", "max", "media") or not self._window:
             return
         with self._mode_lock:
             self._suppress_move_save_until = time.monotonic() + 0.75
@@ -1366,6 +1395,8 @@ class HUDBridge:
                 w, h = self._normal_size[0], self._normal_size[1]
             elif norm_mode == "max":
                 w, h = self._max_size[0], self._max_size[1]
+            elif norm_mode == "media":
+                w, h = self._get_media_target_size()
 
             scale = _get_dpi_scale_for_window(self._window)
             phys_w = int(round(w * scale))
@@ -1386,15 +1417,16 @@ class HUDBridge:
                     pass
 
     def set_mode(self, mode: str) -> dict:
-        """Resizes the HUD overlay window according to requested tier (dot, mini, normal, max)."""
+        """Resizes the HUD overlay window according to requested tier (dot, mini, normal, max, media)."""
         mode = mode.lower() if mode else "normal"
-        if mode not in ("dot", "mini", "normal", "max"):
+        if mode not in ("dot", "mini", "normal", "max", "media"):
             mode = "normal"
         if self._window:
             with self._mode_lock:
                 self._last_applied_mode = mode
                 self._suppress_move_save_until = time.monotonic() + 0.75
                 if mode == "dot":
+                    self._sync_embedded_media_webview(visible=False)
                     if hasattr(self._bridge, "_safe_hide_overlay_window"):
                         try:
                             self._bridge._safe_hide_overlay_window()
@@ -1403,11 +1435,15 @@ class HUDBridge:
                     self.apply_dot_layout()
                 else:
                     self.hide_dot()
+                    if mode != "media":
+                        self._sync_embedded_media_webview(visible=False)
                     w, h = self._mini_wide_size if self._mini_fps_visible else self._mini_narrow_size
                     if mode == "normal":
                         w, h = self._normal_size[0], self._normal_size[1]
                     elif mode == "max":
                         w, h = self._max_size[0], self._max_size[1]
+                    elif mode == "media":
+                        w, h = self._get_media_target_size()
 
                     scale = _get_dpi_scale_for_window(self._window)
                     phys_w = int(round(w * scale))
@@ -1429,6 +1465,8 @@ class HUDBridge:
                         move_overlay_physical(self._window, cx, cy)
                     self._suppress_move_save_until = time.monotonic() + 0.75
                     apply_hud_window_shape(self._window, mode)
+                    if mode == "media":
+                        self._sync_embedded_media_webview(visible=True)
                     self.apply_vr_hud_layout(mode=mode, show=True)
 
                     # Ensure overlay JavaScript switches CSS classes and DOM layout immediately (only if loaded/shown)
@@ -1440,6 +1478,12 @@ class HUDBridge:
                             self._window.evaluate_js(
                                 f"if (window.solenethOverlay && window.solenethOverlay.setMode) {{ window.solenethOverlay.setMode('{mode}'); }}"
                             )
+                            if mode == "media":
+                                svc = self._get_in_app_media_service()
+                                sub = svc.get_media_submode() if svc is not None else "pip"
+                                self._window.evaluate_js(
+                                    f"if (window.solenethOverlay && window.solenethOverlay.setMediaSubmode) {{ window.solenethOverlay.setMediaSubmode('{sub}'); }}"
+                                )
                         except Exception:
                             pass
 
@@ -1525,6 +1569,8 @@ class HUDBridge:
                         move_overlay_physical(self._window, cx, cy)
                         self._save_bridge_overlay_pos(cx, cy, mode=cur_mode)
                 apply_hud_window_shape(self._window, cur_mode)
+                if cur_mode == "media":
+                    self._sync_embedded_media_webview(visible=True)
                 self._suppress_move_save_until = time.monotonic() + 0.75
                 return {"success": True, "width": w, "height": h}
         except Exception as e:
@@ -1532,7 +1578,7 @@ class HUDBridge:
         return {"success": False, "error": "Window not initialized"}
 
     def save_hud_size(self, mode: str, width: int, height: int) -> dict:
-        """Saves user-customized dimensions (and current location) for Normal or Max mode across sessions."""
+        """Saves user-customized dimensions (and current location) for Normal, Max, or Media mode across sessions."""
         mode = mode.lower() if mode else "normal"
         try:
             w, h = max(200, min(1920, int(width))), max(80, min(1200, int(height)))
@@ -1540,7 +1586,14 @@ class HUDBridge:
                 self._normal_size = (w, h)
             elif mode == "max":
                 self._max_size = (w, h)
-            if mode in ("normal", "max") and hasattr(self._bridge, "save_hud_size"):
+            elif mode == "media":
+                svc = self._get_in_app_media_service()
+                sub = svc.get_media_submode() if svc is not None else "pip"
+                if sub == "pip":
+                    self._media_pip_size = (max(240, w), max(135, h))
+                else:
+                    self._media_size = (max(320, w), max(200, h))
+            if mode in ("normal", "max", "media") and hasattr(self._bridge, "save_hud_size"):
                 self._bridge.save_hud_size(mode, w, h)
             self.save_hud_position(mode=mode)
             apply_hud_window_shape(self._window, mode)
@@ -1561,6 +1614,8 @@ class HUDBridge:
             pass
         bounds["normal_size"] = list(self._normal_size)
         bounds["max_size"] = list(self._max_size)
+        bounds["media_size"] = list(self._media_size)
+        bounds["media_pip_size"] = list(self._media_pip_size)
         return {"success": True, "bounds": bounds}
 
     def apply_shape(self, mode: Optional[str] = None) -> dict:
@@ -1855,6 +1910,42 @@ class HUDBridge:
             return {"success": bool(res.get("success", True)), "game_id": gid, "scratchpad": txt}
         return {"success": False, "error": "Bridge unavailable."}
 
+    def get_hud_media_state(self) -> dict:
+        """Returns unified now-playing state for the dynamic [Music]/[Video] HUD tab."""
+        if hasattr(self._bridge, "get_hud_media_state"):
+            try:
+                return self._bridge.get_hud_media_state()
+            except Exception:
+                pass
+        return {"active": False}
+
+    def hud_media_action(self, action: str, payload: Optional[dict] = None) -> dict:
+        """Relays playback, volume, like, PiP, and stop/close actions from the HUD media tab."""
+        if hasattr(self._bridge, "hud_media_action"):
+            try:
+                return self._bridge.hud_media_action(action, payload)
+            except Exception as exc:
+                return {"success": False, "error": str(exc)}
+        return {"success": False, "error": "Bridge unavailable."}
+
+    def set_media_submode(self, submode: str) -> dict:
+        """Flexes HUD Media Mode between 'pip' and 'full' sub-modes."""
+        if hasattr(self._bridge, "set_media_submode"):
+            try:
+                return self._bridge.set_media_submode(submode)
+            except Exception as exc:
+                return {"success": False, "error": str(exc)}
+        return {"success": False, "error": "Bridge unavailable."}
+
+    def exit_media_mode(self) -> dict:
+        """Returns the HUD overlay from Media Mode back to the previous Normal/Max mode."""
+        if hasattr(self._bridge, "exit_media_mode"):
+            try:
+                return self._bridge.exit_media_mode()
+            except Exception as exc:
+                return {"success": False, "error": str(exc)}
+        return {"success": False, "error": "Bridge unavailable."}
+
 
 class HudWindow:
     """Encapsulates the PyWebView HUD interface, floating overlay, and system tray."""
@@ -1888,6 +1979,11 @@ class HudWindow:
         webview_cache_dir = get_webview_cache_dir()
         os.environ["WEBVIEW2_USER_DATA_FOLDER"] = webview_cache_dir
         self._configure_webview2_browser_args()
+        try:
+            from core.in_app_media_service import OVERLAY_WINDOW_TITLE, install_edgechrome_media_hooks
+            install_edgechrome_media_hooks(OVERLAY_WINDOW_TITLE)
+        except Exception as exc:
+            logger.debug(f"[HUD] Could not install EdgeChrome media hooks: {exc}")
 
         # Determine path to static UI assets
         base_dir = get_resource_dir()
@@ -1914,7 +2010,7 @@ class HudWindow:
         self.hud_bridge = HUDBridge(window=None, bridge=self.bridge)
         cfg_ui = self.bridge.get_raw_config().get("ui", {})
         cfg_mode = cfg_ui.get("hud_mode", "normal")
-        init_pos_mode = cfg_mode if cfg_mode in ("mini", "normal", "max") else "normal"
+        init_pos_mode = cfg_mode if cfg_mode in ("mini", "normal", "max", "media") else "normal"
         init_scale = _get_dpi_scale_for_window(None)
         init_x, init_y = self.hud_bridge._get_saved_mode_position(init_pos_mode)
         init_w, init_h = self.hud_bridge._normal_size
@@ -1922,6 +2018,8 @@ class HudWindow:
             init_w, init_h = (176, 56)
         elif cfg_mode == "max":
             init_w, init_h = self.hud_bridge._max_size
+        elif cfg_mode == "media":
+            init_w, init_h = self.hud_bridge._get_media_target_size()
         phys_w = int(round(init_w * init_scale))
         phys_h = int(round(init_h * init_scale))
         cx, cy = clamp_window_position(init_x, init_y, width=phys_w, height=phys_h)
@@ -1953,6 +2051,7 @@ class HudWindow:
         self.bridge.set_overlay_window(self.overlay_window)
         self.bridge.set_hud_bridge(self.hud_bridge)
         self.dot_overlay = None
+        self.media_window = None
 
         # Only re-persist on startup if a saved position had to be rescued from an off-screen monitor
         if cfg_mode != "dot" and init_x is not None and init_y is not None and (init_x != cx or init_y != cy):
@@ -2146,7 +2245,7 @@ class HudWindow:
                 mgr = self.hud_bridge._get_vr_manager()
                 if cur_mode == "dot":
                     mgr.show_dot()
-                elif cur_mode in ("mini", "normal", "max"):
+                elif cur_mode in ("mini", "normal", "max", "media"):
                     mgr.show_hud(mode=cur_mode)
             except Exception:
                 pass
@@ -2343,9 +2442,19 @@ class HudWindow:
             try:
                 from System.Windows.Forms import Application
 
+                def _dispose_embedded_media():
+                    try:
+                        eng = getattr(self.bridge, "_engine", None) or getattr(self.bridge, "engine", None)
+                        svc = getattr(eng, "in_app_media_service", None) if eng is not None else None
+                        if svc is not None and hasattr(svc, "dispose_child_webview"):
+                            svc.dispose_child_webview()
+                    except Exception:
+                        pass
+
                 def _exit_winforms():
-                    # Dispose and destroy overlay first on the shared WinForms STA thread
-                    # so WebView2 controllers shut down sequentially before Application.Exit().
+                    # Dispose embedded child media WebView2 and overlay first on the shared WinForms
+                    # STA thread so WebView2 controllers shut down sequentially before Application.Exit().
+                    _dispose_embedded_media()
                     _destroy_window_cleanly(self.overlay_window)
                     _destroy_window_cleanly(self.window)
                     try:
@@ -2360,10 +2469,17 @@ class HudWindow:
         else:
             try:
                 if self.overlay_window:
-                    _invoke_on_ui_or_direct(
-                        self.overlay_window,
-                        lambda: _destroy_window_cleanly(self.overlay_window),
-                    )
+                    def _cleanup_overlay():
+                        try:
+                            eng = getattr(self.bridge, "_engine", None) or getattr(self.bridge, "engine", None)
+                            svc = getattr(eng, "in_app_media_service", None) if eng is not None else None
+                            if svc is not None and hasattr(svc, "dispose_child_webview"):
+                                svc.dispose_child_webview()
+                        except Exception:
+                            pass
+                        _destroy_window_cleanly(self.overlay_window)
+
+                    _invoke_on_ui_or_direct(self.overlay_window, _cleanup_overlay)
             except Exception:
                 pass
             if destroy_main:
@@ -2395,6 +2511,8 @@ class HudWindow:
         parts = existing.split() if existing else []
         if not any(p.startswith("--disable-features=") and "ElasticOverscroll" in p for p in parts):
             parts.append("--disable-features=ElasticOverscroll")
+        if "--autoplay-policy=no-user-gesture-required" not in parts:
+            parts.append("--autoplay-policy=no-user-gesture-required")
         if not any(p == "--log-level" or p.startswith("--log-level=") for p in parts):
             parts.append("--log-level=3")
         os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(parts)

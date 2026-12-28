@@ -47,6 +47,9 @@ document.addEventListener("DOMContentLoaded", () => {
             if (typeof loadOAuthStatusUI === "function") {
                 loadOAuthStatusUI();
             }
+            if (typeof loadStreamingAccountsUI === "function") {
+                loadStreamingAccountsUI();
+            }
         });
     }
 });

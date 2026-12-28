@@ -56,6 +56,7 @@ from tools.livestream_tools import register_livestream_tools
 from core.replay_service import ReplayService
 from tools.replay_tools import register_replay_tools
 from core.media_controller_service import MediaControllerService
+from core.in_app_media_service import InAppMediaService
 from tools.media_tools import register_media_tools
 from core.audio_ducking_service import AudioDuckingService
 from core.hardware_service import HardwareService
@@ -1437,13 +1438,25 @@ class SolenethEngine:
         )
         register_replay_tools(self.dispatcher, self.replay_service)
 
-        # Universal Media Controller Integration (Windows SMTC via WinRT)
+        # Universal Media Controller Integration (In-App WebView2 + Windows SMTC via WinRT)
         media_cfg = self.settings.get("integrations", {}).get("media_controller", {})
+        self.in_app_media_service = InAppMediaService(
+            settings=self.settings,
+            on_state_change=lambda st: self.notify("media_state_updated", {"state": st}),
+        )
         if media_cfg.get("enabled", True):
             self.media_service = MediaControllerService(
                 verbal_ack=media_cfg.get("verbal_acknowledgement", True)
             )
-            register_media_tools(self.dispatcher, self.media_service)
+            self.media_service.attach_in_app_service(self.in_app_media_service)
+            self.media_service.set_state_change_callback(
+                lambda st: self.notify("media_state_updated", {"state": st})
+            )
+            register_media_tools(
+                self.dispatcher,
+                self.media_service,
+                in_app_service=self.in_app_media_service,
+            )
         else:
             self.media_service = None
 
@@ -5719,7 +5732,13 @@ class SolenethEngine:
                 handled_by_intercept = True
                 logger.info(f"[GAME VOICE INTERCEPT] Action: {intercept.action_type} for '{clean_user_speech}'")
                 if intercept.action_type.startswith("media_") and hasattr(self, "media_service") and self.media_service:
-                    action = intercept.action_type.split("_")[1]
+                    self._macro_fired_in_current_turn = True
+                    self._macro_suppressed_turn = True
+                    self._suppress_live_turn_audio = True
+                    self.kill_audio()
+                    action = intercept.action_type[len("media_"):]
+                    action_map = {"pip_show": "show_pip", "pip_hide": "hide_pip", "full": "show_media_full"}
+                    action = action_map.get(action, action)
                     if action == "query":
                         info = await self.media_service.get_current_media_info()
                         if info and info.title != "Unknown Title":
@@ -5730,6 +5749,11 @@ class SolenethEngine:
                             intercept.user_message = "🎵 No active media detected."
                     else:
                         await self.media_service.execute_transport_command(action, fallback_to_media_key=True)
+                        try:
+                            st = await self.media_service.get_hud_media_state()
+                            self.notify("media_state_updated", {"state": st})
+                        except Exception:
+                            pass
                     if intercept.user_message:
                         self.notify("chat_event", {
                             "type": "system",
@@ -7569,7 +7593,9 @@ class SolenethEngine:
                     if intercept.handled:
                         # Handle Media Actions
                         if intercept.action_type.startswith("media_") and hasattr(self, "media_service") and self.media_service:
-                            action = intercept.action_type.split("_")[1]
+                            action = intercept.action_type[len("media_"):]
+                            action_map = {"pip_show": "show_pip", "pip_hide": "hide_pip", "full": "show_media_full"}
+                            action = action_map.get(action, action)
                             if action == "query":
                                 info = await self.media_service.get_current_media_info()
                                 if info and info.title != "Unknown Title":
@@ -7580,6 +7606,11 @@ class SolenethEngine:
                                     intercept.user_message = "🎵 No active media detected."
                             else:
                                 await self.media_service.execute_transport_command(action, fallback_to_media_key=True)
+                                try:
+                                    st = await self.media_service.get_hud_media_state()
+                                    self.notify("media_state_updated", {"state": st})
+                                except Exception:
+                                    pass
 
                         if intercept.action_type == "hardware_telemetry" and hasattr(self, "hardware_service") and self.hardware_service:
                             snap = self.hardware_service.get_snapshot()
@@ -8527,9 +8558,15 @@ class SolenethEngine:
                                                     ):
                                                         fired_parallel = True
                                                         if p_intercept.action_type.startswith("media_") and hasattr(self, "media_service") and self.media_service:
-                                                            m_act = p_intercept.action_type.split("_")[1]
+                                                            m_act = p_intercept.action_type[len("media_"):]
+                                                            m_act = {"pip_show": "show_pip", "pip_hide": "hide_pip", "full": "show_media_full"}.get(m_act, m_act)
                                                             if m_act != "query":
                                                                 await self.media_service.execute_transport_command(m_act, fallback_to_media_key=True)
+                                                                try:
+                                                                    st = await self.media_service.get_hud_media_state()
+                                                                    self.notify("media_state_updated", {"state": st})
+                                                                except Exception:
+                                                                    pass
                                                         elif p_intercept.action_type == "replay_capture" and hasattr(self, "replay_service"):
                                                             await self.replay_service.trigger_clip()
                                                         logger.info(f"[PARALLEL PIPELINE] Executed '{int_text}' ({p_intercept.action_type}) without interrupting TTS!")
@@ -8810,17 +8847,18 @@ class SolenethEngine:
             "  * `mouse_click(x, y, app_name)`: 0-1000 normalized desktop coordinate clicks.\n"
             "  * `inspect_screen_context(target='active_window')`: On-demand visual grounding of the focused active window or full primary display. Call this whenever the user says 'look at my screen', 'what error is this', 'read this code', 'summarize the document open in my browser', or refers to anything currently visible.\n"
             "  * `capture_screen_snapshot(monitor)`: High-detail screen capture.\n"
-            "  * `control_media_playback(action)`: Universal background media transport controls ('play', 'pause', 'toggle', 'next', 'previous') for YouTube Music, Spotify, VLC, and browsers via Windows SMTC.\n"
+            "  * `control_media_playback(action)`: Universal background media transport controls ('play', 'pause', 'toggle', 'next', 'previous', 'stop', 'close', 'like', 'show_pip', 'hide_pip') for Soleneth's in-app player and external Windows SMTC players.\n"
             "  * `get_current_playing_media()`: Inspects currently playing track title, artist, and playback status.\n"
             "  * `read_saved_skill(skill_name)`: Inspects and returns full source code of any saved skill from library.\n\n"
             "UNIVERSAL MEDIA PLAYBACK & VERIFICATION DIRECTIVE:\n"
-            "- Whenever the user asks to pause, resume, play, skip, or go to the previous song, or asks what song/track is playing:\n"
+            "- Whenever the user asks to pause, resume, play, skip, go back, stop/close, like/thumbs-up, or show/hide video PiP, or asks what song/track is playing:\n"
             "  * ALWAYS invoke `control_media_playback(action=...)` or `get_current_playing_media()`.\n"
-            "  * NEVER bring browser or media player windows to the foreground, and NEVER use `find_and_click_element` or mouse clicks to pause, play, or skip songs. The media controller executes in the background seamlessly without clicks.\n"
-            "- FAST DIRECT MUSIC PLAYBACK (YOUTUBE MUSIC / YOUTUBE):\n"
-            "  * When asked to play a specific song, artist, album, or video (e.g. 'Open YouTube Music and play Nyra Noir', 'Play Sting on YouTube'):\n"
-            "    1. ALWAYS call `play_music(query='<song or artist>', service_name='youtube_music')` (or `service_name='youtube'`) FIRST. It resolves the direct track URL, opens it immediately, and verifies playback via SMTC in ~2 seconds — do NOT open a search page and repeatedly call `find_and_click_element`.\n"
-            "    2. Only fall back to `control_media_playback('play')` or `find_and_click_element` if `play_music` reports `playback_verified: False`.\n"
+            "  * NEVER bring browser or media player windows to the foreground, and NEVER use `find_and_click_element` or mouse clicks to pause, play, skip, or stop media. The media controller executes in the background seamlessly.\n"
+            "- FAST DIRECT STREAMING MUSIC & VIDEO PLAYBACK:\n"
+            "  * Supported services: `youtube_music`, `spotify`, `pandora`, `youtube`, `youtube_tv` (omit `service_name` to use the user's configured default music service).\n"
+            "  * When asked to play music, a mood/genre mix, or open a streaming video service (e.g. 'Play classical string music on YouTube Music', 'Open YouTube TV'):\n"
+            "    1. ALWAYS call `play_music(query='<song, mood, or blank for youtube_tv>', service_name='...')` FIRST. If the user configured that service under User Accounts it plays in-app silently with zero Chrome launch; otherwise it automatically falls back to their web browser.\n"
+            "    2. Only fall back to `control_media_playback('play')` if `play_music` reports `playback_verified: False`.\n"
             "- SYSTEM SOUND SAFETY RULE:\n"
             "  * NEVER launch, open, or click Windows Sound Control Panel (`mmsys.cpl`), `control.exe mmsys.cpl`, Windows Audio Troubleshooter (`control.exe /name Microsoft.Troubleshooting`, `msdt.exe`), or Device Manager (`devmgmt.msc`). Modifying Windows Sound endpoints or running troubleshooters restarts the Windows Audio Service and terminates active hardware audio output.\n\n"
             "PERMANENT SKILL LIBRARY (REUSABLE AUTOMATIONS):\n"
@@ -12093,7 +12131,8 @@ class SolenethEngine:
                                     self.notify("chat_event", {"type": "tool", "name": "Game Macro", "content": intercept.user_message})
                         elif intercept.action_type.startswith("media_") and hasattr(self, "media_service") and self.media_service:
                             handled_locally = True
-                            action = intercept.action_type.split("_")[1]
+                            action = intercept.action_type[len("media_"):]
+                            action = {"pip_show": "show_pip", "pip_hide": "hide_pip", "full": "show_media_full"}.get(action, action)
                             if action == "query":
                                 info = await self.media_service.get_current_media_info()
                                 if info and info.title != "Unknown Title":
@@ -12104,6 +12143,11 @@ class SolenethEngine:
                                     intercept.user_message = "🎵 No active media detected."
                             else:
                                 await self.media_service.execute_transport_command(action, fallback_to_media_key=True)
+                                try:
+                                    st = await self.media_service.get_hud_media_state()
+                                    self.notify("media_state_updated", {"state": st})
+                                except Exception:
+                                    pass
                             if intercept.user_message:
                                 self.notify("chat_event", {"type": "system", "content": intercept.user_message, "source": "system"})
                             if intercept.tts_message:

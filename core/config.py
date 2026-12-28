@@ -87,8 +87,23 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
                 "toggle",
                 "next",
                 "previous",
+                "stop",
+                "close",
+                "like",
+                "show_pip",
+                "hide_pip",
                 "query",
             ],
+            "in_app_streaming": {
+                "default_service": "youtube_music",
+                "services": {
+                    "youtube_music": {"enabled": False, "signed_in": False},
+                    "spotify": {"enabled": False, "signed_in": False},
+                    "pandora": {"enabled": False, "signed_in": False},
+                    "youtube": {"enabled": False, "signed_in": False},
+                    "youtube_tv": {"enabled": False, "signed_in": False},
+                },
+            },
         },
         "projects": {
             "enabled": True,
@@ -234,8 +249,23 @@ def load_settings(settings_path: Optional[str] = None) -> Settings:
         "toggle",
         "next",
         "previous",
+        "stop",
+        "close",
+        "like",
+        "show_pip",
+        "hide_pip",
         "query",
     ])
+    for _cmd in ("stop", "close", "like", "show_pip", "hide_pip"):
+        if isinstance(media_cfg.get("supported_commands"), list) and _cmd not in media_cfg["supported_commands"]:
+            media_cfg["supported_commands"].append(_cmd)
+    streaming_cfg = media_cfg.setdefault("in_app_streaming", {})
+    streaming_cfg.setdefault("default_service", "youtube_music")
+    svc_map = streaming_cfg.setdefault("services", {})
+    for _svc_key in ("youtube_music", "spotify", "pandora", "youtube", "youtube_tv"):
+        _svc_entry = svc_map.setdefault(_svc_key, {})
+        _svc_entry.setdefault("enabled", False)
+        _svc_entry.setdefault("signed_in", False)
 
     # Ensure nested integrations.projects structure is populated
     proj_cfg = integrations.setdefault("projects", {})

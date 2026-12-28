@@ -3704,6 +3704,7 @@
                     <option value="mini">Mini Mode (Utilitarian Pill - 220x52)</option>
                     <option value="normal" selected>Normal Mode (Card Dock - 480x240)</option>
                     <option value="max">Max Mode (Teleprompter Transcript - 560x480)</option>
+                    <option value="media">Media Mode (Floating Media &amp; PiP Dock)</option>
                   </select>
                   <span class="input-hint">Initial view mode of the HUD overlay window upon startup.</span>
                 </div>
@@ -5265,6 +5266,35 @@
               </div>
             </div>
           </div>
+
+        <!-- STREAMING MUSIC & VIDEO ACCOUNTS (IN-APP PLAYER) -->
+        <div class="settings-card hud-card" id="streamingAccountsCard" style="margin-top: 16px;">
+          <div class="settings-card-header card-header">
+            <h3 class="card-title">STREAMING MUSIC &amp; VIDEO ACCOUNTS</h3>
+            <span class="card-tag">IN-APP PLAYER</span>
+          </div>
+          <div class="card-body">
+            <p class="input-hint" style="margin: 0 0 14px 0; line-height: 1.45;">
+              Connect any service below to play music or video <strong>inside Soleneth's HUD Media Mode</strong> without launching Chrome or creating a second window. Clicking <strong>Connect &amp; Sign In</strong> automatically opens the HUD straight to Media Mode so you can log in right away. Any service left disabled falls back to your web browser.
+            </p>
+
+            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; background: var(--bg-deep); border: 1px solid rgba(56, 189, 248, 0.18); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px;">
+              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <strong style="color: var(--text-main); font-size: 0.88rem;">Default Music Service</strong>
+                <select id="streamingDefaultServiceSelect" class="hud-select" style="padding: 4px 10px; font-size: 0.82rem; border-radius: 6px; background: var(--bg-panel); border: 1px solid rgba(56, 189, 248, 0.25); color: var(--text-main); cursor: pointer;">
+                  <option value="youtube_music">YouTube Music</option>
+                  <option value="spotify">Spotify</option>
+                  <option value="pandora">Pandora</option>
+                </select>
+              </div>
+              <span id="streamingAccountsStatusMsg" class="input-hint" style="margin: 0; font-size: 0.78rem;"></span>
+            </div>
+
+            <div id="streamingServicesList" style="display: flex; flex-direction: column; gap: 8px;">
+              <div class="input-hint" style="padding: 8px 0;">Loading streaming services...</div>
+            </div>
+          </div>
+        </div>
 
       </section>
 
@@ -9912,6 +9942,7 @@
                 <option value="mini">Mini Mode (Compact Pill)</option>
                 <option value="normal" selected>Normal Mode (Card Dock)</option>
                 <option value="max">Max Mode (Teleprompter Transcript)</option>
+                <option value="media">Media Mode (Floating Media &amp; PiP Dock)</option>
               </select>
               <div class="setup-hint">Press <strong>Ctrl+Space</strong> anytime to cycle HUD tiers globally.</div>
             </div>

@@ -139,7 +139,72 @@
     body.mode-mini .top-bar,
     body.mode-mini .normal-exchange-pane,
     body.mode-mini .transcript-pane,
+    /* Hide standard multi-row controls and panels in Media Mode (child Media WebView2 renders over body) */
+    body.mode-media .normal-exchange-pane,
+    body.mode-media .transcript-pane,
+    body.mode-media .hud-module-pane,
+    body.mode-media .hud-notes-pane,
+    body.mode-media .hud-media-pane,
+    body.mode-media .hud-chat-form,
+    body.mode-media .hud-tab-bar {
+      display: none !important;
+    }
+
+    body.mode-media .overlay-card {
+      padding: 0 !important;
+      background: #0f131c !important;
+    }
+
+    /* PiP sub-mode: pure edge-to-edge video; hover-only drag/expand/back/close lives inside child WebView2 */
+    body.mode-media.media-sub-pip .top-bar {
+      display: none !important;
+    }
+
+    /* Full Media sub-mode: sleek always-visible top bar above embedded player */
+    body.mode-media.media-sub-full .top-bar {
+      display: flex !important;
+      height: 36px;
+      min-height: 36px;
+      padding: 0 10px;
+      margin: 0;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      box-sizing: border-box;
+    }
+
+    .media-mode-bar-controls {
+      display: none;
+      align-items: center;
+      gap: 4px;
+      margin-left: auto;
+      margin-right: 6px;
+    }
+
+    body.mode-media.media-sub-full .media-mode-bar-controls {
+      display: inline-flex;
+    }
+
+    .media-bar-pill-btn {
+      background: rgba(30, 41, 59, 0.8);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      color: var(--text-primary, #f1f5f9);
+      border-radius: 5px;
+      padding: 2px 8px;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .media-bar-pill-btn:hover {
+      background: rgba(51, 65, 85, 0.95);
+      border-color: rgba(56, 189, 248, 0.6);
+    }
+
+    .mode-segment-btn.media-btn-hidden {
+      display: none !important;
+    }
+
     body.mode-mini .hud-module-pane,
+    body.mode-mini .hud-media-pane,
     body.mode-mini .hud-tab-bar,
     body.mode-mini .hud-chat-form {
       display: none !important;
@@ -849,6 +914,7 @@
     body.mode-dot .normal-exchange-pane,
     body.mode-dot .transcript-pane,
     body.mode-dot .hud-module-pane,
+    body.mode-dot .hud-media-pane,
     body.mode-dot .hud-tab-bar,
     body.mode-dot .hud-chat-form,
     body.mode-dot .hud-resizer {
@@ -970,6 +1036,200 @@
     body.hud-tab-notes.mode-normal .hud-notes-pane,
     body.hud-tab-notes.mode-max .hud-notes-pane {
       display: flex;
+    }
+
+    /* Native Dynamic [Music] / [Video] HUD Pane */
+    .hud-media-pane {
+      display: none;
+      flex: 1 1 auto;
+      min-height: 0;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px 8px 12px;
+      overflow: hidden;
+    }
+
+    body.hud-tab-media.mode-normal .normal-exchange-pane,
+    body.hud-tab-media.mode-max .transcript-pane,
+    body.hud-tab-media.mode-normal .hud-module-pane,
+    body.hud-tab-media.mode-max .hud-module-pane,
+    body.hud-tab-media.mode-normal .hud-notes-pane,
+    body.hud-tab-media.mode-max .hud-notes-pane,
+    body.hud-tab-media.mode-max .hud-chat-form {
+      display: none !important;
+    }
+
+    body.hud-tab-media.mode-normal .hud-media-pane,
+    body.hud-tab-media.mode-max .hud-media-pane {
+      display: flex;
+    }
+
+    .hud-media-top {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .hud-media-art-wrap {
+      flex-shrink: 0;
+      width: 58px;
+      height: 58px;
+      border-radius: 8px;
+      overflow: hidden;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+    }
+
+    .hud-media-art-wrap.is-video {
+      width: 96px;
+      height: 54px;
+    }
+
+    .hud-media-art-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .hud-media-meta {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .hud-media-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-primary, #f1f5f9);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .hud-media-artist {
+      font-size: 11px;
+      color: var(--text-muted, #94a3b8);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .hud-media-badge-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .hud-media-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.45px;
+      text-transform: uppercase;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.34);
+      color: #7dd3fc;
+    }
+
+    .hud-media-status {
+      font-size: 9.5px;
+      color: var(--text-muted, #94a3b8);
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+
+    .hud-media-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .hud-media-btn-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .hud-media-btn {
+      background: rgba(30, 41, 59, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      color: var(--text-primary, #f1f5f9);
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      transition: background 0.12s, border-color 0.12s;
+    }
+
+    .hud-media-btn:hover {
+      background: rgba(51, 65, 85, 0.92);
+      border-color: rgba(56, 189, 248, 0.55);
+    }
+
+    .hud-media-btn.primary {
+      background: rgba(14, 116, 144, 0.55);
+      border-color: rgba(56, 189, 248, 0.6);
+      min-width: 36px;
+    }
+
+    .hud-media-btn.active {
+      background: rgba(16, 185, 129, 0.28);
+      border-color: rgba(52, 211, 153, 0.7);
+      color: #6ee7b7;
+    }
+
+    .hud-media-btn.danger {
+      background: rgba(127, 29, 29, 0.45);
+      border-color: rgba(248, 113, 113, 0.48);
+      color: #fca5a5;
+    }
+
+    .hud-media-btn.danger:hover {
+      background: rgba(153, 27, 27, 0.7);
+      border-color: rgba(248, 113, 113, 0.8);
+    }
+
+    .hud-media-vol-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 10.5px;
+      color: var(--text-muted, #94a3b8);
+    }
+
+    .hud-media-vol-slider {
+      flex: 1 1 auto;
+      accent-color: #38bdf8;
+      height: 4px;
+      cursor: pointer;
+    }
+
+    .hud-media-vol-val {
+      min-width: 32px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      font-size: 10px;
     }
 
     .hud-notes-header {
@@ -1220,6 +1480,13 @@
         <button class="mode-segment-btn" id="modeMiniBtn" title="Mini Mode (Utilitarian Pill)">—</button>
         <button class="mode-segment-btn active" id="modeNormalBtn" title="Normal Mode (Card Dock)">▢</button>
         <button class="mode-segment-btn" id="modeMaxBtn" title="Max Mode (Teleprompter Transcript)">⤢</button>
+        <button class="mode-segment-btn media-btn-hidden" id="modeMediaBtn" title="Media Mode (Video & PiP)">📺</button>
+      </div>
+
+      <!-- Full Media Mode Top Bar Controls -->
+      <div class="media-mode-bar-controls no-drag" id="mediaModeBarControls">
+        <button type="button" class="media-bar-pill-btn" id="mediaSubPipBtn" title="Shrink to PiP">◱ PiP</button>
+        <button type="button" class="media-bar-pill-btn" id="mediaBackHudBtn" title="Back to HUD">↩ HUD</button>
       </div>
 
       <!-- Window Controls -->
@@ -1280,6 +1547,42 @@
         <input type="text" class="hud-note-input" id="hudNoteInput" placeholder="Add bullet note..." autocomplete="off" />
         <button type="submit" class="hud-note-add-btn" title="Add note">+</button>
       </form>
+    </div>
+
+    <!-- Native Dynamic [Music] / [Video] Tab Pane -->
+    <div class="hud-media-pane no-drag" id="hudMediaPane">
+      <div class="hud-media-top">
+        <div class="hud-media-art-wrap" id="hudMediaArtWrap">
+          <span id="hudMediaArtFallback">🎵</span>
+          <img id="hudMediaArtImg" alt="" style="display:none;" />
+        </div>
+        <div class="hud-media-meta">
+          <div class="hud-media-title" id="hudMediaTitle">Nothing Playing</div>
+          <div class="hud-media-artist" id="hudMediaArtist">—</div>
+          <div class="hud-media-badge-row">
+            <span class="hud-media-badge" id="hudMediaBadge">Media</span>
+            <span class="hud-media-status" id="hudMediaStatus"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-media-controls">
+        <div class="hud-media-btn-group">
+          <button type="button" class="hud-media-btn" id="hudMediaPrevBtn" title="Previous">⏮</button>
+          <button type="button" class="hud-media-btn primary" id="hudMediaPlayPauseBtn" title="Play / Pause">⏸</button>
+          <button type="button" class="hud-media-btn" id="hudMediaNextBtn" title="Next">⏭</button>
+          <button type="button" class="hud-media-btn" id="hudMediaLikeBtn" title="Like / Thumbs Up" style="display:none;">👍</button>
+          <button type="button" class="hud-media-btn" id="hudMediaPipBtn" title="Watch in Media HUD (PiP)" style="display:none;">📺 PiP</button>
+          <button type="button" class="hud-media-btn" id="hudMediaFullBtn" title="Open Full Media HUD" style="display:none;">⤢ Media</button>
+        </div>
+        <button type="button" class="hud-media-btn danger" id="hudMediaStopBtn" title="Stop and close tab">⏹ Stop &amp; Close</button>
+      </div>
+
+      <div class="hud-media-vol-row" id="hudMediaVolRow">
+        <span>🔊</span>
+        <input type="range" class="hud-media-vol-slider" id="hudMediaVolSlider" min="0" max="100" step="1" value="80" aria-label="Media Volume" />
+        <span class="hud-media-vol-val" id="hudMediaVolVal">80%</span>
+      </div>
     </div>
 
     <!-- Max Mode: Chat Text Input Form (Large HUD Only, above HUD Tab Bar) -->
@@ -1385,6 +1688,10 @@
       const modeMiniBtn = document.getElementById("modeMiniBtn");
       const modeNormalBtn = document.getElementById("modeNormalBtn");
       const modeMaxBtn = document.getElementById("modeMaxBtn");
+      const modeMediaBtn = document.getElementById("modeMediaBtn");
+      const mediaSubPipBtn = document.getElementById("mediaSubPipBtn");
+      const mediaBackHudBtn = document.getElementById("mediaBackHudBtn");
+      let currentMediaSubmode = "pip";
 
       const muteBtn = document.getElementById("muteBtn");
       const restoreBtn = document.getElementById("restoreBtn");
@@ -1559,6 +1866,7 @@
       let currentTurnDiv = null;
       let currentTurnSpan = null;
       let currentTurnRawText = "";
+      let lastCompletedAgentText = "";
 
       const stateStyles = {
         listening: { color: "#00d2ff", label: "LISTENING", icon: "👂" },
@@ -1728,15 +2036,29 @@
       // =========================================================================
       // Mode Switching (Mini: 180x52, Normal: Scalable, Max: Scalable)
       // =========================================================================
+      function applyMediaSubmodeClass(submode) {
+        currentMediaSubmode = (String(submode || "").toLowerCase() === "full") ? "full" : "pip";
+        document.body.classList.toggle("media-sub-pip", currentMediaSubmode === "pip");
+        document.body.classList.toggle("media-sub-full", currentMediaSubmode === "full");
+      }
+
       function applyModeClasses(mode) {
         currentMode = mode;
-        document.body.classList.remove("mode-dot", "mode-mini", "mode-normal", "mode-max");
+        document.body.classList.remove("mode-dot", "mode-mini", "mode-normal", "mode-max", "mode-media");
         document.body.classList.add(`mode-${mode}`);
+        if (mode === "media") {
+          applyMediaSubmodeClass(currentMediaSubmode);
+        }
 
         if (modeDotBtn) modeDotBtn.classList.toggle("active", mode === "dot");
         modeMiniBtn.classList.toggle("active", mode === "mini");
         modeNormalBtn.classList.toggle("active", mode === "normal");
         modeMaxBtn.classList.toggle("active", mode === "max");
+        if (modeMediaBtn) {
+          modeMediaBtn.classList.toggle("active", mode === "media");
+          const showBtn = mode === "media" || Boolean(hudMediaState && hudMediaState.active && hudMediaState.source === "in_app");
+          modeMediaBtn.classList.toggle("media-btn-hidden", !showBtn);
+        }
 
         if (mode === "max" && transcriptPane) {
           transcriptPane.scrollTo({ top: transcriptPane.scrollHeight, behavior: 'smooth' });
@@ -1748,6 +2070,9 @@
               window.pywebview.api.set_input_focused(false);
             }
           }
+        }
+        if ((mode === "normal" || mode === "max") && typeof pollHudMediaState === "function") {
+          pollHudMediaState();
         }
         if (typeof syncHudTelemetryPolling === "function") {
           syncHudTelemetryPolling();
@@ -1997,8 +2322,8 @@
         const dx = e.screenX - resizeStartX;
         const dy = e.screenY - resizeStartY;
 
-        const minW = currentMode === "max" ? 360 : 320;
-        const minH = currentMode === "max" ? 220 : 130;
+        const minW = currentMode === "max" ? 360 : (currentMode === "media" ? 280 : 320);
+        const minH = currentMode === "max" ? 220 : (currentMode === "media" ? 160 : 130);
 
         let newW = resizeStartW;
         let newH = resizeStartH;
@@ -2121,6 +2446,34 @@
         e.stopPropagation();
         switchMode("max");
       });
+
+      if (modeMediaBtn) {
+        modeMediaBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          switchMode("media");
+        });
+      }
+
+      if (mediaSubPipBtn) {
+        mediaSubPipBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          applyMediaSubmodeClass("pip");
+          if (window.pywebview?.api?.set_media_submode) {
+            await window.pywebview.api.set_media_submode("pip");
+          }
+        });
+      }
+
+      if (mediaBackHudBtn) {
+        mediaBackHudBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          if (window.pywebview?.api?.exit_media_mode) {
+            await window.pywebview.api.exit_media_mode();
+          } else {
+            switchMode("normal");
+          }
+        });
+      }
 
       // Mini mode pill clicking toggles back to Normal mode (suppressed if dragged)
       overlayCard.addEventListener("click", (e) => {
@@ -2371,6 +2724,16 @@
         const pane = document.getElementById("transcript-pane");
         if (!pane) return;
 
+        const normNew = String(text || "").trim();
+        const turns = pane.querySelectorAll(".transcript-turn");
+        const lastTurn = turns.length ? turns[turns.length - 1] : null;
+        const lastIsAgent = Boolean(lastTurn && lastTurn.querySelector(".turn-speaker.agent"));
+        if (lastIsAgent && normNew && (normNew === String(currentTurnRawText || "").trim() || normNew === lastCompletedAgentText)) {
+          const bodyEl = lastTurn.querySelector(".turn-body");
+          if (bodyEl) bodyEl.innerHTML = renderMarkdown(text);
+          return;
+        }
+
         if (forceNewTurn && currentTurnDiv) {
           currentTurnDiv.classList.remove("active");
           currentTurnDiv.classList.add("dimmed");
@@ -2380,6 +2743,7 @@
         }
 
         currentTurnRawText = text;
+        lastCompletedAgentText = normNew;
         if (!currentTurnSpan) {
           startNewAgentTurn(text, speakerLabel);
         } else {
@@ -2427,6 +2791,10 @@
           currentTurnDiv.classList.remove("active");
           currentTurnDiv.classList.add("dimmed");
         }
+        const finishedTxt = String(currentTurnRawText || finalContent || "").trim();
+        if (finishedTxt) {
+          lastCompletedAgentText = finishedTxt;
+        }
         currentTurnSpan = null;
         currentTurnDiv = null;
         currentTurnRawText = "";
@@ -2442,6 +2810,10 @@
           currentTurnDiv.classList.remove("active");
           currentTurnDiv.classList.add("dimmed");
         }
+        const interruptedTxt = String(currentTurnRawText || "").trim();
+        if (interruptedTxt) {
+          lastCompletedAgentText = interruptedTxt;
+        }
         currentTurnSpan = null;
         currentTurnDiv = null;
         currentTurnRawText = "";
@@ -2450,6 +2822,7 @@
       function addUserTurnToTranscript(userText) {
         const cleanUser = stripInternalPromptPrefix(userText);
         if (!transcriptPane || !cleanUser) return;
+        lastCompletedAgentText = "";
 
         // Dim older turns
         const previousTurns = transcriptPane.querySelectorAll(".transcript-turn");
@@ -2624,6 +2997,134 @@
 
       let hudNotesRaw = "";
       let hudNotesItems = [];
+      let hudMediaState = { active: false, tab_kind: "music" };
+      let hudMediaVolDragging = false;
+      let hudMediaPollTimer = null;
+
+      function renderHudMediaPane() {
+        const st = hudMediaState || { active: false };
+        const isVideo = st.tab_kind === "video";
+        const artWrap = document.getElementById("hudMediaArtWrap");
+        const artImg = document.getElementById("hudMediaArtImg");
+        const artFallback = document.getElementById("hudMediaArtFallback");
+        const titleEl = document.getElementById("hudMediaTitle");
+        const artistEl = document.getElementById("hudMediaArtist");
+        const badgeEl = document.getElementById("hudMediaBadge");
+        const statusEl = document.getElementById("hudMediaStatus");
+        const playBtn = document.getElementById("hudMediaPlayPauseBtn");
+        const likeBtn = document.getElementById("hudMediaLikeBtn");
+        const pipBtn = document.getElementById("hudMediaPipBtn");
+        const fullBtn = document.getElementById("hudMediaFullBtn");
+        const volRow = document.getElementById("hudMediaVolRow");
+        const volSlider = document.getElementById("hudMediaVolSlider");
+        const volVal = document.getElementById("hudMediaVolVal");
+
+        if (artWrap) artWrap.classList.toggle("is-video", isVideo);
+        if (artFallback) artFallback.textContent = isVideo ? "🎬" : "🎵";
+        if (artImg && artFallback) {
+          if (st.artwork_url) {
+            if (artImg.getAttribute("src") !== st.artwork_url) {
+              artImg.src = st.artwork_url;
+            }
+            artImg.style.display = "block";
+            artFallback.style.display = "none";
+          } else {
+            artImg.removeAttribute("src");
+            artImg.style.display = "none";
+            artFallback.style.display = "block";
+          }
+        }
+        if (titleEl) titleEl.textContent = st.title || "Nothing Playing";
+        if (artistEl) artistEl.textContent = st.artist || st.service_label || "—";
+        if (badgeEl) {
+          const srcTag = st.source === "in_app" ? "In-App" : "External";
+          badgeEl.textContent = `${st.service_label || (isVideo ? "Video" : "Music")} · ${srcTag}`;
+        }
+        if (statusEl) statusEl.textContent = st.playback_status || "";
+        if (playBtn) {
+          const isPaused = String(st.playback_status || "").toLowerCase() === "paused";
+          playBtn.textContent = isPaused ? "▶" : "⏸";
+          playBtn.title = isPaused ? "Resume" : "Pause";
+        }
+        if (likeBtn) {
+          likeBtn.style.display = st.can_like ? "inline-flex" : "none";
+          likeBtn.classList.toggle("active", Boolean(st.liked));
+        }
+        if (pipBtn) {
+          pipBtn.style.display = st.can_pip ? "inline-flex" : "none";
+          pipBtn.classList.toggle("active", Boolean(st.is_pip));
+          pipBtn.textContent = st.is_pip ? "📺 Hide PiP" : "📺 PiP";
+        }
+        if (fullBtn) {
+          fullBtn.style.display = (st.source === "in_app" || st.can_open_media) ? "inline-flex" : "none";
+        }
+        if (modeMediaBtn) {
+          const showBtn = currentMode === "media" || Boolean(st.active && st.source === "in_app");
+          modeMediaBtn.classList.toggle("media-btn-hidden", !showBtn);
+        }
+        if (st.media_submode && currentMode === "media") {
+          applyMediaSubmodeClass(st.media_submode);
+        }
+        if (volRow && volSlider && volVal) {
+          if (st.volume === null || st.volume === undefined) {
+            volRow.style.display = "none";
+          } else {
+            volRow.style.display = "flex";
+            const v = Math.max(0, Math.min(100, Number(st.volume)));
+            if (!hudMediaVolDragging) {
+              volSlider.value = String(v);
+              volVal.textContent = `${Math.round(v)}%`;
+            }
+          }
+        }
+      }
+
+      function applyHudMediaState(nextState) {
+        const prevActive = Boolean(hudMediaState && hudMediaState.active);
+        const prevKind = String((hudMediaState && hudMediaState.tab_kind) || "music");
+        hudMediaState = (nextState && typeof nextState === "object") ? nextState : { active: false };
+        const nowActive = Boolean(hudMediaState.active);
+        const nowKind = String(hudMediaState.tab_kind || "music");
+
+        if (prevActive !== nowActive || prevKind !== nowKind) {
+          renderHudTabBarButtons();
+          if (!nowActive && activeHudTab === "media") {
+            setActiveHudTab("chat");
+          }
+        }
+        if (nowActive) {
+          renderHudMediaPane();
+        }
+      }
+
+      async function sendHudMediaAction(action, payload) {
+        try {
+          if (window.pywebview?.api?.hud_media_action) {
+            const res = await window.pywebview.api.hud_media_action(action, payload || {});
+            if (res && res.state) {
+              applyHudMediaState(res.state);
+            }
+          }
+        } catch (err) {
+          console.debug("[HUD MEDIA] action error:", err);
+        }
+      }
+
+      async function pollHudMediaState() {
+        if (currentMode !== "normal" && currentMode !== "max") return;
+        if (hudMediaVolDragging) return;
+        if (!window.pywebview?.api?.get_hud_media_state) return;
+        try {
+          const st = await window.pywebview.api.get_hud_media_state();
+          applyHudMediaState(st);
+        } catch (_) {}
+      }
+
+      function startHudMediaPolling() {
+        if (hudMediaPollTimer) return;
+        pollHudMediaState();
+        hudMediaPollTimer = setInterval(pollHudMediaState, 2500);
+      }
 
       function parseHudNotes(rawText) {
         const lines = String(rawText || "").split(/\r?\n/);
@@ -2724,15 +3225,16 @@
       function renderHudTabBarButtons() {
         if (!hudTabBar) return;
         hudTabBar.innerHTML = "";
-        const hasGame = Boolean(hudTabsMeta.length || gameModeState.game_id);
-        if (!hasGame) {
+        const hasGame = Boolean(hudTabsMeta.length || mountedHudGameId || (gameModeState.is_running && gameModeState.enabled && gameModeState.game_id));
+        const hasMedia = Boolean(hudMediaState && hudMediaState.active);
+        if (!hasGame && !hasMedia) {
           document.body.classList.remove("has-hud-tabs");
           return;
         }
         const allTabs = [
           { id: "chat", label: "Chat", hide_chat_input: false },
-          ...hudTabsMeta,
-          { id: "notes", label: "Notes", hide_chat_input: true },
+          ...(hasGame ? [...hudTabsMeta, { id: "notes", label: "Notes", hide_chat_input: true }] : []),
+          ...(hasMedia ? [{ id: "media", label: hudMediaState.tab_kind === "video" ? "Video" : "Music", hide_chat_input: true }] : []),
         ];
         allTabs.forEach((tab) => {
           const btn = document.createElement("button");
@@ -2758,17 +3260,25 @@
 
       function setActiveHudTab(tabId) {
         const target = String(tabId || "chat").trim().toLowerCase();
-        const valid = target === "chat" || target === "notes" || hudTabsMeta.some((t) => t.id === target);
+        const hasMedia = Boolean(hudMediaState && hudMediaState.active);
+        const valid = (
+          target === "chat" ||
+          target === "notes" ||
+          (target === "media" && hasMedia) ||
+          hudTabsMeta.some((t) => t.id === target)
+        );
         const resolved = valid ? target : "chat";
         activeHudTab = resolved;
 
         const isNotes = resolved === "notes";
-        const isCustom = resolved !== "chat" && !isNotes;
+        const isMedia = resolved === "media";
+        const isCustom = resolved !== "chat" && !isNotes && !isMedia;
         document.body.classList.toggle("hud-tab-notes", isNotes);
+        document.body.classList.toggle("hud-tab-media", isMedia);
         document.body.classList.toggle("hud-tab-custom", isCustom);
 
         const tabMeta = hudTabsMeta.find((t) => t.id === resolved);
-        const hideInput = isNotes || Boolean(isCustom && tabMeta && tabMeta.hide_chat_input);
+        const hideInput = isNotes || isMedia || Boolean(isCustom && tabMeta && tabMeta.hide_chat_input);
         document.body.classList.toggle("hud-hide-chat-input", hideInput);
         if (hideInput) {
           const chatIn = document.getElementById("hudChatInput");
@@ -2794,6 +3304,8 @@
 
         if (isNotes) {
           loadHudNotes();
+        } else if (isMedia) {
+          renderHudMediaPane();
         } else if (hudModuleFrame && hudModuleFrame.contentWindow && hudPanelLoaded) {
           try {
             hudModuleFrame.contentWindow.postMessage({
@@ -2809,8 +3321,13 @@
       function cycleHudTab() {
         if (currentMode !== "normal" && currentMode !== "max") return;
         const hasGame = Boolean(mountedHudGameId || hudTabsMeta.length || gameModeState.game_id);
-        if (!hasGame) return;
-        const order = ["chat", ...hudTabsMeta.map((t) => t.id), "notes"];
+        const hasMedia = Boolean(hudMediaState && hudMediaState.active);
+        if (!hasGame && !hasMedia) return;
+        const order = [
+          "chat",
+          ...(hasGame ? [...hudTabsMeta.map((t) => t.id), "notes"] : []),
+          ...(hasMedia ? ["media"] : []),
+        ];
         const idx = order.indexOf(activeHudTab);
         const nextId = order[(idx + 1) % order.length];
         setActiveHudTab(nextId);
@@ -2822,14 +3339,17 @@
         mountedHudGameId = "";
         hudTabsMeta = [];
         pendingHudSwitchTab = "";
-        activeHudTab = "chat";
-        document.body.classList.remove("has-hud-tabs", "hud-tab-custom", "hud-tab-notes", "hud-hide-chat-input");
-        if (hudTabBar) hudTabBar.innerHTML = "";
+        const keepMedia = Boolean(hudMediaState && hudMediaState.active && activeHudTab === "media");
+        if (!keepMedia) {
+          activeHudTab = "chat";
+          document.body.classList.remove("hud-tab-custom", "hud-tab-notes", "hud-hide-chat-input");
+        }
         if (hudModuleFrame) {
           try {
             hudModuleFrame.srcdoc = "";
           } catch (_) {}
         }
+        renderHudTabBarButtons();
       }
 
       async function syncHudPanelForGameState() {
@@ -2963,6 +3483,9 @@
         setMode: function(mode) {
           applyModeClasses(mode);
         },
+        setMediaSubmode: function(submode) {
+          applyMediaSubmodeClass(submode);
+        },
         setAgentName: function(name) {
           updateAgentName(name);
         },
@@ -3038,6 +3561,8 @@
             hudNotesItems = parseHudNotes(hudNotesRaw);
             renderHudNotes();
             markNotesTabUnread();
+          } else if (type === "media_state_updated") {
+            applyHudMediaState(data.state);
           } else if (type === "user_speech_stream") {
             if (data.text) {
               updateNormalUserText(data.text);
@@ -3142,6 +3667,45 @@
           await persistHudNotes();
         });
       }
+
+      // Native HUD [Music] / [Video] Control Wiring
+      const hudMediaPrevBtn = document.getElementById("hudMediaPrevBtn");
+      const hudMediaPlayPauseBtn = document.getElementById("hudMediaPlayPauseBtn");
+      const hudMediaNextBtn = document.getElementById("hudMediaNextBtn");
+      const hudMediaLikeBtn = document.getElementById("hudMediaLikeBtn");
+      const hudMediaPipBtn = document.getElementById("hudMediaPipBtn");
+      const hudMediaFullBtn = document.getElementById("hudMediaFullBtn");
+      const hudMediaStopBtn = document.getElementById("hudMediaStopBtn");
+      const hudMediaVolSlider = document.getElementById("hudMediaVolSlider");
+      const hudMediaVolVal = document.getElementById("hudMediaVolVal");
+
+      if (hudMediaPrevBtn) hudMediaPrevBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("previous"); });
+      if (hudMediaPlayPauseBtn) hudMediaPlayPauseBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("toggle"); });
+      if (hudMediaNextBtn) hudMediaNextBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("next"); });
+      if (hudMediaLikeBtn) hudMediaLikeBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("like"); });
+      if (hudMediaPipBtn) hudMediaPipBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("show_pip"); });
+      if (hudMediaFullBtn) hudMediaFullBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("show_media_full"); });
+      if (hudMediaStopBtn) hudMediaStopBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("stop"); });
+
+      if (hudMediaVolSlider) {
+        hudMediaVolSlider.addEventListener("pointerdown", () => { hudMediaVolDragging = true; });
+        hudMediaVolSlider.addEventListener("pointerup", () => { hudMediaVolDragging = false; });
+        hudMediaVolSlider.addEventListener("input", () => {
+          const v = Number(hudMediaVolSlider.value);
+          if (hudMediaVolVal) hudMediaVolVal.textContent = `${Math.round(v)}%`;
+        });
+        hudMediaVolSlider.addEventListener("change", () => {
+          hudMediaVolDragging = false;
+          const v = Number(hudMediaVolSlider.value);
+          sendHudMediaAction("set_volume", {
+            volume: v,
+            source: (hudMediaState && hudMediaState.source) || "",
+            source_app_id: (hudMediaState && hudMediaState.source_app_id) || "",
+          });
+        });
+      }
+
+      startHudMediaPolling();
 
       if (hudChatForm) {
         hudChatForm.addEventListener("submit", async function(e) {

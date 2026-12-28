@@ -1,7 +1,8 @@
 """
-tools/media_tools.py - Agent Tools for Controlling Windows Media Playback
-Exposes tools for checking what song is playing, issuing transport controls,
-and directly playing music tracks on YouTube Music / YouTube without slow vision clicking.
+tools/media_tools.py - Agent Tools for Controlling Windows & In-App Media Playback
+Exposes tools for checking what song/video is playing, issuing transport controls,
+and directly playing music/video either inside Soleneth's persistent in-app WebView2
+player (when configured under User Accounts) or via the user's web browser as fallback.
 """
 import asyncio
 import re
@@ -11,42 +12,23 @@ from typing import Dict, Any, Optional
 import requests
 
 from core.media_controller_service import MediaControllerService
+from core.in_app_media_service import normalize_service_key, resolve_youtube_target
 from tools.os_controls import navigate_browser
 
 
 def _resolve_youtube_video_id(query: str, prefer_music: bool = True) -> Optional[str]:
     """Resolves the top YouTube videoId for a song/artist search query in <1s via HTTP."""
-    clean_q = str(query or "").strip()
-    if not clean_q:
-        return None
-    search_q = f"{clean_q} song" if (prefer_music and "song" not in clean_q.lower() and "audio" not in clean_q.lower() and "music" not in clean_q.lower()) else clean_q
-    try:
-        url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(search_q)
-        resp = requests.get(
-            url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-                "Accept-Language": "en-US,en;q=0.9",
-            },
-            timeout=6,
-        )
-        if not resp.ok or not resp.text:
-            return None
-        ids = list(dict.fromkeys(re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', resp.text)))
-        if ids:
-            return ids[0]
-    except Exception:
-        pass
-    return None
+    res = resolve_youtube_target(query, prefer_music=prefer_music)
+    return res.get("video_id")
 
 
-def register_media_tools(dispatcher, service: MediaControllerService):
+def register_media_tools(dispatcher, service: MediaControllerService, in_app_service=None):
     """Registers media control tools on Soleneth's ToolDispatcher."""
 
     async def get_current_playing_media() -> Dict[str, Any]:
         """
         Retrieves metadata about the currently playing song or video across Spotify,
-        YouTube Music, browsers, or desktop media players.
+        YouTube Music, Pandora, YouTube TV, browsers, or Soleneth's in-app player.
         """
         info = await service.get_current_media_info()
         if not info:
@@ -63,8 +45,9 @@ def register_media_tools(dispatcher, service: MediaControllerService):
 
     async def control_media_playback(action: str) -> Dict[str, Any]:
         """
-        Controls active media playback on Windows.
-        Action must be one of: 'play', 'pause', 'toggle', 'next', 'previous'.
+        Controls active media playback (in-app or external SMTC).
+        Action must be one of: 'play', 'pause', 'toggle', 'next', 'previous',
+        'stop', 'close', 'like', 'show_pip', 'hide_pip'.
         """
         success, message = await service.execute_transport_command(action, fallback_to_media_key=True)
         return {
@@ -75,33 +58,48 @@ def register_media_tools(dispatcher, service: MediaControllerService):
 
     async def play_music(
         query: str,
-        service_name: str = "youtube_music",
+        service_name: Optional[str] = None,
         app_name: str = "chrome",
         monitor: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
-        Deterministically searches and starts playing a song, artist, or video directly on
-        YouTube Music or YouTube in ~2 seconds without brittle vision clicking.
+        Deterministically searches and starts playing a song, artist, playlist/mood mix,
+        or video on YouTube Music, Spotify, Pandora, YouTube, or YouTube TV.
+        Uses Soleneth's in-app WebView2 player when configured under User Accounts,
+        otherwise falls back to opening the user's web browser.
         """
         clean_q = str(query or "").strip()
-        if not clean_q:
-            return {"status": "error", "message": "A song, artist, or video query is required."}
+        default_svc = in_app_service.get_default_service() if in_app_service is not None else "youtube_music"
+        svc = normalize_service_key(service_name, default=default_svc)
 
-        svc = str(service_name or "youtube_music").strip().lower().replace(" ", "_")
+        if not clean_q and svc != "youtube_tv":
+            return {"status": "error", "message": "A song, artist, playlist, or video query is required."}
+
+        # 1. In-app streaming player path (when enabled under User Accounts)
+        if in_app_service is not None and in_app_service.is_service_enabled(svc):
+            return await asyncio.to_thread(in_app_service.play_query, clean_q, svc)
+
+        # 2. Automatic browser fallback for unconfigured services
         video_id = None
-        if svc in ("youtube_music", "ytmusic", "yt_music", "music", "youtube", "yt"):
-            prefer_music = svc not in ("youtube", "yt")
-            video_id = await asyncio.to_thread(_resolve_youtube_video_id, clean_q, prefer_music)
-
-        if video_id:
-            if svc in ("youtube", "yt"):
-                target_url = f"https://www.youtube.com/watch?v={video_id}"
-            else:
-                target_url = f"https://music.youtube.com/watch?v={video_id}"
+        if svc in ("youtube_music", "youtube"):
+            prefer_music = svc != "youtube"
+            resolved = await asyncio.to_thread(resolve_youtube_target, clean_q, prefer_music)
+            video_id = resolved.get("video_id")
+            target_url = resolved.get("url") or (
+                f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(clean_q)}"
+                if svc == "youtube"
+                else f"https://music.youtube.com/search?q={urllib.parse.quote_plus(clean_q)}"
+            )
         elif svc == "spotify":
             target_url = f"https://open.spotify.com/search/{urllib.parse.quote(clean_q)}"
-        elif svc in ("youtube", "yt"):
-            target_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(clean_q)}"
+        elif svc == "pandora":
+            target_url = (
+                f"https://www.pandora.com/search/{urllib.parse.quote(clean_q)}/all"
+                if clean_q
+                else "https://www.pandora.com"
+            )
+        elif svc == "youtube_tv":
+            target_url = "https://tv.youtube.com"
         else:
             target_url = f"https://music.youtube.com/search?q={urllib.parse.quote_plus(clean_q)}"
 
@@ -184,14 +182,17 @@ def register_media_tools(dispatcher, service: MediaControllerService):
 
     _safe_register(
         name="control_media_playback",
-        description="Controls media playback (play, pause, toggle, next, previous) for active players.",
+        description=(
+            "Controls media playback (play, pause, toggle, next, previous, stop, close, like, "
+            "show_pip, hide_pip) for Soleneth's in-app player and active external Windows players."
+        ),
         parameters={
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["play", "pause", "toggle", "next", "previous"],
-                    "description": "Transport action to send to the active media player."
+                    "enum": ["play", "pause", "toggle", "next", "previous", "stop", "close", "like", "show_pip", "hide_pip"],
+                    "description": "Transport or window action to send to the active media player."
                 }
             },
             "required": ["action"]
@@ -202,30 +203,30 @@ def register_media_tools(dispatcher, service: MediaControllerService):
     _safe_register(
         name="play_music",
         description=(
-            "Fast, deterministic tool to immediately search and play a specific song, artist, album, "
-            "or music video directly on YouTube Music or YouTube without slow screen clicking. "
-            "ALWAYS use this tool when asked to play a song or artist (e.g. 'Open YouTube Music and play Nyra Noir', "
-            "'Play Sting on YouTube')."
+            "Fast, deterministic tool to immediately play a song, artist, playlist/mood mix, or video "
+            "on YouTube Music, Spotify, Pandora, YouTube, or YouTube TV. Uses Soleneth's in-app player "
+            "automatically if configured under User Accounts, or falls back to opening the web browser. "
+            "ALWAYS use this tool when asked to play music or open a streaming video service."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Song title, artist name, or music search query (e.g. 'Nyra Noir', 'Sting Fields of Gold')."
+                    "description": "Song title, artist, genre/mood mix, or video query (e.g. 'classical string music', 'Sting Fields of Gold'). Optional for youtube_tv."
                 },
                 "service_name": {
                     "type": "string",
-                    "enum": ["youtube_music", "youtube", "spotify"],
-                    "description": "Target music platform. Default is 'youtube_music'."
+                    "enum": ["youtube_music", "spotify", "pandora", "youtube", "youtube_tv"],
+                    "description": "Target streaming service. Omit to use the user's default music service."
                 },
                 "app_name": {
                     "type": "string",
-                    "description": "Browser to open the track in. Default is 'chrome'."
+                    "description": "Browser to use if falling back to browser mode. Default is 'chrome'."
                 },
                 "monitor": {
                     "type": "integer",
-                    "description": "Optional 1-based monitor number to place the browser window on."
+                    "description": "Optional 1-based monitor number to place the browser window on during fallback."
                 }
             },
             "required": ["query"]
