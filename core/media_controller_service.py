@@ -65,6 +65,8 @@ _VIDEO_HINTS = (
     "max.com",
     "peacock",
     "paramount",
+    "apple tv",
+    "tv.apple",
     "youtube",
 )
 
@@ -100,6 +102,8 @@ def _friendly_service_label(app_id: str, title: str = "", artist: str = "") -> s
         return "Spotify"
     if "pandora" in blob:
         return "Pandora"
+    if "apple tv" in blob or "tv.apple" in blob:
+        return "Apple TV+"
     if "netflix" in blob:
         return "Netflix"
     if "disney" in blob:

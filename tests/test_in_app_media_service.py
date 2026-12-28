@@ -379,10 +379,20 @@ class TestEmbeddedMediaModeIntegration(unittest.TestCase):
 
         fake_in_app = MagicMock()
         fake_in_app.has_media_session.return_value = False
+        fake_in_app.has_linked_services.return_value = False
         bridge._get_in_app_media_service = lambda: fake_in_app
 
         nxt_idle = bridge.cycle_hud_mode()
         self.assertEqual(nxt_idle, "dot")
+
+        # Linked services alone should include Media Mode and open Hub when nothing is playing
+        bridge._current_hud_mode = "max"
+        fake_in_app.has_linked_services.return_value = True
+        fake_in_app.has_media_session.return_value = False
+        nxt_linked = bridge.cycle_hud_mode()
+        self.assertEqual(nxt_linked, "media")
+        self.assertTrue(fake_in_app._hub_view)
+        self.assertEqual(fake_in_app._media_submode, "full")
 
         bridge._current_hud_mode = "max"
         fake_in_app.has_media_session.return_value = True
@@ -392,6 +402,142 @@ class TestEmbeddedMediaModeIntegration(unittest.TestCase):
 
         nxt_after_media = bridge.cycle_hud_mode()
         self.assertEqual(nxt_after_media, "dot")
+
+    def test_all_15_services_detect_urls_and_hub_filters_linked_only(self):
+        self.assertEqual(len(SERVICE_ORDER), 16)
+        self.assertEqual(detect_service_from_url("https://music.apple.com/us/browse"), "apple_music")
+        self.assertEqual(detect_service_from_url("https://tv.apple.com/us/show/severance/abc"), "apple_tv")
+        self.assertEqual(classify_media_kind("chrome.exe", "Severance - Apple TV+", "", ""), "video")
+        self.assertEqual(detect_service_from_url("https://www.netflix.com/browse"), "netflix")
+        self.assertEqual(detect_service_from_url("https://www.amazon.com/gp/video/storefront"), "amazon_prime")
+        self.assertEqual(detect_service_from_url("https://www.primevideo.com/detail/xyz"), "amazon_prime")
+        self.assertEqual(detect_service_from_url("https://www.disneyplus.com/home"), "disney_plus")
+        self.assertEqual(detect_service_from_url("https://www.hulu.com/hub/home"), "hulu")
+        self.assertEqual(detect_service_from_url("https://www.espn.com/watch/"), "espn")
+        self.assertEqual(detect_service_from_url("https://www.twitch.tv/directory"), "twitch")
+        self.assertEqual(detect_service_from_url("https://play.max.com/"), "max")
+        self.assertEqual(detect_service_from_url("https://www.peacocktv.com/watch/home"), "peacock")
+        self.assertEqual(detect_service_from_url("https://www.paramountplus.com/home/"), "paramount_plus")
+
+        settings = copy.deepcopy(DEFAULT_SETTINGS)
+        svcs = settings["integrations"]["media_controller"]["in_app_streaming"]["services"]
+        svcs["youtube_music"]["enabled"] = True
+        svcs["pandora"]["enabled"] = True
+        svcs["netflix"]["enabled"] = True
+        svcs["amazon_prime"]["enabled"] = True
+
+        in_app = InAppMediaService(settings=settings)
+        self.assertTrue(in_app.has_linked_services())
+        hub = in_app.get_linked_services_hub()
+        self.assertTrue(hub["has_linked"])
+        self.assertEqual([x["key"] for x in hub["music"]], ["youtube_music", "pandora"])
+        self.assertEqual([x["key"] for x in hub["video"]], ["netflix", "amazon_prime"])
+
+    def test_should_recover_process_failed(self):
+        from core.in_app_media_service import _should_recover_process_failed
+
+        self.assertTrue(
+            _should_recover_process_failed(
+                "RenderProcessExited",
+                "https://www.amazon.com/gp/video/storefront",
+                0.0,
+                10.0,
+            )
+        )
+        self.assertFalse(
+            _should_recover_process_failed(
+                "RenderProcessExited",
+                "https://www.amazon.com/gp/video/storefront",
+                8.0,
+                10.0,
+            )
+        )
+        self.assertFalse(
+            _should_recover_process_failed(
+                "BrowserProcessExited",
+                "https://www.amazon.com/gp/video/storefront",
+                0.0,
+                10.0,
+            )
+        )
+        self.assertFalse(
+            _should_recover_process_failed(
+                "RenderProcessExited",
+                "about:blank",
+                0.0,
+                10.0,
+            )
+        )
+
+    def test_brand_icons_and_colors_exposed_everywhere(self):
+        import json as _json
+        import re as _re
+        from core.in_app_media_service import STREAMING_SERVICES
+
+        hex_re = _re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+        def _assert_brand_fields(entry):
+            icon_url = entry.get("icon_url", "")
+            self.assertTrue(icon_url.startswith("https://www.google.com/s2/favicons?domain="), icon_url)
+            self.assertTrue(icon_url.endswith("&sz=64"), icon_url)
+            self.assertRegex(entry.get("brand_color", ""), hex_re)
+            self.assertTrue(bool(entry.get("badge_text", "")))
+
+        for k in SERVICE_ORDER:
+            with self.subTest(service=k):
+                _assert_brand_fields(STREAMING_SERVICES[k])
+
+        settings = copy.deepcopy(DEFAULT_SETTINGS)
+        for k in SERVICE_ORDER:
+            settings["integrations"]["media_controller"]["in_app_streaming"]["services"][k]["enabled"] = True
+
+        in_app = InAppMediaService(settings=settings)
+        acct = in_app.get_accounts_status()
+        self.assertEqual(len(acct["services"]), 16)
+        for entry in acct["services"]:
+            _assert_brand_fields(entry)
+
+        hub = in_app.get_linked_services_hub()
+        self.assertEqual(len(hub["music"]) + len(hub["video"]), 16)
+        for entry in hub["music"] + hub["video"]:
+            _assert_brand_fields(entry)
+
+        fake_win = MagicMock()
+        in_app.set_window(fake_win)
+        in_app._active = True
+        in_app._active_service = "spotify"
+        fake_win.evaluate_js.return_value = _json.dumps({
+            "title": "Clair de Lune",
+            "artist": "Debussy",
+            "album": "",
+            "artwork": "",
+            "paused": False,
+            "liked": None,
+            "url": "https://open.spotify.com/track/xyz",
+        })
+        st = in_app.get_now_playing_state()
+        _assert_brand_fields(st)
+
+    def test_video_streamers_route_in_app_or_browser_fallback(self):
+        settings = copy.deepcopy(DEFAULT_SETTINGS)
+        settings["integrations"]["media_controller"]["in_app_streaming"]["services"]["netflix"]["enabled"] = True
+        in_app = InAppMediaService(settings=settings)
+        in_app.play_query = MagicMock(return_value={"status": "success", "mode": "in_app"})
+        media_svc = MediaControllerService()
+        media_svc.attach_in_app_service(in_app)
+        dispatcher = FakeDispatcher()
+        register_media_tools(dispatcher, media_svc, in_app_service=in_app)
+        play_music = dispatcher.tools["play_music"]
+
+        with patch("tools.media_tools.navigate_browser") as mock_nav:
+            r1 = asyncio.run(play_music(query="", service_name="netflix"))
+            self.assertEqual(r1["mode"], "in_app")
+            in_app.play_query.assert_called_once_with("", "netflix")
+            mock_nav.assert_not_called()
+
+            r2 = asyncio.run(play_music(query="The Expanse", service_name="amazon_prime"))
+            mock_nav.assert_called_once()
+            self.assertIn("amazon.com", mock_nav.call_args[0][0])
 
     def test_emit_ui_action_bounces_off_winforms_ui_thread(self):
         import threading

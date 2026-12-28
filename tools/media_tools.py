@@ -72,7 +72,11 @@ def register_media_tools(dispatcher, service: MediaControllerService, in_app_ser
         default_svc = in_app_service.get_default_service() if in_app_service is not None else "youtube_music"
         svc = normalize_service_key(service_name, default=default_svc)
 
-        if not clean_q and svc != "youtube_tv":
+        video_no_query_ok = {
+            "youtube_tv", "netflix", "amazon_prime", "disney_plus",
+            "hulu", "espn", "twitch", "max", "peacock", "paramount_plus", "apple_tv", "apple_music",
+        }
+        if not clean_q and svc not in video_no_query_ok:
             return {"status": "error", "message": "A song, artist, playlist, or video query is required."}
 
         # 1. In-app streaming player path (when enabled under User Accounts)
@@ -98,8 +102,38 @@ def register_media_tools(dispatcher, service: MediaControllerService, in_app_ser
                 if clean_q
                 else "https://www.pandora.com"
             )
+        elif svc == "apple_music":
+            target_url = (
+                f"https://music.apple.com/us/search?term={urllib.parse.quote(clean_q)}"
+                if clean_q
+                else "https://music.apple.com"
+            )
         elif svc == "youtube_tv":
             target_url = "https://tv.youtube.com"
+        elif svc == "netflix":
+            target_url = f"https://www.netflix.com/search?q={urllib.parse.quote(clean_q)}" if clean_q else "https://www.netflix.com"
+        elif svc == "amazon_prime":
+            target_url = f"https://www.amazon.com/s?k={urllib.parse.quote_plus(clean_q)}&i=instant-video" if clean_q else "https://www.amazon.com/gp/video/storefront"
+        elif svc == "disney_plus":
+            target_url = "https://www.disneyplus.com/search" if clean_q else "https://www.disneyplus.com"
+        elif svc == "hulu":
+            target_url = "https://www.hulu.com"
+        elif svc == "espn":
+            target_url = "https://www.espn.com/watch/"
+        elif svc == "twitch":
+            target_url = f"https://www.twitch.tv/search?term={urllib.parse.quote(clean_q)}" if clean_q else "https://www.twitch.tv"
+        elif svc == "max":
+            target_url = "https://play.max.com"
+        elif svc == "peacock":
+            target_url = "https://www.peacocktv.com"
+        elif svc == "paramount_plus":
+            target_url = "https://www.paramountplus.com"
+        elif svc == "apple_tv":
+            target_url = (
+                f"https://tv.apple.com/us/search?term={urllib.parse.quote(clean_q)}"
+                if clean_q
+                else "https://tv.apple.com"
+            )
         else:
             target_url = f"https://music.youtube.com/search?q={urllib.parse.quote_plus(clean_q)}"
 
@@ -203,21 +237,27 @@ def register_media_tools(dispatcher, service: MediaControllerService, in_app_ser
     _safe_register(
         name="play_music",
         description=(
-            "Fast, deterministic tool to immediately play a song, artist, playlist/mood mix, or video "
-            "on YouTube Music, Spotify, Pandora, YouTube, or YouTube TV. Uses Soleneth's in-app player "
-            "automatically if configured under User Accounts, or falls back to opening the web browser. "
-            "ALWAYS use this tool when asked to play music or open a streaming video service."
+            "Fast, deterministic tool to play music or launch a streaming video service "
+            "(YouTube Music, Pandora, Spotify, Apple Music, YouTube, YouTube TV, Netflix, "
+            "Amazon Prime, Disney+, Hulu, ESPN, Twitch, Max, Peacock, Paramount+, Apple TV+). "
+            "Uses Soleneth's embedded HUD Media Mode when enabled under User Accounts, "
+            "otherwise automatically falls back to opening the web browser."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Song title, artist, genre/mood mix, or video query (e.g. 'classical string music', 'Sting Fields of Gold'). Optional for youtube_tv."
+                    "description": "Song title, artist, genre/mood mix, show/movie search, or blank to open the service home."
                 },
                 "service_name": {
                     "type": "string",
-                    "enum": ["youtube_music", "spotify", "pandora", "youtube", "youtube_tv"],
+                    "enum": [
+                        "youtube_music", "pandora", "spotify", "apple_music",
+                        "youtube", "youtube_tv", "netflix", "amazon_prime",
+                        "disney_plus", "hulu", "espn", "twitch", "max",
+                        "peacock", "paramount_plus", "apple_tv"
+                    ],
                     "description": "Target streaming service. Omit to use the user's default music service."
                 },
                 "app_name": {

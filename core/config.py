@@ -98,10 +98,21 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
                 "default_service": "youtube_music",
                 "services": {
                     "youtube_music": {"enabled": False, "signed_in": False},
-                    "spotify": {"enabled": False, "signed_in": False},
                     "pandora": {"enabled": False, "signed_in": False},
+                    "spotify": {"enabled": False, "signed_in": False},
+                    "apple_music": {"enabled": False, "signed_in": False},
                     "youtube": {"enabled": False, "signed_in": False},
                     "youtube_tv": {"enabled": False, "signed_in": False},
+                    "netflix": {"enabled": False, "signed_in": False},
+                    "amazon_prime": {"enabled": False, "signed_in": False},
+                    "disney_plus": {"enabled": False, "signed_in": False},
+                    "hulu": {"enabled": False, "signed_in": False},
+                    "espn": {"enabled": False, "signed_in": False},
+                    "twitch": {"enabled": False, "signed_in": False},
+                    "max": {"enabled": False, "signed_in": False},
+                    "peacock": {"enabled": False, "signed_in": False},
+                    "paramount_plus": {"enabled": False, "signed_in": False},
+                    "apple_tv": {"enabled": False, "signed_in": False},
                 },
             },
         },
@@ -262,7 +273,23 @@ def load_settings(settings_path: Optional[str] = None) -> Settings:
     streaming_cfg = media_cfg.setdefault("in_app_streaming", {})
     streaming_cfg.setdefault("default_service", "youtube_music")
     svc_map = streaming_cfg.setdefault("services", {})
-    for _svc_key in ("youtube_music", "spotify", "pandora", "youtube", "youtube_tv"):
+    for _svc_key in (
+        "youtube_music",
+        "pandora",
+        "spotify",
+        "apple_music",
+        "youtube",
+        "youtube_tv",
+        "netflix",
+        "amazon_prime",
+        "disney_plus",
+        "hulu",
+        "espn",
+        "twitch",
+        "max",
+        "peacock",
+        "paramount_plus",
+    ):
         _svc_entry = svc_map.setdefault(_svc_key, {})
         _svc_entry.setdefault("enabled", False)
         _svc_entry.setdefault("signed_in", False)

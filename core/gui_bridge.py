@@ -700,6 +700,15 @@ class GuiBridge:
         elif act == "exit_media_mode_if_active":
             if getattr(self, "_current_hud_mode", "normal") == "media":
                 self.exit_media_mode()
+        elif act == "show_media_hub":
+            cur = getattr(self, "_current_hud_mode", "normal")
+            if cur != "media":
+                self._pre_media_hud_mode = cur if cur in ("dot", "mini", "normal", "max") else "normal"
+            if in_app is not None:
+                in_app.sync_child_webview_layout(visible=False)
+            self._overlay_visible = True
+            self.set_mode("media", persist=False)
+            self._on_engine_event("media_hub_updated", self.get_media_hub_data())
         elif act == "save_media_position":
             hb = getattr(self, "_hud_bridge", None)
             if hb is not None and hasattr(hb, "save_hud_position"):
@@ -744,29 +753,65 @@ class GuiBridge:
             return {"success": False, "error": "Streaming media service is not initialized."}
         return svc.set_default_service(service_key)
 
+    def get_media_hub_data(self) -> dict:
+        svc = self._get_in_app_media_service()
+        if svc is None:
+            return {"has_linked": False, "music": [], "video": [], "showing_hub": True}
+        return svc.get_linked_services_hub()
+
+    def show_media_hub(self) -> dict:
+        svc = self._get_in_app_media_service()
+        if svc is None:
+            return {"success": False, "has_linked": False, "music": [], "video": []}
+        res = svc.show_media_hub()
+        self._on_engine_event("media_hub_updated", self.get_media_hub_data())
+        return res
+
+    def launch_media_hub_service(self, service_key: str) -> dict:
+        svc = self._get_in_app_media_service()
+        if svc is None:
+            return {"success": False, "error": "Streaming media service is not initialized."}
+        res = svc.launch_from_hub(service_key)
+        self._on_engine_event("media_hub_updated", self.get_media_hub_data())
+        return res
+
+    def _emit_media_hub_update(self) -> None:
+        try:
+            self._on_engine_event("media_hub_updated", self.get_media_hub_data())
+        except Exception:
+            pass
+
     def set_streaming_service_enabled(self, service_key: str, enabled: bool) -> dict:
         svc = self._get_in_app_media_service()
         if svc is None:
             return {"success": False, "error": "Streaming media service is not initialized."}
-        return svc.set_service_enabled(service_key, bool(enabled))
+        res = svc.set_service_enabled(service_key, bool(enabled))
+        self._emit_media_hub_update()
+        return res
 
     def open_streaming_service_signin(self, service_key: str) -> dict:
         svc = self._get_in_app_media_service()
         if svc is None:
             return {"success": False, "error": "Streaming media service is not initialized."}
-        return svc.open_service_signin(service_key)
+        res = svc.open_service_signin(service_key)
+        self._emit_media_hub_update()
+        return res
 
     def open_streaming_player_window(self, service_key: str = "") -> dict:
         svc = self._get_in_app_media_service()
         if svc is None:
             return {"success": False, "error": "Streaming media service is not initialized."}
-        return svc.open_player_window(service_key or None)
+        res = svc.open_player_window(service_key or None)
+        self._emit_media_hub_update()
+        return res
 
     def disconnect_streaming_service(self, service_key: str) -> dict:
         svc = self._get_in_app_media_service()
         if svc is None:
             return {"success": False, "error": "Streaming media service is not initialized."}
-        return svc.disconnect_service(service_key)
+        res = svc.disconnect_service(service_key)
+        self._emit_media_hub_update()
+        return res
 
     def get_hud_media_state(self) -> dict:
         media_svc = self._get_media_controller_service()
@@ -4817,15 +4862,15 @@ class GuiBridge:
     def cycle_hud_mode(self) -> str:
         """
         Cycles through HUD modes:
-          - No media active: dot -> mini -> normal -> max -> dot
-          - Media active (or already in media mode): dot -> mini -> normal -> max -> media -> dot
+          - No linked services & no active media: dot -> mini -> normal -> max -> dot
+          - 1+ linked services OR media active (or already in media mode): dot -> mini -> normal -> max -> media -> dot
+            (opens the Media Hub Launcher if nothing is actively loaded/playing)
         """
         cur = getattr(self, "_current_hud_mode", "normal")
         in_app = self._get_in_app_media_service()
-        media_available = bool(
-            cur == "media"
-            or (in_app is not None and in_app.has_media_session())
-        )
+        has_session = bool(in_app is not None and in_app.has_media_session())
+        has_linked = bool(in_app is not None and hasattr(in_app, "has_linked_services") and in_app.has_linked_services())
+        media_available = bool(cur == "media" or has_session or has_linked)
         order = ["dot", "mini", "normal", "max", "media"] if media_available else ["dot", "mini", "normal", "max"]
 
         try:
@@ -4833,6 +4878,13 @@ class GuiBridge:
             next_mode = order[next_idx]
         except ValueError:
             next_mode = "normal"
+
+        if next_mode == "media" and not has_session and in_app is not None:
+            try:
+                in_app._hub_view = True
+                in_app._media_submode = "full"
+            except Exception:
+                pass
 
         self._overlay_visible = True
         self.set_mode(next_mode, persist=(next_mode != "media"))

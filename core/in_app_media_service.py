@@ -36,7 +36,16 @@ logger = get_logger("InAppMedia")
 OVERLAY_WINDOW_TITLE = "Soleneth Overlay"
 MEDIA_WINDOW_TITLE = OVERLAY_WINDOW_TITLE  # Backward-compatible alias
 
+def build_service_icon_url(domain: str) -> str:
+    """Returns a 64x64 runtime favicon URL for a streaming service domain."""
+    d = str(domain or "").strip().lower()
+    if not d:
+        return ""
+    return f"https://www.google.com/s2/favicons?domain={urllib.parse.quote(d, safe='')}&sz=64"
+
+
 STREAMING_SERVICES: Dict[str, Dict[str, Any]] = {
+    # Music Services
     "youtube_music": {
         "key": "youtube_music",
         "label": "YouTube Music",
@@ -45,15 +54,9 @@ STREAMING_SERVICES: Dict[str, Dict[str, Any]] = {
         "cookie_hosts": ["https://music.youtube.com"],
         "can_pip": True,
         "icon": "🎵",
-    },
-    "spotify": {
-        "key": "spotify",
-        "label": "Spotify",
-        "media_kind": "music",
-        "url": "https://open.spotify.com",
-        "cookie_hosts": ["https://open.spotify.com", "https://accounts.spotify.com"],
-        "can_pip": False,
-        "icon": "🎧",
+        "icon_domain": "music.youtube.com",
+        "brand_color": "#FF0000",
+        "badge_text": "YM",
     },
     "pandora": {
         "key": "pandora",
@@ -63,7 +66,35 @@ STREAMING_SERVICES: Dict[str, Dict[str, Any]] = {
         "cookie_hosts": ["https://www.pandora.com"],
         "can_pip": False,
         "icon": "📻",
+        "icon_domain": "pandora.com",
+        "brand_color": "#00A0EE",
+        "badge_text": "P",
     },
+    "spotify": {
+        "key": "spotify",
+        "label": "Spotify",
+        "media_kind": "music",
+        "url": "https://open.spotify.com",
+        "cookie_hosts": ["https://open.spotify.com", "https://accounts.spotify.com"],
+        "can_pip": False,
+        "icon": "🎧",
+        "icon_domain": "open.spotify.com",
+        "brand_color": "#1DB954",
+        "badge_text": "S",
+    },
+    "apple_music": {
+        "key": "apple_music",
+        "label": "Apple Music",
+        "media_kind": "music",
+        "url": "https://music.apple.com",
+        "cookie_hosts": ["https://music.apple.com"],
+        "can_pip": False,
+        "icon": "🍎",
+        "icon_domain": "music.apple.com",
+        "brand_color": "#FA243C",
+        "badge_text": "AM",
+    },
+    # Video & Live TV Services
     "youtube": {
         "key": "youtube",
         "label": "YouTube",
@@ -72,6 +103,9 @@ STREAMING_SERVICES: Dict[str, Dict[str, Any]] = {
         "cookie_hosts": ["https://www.youtube.com"],
         "can_pip": True,
         "icon": "▶️",
+        "icon_domain": "youtube.com",
+        "brand_color": "#FF0000",
+        "badge_text": "YT",
     },
     "youtube_tv": {
         "key": "youtube_tv",
@@ -81,23 +115,212 @@ STREAMING_SERVICES: Dict[str, Dict[str, Any]] = {
         "cookie_hosts": ["https://tv.youtube.com"],
         "can_pip": True,
         "icon": "📺",
+        "icon_domain": "tv.youtube.com",
+        "brand_color": "#FF0000",
+        "badge_text": "TV",
+    },
+    "netflix": {
+        "key": "netflix",
+        "label": "Netflix",
+        "media_kind": "video",
+        "url": "https://www.netflix.com",
+        "cookie_hosts": ["https://www.netflix.com"],
+        "can_pip": True,
+        "icon": "🎬",
+        "icon_domain": "netflix.com",
+        "brand_color": "#E50914",
+        "badge_text": "N",
+    },
+    "amazon_prime": {
+        "key": "amazon_prime",
+        "label": "Amazon Prime",
+        "media_kind": "video",
+        "url": "https://www.amazon.com/gp/video/storefront",
+        "cookie_hosts": ["https://www.amazon.com", "https://www.primevideo.com"],
+        "can_pip": True,
+        "icon": "🎞️",
+        "icon_domain": "primevideo.com",
+        "brand_color": "#00A8E1",
+        "badge_text": "PV",
+    },
+    "disney_plus": {
+        "key": "disney_plus",
+        "label": "Disney+",
+        "media_kind": "video",
+        "url": "https://www.disneyplus.com",
+        "cookie_hosts": ["https://www.disneyplus.com"],
+        "can_pip": True,
+        "icon": "✨",
+        "icon_domain": "disneyplus.com",
+        "brand_color": "#113CCF",
+        "badge_text": "D+",
+    },
+    "hulu": {
+        "key": "hulu",
+        "label": "Hulu",
+        "media_kind": "video",
+        "url": "https://www.hulu.com",
+        "cookie_hosts": ["https://www.hulu.com"],
+        "can_pip": True,
+        "icon": "🟢",
+        "icon_domain": "hulu.com",
+        "brand_color": "#1CE783",
+        "badge_text": "h",
+    },
+    "espn": {
+        "key": "espn",
+        "label": "ESPN",
+        "media_kind": "video",
+        "url": "https://www.espn.com/watch/",
+        "cookie_hosts": ["https://www.espn.com"],
+        "can_pip": True,
+        "icon": "🏈",
+        "icon_domain": "espn.com",
+        "brand_color": "#E52534",
+        "badge_text": "E",
+    },
+    "twitch": {
+        "key": "twitch",
+        "label": "Twitch",
+        "media_kind": "video",
+        "url": "https://www.twitch.tv",
+        "cookie_hosts": ["https://www.twitch.tv"],
+        "can_pip": True,
+        "icon": "🟣",
+        "icon_domain": "twitch.tv",
+        "brand_color": "#9146FF",
+        "badge_text": "Tw",
+    },
+    "max": {
+        "key": "max",
+        "label": "Max",
+        "media_kind": "video",
+        "url": "https://play.max.com",
+        "cookie_hosts": ["https://play.max.com", "https://www.max.com"],
+        "can_pip": True,
+        "icon": "🎭",
+        "icon_domain": "max.com",
+        "brand_color": "#002BE7",
+        "badge_text": "M",
+    },
+    "peacock": {
+        "key": "peacock",
+        "label": "Peacock",
+        "media_kind": "video",
+        "url": "https://www.peacocktv.com",
+        "cookie_hosts": ["https://www.peacocktv.com"],
+        "can_pip": True,
+        "icon": "🦚",
+        "icon_domain": "peacocktv.com",
+        "brand_color": "#F5B700",
+        "badge_text": "Pk",
+    },
+    "paramount_plus": {
+        "key": "paramount_plus",
+        "label": "Paramount+",
+        "media_kind": "video",
+        "url": "https://www.paramountplus.com",
+        "cookie_hosts": ["https://www.paramountplus.com"],
+        "can_pip": True,
+        "icon": "⛰️",
+        "icon_domain": "paramountplus.com",
+        "brand_color": "#0064FF",
+        "badge_text": "P+",
+    },
+    "apple_tv": {
+        "key": "apple_tv",
+        "label": "Apple TV+",
+        "media_kind": "video",
+        "url": "https://tv.apple.com",
+        "cookie_hosts": ["https://tv.apple.com", "https://idmsa.apple.com"],
+        "can_pip": True,
+        "icon": "📺",
+        "icon_domain": "tv.apple.com",
+        "brand_color": "#A3AAAE",
+        "badge_text": "TV+",
     },
 }
 
-SERVICE_ORDER = ["youtube_music", "spotify", "pandora", "youtube", "youtube_tv"]
+for _svc_meta in STREAMING_SERVICES.values():
+    _svc_meta["icon_url"] = build_service_icon_url(_svc_meta.get("icon_domain", ""))
+
+SERVICE_ORDER = [
+    "youtube_music",
+    "pandora",
+    "spotify",
+    "apple_music",
+    "youtube",
+    "youtube_tv",
+    "netflix",
+    "amazon_prime",
+    "disney_plus",
+    "hulu",
+    "espn",
+    "twitch",
+    "max",
+    "peacock",
+    "paramount_plus",
+    "apple_tv",
+]
+
+_VIDEO_STREAMERS = {
+    "netflix",
+    "amazon_prime",
+    "disney_plus",
+    "hulu",
+    "espn",
+    "twitch",
+    "max",
+    "peacock",
+    "paramount_plus",
+    "apple_tv",
+}
 
 _SERVICE_ALIASES = {
     "youtube_music": "youtube_music",
     "ytmusic": "youtube_music",
     "yt_music": "youtube_music",
     "music": "youtube_music",
-    "spotify": "spotify",
     "pandora": "pandora",
+    "spotify": "spotify",
+    "apple_music": "apple_music",
+    "applemusic": "apple_music",
+    "apple": "apple_music",
     "youtube": "youtube",
     "yt": "youtube",
     "youtube_tv": "youtube_tv",
     "yttv": "youtube_tv",
     "yt_tv": "youtube_tv",
+    "netflix": "netflix",
+    "amazon_prime": "amazon_prime",
+    "amazon_prime_video": "amazon_prime",
+    "prime_video": "amazon_prime",
+    "primevideo": "amazon_prime",
+    "prime": "amazon_prime",
+    "amazon": "amazon_prime",
+    "disney_plus": "disney_plus",
+    "disneyplus": "disney_plus",
+    "disney": "disney_plus",
+    "hulu": "hulu",
+    "espn": "espn",
+    "espn_plus": "espn",
+    "espnplus": "espn",
+    "twitch": "twitch",
+    "max": "max",
+    "hbo": "max",
+    "hbo_max": "max",
+    "hbomax": "max",
+    "peacock": "peacock",
+    "peacock_tv": "peacock",
+    "peacocktv": "peacock",
+    "paramount_plus": "paramount_plus",
+    "paramountplus": "paramount_plus",
+    "paramount": "paramount_plus",
+    "apple_tv": "apple_tv",
+    "appletv": "apple_tv",
+    "apple_tv_plus": "apple_tv",
+    "appletvplus": "apple_tv",
+    "apple_tv+": "apple_tv",
 }
 
 _MOOD_KEYWORDS = (
@@ -154,9 +377,12 @@ def detect_service_from_url(url: str) -> Optional[str]:
     if not raw or raw == "about:blank":
         return None
     try:
-        host = (urllib.parse.urlparse(raw).hostname or "").lower()
+        parsed = urllib.parse.urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path or "").lower()
     except Exception:
         host = raw
+        path = ""
     if not host:
         return None
     if host.startswith("music.youtube.") or ".music.youtube." in host:
@@ -169,6 +395,28 @@ def detect_service_from_url(url: str) -> Optional[str]:
         return "spotify"
     if "pandora.com" in host:
         return "pandora"
+    if "music.apple.com" in host:
+        return "apple_music"
+    if "tv.apple.com" in host:
+        return "apple_tv"
+    if "netflix.com" in host:
+        return "netflix"
+    if "primevideo.com" in host or ("amazon." in host and ("/gp/video" in path or "/video" in path or "instant-video" in raw)):
+        return "amazon_prime"
+    if "disneyplus.com" in host:
+        return "disney_plus"
+    if "hulu.com" in host:
+        return "hulu"
+    if "espn.com" in host:
+        return "espn"
+    if "twitch.tv" in host:
+        return "twitch"
+    if "max.com" in host:
+        return "max"
+    if "peacocktv.com" in host:
+        return "peacock"
+    if "paramountplus.com" in host:
+        return "paramount_plus"
     return None
 
 
@@ -244,6 +492,23 @@ def install_edgechrome_media_hooks(overlay_window_title: str = OVERLAY_WINDOW_TI
 
 
 _CHILD_WV_CREATED_FORMS: set = set()
+
+
+def _should_recover_process_failed(
+    kind_str: str,
+    source_url: str,
+    last_ts: float,
+    now_ts: float,
+    cooldown: float = 5.0,
+) -> bool:
+    """Returns True when a child WebView2 renderer crash should trigger a one-shot reload."""
+    kind = str(kind_str or "")
+    if "BrowserProcessExited" in kind or "RenderProcess" not in kind:
+        return False
+    url = str(source_url or "").strip().lower()
+    if not url.startswith(("http://", "https://")):
+        return False
+    return (float(now_ts) - float(last_ts)) >= float(cooldown)
 
 
 def _create_embedded_media_webview(parent_edge: Any, parent_form: Any, parent_wv: Any) -> None:
@@ -331,13 +596,48 @@ def _create_embedded_media_webview(parent_edge: Any, parent_form: Any, parent_wv
             def _on_new_win(s, a):
                 try:
                     a.Handled = True
-                    uri = str(a.Uri)
-                    if uri:
+                    uri = str(a.Uri or "").strip()
+                    if uri.lower().startswith(("https://", "http://")):
                         core.Navigate(uri)
+                    elif uri:
+                        logger.debug(f"[IN-APP MEDIA] Ignored non-HTTP popup URI: {uri}")
                 except Exception as ex:
                     logger.debug(f"[IN-APP MEDIA] Child popup redirect error: {ex}")
 
             core.NewWindowRequested += _on_new_win
+
+            last_recovery = [0.0]
+
+            def _on_process_failed(s, a):
+                try:
+                    kind_str = str(getattr(a, "ProcessFailedKind", ""))
+                    reason_str = str(getattr(a, "Reason", ""))
+                    src_url = str(getattr(core, "Source", "") or "").strip()
+                    logger.warning(
+                        f"[IN-APP MEDIA] Child WebView2 ProcessFailed "
+                        f"(kind={kind_str}, reason={reason_str}, url={src_url})"
+                    )
+                    now = time.monotonic()
+                    if _should_recover_process_failed(kind_str, src_url, last_recovery[0], now):
+                        last_recovery[0] = now
+                        s_ref = _REGISTERED_MEDIA_SERVICE
+                        if s_ref is not None:
+                            def _recover(target_url=src_url, svc_ref=s_ref):
+                                time.sleep(0.35)
+                                svc_ref._navigate_url(target_url)
+
+                            threading.Thread(
+                                target=_recover,
+                                daemon=True,
+                                name="Soleneth-MediaProcessRecover",
+                            ).start()
+                except Exception as ex:
+                    logger.debug(f"[IN-APP MEDIA] ProcessFailed handler error: {ex}")
+
+            try:
+                core.ProcessFailed += _on_process_failed
+            except Exception as ex:
+                logger.debug(f"[IN-APP MEDIA] Could not hook ProcessFailed: {ex}")
 
             def _on_nav_completed(s, a):
                 try:
@@ -612,6 +912,7 @@ class InAppMediaService:
         self._active_media_kind: str = "music"
         self._media_submode: str = "pip"  # "pip" | "full"
         self._child_visible: bool = False
+        self._hub_view: bool = False
         self._volume_pct: int = 80
         self._last_title: str = ""
         self._last_artist: str = ""
@@ -926,12 +1227,12 @@ class InAppMediaService:
                         st.textContent = {css_json};
                         (document.head || document.documentElement).appendChild(st);
                     }}
-                }} else if (isTv) {{
+                }} else {{
                     if (!existingSt) {{
-                        var tvSt = document.createElement('style');
-                        tvSt.id = stId;
-                        tvSt.textContent = 'html, body {{ overflow: hidden !important; background: #000 !important; margin: 0 !important; padding: 0 !important; }}';
-                        (document.head || document.documentElement).appendChild(tvSt);
+                        var cleanSt = document.createElement('style');
+                        cleanSt.id = stId;
+                        cleanSt.textContent = 'html, body {{ overflow: hidden !important; background: #000 !important; margin: 0 !important; padding: 0 !important; }}';
+                        (document.head || document.documentElement).appendChild(cleanSt);
                     }}
                 }}
 
@@ -1025,6 +1326,9 @@ class InAppMediaService:
                 "media_kind": meta["media_kind"],
                 "url": meta["url"],
                 "icon": meta["icon"],
+                "icon_url": meta["icon_url"],
+                "brand_color": meta["brand_color"],
+                "badge_text": meta["badge_text"],
                 "can_pip": meta["can_pip"],
                 "enabled": bool(ent.get("enabled", False)),
                 "signed_in": bool(ent.get("signed_in", False)),
@@ -1069,6 +1373,7 @@ class InAppMediaService:
         with self._lock:
             self._loaded_service = key
             self._media_submode = "full"
+            self._hub_view = False
             if self._active and self._active_service != key:
                 self._active_service = key
                 self._active_media_kind = meta["media_kind"]
@@ -1092,6 +1397,7 @@ class InAppMediaService:
         key = normalize_service_key(service_key, default=self._active_service or self.get_default_service())
         with self._lock:
             self._media_submode = "full"
+            self._hub_view = False
         if key in STREAMING_SERVICES and (not self._active or self._active_service != key):
             with self._lock:
                 self._loaded_service = key
@@ -1106,6 +1412,78 @@ class InAppMediaService:
         if self._active:
             self._emit_state()
         return {"success": True, "service_key": key}
+
+    # --- Media Hub Launcher (Linked Services Only) ---
+    def has_linked_services(self) -> bool:
+        cfg = self._ensure_streaming_cfg()
+        svcs = cfg.get("services", {})
+        return any(bool((svcs.get(k) or {}).get("enabled", False)) for k in SERVICE_ORDER)
+
+    def get_linked_services_hub(self) -> Dict[str, Any]:
+        cfg = self._ensure_streaming_cfg()
+        svcs = cfg.get("services", {})
+        music = []
+        video = []
+        for k in SERVICE_ORDER:
+            if not bool((svcs.get(k) or {}).get("enabled", False)):
+                continue
+            meta = STREAMING_SERVICES[k]
+            item = {
+                "key": k,
+                "label": meta["label"],
+                "icon": meta["icon"],
+                "icon_url": meta["icon_url"],
+                "brand_color": meta["brand_color"],
+                "badge_text": meta["badge_text"],
+                "media_kind": meta["media_kind"],
+                "url": meta["url"],
+                "is_active": bool(self._active and self._active_service == k),
+            }
+            if meta["media_kind"] == "music":
+                music.append(item)
+            else:
+                video.append(item)
+        return {
+            "has_linked": bool(music or video),
+            "music": music,
+            "video": video,
+            "active_service": self._active_service,
+            "loaded_service": self._loaded_service,
+            "showing_hub": self.is_showing_hub(),
+        }
+
+    def is_showing_hub(self) -> bool:
+        with self._lock:
+            return bool(self._hub_view or not (self._active or self._loaded_service))
+
+    def show_media_hub(self) -> Dict[str, Any]:
+        with self._lock:
+            self._hub_view = True
+            self._media_submode = "full"
+        self.sync_child_webview_layout(visible=False)
+        self._emit_ui_action("show_media_hub", {})
+        return {"success": True, **self.get_linked_services_hub()}
+
+    def launch_from_hub(self, service_key: str) -> Dict[str, Any]:
+        key = normalize_service_key(service_key)
+        if key not in STREAMING_SERVICES:
+            return {"success": False, "error": f"Unknown streaming service: {service_key}"}
+        meta = STREAMING_SERVICES[key]
+        with self._lock:
+            self._hub_view = False
+            self._media_submode = "full"
+            self._loaded_service = key
+            if self._active and self._active_service != key:
+                self._active_service = key
+                self._active_media_kind = meta["media_kind"]
+                self._last_title = ""
+                self._last_artist = ""
+                self._last_artwork = ""
+        self._navigate_url(meta["url"])
+        self._emit_ui_action("enter_media_mode", {"submode": "full", "activate": True})
+        if self._active:
+            self._emit_state()
+        return {"success": True, "service_key": key, **self.get_linked_services_hub()}
 
     def disconnect_service(self, service_key: str) -> Dict[str, Any]:
         key = normalize_service_key(service_key)
@@ -1281,12 +1659,26 @@ class InAppMediaService:
         elif svc == "pandora":
             if clean_q:
                 target_url = f"https://www.pandora.com/search/{urllib.parse.quote(clean_q)}/all"
+        elif svc == "apple_music":
+            if clean_q:
+                target_url = f"https://music.apple.com/us/search?term={urllib.parse.quote(clean_q)}"
         elif svc == "youtube_tv":
             target_url = "https://tv.youtube.com"
+        elif svc == "netflix" and clean_q:
+            target_url = f"https://www.netflix.com/search?q={urllib.parse.quote(clean_q)}"
+        elif svc == "amazon_prime" and clean_q:
+            target_url = f"https://www.amazon.com/s?k={urllib.parse.quote_plus(clean_q)}&i=instant-video"
+        elif svc == "twitch" and clean_q:
+            target_url = f"https://www.twitch.tv/search?term={urllib.parse.quote(clean_q)}"
+        elif svc == "disney_plus" and clean_q:
+            target_url = "https://www.disneyplus.com/search"
+        elif svc == "apple_tv" and clean_q:
+            target_url = f"https://tv.apple.com/us/search?term={urllib.parse.quote(clean_q)}"
 
         with self._lock:
             self._active = True
             self._paused = False
+            self._hub_view = False
             self._active_service = svc
             self._loaded_service = svc
             self._active_media_kind = meta["media_kind"]
@@ -1301,14 +1693,17 @@ class InAppMediaService:
             logger.error(f"[IN-APP MEDIA] Failed loading '{target_url}': {exc}")
             return {"status": "error", "message": f"Failed loading {meta['label']}: {exc}"}
 
-        # YouTube TV opens directly in HUD Media Mode (PiP sub-mode); music & YouTube stay hidden in background
+        # YouTube TV opens in PiP; TV/Movie apps open in Full Media Mode to pick a show/game; music stays hidden
+        is_video_streamer = svc in _VIDEO_STREAMERS
         if svc == "youtube_tv":
             self._emit_ui_action("enter_media_mode", {"submode": "pip", "activate": False})
+        elif is_video_streamer:
+            self._emit_ui_action("enter_media_mode", {"submode": "full", "activate": True})
         elif not self._child_visible:
             self.sync_child_webview_layout(visible=False)
 
         verified = False
-        if svc != "youtube_tv":
+        if svc != "youtube_tv" and not is_video_streamer:
             max_wait = 6.0 if svc in ("spotify", "pandora") else 4.5
             deadline = time.time() + max_wait
             time.sleep(1.2)
@@ -1335,7 +1730,7 @@ class InAppMediaService:
 
         display_title = state.get("title") or clean_q or meta["label"]
         display_artist = state.get("artist") or meta["label"]
-        if svc == "youtube_tv":
+        if svc == "youtube_tv" or is_video_streamer:
             msg = f"Opened {meta['label']} in HUD Media Mode."
         elif verified:
             msg = f"Playing '{display_title}' by {display_artist} in-app on {meta['label']}."
@@ -1681,6 +2076,9 @@ class InAppMediaService:
             "source": "in_app",
             "service_key": svc,
             "service_label": meta["label"],
+            "icon_url": meta["icon_url"],
+            "brand_color": meta["brand_color"],
+            "badge_text": meta["badge_text"],
             "title": title,
             "artist": artist,
             "album_title": album,
@@ -1688,7 +2086,7 @@ class InAppMediaService:
             "playback_status": "Paused" if is_paused else "Playing",
             "volume": vol,
             "liked": is_liked,
-            "can_like": svc != "youtube_tv",
+            "can_like": svc in ("youtube_music", "spotify", "pandora", "youtube"),
             "can_pip": bool(meta["can_pip"]),
             "can_open_media": True,
             "media_submode": submode,

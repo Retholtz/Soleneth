@@ -1465,8 +1465,11 @@ class HUDBridge:
                         move_overlay_physical(self._window, cx, cy)
                     self._suppress_move_save_until = time.monotonic() + 0.75
                     apply_hud_window_shape(self._window, mode)
+                    hub_open = False
                     if mode == "media":
-                        self._sync_embedded_media_webview(visible=True)
+                        svc = self._get_in_app_media_service()
+                        hub_open = bool(svc is not None and hasattr(svc, "is_showing_hub") and svc.is_showing_hub())
+                        self._sync_embedded_media_webview(visible=(not hub_open))
                     self.apply_vr_hud_layout(mode=mode, show=True)
 
                     # Ensure overlay JavaScript switches CSS classes and DOM layout immediately (only if loaded/shown)
@@ -1480,9 +1483,12 @@ class HUDBridge:
                             )
                             if mode == "media":
                                 svc = self._get_in_app_media_service()
-                                sub = svc.get_media_submode() if svc is not None else "pip"
+                                sub = "full" if hub_open else (svc.get_media_submode() if svc is not None else "pip")
                                 self._window.evaluate_js(
                                     f"if (window.solenethOverlay && window.solenethOverlay.setMediaSubmode) {{ window.solenethOverlay.setMediaSubmode('{sub}'); }}"
+                                )
+                                self._window.evaluate_js(
+                                    f"if (window.solenethOverlay && window.solenethOverlay.setMediaHubVisible) {{ window.solenethOverlay.setMediaHubVisible({'true' if hub_open else 'false'}); }}"
                                 )
                         except Exception:
                             pass
@@ -1570,7 +1576,9 @@ class HUDBridge:
                         self._save_bridge_overlay_pos(cx, cy, mode=cur_mode)
                 apply_hud_window_shape(self._window, cur_mode)
                 if cur_mode == "media":
-                    self._sync_embedded_media_webview(visible=True)
+                    svc = self._get_in_app_media_service()
+                    hub_open = bool(svc is not None and hasattr(svc, "is_showing_hub") and svc.is_showing_hub())
+                    self._sync_embedded_media_webview(visible=(not hub_open))
                 self._suppress_move_save_until = time.monotonic() + 0.75
                 return {"success": True, "width": w, "height": h}
         except Exception as e:
@@ -1942,6 +1950,33 @@ class HUDBridge:
         if hasattr(self._bridge, "exit_media_mode"):
             try:
                 return self._bridge.exit_media_mode()
+            except Exception as exc:
+                return {"success": False, "error": str(exc)}
+        return {"success": False, "error": "Bridge unavailable."}
+
+    def get_media_hub_data(self) -> dict:
+        """Returns linked streaming services grouped Music first then Video."""
+        if hasattr(self._bridge, "get_media_hub_data"):
+            try:
+                return self._bridge.get_media_hub_data()
+            except Exception:
+                pass
+        return {"has_linked": False, "music": [], "video": [], "showing_hub": True}
+
+    def show_media_hub(self) -> dict:
+        """Switches Media Mode to the linked services Media Hub Launcher."""
+        if hasattr(self._bridge, "show_media_hub"):
+            try:
+                return self._bridge.show_media_hub()
+            except Exception as exc:
+                return {"success": False, "error": str(exc)}
+        return {"success": False, "error": "Bridge unavailable."}
+
+    def launch_media_hub_service(self, service_key: str) -> dict:
+        """Launches a linked streaming service from the Media Hub Launcher."""
+        if hasattr(self._bridge, "launch_media_hub_service"):
+            try:
+                return self._bridge.launch_media_hub_service(service_key)
             except Exception as exc:
                 return {"success": False, "error": str(exc)}
         return {"success": False, "error": "Bridge unavailable."}

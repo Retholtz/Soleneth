@@ -3631,38 +3631,68 @@ function _renderStreamingAccounts(data) {
     listEl.innerHTML = '<div class="input-hint">No streaming services available.</div>';
     return;
   }
-  listEl.innerHTML = services.map(svc => {
+  const brandHexRe = /^#[0-9a-fA-F]{6}$/;
+  const renderSvcCard = (svc) => {
     const enabled = Boolean(svc.enabled);
-    const kindLabel = svc.media_kind === 'video' ? 'Video' : 'Music';
     const badgeCls = enabled ? 'step-status-pill done' : 'step-status-pill pending';
     const badgeTxt = enabled ? 'In-App Active' : 'Browser Fallback';
+    const safeColor = brandHexRe.test(String(svc.brand_color || '')) ? svc.brand_color : '#38bdf8';
     const discBtn = enabled
       ? `<button type="button" class="hud-btn-ghost sm btn-stream-disconnect" data-svc="${_escapeStreamingHtml(svc.key)}" style="color: var(--accent-rose, #f87171);">Disconnect</button>`
       : '';
     return `
-      <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; background: var(--bg-panel); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px 14px;">
-        <div style="display: flex; align-items: center; gap: 10px; min-width: 210px;">
-          <span style="font-size: 1.15rem;">${_escapeStreamingHtml(svc.icon || '🎵')}</span>
-          <div style="display: flex; flex-direction: column; gap: 2px;">
-            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <strong style="color: var(--text-main); font-size: 0.88rem;">${_escapeStreamingHtml(svc.label)}</strong>
-              <span style="font-size: 0.68rem; padding: 1px 6px; border-radius: 999px; background: rgba(148,163,184,0.14); color: var(--text-secondary);">${kindLabel}</span>
-              <span class="${badgeCls}" style="font-size: 0.66rem; padding: 1px 7px;">${badgeTxt}</span>
+      <div style="display: flex; flex-direction: column; justify-content: space-between; gap: 9px; background: var(--bg-panel); border: 1px solid var(--border-subtle); border-left: 3px solid ${safeColor}; border-radius: 8px; padding: 10px 12px;">
+        <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+          <span style="width: 32px; height: 32px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; padding: 3px; overflow: hidden;">
+            <img data-stream-brand-icon="1" src="${_escapeStreamingHtml(svc.icon_url || '')}" alt="" referrerpolicy="no-referrer" style="width: 100%; height: 100%; object-fit: contain; border-radius: 4px; display: block;" />
+            <span style="display: none; width: 100%; height: 100%; border-radius: 4px; align-items: center; justify-content: center; font-size: 0.7rem; font-weight: 800; color: #fff; background: ${safeColor};">${_escapeStreamingHtml(svc.badge_text || svc.icon || '▶')}</span>
+          </span>
+          <div style="display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1;">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0;">
+              <strong style="color: var(--text-main); font-size: 0.86rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${_escapeStreamingHtml(svc.label)}</strong>
+              <span class="${badgeCls}" style="font-size: 0.64rem; padding: 1px 6px; flex-shrink: 0;">${badgeTxt}</span>
             </div>
-            <span class="input-hint" style="margin: 0; font-size: 0.72rem;">${_escapeStreamingHtml(svc.url)}</span>
+            <span class="input-hint" title="${_escapeStreamingHtml(svc.url)}" style="margin: 0; font-size: 0.69rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${_escapeStreamingHtml(svc.url)}</span>
           </div>
         </div>
         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-          <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.78rem; color: var(--text-secondary); user-select: none;">
+          <label style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: 0.76rem; color: var(--text-secondary); user-select: none;">
             <input type="checkbox" class="chk-stream-enable" data-svc="${_escapeStreamingHtml(svc.key)}" ${enabled ? 'checked' : ''} style="accent-color: var(--win-accent); width: 15px; height: 15px; cursor: pointer;" />
             <span>In-App</span>
           </label>
-          <button type="button" class="hud-btn-secondary sm btn-stream-signin" data-svc="${_escapeStreamingHtml(svc.key)}">${enabled ? 'Open / Sign In' : 'Connect & Sign In'}</button>
+          <button type="button" class="hud-btn-secondary sm btn-stream-signin" data-svc="${_escapeStreamingHtml(svc.key)}">${enabled ? 'Open / Sign In' : 'Connect'}</button>
           ${discBtn}
         </div>
       </div>
     `;
-  }).join('');
+  };
+  const musicServices = services.filter(s => s.media_kind === 'music');
+  const videoServices = services.filter(s => s.media_kind !== 'music');
+  listEl.innerHTML = `
+    <div style="margin-bottom: 12px;">
+      <div style="font-size: 0.74rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 6px;">🎵 Music Services</div>
+      <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 8px;">
+        ${musicServices.map(renderSvcCard).join('')}
+      </div>
+    </div>
+    <div>
+      <div style="font-size: 0.74rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 6px;">📺 Video &amp; Live TV Services</div>
+      <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 8px;">
+        ${videoServices.map(renderSvcCard).join('')}
+      </div>
+    </div>
+  `;
+
+  listEl.querySelectorAll('img[data-stream-brand-icon]').forEach(img => {
+    const showFallback = () => {
+      img.style.display = 'none';
+      if (img.nextElementSibling) img.nextElementSibling.style.display = 'inline-flex';
+    };
+    img.addEventListener('error', showFallback);
+    if (!img.getAttribute('src') || (img.complete && img.naturalWidth === 0)) {
+      showFallback();
+    }
+  });
 
   listEl.querySelectorAll('.chk-stream-enable').forEach(chk => {
     chk.addEventListener('change', async () => {
