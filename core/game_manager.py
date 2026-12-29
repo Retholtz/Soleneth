@@ -3616,6 +3616,7 @@ class GameManager:
             "misc": misc,
             "triggers": triggers,
             "is_primary": bool(raw.get("is_primary", False)),
+            "handles_media": bool(raw.get("handles_media", False)),
             "enabled": raw.get("enabled", True) is not False,
         }
 
@@ -3764,6 +3765,10 @@ class GameManager:
                 m["is_primary"] = (m["id"] == norm["id"])
         else:
             self._enforce_single_primary_roster(roster)
+
+        if norm.get("handles_media"):
+            for m in roster:
+                m["handles_media"] = (m["id"] == norm["id"])
 
         profile["character_roster"] = roster
         self._save_profiles(self.data, target_game_id=game_id)
@@ -4309,6 +4314,72 @@ class GameManager:
         # 4. Primary fallback
         return next((m for m in roster if m.get("is_primary")), None) or roster[0]
 
+    _MEDIA_ROLE_KEYWORDS = (
+        "music", "media", "audio", "radio", "dj", "playlist",
+        "entertainment", "comms", "communications", "bard", "morale",
+    )
+
+    def resolve_media_crew_member(
+        self,
+        game_id: Optional[str] = None,
+        user_text: Optional[str] = None,
+        require_enabled: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Game-agnostic resolver for the crew/companion member who handles music & media callouts.
+        Priority:
+          1. Directly addressed character at the start of `user_text`
+          2. Explicit `handles_media=True` member
+          3. Automatic role/trigger match (music/media/audio/radio/comms/bard/morale)
+          4. Primary fallback
+        """
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return None
+        if require_enabled and not self.is_character_roster_enabled(gid):
+            return None
+        roster = [m for m in self.get_character_roster(gid) if m.get("enabled", True)]
+        if not roster:
+            return None
+
+        # 1. Direct addressing
+        if user_text:
+            addressed = self.detect_addressed_roster_character(gid, user_text)
+            if addressed:
+                return addressed
+
+        # 2. Explicit Handles Music / Media toggle
+        explicit = next((m for m in roster if m.get("handles_media")), None)
+        if explicit is not None:
+            return explicit
+
+        # 3. Automatic role/trigger match
+        best_member = None
+        best_score = 0
+        for m in roster:
+            score = 0
+            pos_low = str(m.get("position") or "").lower()
+            for kw in self._MEDIA_ROLE_KEYWORDS:
+                if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", pos_low):
+                    score += 2
+            for trig in (m.get("triggers") or []):
+                t_low = str(trig or "").strip().lower()
+                if not t_low:
+                    continue
+                for kw in self._MEDIA_ROLE_KEYWORDS:
+                    if t_low == kw or re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", t_low):
+                        score += 2
+                    elif kw in t_low:
+                        score += 1
+            if score > best_score:
+                best_score = score
+                best_member = m
+        if best_member is not None and best_score > 0:
+            return best_member
+
+        # 4. Primary fallback
+        return next((m for m in roster if m.get("is_primary")), None) or roster[0]
+
     def build_character_roster_directive(
         self,
         game_id: Optional[str] = None,
@@ -4331,10 +4402,11 @@ class GameManager:
             cpos = m.get("position", "")
             role_lbl = f"{cname} ({cpos})" if (cpos and cpos.lower() != cname.lower()) else cname
             prim = " [PRIMARY]" if m.get("is_primary") else ""
+            media_tag = " [MUSIC/MEDIA]" if m.get("handles_media") else ""
             trigs = ", ".join(m.get("triggers") or []) or "general"
             misc = str(m.get("misc") or "").strip()
             note = f" | Persona: {misc}" if misc else ""
-            lines.append(f"- [{cid}] {role_lbl}{prim} | Triggers: {trigs}{note}")
+            lines.append(f"- [{cid}] {role_lbl}{prim}{media_tag} | Triggers: {trigs}{note}")
         lines.extend([
             "ROUTING RULES:",
             "- Prefix EVERY response with `[CHAR:<id>]` (or `[CHAR:<id>|<delivery>]` for emotional cues like `[CHAR:tactical|urgent]`, `[CHAR:copilot|whispering]`, `[CHAR:science|excited]`) indicating which character is speaking.",
@@ -4342,6 +4414,13 @@ class GameManager:
             "- Otherwise pick the character whose position/triggers match the topic, or default to the `[PRIMARY]` character.",
             "- Stay fully in that character's persona, keep spoken text strictly verbatim (never put stage directions like `*whispers*` or `(shouting)` inside the spoken line), and never speak the `[CHAR:...]` tag aloud as prose.",
         ])
+        media_member = self.resolve_media_crew_member(gid, require_enabled=False)
+        if media_member is not None:
+            lines.append(
+                f"- For music, playlist, radio, or media playback requests (`play_music`, `watch_video`, `control_media_playback`), "
+                f"[{media_member.get('id', '')}] {media_member.get('name', '')} handles cabin/companion media in-character "
+                "(unless another character was directly addressed)."
+            )
         if include_crew_banter and self.is_crew_banter_enabled(gid):
             lines.extend([
                 "CREW BANTER (ENABLED):",

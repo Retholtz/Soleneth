@@ -5692,6 +5692,81 @@ class SolenethEngine:
                     print(f"[ERROR] [RECEIVE_LOOP] Unexpected stream error: {e}")
                     self.conn_mgr.set_disconnected(reason=f"Exception: {e}")
 
+    def _resolve_game_media_speaker(self, user_speech: str = "") -> Optional[Dict[str, Any]]:
+        """Returns the resolved game crew/companion member + confirmation level for media callouts when in Game Mode with an active roster."""
+        try:
+            if not (hasattr(self, "is_effective_game_mode_active") and self.is_effective_game_mode_active()):
+                return None
+            gm = getattr(self, "game_mgr", None)
+            if gm is None or not hasattr(gm, "is_character_roster_enabled") or not gm.is_character_roster_enabled():
+                return None
+            if not hasattr(gm, "resolve_media_crew_member"):
+                return None
+            member = gm.resolve_media_crew_member(user_text=user_speech, require_enabled=True)
+            if not isinstance(member, dict) or not member.get("id"):
+                return None
+            conf_lvl = gm.get_confirmation_level() if hasattr(gm, "get_confirmation_level") else "verbose"
+            return {"member": member, "confirmation_level": str(conf_lvl or "verbose").lower()}
+        except Exception as exc:
+            logger.debug(f"[MEDIA CREW] Could not resolve game media speaker: {exc}")
+            return None
+
+    async def _emit_and_speak_media_intercept(
+        self,
+        intercept: Any,
+        user_speech: str = "",
+        default_voice: Optional[str] = None,
+        default_tts_model: Optional[str] = None,
+        client: Optional[Any] = None,
+        default_accent: Optional[str] = None,
+        default_pace: Optional[str] = None,
+        suppress_if_speaking: bool = False,
+    ) -> None:
+        """Emits the chat event and speaks fast-path media feedback as the active game crew member (when assigned) or Soleneth."""
+        crew = self._resolve_game_media_speaker(user_speech)
+        is_query = str(getattr(intercept, "action_type", "") or "") == "media_query"
+        skip_due_to_speaking = bool(suppress_if_speaking and not is_query and getattr(self, "is_speaking", False))
+
+        if crew:
+            member = crew["member"]
+            conf_lvl = crew["confirmation_level"]
+            m_name = str(member.get("name") or "Crew").strip()
+            if getattr(intercept, "user_message", None):
+                self.notify("chat_event", {
+                    "type": "agent",
+                    "agent_name": m_name,
+                    "speaker_name": m_name,
+                    "character_id": member.get("id", ""),
+                    "content": intercept.user_message,
+                    "source": "game_crew",
+                })
+            skip_silent = (conf_lvl == "silent" and not is_query)
+            if getattr(intercept, "tts_message", None) and not skip_silent and not skip_due_to_speaking:
+                await self._speak_feedback(
+                    intercept.tts_message,
+                    voice_name=member.get("voice") or default_voice,
+                    tts_model=default_tts_model,
+                    client=client,
+                    voice_accent=member.get("accent") or default_accent,
+                    voice_pace=member.get("voice_pace") or default_pace,
+                )
+        else:
+            if getattr(intercept, "user_message", None):
+                self.notify("chat_event", {
+                    "type": "system",
+                    "content": intercept.user_message,
+                    "source": "system",
+                })
+            if getattr(intercept, "tts_message", None) and not skip_due_to_speaking:
+                await self._speak_feedback(
+                    intercept.tts_message,
+                    voice_name=default_voice,
+                    tts_model=default_tts_model,
+                    client=client,
+                    voice_accent=default_accent,
+                    voice_pace=default_pace,
+                )
+
     def _reconcile_live_media_tool_action(
         self, fn_args: Dict[str, Any], user_speech: str, agent_name: str = "Soleneth"
     ) -> Dict[str, Any]:
@@ -5800,14 +5875,10 @@ class SolenethEngine:
                             self.notify("media_state_updated", {"state": st})
                         except Exception:
                             pass
-                    if intercept.user_message:
-                        self.notify("chat_event", {
-                            "type": "system",
-                            "content": intercept.user_message,
-                            "source": "system"
-                        })
-                    if intercept.tts_message:
-                        await self._speak_feedback(intercept.tts_message)
+                    await self._emit_and_speak_media_intercept(
+                        intercept,
+                        user_speech=clean_user_speech,
+                    )
                 elif intercept.action_type == "replay_capture" and hasattr(self, "replay_service"):
                     res = await self.replay_service.trigger_clip()
                     intercept.tts_message = res.get("spoken_confirmation", "Captured.")
@@ -7754,28 +7825,39 @@ class SolenethEngine:
                             self._reset_context_flag = False
 
                         # 2. Emit UI event & Spoken feedback
-                        if intercept.user_message:
-                            self.notify("chat_event", {
-                                "type": "agent" if intercept.action_type == "mode_toggle" else "system",
-                                "content": intercept.user_message,
-                                "source": "system"
-                            })
-
-                        # Skip spoken confirmation for immediate triggers when TTS/Chit-Chat is already speaking
-                        # (regardless of Confirmation level) so triggers never interrupt or talk over active speech.
-                        is_immediate_trigger = (
-                            intercept.action_type in ("fast_path_macro", "extension_fast_command", "replay_capture")
-                            or (intercept.action_type.startswith("media_") and intercept.action_type != "media_query")
-                        )
-                        if intercept.tts_message and not (is_immediate_trigger and getattr(self, "is_speaking", False)):
-                            await self._speak_feedback(
-                                intercept.tts_message,
-                                voice_name=voice_name,
-                                tts_model=tts_model,
+                        if intercept.action_type.startswith("media_") and hasattr(self, "media_service") and self.media_service:
+                            await self._emit_and_speak_media_intercept(
+                                intercept,
+                                user_speech=display_user_prompt,
+                                default_voice=voice_name,
+                                default_tts_model=tts_model,
                                 client=client,
-                                voice_accent=voice_accent,
-                                voice_pace=voice_pace,
+                                default_accent=voice_accent,
+                                default_pace=voice_pace,
+                                suppress_if_speaking=True,
                             )
+                        else:
+                            if intercept.user_message:
+                                self.notify("chat_event", {
+                                    "type": "agent" if intercept.action_type == "mode_toggle" else "system",
+                                    "content": intercept.user_message,
+                                    "source": "system"
+                                })
+
+                            # Skip spoken confirmation for immediate triggers when TTS/Chit-Chat is already speaking
+                            # (regardless of Confirmation level) so triggers never interrupt or talk over active speech.
+                            is_immediate_trigger = (
+                                intercept.action_type in ("fast_path_macro", "extension_fast_command", "replay_capture")
+                            )
+                            if intercept.tts_message and not (is_immediate_trigger and getattr(self, "is_speaking", False)):
+                                await self._speak_feedback(
+                                    intercept.tts_message,
+                                    voice_name=voice_name,
+                                    tts_model=tts_model,
+                                    client=client,
+                                    voice_accent=voice_accent,
+                                    voice_pace=voice_pace,
+                                )
 
                         if intercept.skip_llm:
                             self._clear_transcribing_state()
@@ -12259,10 +12341,10 @@ class SolenethEngine:
                                     self.notify("media_state_updated", {"state": st})
                                 except Exception:
                                     pass
-                            if intercept.user_message:
-                                self.notify("chat_event", {"type": "system", "content": intercept.user_message, "source": "system"})
-                            if intercept.tts_message:
-                                await self._speak_feedback(intercept.tts_message)
+                            await self._emit_and_speak_media_intercept(
+                                intercept,
+                                user_speech=transcript,
+                            )
                         elif intercept.action_type == "hardware_telemetry" and hasattr(self, "hardware_service") and self.hardware_service:
                             handled_locally = True
                             snap = self.hardware_service.get_snapshot()

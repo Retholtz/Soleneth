@@ -1294,5 +1294,176 @@ class TestCompanionMediaTabIntegration(unittest.TestCase):
         self.assertEqual(bridge._pre_media_hud_mode, "normal")
 
 
+class TestGameAgnosticCrewMediaRouting(unittest.TestCase):
+    def _make_gm(self):
+        from core.game_manager import GameManager
+
+        gm = GameManager.__new__(GameManager)
+        gm._lock = __import__("threading").RLock()
+        gm._save_profiles = lambda *a, **kw: None
+        gm.data = {
+            "active_profile": "crimson_desert",
+            "profiles": {
+                "crimson_desert": {
+                    "display_name": "Crimson Desert",
+                    "character_roster_enabled": True,
+                    "confirmation_level": "verbose",
+                    "character_roster": [
+                        {
+                            "id": "leader",
+                            "name": "Kliff",
+                            "position": "First Officer",
+                            "voice": "Charon",
+                            "accent": "british",
+                            "voice_pace": "natural",
+                            "triggers": ["route", "strategy"],
+                            "is_primary": True,
+                            "enabled": True,
+                        },
+                        {
+                            "id": "bard",
+                            "name": "Lyra",
+                            "position": "Camp Bard",
+                            "voice": "Aoede",
+                            "accent": "irish",
+                            "voice_pace": "brisk",
+                            "triggers": ["music", "lore"],
+                            "is_primary": False,
+                            "enabled": True,
+                        },
+                        {
+                            "id": "scout",
+                            "name": "Oongka",
+                            "position": "Tactical Scout",
+                            "voice": "Fenrir",
+                            "accent": "default",
+                            "voice_pace": "natural",
+                            "triggers": ["combat"],
+                            "is_primary": False,
+                            "enabled": True,
+                        },
+                    ],
+                }
+            },
+        }
+        return gm
+
+    def test_handles_media_persistence_and_resolution_priority(self):
+        gm = self._make_gm()
+
+        # Automatic role/trigger routing picks Lyra (music / Camp Bard) without explicit toggle
+        auto_member = gm.resolve_media_crew_member("crimson_desert")
+        self.assertEqual(auto_member["id"], "bard")
+
+        # Direct addressing overrides automatic routing
+        addressed = gm.resolve_media_crew_member("crimson_desert", user_text="Oongka, pause the music")
+        self.assertEqual(addressed["id"], "scout")
+
+        # Assigning handles_media explicitly moves priority to Oongka and keeps single-assignee invariant
+        r1 = gm.save_character_roster_member("crimson_desert", {
+            "id": "scout",
+            "name": "Oongka",
+            "position": "Tactical Scout",
+            "voice": "Fenrir",
+            "handles_media": True,
+        })
+        self.assertTrue(r1["success"])
+        self.assertEqual(gm.resolve_media_crew_member("crimson_desert")["id"], "scout")
+
+        # Directive reflects [MUSIC/MEDIA] tag and routing rule
+        directive = gm.build_character_roster_directive("crimson_desert")
+        self.assertIn("[MUSIC/MEDIA]", directive)
+        self.assertIn("[scout] Oongka handles cabin/companion media", directive)
+
+        # Switching handles_media to Kliff clears Oongka
+        gm.save_character_roster_member("crimson_desert", {
+            "id": "leader",
+            "name": "Kliff",
+            "position": "First Officer",
+            "voice": "Charon",
+            "is_primary": True,
+            "handles_media": True,
+        })
+        roster_map = {m["id"]: m for m in gm.get_character_roster("crimson_desert")}
+        self.assertTrue(roster_map["leader"]["handles_media"])
+        self.assertFalse(roster_map["scout"]["handles_media"])
+
+        # Clearing handles_media reverts to automatic role routing (Lyra)
+        gm.save_character_roster_member("crimson_desert", {
+            "id": "leader",
+            "name": "Kliff",
+            "position": "First Officer",
+            "voice": "Charon",
+            "is_primary": True,
+            "handles_media": False,
+        })
+        self.assertEqual(gm.resolve_media_crew_member("crimson_desert")["id"], "bard")
+
+        # Removing music/bard keywords falls back to primary (Kliff)
+        gm.data["profiles"]["crimson_desert"]["character_roster"][1]["position"] = "Scholar"
+        gm.data["profiles"]["crimson_desert"]["character_roster"][1]["triggers"] = ["lore"]
+        self.assertEqual(gm.resolve_media_crew_member("crimson_desert")["id"], "leader")
+
+        # Disabled roster returns None
+        gm.data["profiles"]["crimson_desert"]["character_roster_enabled"] = False
+        self.assertIsNone(gm.resolve_media_crew_member("crimson_desert"))
+
+    def test_engine_routes_fast_path_media_feedback_to_crew_and_respects_silent(self):
+        import asyncio
+        from types import SimpleNamespace
+        from core.engine import SolenethEngine
+
+        gm = self._make_gm()
+        eng = SolenethEngine.__new__(SolenethEngine)
+        eng.game_mgr = gm
+        eng.is_effective_game_mode_active = lambda: True
+        eng.audio = None
+        eng._is_speaking = False
+        events = []
+        spoken = []
+        eng.notify = lambda ev, pl: events.append((ev, pl))
+
+        async def _fake_speak(text, voice_name=None, tts_model=None, client=None, voice_accent=None, voice_pace=None, **kw):
+            spoken.append((text, voice_name, voice_accent, voice_pace))
+
+        eng._speak_feedback = _fake_speak
+
+        intercept = SimpleNamespace(action_type="media_pause", user_message="⏸️ Paused.", tts_message="Paused.")
+        asyncio.run(eng._emit_and_speak_media_intercept(intercept, user_speech="pause the music"))
+        self.assertEqual(events[-1][1]["speaker_name"], "Lyra")
+        self.assertEqual(events[-1][1]["source"], "game_crew")
+        self.assertEqual(spoken[-1], ("Paused.", "Aoede", "irish", "brisk"))
+
+        # Silent confirmation level suppresses non-query media ack, still speaks media_query
+        gm.data["profiles"]["crimson_desert"]["confirmation_level"] = "silent"
+        spoken.clear()
+        asyncio.run(eng._emit_and_speak_media_intercept(intercept, user_speech="pause the music"))
+        self.assertEqual(spoken, [])
+
+        q_int = SimpleNamespace(action_type="media_query", user_message="🎵 Song", tts_message="This is Song.")
+        asyncio.run(eng._emit_and_speak_media_intercept(q_int, user_speech="what song is this"))
+        self.assertEqual(len(spoken), 1)
+        self.assertEqual(spoken[0][1], "Aoede")
+
+        # Outside Game Mode falls back to Soleneth system event & default voice
+        eng.is_effective_game_mode_active = lambda: False
+        events.clear()
+        spoken.clear()
+        asyncio.run(eng._emit_and_speak_media_intercept(intercept, user_speech="pause the music", default_voice="Achernar"))
+        self.assertEqual(events[-1][1]["source"], "system")
+        self.assertEqual(spoken[-1][1], "Achernar")
+
+    def test_roster_modal_static_ui_includes_handles_media_toggle(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        index_html = (root / "ui" / "static" / "index.html").read_text(encoding="utf-8")
+        games_js = (root / "ui" / "static" / "games_tab.js").read_text(encoding="utf-8")
+        self.assertIn("chk-roster-char-media", index_html)
+        self.assertIn("Handles Music / Media", index_html)
+        self.assertIn("handles_media", games_js)
+        self.assertIn("chk-roster-char-media", games_js)
+
+
 if __name__ == "__main__":
     unittest.main()

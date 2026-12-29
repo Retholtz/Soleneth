@@ -7538,9 +7538,12 @@ function renderCharacterRoster(roster, enabled, crewBanterEnabled = currentGameC
         const miscHtml = miscShort
             ? `<div style="font-size: 0.78rem; color: var(--text-muted);">${escapeGameHtml(miscShort)}</div>`
             : '<span style="color: var(--text-muted);">—</span>';
+        const mediaBadgeHtml = m.handles_media
+            ? ' <span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;font-size:0.68rem;font-weight:600;background:rgba(56,189,248,0.16);border:1px solid rgba(56,189,248,0.35);color:var(--accent-cyan,#38bdf8);">🎵 Media</span>'
+            : '';
         return `
             <tr data-roster-id="${id}">
-                <td><strong>${name}</strong></td>
+                <td><strong>${name}</strong>${mediaBadgeHtml}</td>
                 <td>${pos}</td>
                 <td>${voice} <span style="color: var(--text-muted);">• ${accent}</span>${paceHtml}</td>
                 <td>${miscHtml}</td>
@@ -7607,14 +7610,17 @@ async function _openRosterCharModalImpl(member = null, rosterKind = 'ship_crew')
     const miscEl = document.getElementById('textarea-roster-char-misc');
     const trigsEl = document.getElementById('input-roster-char-triggers');
     const primChk = document.getElementById('chk-roster-char-primary');
+    const mediaChk = document.getElementById('chk-roster-char-media');
 
     const trigsField = document.getElementById('roster-char-triggers-field');
     const primLabel = document.getElementById('roster-char-primary-label');
+    const mediaLabel = document.getElementById('roster-char-media-label');
     const posDatalist = document.getElementById('datalist-roster-positions');
 
     const isCarrier = rosterKind === 'fleet_carrier' || rosterKind === 'squadron_carrier';
     if (trigsField) trigsField.classList.toggle('hidden', isCarrier);
     if (primLabel) primLabel.classList.toggle('hidden', isCarrier);
+    if (mediaLabel) mediaLabel.classList.toggle('hidden', isCarrier);
     if (posDatalist) {
         const defaultPositions = rosterKind === 'fleet_carrier'
             ? ['Deck Control', 'Chief Engineer', 'Navigation Officer', 'Commodities Manager', 'Shipyard & Outfitting Chief', 'Concourse Bartender', 'Redemption & Armory Officer', 'Vista Genomics & Cartographics']
@@ -7658,6 +7664,7 @@ async function _openRosterCharModalImpl(member = null, rosterKind = 'ship_crew')
     if (miscEl) miscEl.value = member?.misc || '';
     if (trigsEl) trigsEl.value = Array.isArray(member?.triggers) ? member.triggers.join(', ') : (member?.triggers || '');
     if (primChk) primChk.checked = Boolean(member?.is_primary);
+    if (mediaChk) mediaChk.checked = Boolean(member?.handles_media);
 
     modal.classList.remove('hidden');
     if (nameEl) nameEl.focus();
@@ -7736,6 +7743,7 @@ async function handleSaveRosterChar() {
     const miscEl = document.getElementById('textarea-roster-char-misc');
     const trigsEl = document.getElementById('input-roster-char-triggers');
     const primChk = document.getElementById('chk-roster-char-primary');
+    const mediaChk = document.getElementById('chk-roster-char-media');
 
     const name = (nameEl?.value || '').trim();
     const position = (posEl?.value || '').trim();
@@ -7754,6 +7762,7 @@ async function handleSaveRosterChar() {
         misc: (miscEl?.value || '').trim(),
         triggers: (trigsEl?.value || '').split(',').map(s => s.trim()).filter(Boolean),
         is_primary: Boolean(primChk?.checked),
+        handles_media: !isCarrier && Boolean(mediaChk?.checked),
         enabled: true,
     };
 
