@@ -1,0 +1,42 @@
+{
+  "$schema": "./_schema.json",
+  "id": "character_vault",
+  "title": "Character Vault, Cross-Genre Branching & Graveyard",
+  "category": "ttrpg",
+  "aliases": [
+    "character vault",
+    "vault",
+    "export character",
+    "import character",
+    "cross genre",
+    "transmutation",
+    "graveyard",
+    "roster"
+  ],
+  "overview": "Stores reusable TTRPG characters across campaigns, supports cross-genre transmutation between rulesets, and preserves fallen heroes in the Character Graveyard.",
+  "verbal_controls": [
+    {
+      "say": "Export <character> to the vault / import <character> from the vault",
+      "effect": "Calls `export_character_to_vault` or `import_character_from_vault`."
+    },
+    {
+      "say": "List vault characters / inspect <character> in the vault",
+      "effect": "Calls `list_vault_characters`, `get_vault_character`, or `inspect_vault_roster`."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Roleplay tab -> PARTY ROSTER / Character Edit Modal",
+      "control": "Export, import, inspect, and edit stored character profiles."
+    }
+  ],
+  "capabilities": [
+    "Persists character sheets independently of any single campaign.",
+    "Supports cross-genre branching/transmutation via the Transmutation Engine.",
+    "Tracks deceased characters in the Character Graveyard."
+  ],
+  "troubleshooting": [
+    "Vault tools are scoped to active Roleplay sessions; start or switch to a campaign in the Roleplay tab to import or export characters by voice."
+  ],
+  "live_state_hooks": ["campaigns"]
+}

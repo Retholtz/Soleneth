@@ -1,0 +1,71 @@
+{
+  "$schema": "./_schema.json",
+  "id": "memory_briefings_and_preferences",
+  "title": "User Identity, Memory, Briefings, Lexicon & Past Sessions",
+  "category": "memory_preferences",
+  "aliases": [
+    "memory",
+    "remember",
+    "forget",
+    "user profile",
+    "callsign",
+    "preferences",
+    "briefings",
+    "pronunciation",
+    "lexicon",
+    "dictionary",
+    "past sessions",
+    "chat history",
+    "stored chats"
+  ],
+  "overview": "Manages your personal profile, callsign preferences, proactive briefings, persistent user facts, custom phonetic pronunciation dictionary, and searchable past chat sessions.",
+  "verbal_controls": [
+    {
+      "say": "Remember that <fact> / forget <fact>",
+      "effect": "Calls `remember_user_fact` or `forget_user_fact`."
+    },
+    {
+      "say": "What do you know about me? / Search my memory for <topic>",
+      "effect": "Calls `get_user_profile` or `query_user_memory`."
+    },
+    {
+      "say": "Learn how to pronounce <word> as <phonetic spelling>",
+      "effect": "Calls `teach_word_pronunciation`."
+    },
+    {
+      "say": "Search my past sessions for <topic>",
+      "effect": "Calls `search_past_sessions`."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Preferences -> USER IDENTITY & CALLSIGN",
+      "control": "Set your name/callsign and callsign frequency (never, seldom, often, always)."
+    },
+    {
+      "location": "Preferences -> PROACTIVE BRIEFINGS & NOTIFICATION PREFERENCES",
+      "control": "Configure proactive startup/periodic briefings and announcement behavior."
+    },
+    {
+      "location": "Preferences -> STORED USER KNOWLEDGE & PROFILE MEMORY",
+      "control": "Inspect, add, edit, or delete saved facts in persistent user memory."
+    },
+    {
+      "location": "Preferences -> CUSTOM LEXICON & PHONETIC DICTIONARY",
+      "control": "Manage custom pronunciations and phonetic overrides."
+    },
+    {
+      "location": "Stored tab (Saved Chats)",
+      "control": "Browse, reopen, and manage archived chat sessions across workspaces."
+    }
+  ],
+  "capabilities": [
+    "Stores user facts persistently in local SQLite (`user_profile.db`).",
+    "Indexes past conversation sessions in `chat_index.db` for fast recall via `search_past_sessions`.",
+    "Applies user callsign frequency rules cleanly (never inventing titles like 'Commander' or 'Boss' when none is set)."
+  ],
+  "troubleshooting": [
+    "If Soleneth addresses you by a title you don't want, clear or change the callsign and frequency under Preferences -> USER IDENTITY & CALLSIGN."
+  ],
+  "live_state_hooks": ["audio_settings"]
+}

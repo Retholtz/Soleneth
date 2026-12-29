@@ -1,0 +1,75 @@
+{
+  "$schema": "./_schema.json",
+  "id": "settings_themes_and_sync",
+  "title": "Assistant Identity, AI Models, Themes, Startup, Sync & Logs",
+  "category": "settings_system",
+  "aliases": [
+    "settings",
+    "rename assistant",
+    "voice",
+    "accent",
+    "pace",
+    "models",
+    "theme",
+    "colors",
+    "appearance",
+    "startup",
+    "boot on startup",
+    "start minimized",
+    "google drive sync",
+    "cross device sync",
+    "updates",
+    "logs",
+    "admin",
+    "troubleshooting"
+  ],
+  "overview": "Covers core application configuration: assistant name, persona, voice/accent/pace, AI model endpoints, color themes, Windows startup behavior, Google Drive cross-device sync, updates, and diagnostic logs.",
+  "setup_steps": [
+    "Open Settings -> Assistant Identity & AI Voice to set your assistant's name, persona/instructions, voice, accent, pace, and favorite voices.",
+    "Open Settings -> Model & Reasoning Endpoints to configure your API key, Tier 1/2/3 models, creativity temperature, and pipeline mode.",
+    "Open Settings -> Appearance & Color Theme to pick a built-in starter palette or customize core colors and save presets.",
+    "Open Settings -> Cross-Device Sync (Google Drive) if you want settings/data synced across multiple PCs."
+  ],
+  "verbal_controls": [
+    {
+      "say": "Who are you? / What can you configure in Settings?",
+      "effect": "Uses your configured assistant name and queries `lookup_soleneth_help` for accurate settings guidance."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Settings -> ASSISTANT IDENTITY & AI VOICE",
+      "control": "Assistant name, voice catalog & preview library, voice favorites, accent, pace, and custom personality/instructions."
+    },
+    {
+      "location": "Settings -> MODEL & REASONING ENDPOINTS",
+      "control": "Gemini API key, primary Live model, Tier 2 Moderate model, Tier 3 Heavy model, TTRPG model, STT/TTS pipeline selection, creativity temperature, and inline chat images toggle."
+    },
+    {
+      "location": "Settings -> APPEARANCE & COLOR THEME",
+      "control": "Built-in starter palettes, saved custom theme presets, and core color pickers."
+    },
+    {
+      "location": "Settings -> APPLICATION & STARTUP BEHAVIOR",
+      "control": "Launch on Windows startup, start minimized to tray, and update controls."
+    },
+    {
+      "location": "Settings -> Cross-Device Sync (Google Drive)",
+      "control": "Connect Google Drive and sync profile/data across devices."
+    },
+    {
+      "location": "Logs tab",
+      "control": "Inspect live diagnostic logs for audio, hotkeys, VR overlays, tools, and integrations."
+    }
+  ],
+  "capabilities": [
+    "Renaming the assistant dynamically updates its identity directive across system prompts and help guidance.",
+    "Per-user writable config, memory, logs, and outputs live in `%LOCALAPPDATA%\\Soleneth` for packaged builds so updates preserve user data.",
+    "Packs built-in read-only resources (including this help knowledge base, UI assets, and bundled game modules) cleanly inside the app."
+  ],
+  "troubleshooting": [
+    "If you need to diagnose a voice, VR, or integration issue, open the Logs tab to view live timestamped messages.",
+    "If automated game/app keystrokes are blocked, run Soleneth as Administrator."
+  ],
+  "live_state_hooks": ["audio_settings", "integrations"]
+}

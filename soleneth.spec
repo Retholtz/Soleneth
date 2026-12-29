@@ -39,6 +39,9 @@ if os.path.isfile("models/wespeaker_en_voxceleb_CAM++.onnx"):
 if os.path.isdir("assets/game_modules"):
     datas.append(("assets/game_modules", "assets/game_modules"))
 
+if os.path.isdir("assets/help"):
+    datas.append(("assets/help", "assets/help"))
+
 if os.path.isfile("assets/openxr/XR_APILAYER_SOLENETH_overlay.json"):
     datas.append(("assets/openxr/XR_APILAYER_SOLENETH_overlay.json", "assets/openxr"))
 

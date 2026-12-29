@@ -1,0 +1,64 @@
+{
+  "$schema": "./_schema.json",
+  "id": "email_calendar_and_notifications",
+  "title": "Email, Calendar, Contacts & Desktop Notifications",
+  "category": "integrations",
+  "aliases": [
+    "email",
+    "gmail",
+    "outlook",
+    "imap",
+    "inbox",
+    "calendar",
+    "schedule",
+    "contacts",
+    "discord",
+    "slack",
+    "teams",
+    "whatsapp",
+    "telegram",
+    "desktop notifications",
+    "alerts"
+  ],
+  "overview": "Connects Email, Calendar, and Contacts via OAuth or IMAP with background AI-summarized new-email alerts, plus a Windows WinRT desktop notification watcher for Discord, Slack, Microsoft Teams, WhatsApp, Telegram, and whitelisted apps.",
+  "setup_steps": [
+    "Open Accounts -> Connected Email & Calendar Accounts to link Google/Outlook OAuth or IMAP accounts and adjust polling, verbal announcements, and AI summarization.",
+    "Open Accounts -> Discord & Desktop Notifications to enable/disable watched apps (Discord, Slack, Microsoft Teams, WhatsApp, Telegram, and optionally whitelisted apps)."
+  ],
+  "verbal_controls": [
+    {
+      "say": "Check my inbox / search emails for <topic> / read that email thread",
+      "effect": "Uses email tools (`list_inbox_messages`, `search_emails`, `read_email_thread`)."
+    },
+    {
+      "say": "Draft / send an email / look up or update a contact",
+      "effect": "Uses `create_email_draft`, `send_email_draft`, `lookup_contact_email`, `search_contacts`, `create_contact`, or `update_contact`."
+    },
+    {
+      "say": "What's on my calendar?",
+      "effect": "Calls `list_upcoming_calendar_events`."
+    },
+    {
+      "say": "Do I have any recent Discord or desktop notifications? / Clear notifications",
+      "effect": "Calls `get_recent_desktop_notifications` or `clear_recent_notifications`."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Accounts -> Connected Email & Calendar Accounts",
+      "control": "Connect/disconnect accounts, background polling interval, verbal announcement toggle, and AI summary toggle."
+    },
+    {
+      "location": "Accounts -> Discord & Desktop Notifications",
+      "control": "Enable watcher, target app list, poll interval, and 'include whitelisted apps' setting."
+    }
+  ],
+  "capabilities": [
+    "Background email monitor checks for new messages, summarizes them with Tier 1 fast model, and announces them verbally.",
+    "Reads Windows toast notifications via WinRT without needing app-specific bots for Discord, Slack, Teams, WhatsApp, or Telegram."
+  ],
+  "troubleshooting": [
+    "If desktop notifications aren't captured, ensure Windows notification access is allowed for the target app and that the watcher is enabled under Accounts -> Discord & Desktop Notifications."
+  ],
+  "live_state_hooks": ["integrations"]
+}

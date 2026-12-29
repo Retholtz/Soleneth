@@ -1,0 +1,57 @@
+{
+  "$schema": "./_schema.json",
+  "id": "steam_and_hardware",
+  "title": "Steam Integration & Hardware Telemetry / Thermal Alerts",
+  "category": "integrations",
+  "aliases": [
+    "steam",
+    "friends",
+    "achievements",
+    "patch notes",
+    "owned games",
+    "hardware",
+    "telemetry",
+    "fps",
+    "presentmon",
+    "gpu temp",
+    "cpu temp",
+    "vram",
+    "thermal warning",
+    "overheating"
+  ],
+  "overview": "Integrates Steam Web API data (friends activity, owned games, achievements, patch notes) alongside real-time CPU/GPU/RAM/VRAM/temperature monitoring and PresentMon FPS tracking with proactive thermal warnings.",
+  "setup_steps": [
+    "For Steam: open Accounts -> Connected Gaming Accounts and enter your Steam API key and SteamID64, and optionally enable friend status polling.",
+    "For hardware telemetry: open Settings -> Hardware Telemetry & Thermal Warnings to configure alert thresholds (default GPU 85°C, CPU 95°C, VRAM 95% sustained for 15 seconds)."
+  ],
+  "verbal_controls": [
+    {
+      "say": "What are my Steam friends playing? / Check my Steam games, achievements, or patch notes",
+      "effect": "Calls `get_steam_friends_activity`, `get_steam_friend_games`, `get_steam_owned_games`, `get_steam_game_achievements`, or `get_steam_patch_notes`."
+    },
+    {
+      "say": "How are my temps, VRAM, CPU, GPU, or FPS right now?",
+      "effect": "Calls `get_hardware_telemetry`."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Accounts -> Connected Gaming Accounts",
+      "control": "Steam API key, SteamID64, friend status polling toggle, and polling interval."
+    },
+    {
+      "location": "Settings -> Hardware Telemetry & Thermal Warnings",
+      "control": "Enable telemetry, verbal warning toggle, GPU temp threshold, CPU temp threshold, VRAM % threshold, and sustained alert duration."
+    }
+  ],
+  "capabilities": [
+    "Tracks real-time FPS via bundled `PresentMon.exe` plus GPU/CPU/VRAM metrics via `pynvml` and `psutil`.",
+    "Announces proactive verbal alerts only after thresholds stay elevated for the sustained duration to avoid false alarms.",
+    "Polls Steam friend status changes and announces when friends come online or launch games."
+  ],
+  "troubleshooting": [
+    "If Steam returns empty library or friend lists, confirm your Steam profile privacy settings allow reading game details and friends.",
+    "If PresentMon FPS isn't reporting, verify the game is actively rendering and Soleneth has sufficient privileges."
+  ],
+  "live_state_hooks": ["integrations"]
+}

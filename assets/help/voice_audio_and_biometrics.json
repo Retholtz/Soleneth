@@ -1,0 +1,88 @@
+{
+  "$schema": "./_schema.json",
+  "id": "voice_audio_and_biometrics",
+  "title": "Audio Hardware, Wake Word, PTT, Ducking & Voice Biometrics",
+  "category": "voice_audio",
+  "aliases": [
+    "audio",
+    "microphone",
+    "speakers",
+    "push to talk",
+    "ptt",
+    "wake word",
+    "wake phrase",
+    "always on",
+    "hands free",
+    "stop listening",
+    "audio ducking",
+    "volume",
+    "voiceprint",
+    "voice training",
+    "biometrics",
+    "speaker filter",
+    "language",
+    "local stt",
+    "parakeet"
+  ],
+  "overview": "Controls how Soleneth listens and speaks: Always-On hands-free modes, Push-To-Talk (keyboard, Mouse4/Mouse5, or gamepad/HOTAS), mic/speaker selection, STT language filter, trailing silence detection, selective WASAPI background audio ducking, optional local CPU Game STT, and offline CAM++ voiceprint verification.",
+  "setup_steps": [
+    "Open Settings -> Audio Hardware & Speech Controls and click REFRESH HARDWARE if you recently plugged in a headset.",
+    "Select your Microphone (Audio Capture) and Speakers (Audio Playback).",
+    "Choose Always-On (Hands-Free) with one of its 3 sub-modes, or choose Push-To-Talk (Hold or Toggle) and bind a keyboard key, Mouse4/Mouse5 button, or Controller/HOTAS button.",
+    "If using open room speakers instead of headphones, enable 'Mute microphone while speaking'.",
+    "Optionally enroll your voice under Settings -> User Voice Training & Target Speaker Filter to ignore background voices."
+  ],
+  "verbal_controls": [
+    {
+      "say": "Hey Soleneth (or your custom Wake Phrase)",
+      "effect": "Wakes the microphone in Wake Phrase or Wake/Sleep Toggle listening modes."
+    },
+    {
+      "say": "Soleneth stop listening (or your custom Stop Listening Phrase)",
+      "effect": "Puts the microphone back into standby in Wake/Sleep Toggle mode."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Settings -> Audio Hardware & Speech Controls",
+      "control": "Audio Input Mode radio buttons: Always-On (Hands-Free) or Push-To-Talk (PTT)."
+    },
+    {
+      "location": "Settings -> Audio Hardware & Speech Controls (Always-On)",
+      "control": "Sub-modes: (1) Continuous Open Mic, (2) Listen only with Wake Phrase (auto-sleeps after silence), (3) Toggle listening with Wake/Sleep phrases — plus Wake Phrase and Stop Listening Phrase text inputs."
+    },
+    {
+      "location": "Settings -> Audio Hardware & Speech Controls (PTT)",
+      "control": "Hold vs. Toggle behavior, PTT Keybind recorder (keyboard or Mouse4/Mouse5, default Space), and PTT Controller Binding (Xbox gamepad or DirectInput/HOTAS button)."
+    },
+    {
+      "location": "Settings -> Audio Hardware & Speech Controls",
+      "control": "Microphone and Speakers dropdowns, Preferred Language (STT Strict Filter), 'Mute microphone while speaking' checkbox, and Speech Pause Duration (Trailing Silence) slider (600–3000 ms)."
+    },
+    {
+      "location": "Settings -> Audio Hardware & Speech Controls -> Audio Ducking",
+      "control": "'Enable Background Audio Ducking' toggle, 'On when listening' toggle, attenuation percentage slider/input (0–100%), Per-App Default Volumes list with 'Scan Active Apps', 'Pin Default', and 'Restore Defaults Now'."
+    },
+    {
+      "location": "Settings -> User Voice Training & Target Speaker Filter",
+      "control": "Voiceprint Calibration Wizard (offline CAM++ speaker verification model)."
+    },
+    {
+      "location": "Games tab",
+      "control": "Optional on-demand 'Download Local Game STT' (NVIDIA Parakeet TDT 0.6B v2 int8 local CPU model stored in AppData so it persists across updates)."
+    }
+  ],
+  "capabilities": [
+    "Supports 8 strict STT language filters: en-US, en-GB, es-ES, fr-FR, de-DE, it-IT, pt-BR, and ja-JP.",
+    "WASAPI selective audio ducking lowers game/media volume while Soleneth speaks (and optionally while listening) without lowering Soleneth itself.",
+    "Per-App Default Volumes lock the mixer level Soleneth restores specific executables to (e.g. a game at 100%, browser at 25%).",
+    "Offline CAM++ voiceprint verification filters out other speakers in the room or TV audio.",
+    "Optional local CPU Game STT (Parakeet TDT 0.6B v2 int8) can be downloaded on demand for low-latency local speech recognition in Game Mode."
+  ],
+  "troubleshooting": [
+    "If Soleneth cuts you off mid-sentence during pauses, raise Speech Pause Duration (Trailing Silence) above 1400 ms.",
+    "If Soleneth triggers on its own voice through desktop speakers, turn on 'Mute microphone while speaking' or switch to Push-To-Talk.",
+    "If background music/game volume stays too low after speech, click 'Restore Defaults Now' under Audio Ducking or pin that app's default volume percentage."
+  ],
+  "live_state_hooks": ["audio_settings", "hotkeys"]
+}

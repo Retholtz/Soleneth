@@ -1,0 +1,103 @@
+{
+  "$schema": "./_schema.json",
+  "id": "ttrpg_roleplay_gm",
+  "title": "Tabletop Roleplay Mode (DM / GM) & Campaigns",
+  "category": "ttrpg",
+  "aliases": [
+    "ttrpg",
+    "roleplay",
+    "dnd",
+    "d&d",
+    "5e",
+    "pathfinder",
+    "pf2e",
+    "call of cthulhu",
+    "coc",
+    "cyberpunk red",
+    "dungeon master",
+    "game master",
+    "dm",
+    "gm",
+    "dice",
+    "initiative",
+    "combat tracker",
+    "campaign",
+    "character sheet",
+    "spell",
+    "merchant shop",
+    "rest",
+    "level up"
+  ],
+  "overview": "Runs live tabletop roleplaying adventures as a Game Master / Dungeon Master across D&D 5e, Pathfinder 2e, Call of Cthulhu 7e, Cyberpunk RED, and Homebrew systems with party tracking, dice, combat, spells, SRD compendiums, shops, journals, ambient audio, and NPC voices.",
+  "setup_steps": [
+    "Open the Roleplay tab and create or select a campaign under CAMPAIGN.",
+    "Add campaign lore/adventure PDFs or notes under DM LIBRARY & DOCS.",
+    "Add or import player character sheets (including PDF parsing) into PARTY ROSTER (1-N PLAYERS).",
+    "Start the session so Soleneth enters exclusive DM/GM mode with TTRPG tools active."
+  ],
+  "verbal_controls": [
+    {
+      "say": "Roll 1d20+5 / roll initiative / check rules",
+      "effect": "Calls `roll_dice` or `lookup_ruleset_rule` / `lookup_dnd_compendium`."
+    },
+    {
+      "say": "Start combat / advance turn / end combat / clear defeated",
+      "effect": "Calls `start_combat`, `advance_combat_turn`, `end_combat`, or `clear_defeated_combatants`."
+    },
+    {
+      "say": "Apply damage / heal / set condition / cast spell / modify resource",
+      "effect": "Calls `modify_character_vitals`, `modify_vitals`, `set_character_condition`, `apply_condition`, `modify_resource_meter`, `cast_spell`, `cast_pathfinder_spell`, `cast_coc_spell`, or `apply_cyberpunk_damage`."
+    },
+    {
+      "say": "Update position / check distance between characters",
+      "effect": "Calls `update_entity_location` or `check_entity_proximity`."
+    },
+    {
+      "say": "Take a short/long rest / level up <character>",
+      "effect": "Calls `execute_rest`, `prompt_party_rest`, `apply_physical_hit_die_roll`, `level_up_character`, or `prompt_level_up_wizard`."
+    },
+    {
+      "say": "Open a merchant shop / grant loot / manage inventory / complete quest",
+      "effect": "Calls `open_merchant_shop`, `merchant_transaction`, `grant_loot`, `manage_party_inventory`, or `complete_quest`."
+    },
+    {
+      "say": "Record campaign notes / recap last session / read a DM doc",
+      "effect": "Calls `record_campaign_notes`, `get_campaign_notes`, `list_campaign_documents`, or `read_campaign_document`."
+    },
+    {
+      "say": "Play tavern ambiance / stop ambient audio / adjust volume / give this NPC a voice",
+      "effect": "Calls `play_ambient_audio`, `stop_ambient_audio`, `set_ambient_volume`, or `register_npc_voice`."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Roleplay tab -> CAMPAIGN",
+      "control": "Create, switch, and configure active TTRPG campaigns and rulesets."
+    },
+    {
+      "location": "Roleplay tab -> DM LIBRARY & DOCS",
+      "control": "Manage campaign reference documents read by the GM."
+    },
+    {
+      "location": "Roleplay tab -> INITIATIVE",
+      "control": "Live round counter and combat initiative tracker."
+    },
+    {
+      "location": "Roleplay tab -> PARTY ROSTER (1-N PLAYERS)",
+      "control": "Inspect/edit party characters, spells, inventory, rest dialogs, and level-up wizard."
+    },
+    {
+      "location": "Roleplay tab -> SESSION JOURNAL & RECAP",
+      "control": "View and edit session notes and recaps."
+    }
+  ],
+  "capabilities": [
+    "Bundled parsers and rulesets for D&D 5e (with SRD classes, spells, weapons, armor, items, weapon masteries), Pathfinder 2e, Call of Cthulhu 7e, and Cyberpunk RED.",
+    "Tracks combat rounds, concentration, conditions, reactions, death saves, range bands, corpses, encumbrance, economy/merchant shops, and temple services.",
+    "Keeps `lookup_soleneth_help` available even during an active TTRPG session for quick out-of-character app/HUD/setup questions."
+  ],
+  "troubleshooting": [
+    "If you want normal desktop assistant responses instead of in-character GM narration, exit the active TTRPG session from the Roleplay tab."
+  ],
+  "live_state_hooks": ["campaigns", "active_mode"]
+}

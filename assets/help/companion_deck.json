@@ -1,0 +1,45 @@
+{
+  "$schema": "./_schema.json",
+  "id": "companion_deck",
+  "title": "Phone / Tablet Companion Deck & QR Pairing",
+  "category": "integrations",
+  "aliases": [
+    "companion deck",
+    "companion app",
+    "phone",
+    "tablet",
+    "qr code",
+    "cloudflare tunnel",
+    "cloudflared",
+    "mobile",
+    "remote control",
+    "second screen"
+  ],
+  "overview": "Runs a local web Companion Server (with optional Cloudflare Tunnel via bundled `cloudflared.exe`) so you can pair a phone or tablet via QR code as a live secondary control deck and status screen.",
+  "setup_steps": [
+    "Open Accounts -> Phone / Tablet Companion Deck.",
+    "Enable/start the Companion Server and scan the generated QR code with your phone or tablet on the same local network.",
+    "Optionally enable the Cloudflare Tunnel if you want access outside your local LAN."
+  ],
+  "verbal_controls": [
+    {
+      "say": "How do I connect my phone or tablet as a companion deck?",
+      "effect": "Explains QR pairing steps from Accounts -> Phone / Tablet Companion Deck."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Accounts -> Phone / Tablet Companion Deck",
+      "control": "Companion server controls, QR code pairing display, optional Cloudflare Tunnel toggle, and setup helper."
+    }
+  ],
+  "capabilities": [
+    "Serves a responsive mobile web UI (`companion.html` / `companion.js`) for touch controls and live status.",
+    "Supports game-specific companion views (such as the Elite Dangerous companion panel).",
+    "Includes bundled `cloudflared.exe` for optional tunnel-based remote access."
+  ],
+  "troubleshooting": [
+    "If your phone can't reach the local QR URL, confirm both devices are on the same Wi-Fi/LAN and that Windows Firewall permits the Companion Server port, or enable the Cloudflare Tunnel."
+  ],
+  "live_state_hooks": ["integrations"]
+}

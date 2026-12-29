@@ -151,8 +151,9 @@ class TestTtrpgGatingAndRotationLock(unittest.TestCase):
 class TestLiveRotationSendLoopFencing(unittest.IsolatedAsyncioTestCase):
     async def test_send_loop_buffers_audio_during_explicit_rotation_and_delivers_to_new_session(self):
         with tempfile.TemporaryDirectory() as tmp:
-            engine = SolenethEngine()
+            engine = SolenethEngine.__new__(SolenethEngine)
             engine.is_running = True
+            engine._ttrpg_session_active = False
             engine._reset_context_flag = False
             engine._rotation_scheduled = False
             engine._rotation_swapping_session = False
@@ -163,6 +164,15 @@ class TestLiveRotationSendLoopFencing(unittest.IsolatedAsyncioTestCase):
             engine._is_speaking = False
             engine._is_tool_running = False
             engine.is_tool_executing = False
+            engine._connect_in_progress = False
+            engine._pipeline_switch_requested = False
+            engine._session_resumption_handle = None
+            engine._base_system_instruction = "Base"
+            engine.game_engine = None
+            engine.game_mgr = None
+            engine.ttrpg_service = None
+            engine.active_workspace_type = "general"
+            engine.on_event = None
             engine.session_lifecycle = SessionLifecycleManager(chats_dir=tmp)
             engine.conn_mgr = MagicMock()
             engine._active_cm = None
@@ -176,6 +186,7 @@ class TestLiveRotationSendLoopFencing(unittest.IsolatedAsyncioTestCase):
             engine.audio.is_speaking = False
             engine.audio._is_in_speech = False
             engine.audio.ptt_active = False
+            engine.audio_player = MagicMock()
             engine.audio_player.is_playing = False
             engine._text_queue = asyncio.Queue()
 
@@ -242,6 +253,12 @@ class TestLiveRotationSendLoopFencing(unittest.IsolatedAsyncioTestCase):
                     await send_task
                 except asyncio.CancelledError:
                     pass
+                if engine._active_recv_task is not None and not engine._active_recv_task.done():
+                    engine._active_recv_task.cancel()
+                    try:
+                        await engine._active_recv_task
+                    except asyncio.CancelledError:
+                        pass
 
 
 class TestEmailMonitorService(unittest.IsolatedAsyncioTestCase):

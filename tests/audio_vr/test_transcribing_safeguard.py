@@ -174,9 +174,10 @@ class TestTranscribingSafeguard(unittest.TestCase):
         self.assertNotIn("transcribing: { label: 'Thinking'", companion_js)
 
         # Economy loop skip_llm returns to PTT standby when audio.mode == "ptt"
-        engine_py = (repo_root / "core" / "engine.py").read_text(encoding="utf-8")
-        skip_idx = engine_py.index("if intercept.skip_llm:")
-        skip_snippet = engine_py[skip_idx:skip_idx + 450]
+        engine_py = (repo_root / "core" / "engine.py").read_text(encoding="utf-8").replace("\r\n", "\n")
+        economy_skip_anchor = "if intercept.skip_llm:\n                            self._clear_transcribing_state()"
+        skip_idx = engine_py.index(economy_skip_anchor)
+        skip_snippet = engine_py[skip_idx:skip_idx + 500]
         self.assertIn('getattr(self.audio, "mode", "") == "ptt"', skip_snippet)
         self.assertIn('{"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."}', skip_snippet)
 

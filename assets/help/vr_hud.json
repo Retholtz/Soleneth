@@ -1,0 +1,111 @@
+{
+  "$schema": "./_schema.json",
+  "id": "vr_hud",
+  "title": "VR HUD & 3D Overlay Setup",
+  "category": "vr_hud",
+  "aliases": [
+    "vr hud",
+    "vr overlay",
+    "steamvr",
+    "openvr",
+    "openxr",
+    "wrist hud",
+    "cockpit hud",
+    "hmd locked",
+    "curved hud",
+    "vr status dot",
+    "recenter vr",
+    "vr preset",
+    "in-headset overlay"
+  ],
+  "overview": "Mirrors Soleneth's Status Dot and Floating HUD (Mini, Normal, and Max tiers) into VR headsets as a curved 3D overlay using either SteamVR (OpenVR Native D3D11) or the OpenXR Implicit API Layer.",
+  "prerequisites": [
+    "For SteamVR/OpenVR games: SteamVR must be running.",
+    "For native OpenXR games (Meta Link, VDXR, SteamVR OpenXR, WMR): register Soleneth's OpenXR API Layer once via the ENABLE OPENXR LAYER button in Settings."
+  ],
+  "setup_steps": [
+    "Open Settings -> Floating HUD Overlay and expand the nested VR OVERLAY (GLOBAL DEFAULTS) section.",
+    "Ensure 'Mirror HUD & Dot in VR (OpenVR / SteamVR / OpenXR)' is checked.",
+    "Pick your VR Runtime Backend: Auto (recommended — uses SteamVR when active and OpenXR games via API layer), SteamVR (OpenVR Native D3D11), or OpenXR (Native API Layer). If using OpenXR, click ENABLE OPENXR LAYER.",
+    "Choose your default VR Anchor Space: Cockpit / Seated Space (recommended), HMD-Locked (Follows Head), Left Wrist / Forearm, or Right Wrist / Forearm.",
+    "To customize placement, curvature, or presets for one specific game, open Games -> select the game -> VR HUD sub-tab and check 'Override Global VR Settings for this Game'.",
+    "Put on your headset, launch the game, and press Recenter VR View (or ask by voice to recenter the VR HUD) so the panel snaps in front of your current gaze.",
+    "Fine-tune distance, scale, opacity, curvature, or angles either by voice or with the sliders in the VR settings panel, and save layouts as custom presets if desired."
+  ],
+  "verbal_controls": [
+    {
+      "say": "Move the VR HUD left / right / up / down / closer / farther",
+      "effect": "Calls `adjust_vr_hud` with `action='nudge'` and `dx`, `dy`, or `dz` deltas in meters."
+    },
+    {
+      "say": "Make the VR HUD bigger / smaller",
+      "effect": "Calls `adjust_vr_hud` with `action='nudge'` and `d_scale` delta."
+    },
+    {
+      "say": "Tilt / turn / level the VR HUD (yaw, pitch, roll)",
+      "effect": "Calls `adjust_vr_hud` with `action='nudge'` and `d_yaw`, `d_pitch`, or `d_roll` deltas in degrees."
+    },
+    {
+      "say": "Make the VR HUD more transparent / brighter (dim or brighten opacity)",
+      "effect": "Calls `adjust_vr_hud` with `action='nudge'` and `d_opacity` delta."
+    },
+    {
+      "say": "Switch VR HUD to Combat / Exploration / Docked preset (or a custom preset name)",
+      "effect": "Calls `adjust_vr_hud` with `action='preset'` and `preset_name`."
+    },
+    {
+      "say": "Recenter the VR HUD",
+      "effect": "Calls `adjust_vr_hud` with `action='recenter'` to snap the cockpit overlay straight in front of your current gaze."
+    },
+    {
+      "say": "Reset the VR HUD",
+      "effect": "Calls `adjust_vr_hud` with `action='reset'` to restore default placement and angles."
+    },
+    {
+      "say": "Per-game HUD tab voice commands",
+      "effect": "Switches tabs on the floating HUD hands-free while playing (configured under Games -> VR HUD -> Per-Game HUD Tab Voice Commands)."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Settings -> Floating HUD Overlay -> VR Overlay (Global Defaults)",
+      "control": "'Mirror HUD & Dot in VR (OpenVR / SteamVR / OpenXR)' checkbox, VR Runtime Backend dropdown (Auto / SteamVR / OpenXR), and ENABLE OPENXR LAYER toggle button."
+    },
+    {
+      "location": "Settings -> Floating HUD Overlay -> VR Overlay (Global Defaults) and Games -> VR HUD",
+      "control": "VR Anchor Space dropdown (cockpit, hmd, wrist_left, wrist_right), Wrist Auto-Hide (Palm Up Only) checkbox, RECENTER VR VIEW button, and RESET HUD / RESET TO GLOBAL buttons."
+    },
+    {
+      "location": "VR Overlay Sliders (Global or Per-Game, with −/+ step buttons)",
+      "control": "VR Scale (0.40x–2.50x), VR Opacity (20%–100%), VR X Axis (-3.50 to +3.50 m), VR Y Axis (-2.50 to +2.50 m), VR Z Axis (0.30–5.00 m), VR Curvature (0%–50%, Normal & Max), VR Roll / Level (-45° to +45°), VR Yaw (-60° to +60°), VR Pitch (-45° to +45°), VR HMD-Locked Stabilization (0%–95%), and VR Wrist Stabilization (0%–95%)."
+    },
+    {
+      "location": "Games -> VR HUD -> Per-Game VR HUD Overlay",
+      "control": "'Override Global VR Settings for this Game' checkbox, Game VR Preset dropdown, new preset name input with SAVE AS PRESET and DELETE PRESET buttons, and 'Auto-Switch VR HUD Presets by Game Telemetry State' checkbox."
+    },
+    {
+      "location": "Global Safety-Net Hotkey (Active only when VR is running)",
+      "control": "VR HUD Reset Hotkey (default Ctrl+Alt+R) resets and recovers the VR overlay if it ever drifts out of view."
+    },
+    {
+      "location": "Games -> VR HUD -> HUD Tabs & Cycling Controls",
+      "control": "Cycle HUD Tab Keybind (keyboard hotkey), Cycle HUD Tab Controller / HOTAS Binding (Xbox gamepad or DirectInput/HOTAS button), and Per-Game HUD Tab Voice Commands table."
+    }
+  ],
+  "capabilities": [
+    "Mirrors Dot, Mini, Normal, and Max Floating HUD tiers into VR headsets via OpenVR (SteamVR) or OpenXR.",
+    "Supports four 3D anchor spaces: Cockpit / Seated Space, HMD-Locked, Left Wrist / Forearm, and Right Wrist / Forearm.",
+    "Built-in VR presets: Combat (mini cockpit offset, 72% opacity), Exploration (normal cockpit, 92% opacity), and Docked (max cockpit, 1.20x scale, 98% opacity), plus unlimited custom saved presets.",
+    "Optional automatic VR preset switching driven by live game telemetry states.",
+    "Wrist Auto-Hide keeps wrist-anchored HUDs hidden while your arm is down and reveals them when you turn your palm up.",
+    "Global VR Defaults apply automatically to desktop VR and any game without an override enabled."
+  ],
+  "troubleshooting": [
+    "Overlay not appearing in SteamVR: verify SteamVR is running, 'Mirror HUD & Dot in VR' is checked, and VR Runtime Backend is set to Auto or SteamVR.",
+    "Overlay not appearing in a Meta Link / VDXR / OpenXR game: click ENABLE OPENXR LAYER in Settings -> Floating HUD Overlay -> VR Overlay (Global Defaults), then restart the game.",
+    "HUD ended up behind or off to the side: say 'recenter the VR HUD', click RECENTER VR VIEW, or press the VR HUD Safety-Net Reset Hotkey (default Ctrl+Alt+R).",
+    "Wrist HUD looks jittery or stays hidden: raise VR Wrist Stabilization (60–85% is steady) or uncheck Wrist Auto-Hide (Palm Up Only) while positioning it.",
+    "Curvature slider doesn't appear to change Mini/Dot: VR Curvature applies to the wide Normal and Max HUD panels."
+  ],
+  "live_state_hooks": ["vr_settings", "vr_presets", "hotkeys", "hud_settings"]
+}

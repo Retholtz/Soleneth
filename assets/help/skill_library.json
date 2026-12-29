@@ -1,0 +1,49 @@
+{
+  "$schema": "./_schema.json",
+  "id": "skill_library",
+  "title": "Skill Library & Reusable Automation Routines",
+  "category": "desktop",
+  "aliases": [
+    "skills",
+    "skill library",
+    "saved scripts",
+    "automation routines",
+    "reusable scripts",
+    "promote script",
+    "custom skill"
+  ],
+  "overview": "Stores, validates, indexes, and runs reusable Python automation routines (bundled and user-saved) so Soleneth can recall frequent multi-step tasks reliably.",
+  "verbal_controls": [
+    {
+      "say": "What saved skills do you have?",
+      "effect": "Lists bundled and user-saved automation skills via `list_available_skills`."
+    },
+    {
+      "say": "Run my <skill> skill",
+      "effect": "Executes a saved routine via `run_saved_script`."
+    },
+    {
+      "say": "Save that script to your skill library",
+      "effect": "AST-validates and saves a reusable script via `save_script_to_library`."
+    },
+    {
+      "say": "Read/inspect the <skill> script",
+      "effect": "Reads a saved skill's source code via `read_saved_skill`."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Data directory -> scripts/library/ and scripts/skills_catalog.json",
+      "control": "User-saved skills persist separately from read-only bundled skills and override entries with the same name."
+    }
+  ],
+  "capabilities": [
+    "Semantic BM25 routing dynamically injects only the most relevant saved skills per prompt.",
+    "Every saved or promoted script is checked by the AST security gatekeeper before being stored or run.",
+    "Frequency tracking can promote repeated cached automation scripts into permanent library skills."
+  ],
+  "troubleshooting": [
+    "If a script fails to save or promote, check the AST security message — unsafe imports or constructs are blocked automatically."
+  ],
+  "live_state_hooks": ["skills"]
+}

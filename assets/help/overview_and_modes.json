@@ -1,0 +1,63 @@
+{
+  "$schema": "./_schema.json",
+  "id": "overview_and_modes",
+  "title": "Overview, Navigation Tabs & Workspace Modes",
+  "category": "overview",
+  "aliases": [
+    "what can you do",
+    "capabilities",
+    "features",
+    "help",
+    "modes",
+    "tabs",
+    "overview",
+    "three tier architecture",
+    "agent mode",
+    "getting started"
+  ],
+  "overview": "Soleneth is a Windows voice-first desktop assistant, video game co-pilot, project research workspace, and tabletop RPG Game Master powered by a three-tier AI architecture.",
+  "prerequisites": [
+    "A configured Gemini API key in Settings -> Assistant Identity & AI Voice / Model & Reasoning Endpoints."
+  ],
+  "setup_steps": [
+    "Choose your assistant name, voice, and AI model endpoints in Settings.",
+    "Configure your microphone, speakers, and Always-On or Push-To-Talk mode in Settings -> Audio Hardware & Speech Controls.",
+    "Switch between Desktop Chat, Linked Games, Projects, or Roleplay campaigns using the top navigation tabs."
+  ],
+  "verbal_controls": [
+    {
+      "say": "What can you do? / How do I use <feature>?",
+      "effect": "Queries the built-in help knowledge base via `lookup_soleneth_help` and explains capabilities using live user settings."
+    },
+    {
+      "say": "Turn on game mode / turn off game mode",
+      "effect": "Enables or exits Video Game Companion Mode via `toggle_game_mode`."
+    },
+    {
+      "say": "Handle this deep research guide / write a full document",
+      "effect": "Delegates heavy reasoning and publication-grade synthesis to Tier 3 via `delegate_heavy_task`, or moderate multi-step orchestration to Tier 2 via `delegate_moderate_task`."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Top Navigation Bar",
+      "control": "11 main tabs: Chat, Stored (Saved Chats), Programs, Projects, Games, Roleplay, Dossiers, Settings, Preferences, Accounts, and Logs."
+    },
+    {
+      "location": "Settings -> Model & Reasoning Endpoints",
+      "control": "Choose between Gemini Live native voice pipeline or Modular STT/LLM/TTS pipeline, plus Tier 1, Tier 2 Moderate, and Tier 3 Heavy model endpoints."
+    }
+  ],
+  "capabilities": [
+    "Desktop Agent Mode: native Win32 window management, multi-monitor tiling/snapping, whitelisted app launching, screen vision, sandboxed Python automation, reusable Skill Library, background monitors, and memory.",
+    "Video Game Companion Mode: auto-detected game profiles, live telemetry, co-pilot voices/crew rosters, visual map navigation, macros, triggers, STT lexicon, per-game VR HUD, and bundled game modules (such as Elite Dangerous).",
+    "Project Workspace Mode: document knowledge base, URL import, NotebookLM integration, research dossiers, DOCX/PDF/PPTX/XLSX generation, visual QA, and Google Docs/Slides/Sheets export.",
+    "Tabletop Roleplay Mode (DM/GM): universal campaign management for D&D 5e, Pathfinder 2e, Call of Cthulhu 7e, Cyberpunk RED, and Homebrew with dice, combat initiative, SRD compendiums, PDF sheet parsing, merchant shops, ambient audio, and Character Vault.",
+    "Integrations: Universal Media Controller, Instant Replay Capture, Twitch/YouTube Live watchlist, Email/Calendar monitoring, Discord/Desktop notifications, Steam friends/library, Hardware Telemetry/PresentMon FPS, Phone/Tablet Companion Deck, and Google Drive sync.",
+    "Three-tier AI architecture: Tier 1 Live voice front-end handles sub-second conversation and fast actions, Tier 2 Moderate engine (`delegate_moderate_task`) handles app-agnostic orchestration and moderate tasks, and Tier 3 Heavy engine (`delegate_heavy_task`) handles deep synthesis and comprehensive guides."
+  ],
+  "troubleshooting": [
+    "If you switch into a Game, Project, or Roleplay campaign, Soleneth scopes its active action tools to that mode so voice latency stays fast; you can still ask how to use any feature at any time via `lookup_soleneth_help`."
+  ],
+  "live_state_hooks": ["active_mode", "integrations"]
+}

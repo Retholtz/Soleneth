@@ -1,0 +1,81 @@
+{
+  "$schema": "./_schema.json",
+  "id": "desktop_automation_and_vision",
+  "title": "Desktop Automation, Window Management, Vision & Monitors",
+  "category": "desktop",
+  "aliases": [
+    "window management",
+    "snap window",
+    "tile windows",
+    "split screen",
+    "multi monitor",
+    "move window",
+    "launch app",
+    "whitelist",
+    "allowed programs",
+    "screen vision",
+    "look at screen",
+    "click button",
+    "automation script",
+    "python script",
+    "background monitor",
+    "notification"
+  ],
+  "overview": "Automates Windows applications using native Win32 window controls, a user-controlled Allowed Programs whitelist, browser navigation, screen vision with visual grounding clicks, sandboxed Python script execution, and background monitoring tasks.",
+  "setup_steps": [
+    "Open the Programs tab to add trusted executables, configure launch parameters, or review allowed apps.",
+    "For reliable keystroke/input automation inside elevated games or apps, run Soleneth as Administrator."
+  ],
+  "verbal_controls": [
+    {
+      "say": "Maximize / minimize / restore / focus / close <app>",
+      "effect": "Uses native Win32 HWND controls via `maximize_window`, `minimize_window`, `restore_window`, `focus_window`, or `close_window`."
+    },
+    {
+      "say": "Move <app> to monitor 2 / split <app1> and <app2> side by side / snap <app> to the left",
+      "effect": "Calls `move_window_to_monitor`, `tile_windows`, or `snap_window` across connected displays."
+    },
+    {
+      "say": "Open <app> / close <app> / allow <app>",
+      "effect": "Calls `launch_application`, `close_application`, `add_to_whitelist`, or `remove_from_whitelist`."
+    },
+    {
+      "say": "Go to <url> in my browser",
+      "effect": "Opens or navigates the browser via `navigate_browser`."
+    },
+    {
+      "say": "Look at my screen / read this window",
+      "effect": "Captures and inspects the active window or full screen via `inspect_screen_context` or `capture_screen_snapshot`."
+    },
+    {
+      "say": "Click <element> / type <text> / press <key> / scroll down",
+      "effect": "Uses visual grounding and GUI input via `find_and_click_element`, `mouse_click`, `type_text`, `press_key`, or `scroll_page`."
+    },
+    {
+      "say": "Write and run a script to do <task> / monitor <condition> in the background",
+      "effect": "Runs AST-validated Python via `execute_automation_script`, registers recurring checks via `register_monitoring_task`, lists them via `list_background_monitors`, or alerts via `send_desktop_notification`."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Programs tab -> Allowed Programs",
+      "control": "Add/remove whitelisted applications and edit Program Configuration & Launch Parameters."
+    },
+    {
+      "location": "Settings -> Desktop Vision & Automation Hook",
+      "control": "Configure screen vision capture and desktop automation hook options."
+    }
+  ],
+  "capabilities": [
+    "Native Win32/DWM window control for maximize, minimize, restore, focus, close (WM_CLOSE), move across N monitors, 50/50 split tiling, and snapping (left, right, top, bottom, corners, center).",
+    "Whitelist-gated launching and closing of desktop applications with custom launch arguments.",
+    "Visual grounding locates UI buttons/icons by description from crisp screenshots before clicking.",
+    "Sandboxed Python automation scripts run through AST security validation before execution.",
+    "Background monitoring tasks run periodically and push desktop/verbal notifications."
+  ],
+  "troubleshooting": [
+    "If Soleneth refuses to launch an app, add it via the Programs tab or ask Soleneth to add it to the whitelist.",
+    "If mouse/keyboard automation appears ignored inside an admin window or elevated game, Windows UIPI is blocking input — restart Soleneth as Administrator."
+  ],
+  "live_state_hooks": ["whitelist"]
+}

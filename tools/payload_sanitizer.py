@@ -174,6 +174,7 @@ def _extract_primary_text_payload(result: Dict[str, Any]) -> tuple[str, bool]:
 EXEMPT_TOOLS = {
     "get_user_profile",
     "query_user_memory",
+    "lookup_soleneth_help",
     "inspect_screen_context",
     "list_upcoming_calendar_events",
     "list_inbox_messages",

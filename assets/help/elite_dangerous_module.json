@@ -1,0 +1,83 @@
+{
+  "$schema": "./_schema.json",
+  "id": "elite_dangerous_module",
+  "title": "Elite Dangerous Game Module & Plotters",
+  "category": "gaming",
+  "aliases": [
+    "elite dangerous",
+    "elite",
+    "ed",
+    "neutron highway",
+    "road to riches",
+    "fleet carrier",
+    "squadron carrier",
+    "cargo vector",
+    "xeno survey",
+    "mining plotter",
+    "construction supply",
+    "shadow run",
+    "underworld",
+    "engineering shopping list",
+    "material trader",
+    "massacre stack",
+    "bgs",
+    "powerplay",
+    "eddn",
+    "next hop"
+  ],
+  "overview": "Bundled Elite Dangerous Game Module providing journal/telemetry indexing, EDDN sync, route plotters, Fleet & Squadron Carrier rosters, engineering & material planning, combat/mission tracking, surface navigation, ambient radio, and Elite-specific voice tools.",
+  "prerequisites": [
+    "Elite Dangerous profile active in Game Mode."
+  ],
+  "setup_steps": [
+    "Open Games -> Elite Dangerous to confirm journal telemetry and configure Co-Pilot voices/instructions.",
+    "Optionally bind a Plotter Next Hop keyboard hotkey or Controller/HOTAS button in Hotkey settings so you can copy the next jump system without tabbing out.",
+    "Manage Fleet Carrier and Squadron Carrier rosters, plotters, and bookmarks inside the Games -> Elite Dangerous panels."
+  ],
+  "verbal_controls": [
+    {
+      "say": "Plot a neutron route / cargo vector / carrier route / road to riches / xeno survey",
+      "effect": "Calls `plot_neutron_route`, `plot_cargo_vector`, `plot_carrier_route`, `plot_road_to_riches`, or `plot_xeno_survey`."
+    },
+    {
+      "say": "Manage my active route / clear route / next hop",
+      "effect": "Calls `manage_active_route` or `clear_plotter_route`."
+    },
+    {
+      "say": "Check system intel / commander history / trade profit summary",
+      "effect": "Calls `query_system_intel`, `query_commander_history`, or `get_trade_profit_summary`."
+    },
+    {
+      "say": "Check BGS or PowerPlay / massacre stack status / material trader plan",
+      "effect": "Calls `get_bgs_powerplay_status`, `get_massacre_stack_status`, or `get_material_trader_plan`."
+    },
+    {
+      "say": "Manage engineering shopping list / commander bookmarks / surface waypoint",
+      "effect": "Calls `manage_engineering_shopping_list`, `manage_commander_bookmarks`, or `manage_surface_waypoint`."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Games -> Elite Dangerous -> Route Plotters",
+      "control": "Neutron Superhighway, Cargo Vector, Xeno-Survey, In-Game User Route, Fleet Carrier Router, Cartography Run (Road to Riches), Shadow Run, Mining Plotter, Construction Supply Plotter, and Custom Route."
+    },
+    {
+      "location": "Games -> Elite Dangerous -> Carrier Rosters",
+      "control": "Fleet Carrier Roster and Squadron Carrier Roster."
+    },
+    {
+      "location": "Hotkeys / Game Mode Plotter Controls",
+      "control": "Per-Game Plotter Next Hop keyboard hotkey and Controller/HOTAS binding (scoped to Game Mode with an active plotter)."
+    }
+  ],
+  "capabilities": [
+    "Bundled extension with custom HUD (`hud.html`), dashboard (`panel.html`), and phone companion panel (`companion.html`).",
+    "Includes ambient radio, BGS chatter, callouts, cargo classifier, EDDN sync, journal indexer, mining curated spots, mission/massacre trackers, pip manager, subsystem targeter, surface navigation, and underworld lookup.",
+    "Elite-only voice tools are only exposed when Game Mode is active for Elite Dangerous."
+  ],
+  "troubleshooting": [
+    "If Elite Dangerous tools don't appear, verify Game Mode is active and the Elite Dangerous profile is selected under Games.",
+    "If Plotter Next Hop hotkey does nothing, confirm a route is currently active in one of the plotters."
+  ],
+  "live_state_hooks": ["games", "hotkeys"]
+}

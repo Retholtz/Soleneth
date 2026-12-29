@@ -1,0 +1,72 @@
+{
+  "$schema": "./_schema.json",
+  "id": "floating_hud_and_hotkeys",
+  "title": "Floating Desktop HUD, View Tiers & Hotkeys",
+  "category": "desktop",
+  "aliases": [
+    "floating hud",
+    "overlay",
+    "hud mode",
+    "dot mode",
+    "mini mode",
+    "normal mode",
+    "max mode",
+    "media mode",
+    "hud colors",
+    "hotkeys",
+    "keybinds",
+    "ctrl space",
+    "cycle hud tab"
+  ],
+  "overview": "Soleneth provides a floating desktop HUD overlay with five view tiers (Dot, Mini, Normal, Max, and Media), customizable status colors, multi-monitor Dot placement, and global keyboard/controller/HOTAS hotkeys.",
+  "setup_steps": [
+    "Open Settings -> Floating HUD Overlay.",
+    "Pick Floating HUD Overlay Mode: Show On Minimize (recommended), Always On Top, or Disabled.",
+    "Choose your Default HUD Overlay View Tier (Dot, Mini, Normal, Max, or Media).",
+    "Optionally customize Dot Corner Position, Dot Target Monitor, Dot Indicator Size, and the 5 status colors.",
+    "Click the HUD Mode Switch Keybind or Cycle HUD Tab Keybind buttons to rebind global hotkeys."
+  ],
+  "verbal_controls": [
+    {
+      "say": "Switch HUD tabs while in Game Mode",
+      "effect": "Matches Per-Game HUD Tab Voice Commands configured under Games -> VR HUD -> HUD Tabs & Cycling Controls."
+    },
+    {
+      "say": "Adjust the VR HUD layout or preset",
+      "effect": "Calls `adjust_vr_hud` when mirrored in VR."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Settings -> Floating HUD Overlay",
+      "control": "Floating HUD Overlay Mode dropdown (Show On Minimize, Always On Top, Disabled) and Default HUD Overlay View Tier dropdown (Dot, Mini 220x52, Normal 480x240, Max 560x480, Media PiP dock)."
+    },
+    {
+      "location": "Settings -> Floating HUD Overlay",
+      "control": "Dot Corner Position (top_left, top_right, bottom_left, bottom_right), Dot Target Monitor (Auto or Monitor 1..N), and Dot Indicator Size slider (12–48 px, click-through)."
+    },
+    {
+      "location": "Settings -> Floating HUD Overlay",
+      "control": "HUD Status Colors color pickers for Standby, Listening, Thinking, Executing, and Speaking (with RESET COLORS button) — applies across Dot, Mini, Normal, and Max."
+    },
+    {
+      "location": "Settings -> Floating HUD Overlay",
+      "control": "HUD Mode Switch Keybind (default Ctrl+Space, cycles Dot -> Mini -> Normal -> Max -> Media globally) and Cycle HUD Tab Keybind (cycles Chat, Music/Video, Notes, and Game tabs globally)."
+    },
+    {
+      "location": "Games -> VR HUD -> HUD Tabs & Cycling Controls",
+      "control": "Cycle HUD Tab Keybind (synced with Settings), Cycle HUD Tab Controller / HOTAS Binding (Xbox or DirectInput stick/throttle), and Per-Game HUD Tab Voice Commands table."
+    }
+  ],
+  "capabilities": [
+    "Dot Mode is a click-through floating corner status indicator that never blocks mouse clicks in games or apps.",
+    "Mini Mode shows a compact utilitarian pill (220x52), Normal Mode shows a card dock (480x240), Max Mode shows a teleprompter transcript (560x480), and Media Mode shows a floating media/PiP dock.",
+    "Global hotkeys use a low-level Windows hook that passes keys through without swallowing game input.",
+    "Supports Xbox gamepads and DirectInput/HOTAS stick and throttle buttons for PTT, HUD tab cycling, and game plotter next-hop."
+  ],
+  "troubleshooting": [
+    "If Ctrl+Space conflicts with another app, click the HUD Mode Switch Keybind button in Settings -> Floating HUD Overlay and press a new combo, or click RESET to return to Ctrl+Space.",
+    "If the Dot appears on the wrong screen, switch Dot Target Monitor from Auto to the specific monitor number."
+  ],
+  "live_state_hooks": ["hud_settings", "hotkeys"]
+}

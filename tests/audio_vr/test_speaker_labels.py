@@ -67,6 +67,12 @@ class _DummyEngine:
     def _finish_tts_output(self):
         pass
 
+    def is_effective_game_mode_active(self):
+        return False
+
+    def is_ttrpg_session_active(self):
+        return False
+
 
 class TestSpeakerLabels(unittest.TestCase):
     def setUp(self):
@@ -165,6 +171,7 @@ class TestSpeakerLabels(unittest.TestCase):
     def test_approach_settlement_and_ambient_tick_labels(self):
         eng = _DummyEngine()
         tts = TTSManager(engine=eng, playback_callback=lambda c, sr: None)
+        tts._ensure_worker_started = lambda: None
         pcm = _make_pcm_sine()
         radio = AmbientRadioEngine(
             game_manager=self.gm,
@@ -204,6 +211,7 @@ class TestSpeakerLabels(unittest.TestCase):
     def test_owned_carrier_docked_tick_uses_fc_and_sc_channels(self):
         eng = _DummyEngine()
         tts = TTSManager(engine=eng, playback_callback=lambda c, sr: None)
+        tts._ensure_worker_started = lambda: None
         pcm = _make_pcm_sine()
         radio = AmbientRadioEngine(
             game_manager=self.gm,
@@ -229,6 +237,7 @@ class TestSpeakerLabels(unittest.TestCase):
         fc_tick = radio.trigger_ambient_tick("elite_dangerous_64", dispatch_async=False)
         self.assertEqual(fc_tick["channel"], "fleet_carrier")
         self.assertEqual(fc_tick["speaker_label"], "FC - Charon")
+        tts._queue.clear()
 
         # Docked on owned Squadron Carrier
         radio.handle_telemetry_event(
@@ -432,7 +441,7 @@ class TestSpeakerLabels(unittest.TestCase):
             "if self._kill_playback_flag or not self._get_tts_playback_lock().locked():"
         )
         needs_rot_idx = engine_src.find(
-            "if self.session_lifecycle.needs_rotation(duration_override=900.0, turns_override=24):"
+            "if self.session_lifecycle.needs_rotation(duration_override=900.0, turns_override=24"
         )
         self.assertGreater(turn_complete_idx, 0)
         self.assertGreater(clear_buf_guard_idx, turn_complete_idx)

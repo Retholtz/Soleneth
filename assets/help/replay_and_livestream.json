@@ -1,0 +1,57 @@
+{
+  "$schema": "./_schema.json",
+  "id": "replay_and_livestream",
+  "title": "Instant Replay Capture & Live Streaming Watchlist",
+  "category": "integrations",
+  "aliases": [
+    "instant replay",
+    "clip that",
+    "shadowplay",
+    "xbox game bar",
+    "obs",
+    "highlight clip",
+    "twitch",
+    "youtube live",
+    "livestream",
+    "stream watchlist",
+    "who is live"
+  ],
+  "overview": "Saves instant gameplay highlight clips via ShadowPlay, Xbox Game Bar, or OBS Studio WebSocket, and monitors Twitch Helix and YouTube Live channels with go-live alerts.",
+  "setup_steps": [
+    "For clips: open Accounts -> Instant Replay Capture (\"SOLENETH, CLIP THAT!\"), pick your backend (ShadowPlay, Xbox Game Bar, or OBS Studio), and enter OBS WebSocket host/port/password if using OBS.",
+    "For streams: open Accounts -> Live Streaming & Broadcaster Watchlist, configure Twitch/YouTube credentials or OAuth, and add channels to your watchlist."
+  ],
+  "verbal_controls": [
+    {
+      "say": "Clip that! / Save an instant replay",
+      "effect": "Calls `trigger_instant_replay` and speaks your configured confirmation phrase (default: 'Captured.')."
+    },
+    {
+      "say": "Who's live right now? / Is <streamer> live?",
+      "effect": "Calls `get_live_stream_status`."
+    },
+    {
+      "say": "Add <channel> to my stream watchlist / remove <channel> / list my watchlist",
+      "effect": "Calls `add_to_stream_watchlist`, `remove_from_stream_watchlist`, or `list_stream_watchlist`."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Accounts -> Instant Replay Capture (\"SOLENETH, CLIP THAT!\")",
+      "control": "Enable toggle, backend selector (ShadowPlay, Xbox Game Bar, OBS), OBS host/port/password fields, and spoken confirmation text."
+    },
+    {
+      "location": "Accounts -> Live Streaming & Broadcaster Watchlist",
+      "control": "Enable toggle, Twitch/YouTube API or OAuth setup, and watched broadcaster channel list."
+    }
+  ],
+  "capabilities": [
+    "Triggers instant replay buffers hands-free without leaving your game or VR headset.",
+    "Polls Twitch Helix and YouTube Live for watched channels and fires proactive go-live notifications."
+  ],
+  "troubleshooting": [
+    "If OBS clips fail, verify OBS Studio's WebSocket server is enabled and the host/port (default localhost:4455) and password match Accounts -> Instant Replay Capture.",
+    "If ShadowPlay/Game Bar clips do nothing, ensure the overlay's Instant Replay feature is turned on and its default hotkey matches."
+  ],
+  "live_state_hooks": ["integrations"]
+}

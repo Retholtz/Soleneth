@@ -1,0 +1,58 @@
+{
+  "$schema": "./_schema.json",
+  "id": "media_and_playback",
+  "title": "Universal Media Controller & Streaming Playback",
+  "category": "integrations",
+  "aliases": [
+    "music",
+    "media",
+    "spotify",
+    "youtube music",
+    "video",
+    "play song",
+    "pause",
+    "skip",
+    "next track",
+    "volume",
+    "pip",
+    "now playing",
+    "smtc"
+  ],
+  "overview": "Combines an in-app WebView2 media player with Windows System Media Transport Controls (SMTC) to control music and video playback hands-free across desktop apps and streaming services.",
+  "setup_steps": [
+    "Open Accounts -> Streaming Music & Video Accounts to link or configure your preferred media services.",
+    "Optionally switch the Floating HUD to Media Mode (via Settings or your HUD Mode Switch hotkey) for a compact floating player/PiP dock."
+  ],
+  "verbal_controls": [
+    {
+      "say": "What's playing right now?",
+      "effect": "Calls `get_current_playing_media`."
+    },
+    {
+      "say": "Pause / resume / next track / previous track / mute / volume",
+      "effect": "Calls `control_media_playback`."
+    },
+    {
+      "say": "Play <song/artist/genre> / watch <video>",
+      "effect": "Calls `play_music` or `watch_video` via the in-app media service."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Accounts -> Streaming Music & Video Accounts",
+      "control": "Configure streaming music and video accounts used by the in-app media player."
+    },
+    {
+      "location": "Floating HUD -> Media Mode",
+      "control": "Floating Media & PiP Dock (accessible via HUD Mode Switch hotkey, default Ctrl+Space)."
+    }
+  ],
+  "capabilities": [
+    "Controls any Windows SMTC-compatible app (Spotify, browsers, media players) as well as the built-in WebView2 player.",
+    "Coordinates with Audio Ducking so background media automatically dips when Soleneth speaks."
+  ],
+  "troubleshooting": [
+    "If no track is detected, make sure media playback is active in a Windows SMTC-compatible app or the in-app player, and confirm media controller integration is enabled."
+  ],
+  "live_state_hooks": ["integrations"]
+}

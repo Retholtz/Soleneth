@@ -1,0 +1,77 @@
+{
+  "$schema": "./_schema.json",
+  "id": "projects_and_documents",
+  "title": "Projects Workspace, Dossiers, Documents & Visuals",
+  "category": "projects",
+  "aliases": [
+    "projects",
+    "dossiers",
+    "research dossier",
+    "notebooklm",
+    "pdf",
+    "docx",
+    "pptx",
+    "xlsx",
+    "slides",
+    "presentation",
+    "google docs",
+    "google slides",
+    "paste to document",
+    "generate image",
+    "diagram",
+    "knowledge base",
+    "deliverable"
+  ],
+  "overview": "Dedicated workspace for long-running projects, document knowledge bases, NotebookLM integration, publication-grade research dossiers, DOCX/PDF/PPTX/XLSX compilation with visual QA, Google Workspace uploads, and inline explanatory images.",
+  "setup_steps": [
+    "Open the Projects tab and link or create a project under LINKED PROJECTS.",
+    "Add source documents or import URLs into the project knowledge base.",
+    "To allow inline diagrams/illustrations in desktop or project chat, enable chat images in Settings."
+  ],
+  "verbal_controls": [
+    {
+      "say": "Search my project docs / read <file> / patch <file> / import <url>",
+      "effect": "Calls `query_project_knowledge_base`, `read_project_document`, `search_project_file`, `patch_project_file`, or `import_project_url`."
+    },
+    {
+      "say": "Save this artifact / create a deliverable",
+      "effect": "Calls `save_project_artifact` or `create_project_deliverable`."
+    },
+    {
+      "say": "Write a comprehensive guide or research dossier",
+      "effect": "Delegates deep synthesis to Tier 3 via `delegate_heavy_task` (or exports existing brief summaries directly via `export_research_dossier`)."
+    },
+    {
+      "say": "Build a presentation / slide deck / handout bundle",
+      "effect": "Uses `extract_lecture_spec_from_dossier`, `revise_lecture_spec`, `compile_presentation_bundle`, `validate_document_artifacts`, and `run_visual_qa_check`."
+    },
+    {
+      "say": "Upload this deck or doc to Google Slides / Google Docs",
+      "effect": "Uses `upload_pptx_to_google_slides` or `upload_docx_to_google_docs` (and Sheets support when available)."
+    },
+    {
+      "say": "Paste this into my open document / draw a diagram explaining <concept>",
+      "effect": "Uses `paste_to_document` or `generate_explanatory_image` (when chat images are enabled)."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Projects tab -> LINKED PROJECTS",
+      "control": "Create, switch, and manage project workspaces and source files."
+    },
+    {
+      "location": "Dossiers tab",
+      "control": "Browse, open, and manage exported Markdown research dossiers and compiled artifacts."
+    }
+  ],
+  "capabilities": [
+    "Compiles Word (DOCX), PDF, PowerPoint (PPTX), and Excel (XLSX) deliverables with charts (matplotlib) and automated visual QA.",
+    "Supports NotebookLM Cloud RAG alongside local project document indexing.",
+    "Project Workspace mode focuses tools on project knowledge, deliverables, heavy delegation, memory, and `lookup_soleneth_help`."
+  ],
+  "troubleshooting": [
+    "If `generate_explanatory_image` isn't available, enable chat images in Settings.",
+    "Google Docs/Slides upload requires Google OAuth to be connected in Accounts / Settings."
+  ],
+  "live_state_hooks": ["projects", "active_mode"]
+}

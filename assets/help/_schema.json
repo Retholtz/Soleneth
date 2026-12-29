@@ -1,0 +1,118 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Soleneth Help Topic",
+  "description": "Structured, factual internal reference guide for a Soleneth subsystem. No canned voice summary—the LLM delivers answers naturally in its own voice grounded strictly in these facts and live state.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "title",
+    "category",
+    "aliases",
+    "overview",
+    "verbal_controls",
+    "manual_controls",
+    "capabilities"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+$",
+      "description": "Unique snake_case identifier for this topic."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 2,
+      "description": "Human-readable topic title."
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "overview",
+        "desktop",
+        "gaming",
+        "vr_hud",
+        "ttrpg",
+        "projects",
+        "voice_audio",
+        "integrations",
+        "memory_preferences",
+        "settings_system"
+      ]
+    },
+    "aliases": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 1,
+      "description": "Alternative names, synonyms, and phrases users might say."
+    },
+    "overview": {
+      "type": "string",
+      "minLength": 10,
+      "description": "Concise factual description of what this subsystem does."
+    },
+    "prerequisites": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "setup_steps": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "verbal_controls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["say", "effect"],
+        "properties": {
+          "say": { "type": "string" },
+          "effect": { "type": "string" }
+        }
+      }
+    },
+    "manual_controls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["location", "control"],
+        "properties": {
+          "location": { "type": "string" },
+          "control": { "type": "string" }
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "troubleshooting": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "live_state_hooks": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "hotkeys",
+          "vr_settings",
+          "vr_presets",
+          "hud_settings",
+          "audio_settings",
+          "active_mode",
+          "games",
+          "skills",
+          "projects",
+          "campaigns",
+          "integrations",
+          "whitelist"
+        ]
+      }
+    }
+  }
+}

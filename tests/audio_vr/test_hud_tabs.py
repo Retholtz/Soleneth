@@ -153,13 +153,15 @@ class TestHudTabsSystem(unittest.TestCase):
         hm._poll_controller_slots_once(None, None)
         self.assertEqual(len(tab_cycles), 1)
 
-        # Release, disable Game Mode, press again -> ignored cleanly
+        # Release, disable Game Mode, press again -> fires universally across desktop & games
         pressed_set.clear()
         hm._poll_controller_slots_once(None, None)
         gm_active[0] = False
         pressed_set.add("joy:1:5")
         hm._poll_controller_slots_once(None, None)
-        self.assertEqual(len(tab_cycles), 1)
+        # Held down -> should NOT re-fire on second tick
+        hm._poll_controller_slots_once(None, None)
+        self.assertEqual(len(tab_cycles), 2)
 
         # PTT still works independently when audio.mode == "ptt"
         pressed_set.clear()
@@ -180,7 +182,7 @@ class TestHudTabsSystem(unittest.TestCase):
         hm._poll_controller_slots_once(None, None)
         self.assertEqual(ptt_events, [("hold", True), ("hold", False)])
 
-        # Verify keyboard hook gating for hud_tab_cycle_vk (requires Game Mode active)
+        # Verify universal keyboard hook for hud_tab_cycle_vk (fires in both desktop and Game Mode)
         hm._running = True
         hm._check_modifiers = lambda mods: mods == ["Control"]
         kb = KBDLLHOOKSTRUCT(vkCode=0x09, scanCode=0, flags=0, time=0, dwExtraInfo=None)
@@ -189,12 +191,12 @@ class TestHudTabsSystem(unittest.TestCase):
             gm_active[0] = False
             hm._low_level_keyboard_proc(0, WM_KEYDOWN, ptr)
             hm._low_level_keyboard_proc(0, WM_KEYUP, ptr)
-            self.assertEqual(len(tab_cycles), 1)
+            self.assertEqual(len(tab_cycles), 3)
 
             gm_active[0] = True
             hm._low_level_keyboard_proc(0, WM_KEYDOWN, ptr)
             hm._low_level_keyboard_proc(0, WM_KEYUP, ptr)
-            self.assertEqual(len(tab_cycles), 2)
+            self.assertEqual(len(tab_cycles), 4)
 
         # Verify start() launches gamepad poller when joy:* or hud_tab_cycle_controller_binding is configured
         hm._running = False

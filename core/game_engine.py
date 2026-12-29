@@ -65,6 +65,7 @@ class GameEngine:
         "inspect_screen_context",
         "calibrate_hud_bars",
         "adjust_vr_hud",
+        "lookup_soleneth_help",
         "click_game_ui_element",
         "complete_game_ui_task",
         "run_game_key_sequence",

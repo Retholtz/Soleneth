@@ -1,0 +1,106 @@
+{
+  "$schema": "./_schema.json",
+  "id": "game_companion_and_modules",
+  "title": "Game Companion Mode, Macros, Triggers, Map Nav & Modules",
+  "category": "gaming",
+  "aliases": [
+    "game mode",
+    "game companion",
+    "co-pilot",
+    "copilot",
+    "linked games",
+    "game modules",
+    "game macros",
+    "key sequence",
+    "game triggers",
+    "stt lexicon",
+    "hud calibration",
+    "map navigation",
+    "3rd party companion apps",
+    "crew banter",
+    "voice roster"
+  ],
+  "overview": "Turns Soleneth into an in-game co-pilot with automatic game detection, telemetry hooks, multi-voice character rosters, persistent game memory, self-healing STT corrections, visual HUD bar calibration, map navigation, macros, event triggers, 3rd-party companion app tracking, and pluggable Game Modules.",
+  "prerequisites": [
+    "Add or link the game under the Games tab (or install a Game Module).",
+    "Run Soleneth as Administrator if DirectInput/keystroke injection needs to reach an elevated game."
+  ],
+  "setup_steps": [
+    "Open the Games tab and select or link your game under LINKED GAMES.",
+    "Adjust Game Settings & Co-Pilot Profile, Special Instructions, and Co-Pilot Voice & Character Rosters.",
+    "Optionally link 3rd-party helper tools (trainers, maps, telemetry apps) and private 3rd-party keybinds under the 3rd-Party sub-tab.",
+    "Optionally calibrate HUD bars or configure VR HUD overrides under the VR HUD sub-tab.",
+    "Launch the game — Soleneth detects it automatically — or say 'turn on game mode'."
+  ],
+  "verbal_controls": [
+    {
+      "say": "Turn on game mode / turn off game mode",
+      "effect": "Switches Game Companion Mode via `toggle_game_mode`."
+    },
+    {
+      "say": "Check my game status / telemetry / intel / player profile",
+      "effect": "Calls `get_current_game_telemetry`, `get_current_game_status`, `query_game_intel`, or `query_player_profile`."
+    },
+    {
+      "say": "Remember this observation / check my goals or scratchpad / search co-pilot log",
+      "effect": "Uses `recall_game_memory`, `record_copilot_observation`, `update_game_scratchpad`, `get_game_scratchpad`, or `search_copilot_log`."
+    },
+    {
+      "say": "When I say <wrong phrase>, I mean <correct term>",
+      "effect": "Adds a self-healing STT correction via `learn_stt_alias`."
+    },
+    {
+      "say": "Open the map / pan to <location> / place a marker / route to <bookmark>",
+      "effect": "Uses visual map navigation (`open_game_map`, `pan_and_mark_map_location`, `pan_game_map`, `place_map_marker`, `center_map_on_player`, `spot_and_guide_map_landmark`, `search_and_route_destination`, `route_to_map_bookmark`, `remember_game_poi`, `assist_game_navigation`)."
+    },
+    {
+      "say": "Save / list / delete / run a macro or key sequence",
+      "effect": "Uses `save_game_macro`, `list_game_macros`, `delete_game_macro`, or `run_game_key_sequence`."
+    },
+    {
+      "say": "Set up / list automatic event triggers",
+      "effect": "Uses `save_game_trigger` or `list_game_triggers`."
+    },
+    {
+      "say": "Run or save a game data script",
+      "effect": "Uses `execute_game_data_script`, `save_game_data_script`, `run_game_data_script`, or `list_game_data_scripts`."
+    },
+    {
+      "say": "Calibrate my HUD bars / click an in-game UI element / launch companion app",
+      "effect": "Uses `calibrate_hud_bars`, `click_game_ui_element`, `complete_game_ui_task`, or `launch_game_companion_app`."
+    }
+  ],
+  "manual_controls": [
+    {
+      "location": "Games tab -> Linked Games",
+      "control": "Add, select, and configure per-game profiles, Game Settings & Co-Pilot Profile, Special Instructions, Player Goals & Checklists, and Co-Pilot Intel & Log."
+    },
+    {
+      "location": "Games tab -> Co-Pilot Voice & Character Rosters",
+      "control": "Configure primary co-pilot voice/accent and multi-voice crew rosters (interactive crew banter is active in Modular pipeline mode)."
+    },
+    {
+      "location": "Games tab -> Game Memory & STT Lexicon",
+      "control": "Review persistent Game Memory & Player Preferences and manage Self-Healing Voice Corrections (STT Lexicon)."
+    },
+    {
+      "location": "Games tab -> 3rd-Party Apps & Keybinds",
+      "control": "Link 3rd-party companion apps (auto-track running status, launch alongside game, mute duplicate callouts) and manage private 3rd-party keybinds."
+    },
+    {
+      "location": "Games tab -> VR HUD",
+      "control": "Per-game VR overlay overrides, custom presets, telemetry auto-switch, Cycle HUD Tab keybind/controller binding, and HUD tab voice commands."
+    }
+  ],
+  "capabilities": [
+    "Filters active tools down to Game Mode tools (plus any matching Game Module extension tools and `lookup_soleneth_help`) for low-latency in-game voice response.",
+    "Supports pluggable Game Modules with custom telemetry providers, keybind scanners, HUD panels, companion web panels, sound catalogs, and extension tools.",
+    "Saves per-game macros, triggers, scratchpad goals, POI bookmarks, and self-healing STT aliases.",
+    "Tracks 3rd-party companion apps and can suppress duplicate callouts when an external helper is already running."
+  ],
+  "troubleshooting": [
+    "If simulated keypresses/macros do not register in a game, Windows UIPI may be blocking them — restart Soleneth as Administrator and confirm the game's binds match.",
+    "If voice recognition repeatedly mishears game jargon, tell Soleneth the correction so it records it via `learn_stt_alias`, or add it under Games -> STT Lexicon."
+  ],
+  "live_state_hooks": ["games", "active_mode", "hotkeys"]
+}

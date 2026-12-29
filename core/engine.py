@@ -77,6 +77,8 @@ from core.tts_manager import (
     TTSManager,
 )
 from tools.vault_tools import register_vault_tools
+from core.help_knowledge_base import HelpKnowledgeBase, PROMPT_DIRECTIVE_START
+from tools.help_tools import register_help_tools
 from ui.notifications import NotificationDispatcher
 
 logger = get_logger("Engine")
@@ -1548,6 +1550,10 @@ class SolenethEngine:
         # Character Vault & Cross-Genre Branching Engine
         self.vault_service = CharacterVaultService()
         register_vault_tools(self.dispatcher, self.vault_service, lambda: self._get_current_campaign_genre())
+
+        # Internal Capability & Self-Help Knowledge Base (JSON + in-memory SQLite FTS5)
+        self.help_kb = HelpKnowledgeBase()
+        register_help_tools(self.dispatcher, engine=self, knowledge_base=self.help_kb)
 
         # Check Windows Administrator privilege for gaming input reliability
         from tools.os_controls import is_running_as_admin
@@ -9194,6 +9200,30 @@ class SolenethEngine:
             if "generate_explanatory_image" not in base_inst:
                 base_inst = base_inst.rstrip() + "\n\n" + img_directive + "\n"
 
+        # Inject compact capability routing map across ALL modes so the assistant knows
+        # it can answer self-help/setup/control questions via lookup_soleneth_help.
+        help_kb = getattr(self, "help_kb", None)
+        if help_kb is not None and PROMPT_DIRECTIVE_START not in base_inst:
+            try:
+                if self.is_ttrpg_session_active():
+                    help_mode = "ttrpg"
+                elif self.is_effective_game_mode_active():
+                    help_mode = "game"
+                elif self.get_active_domain() == "project":
+                    help_mode = "project"
+                else:
+                    help_mode = "general"
+                agent_name = (
+                    (cfg.get("ui", {}) if isinstance(cfg, dict) else {}).get("agent_name")
+                    or api_cfg.get("agent_name")
+                    or "Soleneth"
+                )
+                cap_directive = help_kb.get_prompt_capability_index(agent_name=agent_name, mode=help_mode)
+                if cap_directive:
+                    base_inst = base_inst.rstrip() + "\n\n" + cap_directive + "\n"
+            except Exception as e:
+                logger.debug(f"[ENGINE] Capability help directive injection skipped: {e}")
+
         accent = api_cfg.get("voice_accent") or cfg.get("voice_accent") or "default"
         _, roster_primary_accent = self._resolve_active_game_primary_voice()
         if roster_primary_accent:
@@ -9251,6 +9281,7 @@ class SolenethEngine:
                 "play_ambient_audio",
                 "stop_ambient_audio",
                 "set_ambient_volume",
+                "lookup_soleneth_help",
             }
             return [d for d in declarations if d.get("name") in ttrpg_allowed]
 
@@ -9285,6 +9316,7 @@ class SolenethEngine:
                 "query_user_memory",
                 "get_user_profile",
                 "search_past_sessions",
+                "lookup_soleneth_help",
             }
             if chat_images_enabled:
                 project_allowed.add("generate_explanatory_image")
