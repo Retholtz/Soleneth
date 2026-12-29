@@ -1048,5 +1048,251 @@ class TestUniversalMediaControlsAndGuideEngine(unittest.TestCase):
         self.assertEqual(r_fb["url"], "https://music.youtube.com/watch?v=abc123def45")
 
 
+class TestCompanionMediaTabIntegration(unittest.TestCase):
+    def test_companion_server_version_and_allowed_actions(self):
+        from core.companion_server import COMPANION_UI_VERSION, ALLOWED_ACTIONS
+
+        self.assertEqual(COMPANION_UI_VERSION, 23)
+        self.assertIn("media_control", ALLOWED_ACTIONS)
+        self.assertIn("media_refresh", ALLOWED_ACTIONS)
+        self.assertIn("cycle_hud_mode", ALLOWED_ACTIONS)
+        self.assertIn("cycle_hud_tab", ALLOWED_ACTIONS)
+
+    def test_companion_tabs_use_chat_label_and_keep_hud_id(self):
+        from core.game_manager import GameManager
+        from core.gui_bridge import GuiBridge
+
+        gm = GameManager.__new__(GameManager)
+        gm.data = {"active_profile": "", "profiles": {}}
+        gm_tabs = gm.get_companion_tabs("")
+        self.assertEqual(gm_tabs[0]["id"], "hud")
+        self.assertEqual(gm_tabs[0]["label"], "Chat")
+
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge._get_companion_mode = lambda: "chat"
+        chat_tabs = bridge._get_companion_tabs_for_game("")
+        self.assertEqual(chat_tabs[0]["id"], "hud")
+        self.assertEqual(chat_tabs[0]["label"], "Chat")
+
+        bridge._get_companion_mode = lambda: "ttrpg"
+        ttrpg_tabs = bridge._get_companion_tabs_for_game("")
+        self.assertEqual(ttrpg_tabs[0]["id"], "hud")
+        self.assertEqual(ttrpg_tabs[0]["label"], "Chat")
+
+        preview_tabs = bridge._get_preview_companion_tabs("")
+        self.assertEqual(preview_tabs[0]["id"], "hud")
+        self.assertEqual(preview_tabs[0]["label"], "Chat")
+
+    def test_companion_snapshot_broadcast_and_media_actions(self):
+        from types import SimpleNamespace
+        from core.gui_bridge import GuiBridge
+
+        bridge = GuiBridge.__new__(GuiBridge)
+        sample_state = {
+            "active": True,
+            "tab_kind": "video",
+            "title": "Test Video",
+            "artist": "Test Channel",
+            "playback_status": "Playing",
+            "service_key": "youtube",
+            "volume": 65,
+            "source": "in_app",
+        }
+        bridge.get_hud_media_state = lambda broadcast_if_changed=True: dict(sample_state)
+        bridge._build_companion_active_game = lambda: {"mode": "chat", "game_id": "", "is_running": False}
+        bridge._get_companion_tabs_for_game = lambda gid: [{"id": "hud", "label": "Chat", "icon": "💬", "widget": "hud", "source": "live_hud"}]
+        bridge._companion_server = SimpleNamespace(_preview_module_id="", is_running=True, broadcast=MagicMock())
+        bridge.game_mgr = None
+        bridge._companion_recent_transcript = []
+        bridge._build_companion_tab_data = lambda *a, **kw: {}
+        bridge._sanitize_companion_telemetry = lambda *a, **kw: {"telemetry": {}, "flags": {}, "status": "standby"}
+        bridge._attach_companion_ed_system_intel = lambda *a, **kw: None
+        bridge._get_companion_panel_meta = lambda *a, **kw: {"has_panel": False, "game_id": "", "panel_label": "Bridge"}
+        bridge._get_companion_ui_prefs = lambda: {}
+        bridge._build_companion_context = lambda: {"mode": "chat"}
+        bridge._companion_last_status = {"state": "standby", "message": ""}
+
+        snap = bridge._build_companion_snapshot()
+        self.assertEqual(snap["media_state"]["title"], "Test Video")
+        self.assertEqual(snap["media_state"]["tab_kind"], "video")
+
+        # _on_engine_event forwards media_state_updated to companion server
+        bridge._js_event_queue = MagicMock()
+        bridge._ensure_js_dispatcher = lambda: None
+        bridge._on_engine_event("media_state_updated", {"state": sample_state})
+        bridge._companion_server.broadcast.assert_called_with("media_state_updated", {"state": sample_state})
+
+        # _handle_companion_action media_control routes valid commands and rejects invalid ones
+        calls = []
+        bridge.hud_media_action = lambda act, pl=None: (calls.append((act, pl)), {"success": True, "state": sample_state})[1]
+        self.assertTrue(bridge._handle_companion_action("media_refresh", {})["ok"])
+        for cmd, payload, expected_act in [
+            ("toggle", {}, "toggle"),
+            ("seek_forward", {"seconds": 30}, "seek_forward:30"),
+            ("set_volume", {"volume": 120}, "set_volume"),
+            ("show_pip", {}, "show_pip"),
+            ("show_media_full", {}, "show_media_full"),
+            ("exit_media_mode", {}, "exit_media_mode"),
+            ("stop", {}, "stop"),
+        ]:
+            r = bridge._handle_companion_action("media_control", {"command": cmd, **payload})
+            self.assertTrue(r["ok"], f"Expected ok for {cmd}")
+            self.assertEqual(calls[-1][0], expected_act)
+        self.assertEqual(calls[2][1]["volume"], 100)  # clamped
+
+        bad = bridge._handle_companion_action("media_control", {"command": "rm_rf"})
+        self.assertFalse(bad["ok"])
+
+    def test_companion_static_assets_wired_for_dynamic_media_tab(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        html = (root / "ui" / "static" / "companion.html").read_text(encoding="utf-8")
+        js = (root / "ui" / "static" / "companion.js").read_text(encoding="utf-8")
+        css = (root / "ui" / "static" / "companion.css").read_text(encoding="utf-8")
+
+        self.assertIn("pane-widget-media", html)
+        self.assertIn("companion.css?v=23", html)
+        self.assertIn("companion.js?v=23", html)
+        self.assertIn("compMediaCycleHudBtn", html)
+        self.assertIn("compMediaCycleTabBtn", html)
+        self.assertLess(html.index("compMediaCycleHudBtn"), html.index("compMediaCycleTabBtn"))
+        self.assertIn("CLIENT_UI_VERSION = 23", js)
+        self.assertIn("cycle_hud_mode", js)
+        self.assertIn("label: 'Chat'", js)
+        self.assertIn("media: 'pane-widget-media'", js)
+        self.assertIn("isVideo ? 'Video' : 'Music'", js)
+        self.assertIn("media_state_updated", js)
+        self.assertIn("cycle_hud_tab", js)
+        self.assertIn(".comp-media-card", css)
+        self.assertIn(".comp-media-span-2", css)
+
+        overlay_html = (root / "ui" / "static" / "overlay.html").read_text(encoding="utf-8")
+        self.assertIn("hudMediaSeekBackBtn", overlay_html)
+        self.assertIn("hudMediaSeekFwdBtn", overlay_html)
+        self.assertIn("hud-media-controls-row", overlay_html)
+        rows = overlay_html.split('class="hud-media-controls-row"')
+        self.assertGreaterEqual(len(rows), 3)
+        row1, row2 = rows[1], rows[2]
+        self.assertIn("hudMediaPrevBtn", row1)
+        self.assertIn("hudMediaPlayPauseBtn", row1)
+        self.assertIn("hudMediaNextBtn", row1)
+        self.assertIn("hudMediaLikeBtn", row1)
+        self.assertIn("👍 Like", row1)
+        self.assertIn("hudMediaStopBtn", row1)
+        self.assertLess(row1.index("hudMediaNextBtn"), row1.index("hudMediaLikeBtn"))
+        self.assertLess(row1.index("hudMediaLikeBtn"), row1.index("hudMediaStopBtn"))
+        self.assertIn("hudMediaSeekBackBtn", row2)
+        self.assertIn("hudMediaSeekFwdBtn", row2)
+        self.assertIn("hudMediaPipBtn", row2)
+        self.assertIn("hudMediaFullBtn", row2)
+
+    def test_async_coro_safe_from_running_loop_and_cycle_hud_tab_action(self):
+        import asyncio
+        from core.gui_bridge import GuiBridge
+
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge._loop = None
+
+        async def _sample():
+            return 42
+
+        async def _inside_loop():
+            return bridge._run_async_coro(_sample(), timeout=3.0)
+
+        self.assertEqual(asyncio.run(_inside_loop()), 42)
+
+        emitted = []
+        bridge._on_engine_event = lambda ev, pl: emitted.append((ev, pl))
+        bridge.cycle_hud_mode = lambda: "max"
+        rm = bridge._handle_companion_action("cycle_hud_mode", {})
+        self.assertTrue(rm["ok"])
+        self.assertEqual(rm["mode"], "max")
+        r = bridge._handle_companion_action("cycle_hud_tab", {})
+        self.assertTrue(r["ok"])
+        self.assertEqual(emitted, [("hud_cycle_tab", {})])
+
+    def test_volume_guard_and_next_prev_smtc_fallback(self):
+        settings = copy.deepcopy(DEFAULT_SETTINGS)
+        in_app = InAppMediaService(settings=settings)
+        js_calls = []
+        in_app._eval_js = lambda script, timeout=3.0: (js_calls.append(script), False)[1]
+        in_app._active = True
+        in_app._active_service = "youtube_music"
+
+        # set_volume marks _user_set_volume and installs volume lock guard + movie_player sync
+        self.assertEqual(in_app.set_volume(35), 35)
+        self.assertTrue(in_app._user_set_volume)
+        self.assertTrue(any("__solenethMediaVol" in s and "__solenethVolGuardInstalled" in s and "setVolume" in s for s in js_calls))
+
+        # next / previous return False when no button found (so SMTC/media-key fallback triggers)
+        ok_next, _ = in_app.control("next")
+        ok_prev, _ = in_app.control("previous")
+        self.assertFalse(ok_next)
+        self.assertFalse(ok_prev)
+
+        # next returns True when click succeeds
+        in_app._eval_js = lambda script, timeout=3.0: True
+        with patch("time.sleep"), patch.object(in_app, "_emit_state"):
+            ok_next_hit, _ = in_app.control("next")
+        self.assertTrue(ok_next_hit)
+
+        # Full Media Mode: when DOM click does not advance the track, falls back to #movie_player.nextVideo()
+        scripts = []
+        responses = iter([
+            '{"title": "Song A", "url": "https://music.youtube.com/watch?v=1", "time": 20}',  # before
+            '{"clicked": true, "method": "dom_visible:.next-button"}',  # click
+            '{"title": "Song A", "url": "https://music.youtube.com/watch?v=1", "time": 20}',  # unchanged after click
+            '{"clicked": true, "method": "movie_player.nextVideo"}',  # api fallback
+        ])
+        def _seq_eval(script, timeout=3.0):
+            scripts.append(script)
+            try:
+                return next(responses)
+            except StopIteration:
+                return None
+
+        in_app._media_submode = "full"
+        in_app._eval_js = _seq_eval
+        with patch("time.sleep"), patch.object(in_app, "_emit_state"):
+            ok_fb, _ = in_app.control("next")
+        self.assertTrue(ok_fb)
+        self.assertTrue(any("nextVideo" in s for s in scripts))
+
+    def test_tray_menu_includes_media_mode_and_set_mode_is_tray_safe(self):
+        from pathlib import Path
+        from core.gui_bridge import GuiBridge
+
+        root = Path(__file__).resolve().parents[1]
+        tray_src = (root / "ui" / "tray.py").read_text(encoding="utf-8")
+        self.assertIn('pystray.MenuItem("Media Mode (Player / Hub)"', tray_src)
+        self.assertIn('on_set_hud_mode("media")', tray_src)
+
+        bridge = GuiBridge.__new__(GuiBridge)
+        bridge._current_hud_mode = "normal"
+        bridge._overlay_visible = False
+        bridge._overlay_window = None
+        bridge._hud_bridge = None
+        bridge._config_lock = __import__("threading").RLock()
+        bridge._config = {"ui": {"hud_mode": "normal"}, "hud_mode": "normal"}
+        bridge._config_path = ""
+        bridge.on_hud_mode_changed = lambda m: None
+        bridge._on_engine_event = lambda ev, payload: None
+        fake_in_app = MagicMock()
+        fake_in_app.has_media_session.return_value = False
+        fake_in_app._hub_view = False
+        fake_in_app._media_submode = "pip"
+        bridge._get_in_app_media_service = lambda: fake_in_app
+
+        res = bridge.set_mode("media", persist=True)
+        self.assertTrue(res["success"])
+        self.assertEqual(res["mode"], "media")
+        self.assertTrue(fake_in_app._hub_view)
+        self.assertEqual(fake_in_app._media_submode, "full")
+        # Startup HUD tier must NOT be overwritten by "media"
+        self.assertEqual(bridge._config["ui"]["hud_mode"], "normal")
+        self.assertEqual(bridge._pre_media_hud_mode, "normal")
+
+
 if __name__ == "__main__":
     unittest.main()

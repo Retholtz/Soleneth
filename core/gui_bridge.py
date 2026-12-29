@@ -822,19 +822,48 @@ class GuiBridge:
         self._emit_media_hub_update()
         return res
 
-    def get_hud_media_state(self) -> dict:
+    def get_hud_media_state(self, broadcast_if_changed: bool = True) -> dict:
         media_svc = self._get_media_controller_service()
+        res: dict = {"active": False}
         if media_svc is None:
             in_app = self._get_in_app_media_service()
             if in_app is not None and in_app.is_active():
                 st = in_app.get_now_playing_state()
-                return st if st else {"active": False}
-            return {"active": False}
+                res = st if isinstance(st, dict) else {"active": False}
+        else:
+            try:
+                raw = self._run_async_coro(media_svc.get_hud_media_state(), timeout=4.0)
+                res = raw if isinstance(raw, dict) else {"active": False}
+            except Exception:
+                res = {"active": False}
+
         try:
-            res = self._run_async_coro(media_svc.get_hud_media_state(), timeout=4.0)
-            return res if isinstance(res, dict) else {"active": False}
+            sig = (
+                bool(res.get("active")),
+                str(res.get("title") or ""),
+                str(res.get("artist") or ""),
+                str(res.get("playback_status") or ""),
+                str(res.get("tab_kind") or ""),
+                str(res.get("service_key") or ""),
+                res.get("volume"),
+                bool(res.get("liked")),
+                bool(res.get("is_pip")),
+                str(res.get("media_submode") or ""),
+                len(str(res.get("artwork_url") or "")),
+            )
+            prev_sig = getattr(self, "_last_companion_media_sig", None)
+            if sig != prev_sig:
+                self._last_companion_media_sig = sig
+                if broadcast_if_changed and (prev_sig is not None or bool(res.get("active"))):
+                    if hasattr(self, "_on_engine_event"):
+                        self._on_engine_event("media_state_updated", {"state": res})
+                    else:
+                        srv = getattr(self, "_companion_server", None)
+                        if srv is not None and getattr(srv, "is_running", False):
+                            srv.broadcast("media_state_updated", {"state": res})
         except Exception:
-            return {"active": False}
+            pass
+        return res
 
     def hud_media_action(self, action: str, payload: Optional[dict] = None) -> dict:
         act = str(action or "").strip().lower()
@@ -849,16 +878,23 @@ class GuiBridge:
                 pct = 80
             source = str(pl.get("source") or "").strip().lower()
             app_id = str(pl.get("source_app_id") or "").strip()
+            applied_pct: Optional[int] = None
             if source == "in_app" and in_app is not None:
-                applied = in_app.set_volume(pct)
-                return {"success": True, "volume": applied}
-            if media_svc is not None and app_id:
+                applied_pct = in_app.set_volume(pct)
+            elif media_svc is not None and app_id:
                 ok = media_svc.set_external_app_volume(app_id, pct)
-                return {"success": ok, "volume": pct}
-            if in_app is not None and in_app.is_active():
-                applied = in_app.set_volume(pct)
-                return {"success": True, "volume": applied}
-            return {"success": False, "error": "No controllable audio session found."}
+                if ok:
+                    applied_pct = pct
+            elif in_app is not None and in_app.is_active():
+                applied_pct = in_app.set_volume(pct)
+            if applied_pct is None:
+                return {"success": False, "error": "No controllable audio session found."}
+            state = self.get_hud_media_state()
+            if isinstance(state, dict) and state.get("active"):
+                state = dict(state)
+                state["volume"] = applied_pct
+            self._on_engine_event("media_state_updated", {"state": state})
+            return {"success": True, "volume": applied_pct, "state": state}
 
         if media_svc is not None:
             try:
@@ -1039,7 +1075,36 @@ class GuiBridge:
                         except Exception:
                             pass
 
-        return asyncio.run(_runner())
+        return self._run_coro_in_fresh_loop(_runner(), timeout=timeout)
+
+    def _run_coro_in_fresh_loop(self, coro, timeout: float = 30.0):
+        """Runs a coroutine in a fresh asyncio event loop, hopping to a worker thread if the caller is already inside a running loop."""
+        try:
+            asyncio.get_running_loop()
+            in_running_loop = True
+        except RuntimeError:
+            in_running_loop = False
+
+        if not in_running_loop:
+            return asyncio.run(coro)
+
+        result_box: Dict[str, Any] = {}
+        err_box: Dict[str, BaseException] = {}
+
+        def _worker():
+            try:
+                result_box["value"] = asyncio.run(coro)
+            except BaseException as exc:
+                err_box["exc"] = exc
+
+        t = threading.Thread(target=_worker, daemon=True, name="Soleneth-AsyncCoroWorker")
+        t.start()
+        t.join(timeout=timeout)
+        if t.is_alive():
+            raise TimeoutError(f"Async operation timed out after {timeout}s.")
+        if "exc" in err_box:
+            raise err_box["exc"]
+        return result_box.get("value")
 
     def _on_engine_event(self, event_type: str, data: dict):
 
@@ -1174,9 +1239,10 @@ class GuiBridge:
                         self._companion_server.notify_game_closed(gid)
                 self._sync_plotter_next_hop_hotkey(gid if data.get("is_running") else "")
 
-            if event_type in ("game_telemetry_update", "ed_plotter_update", "project_update", "panel_switch_tab"):
-                if getattr(self, "_companion_server", None) is not None:
-                    self._companion_server.broadcast(event_type, data if isinstance(data, dict) else {})
+            if event_type in ("game_telemetry_update", "ed_plotter_update", "project_update", "panel_switch_tab", "media_state_updated"):
+                srv_ev = getattr(self, "_companion_server", None)
+                if srv_ev is not None and (event_type != "media_state_updated" or getattr(srv_ev, "is_running", False)):
+                    srv_ev.broadcast(event_type, data if isinstance(data, dict) else {})
 
             if event_type == "chatter_settings_updated":
                 srv = getattr(self, "_companion_server", None)
@@ -4771,9 +4837,18 @@ class GuiBridge:
         if mode == "media" and prev_mode != "media" and prev_mode in ("dot", "mini", "normal", "max"):
             self._pre_media_hud_mode = prev_mode
 
+        if mode == "media":
+            in_app_media = self._get_in_app_media_service() if hasattr(self, "_get_in_app_media_service") else None
+            if in_app_media is not None and not in_app_media.has_media_session():
+                try:
+                    in_app_media._hub_view = True
+                    in_app_media._media_submode = "full"
+                except Exception:
+                    pass
+
         self._current_hud_mode = mode
 
-        if persist:
+        if persist and mode != "media":
             with self._config_lock:
 
                 self._config.setdefault("ui", {})["hud_mode"] = mode
@@ -14516,12 +14591,38 @@ class GuiBridge:
     # Phone / Tablet LAN Companion Deck
     # =========================================================================
 
+    def _start_companion_media_watcher(self) -> None:
+        """Starts a lightweight background watcher that pushes media start/track/stop updates to connected phones and HUD."""
+        if getattr(self, "_companion_media_watcher_started", False):
+            return
+        self._companion_media_watcher_started = True
+
+        def _watch_loop():
+            while True:
+                time.sleep(2.0)
+                try:
+                    srv = getattr(self, "_companion_server", None)
+                    has_phone = bool(
+                        srv is not None
+                        and getattr(srv, "is_running", False)
+                        and getattr(srv, "connected_count", 0) > 0
+                    )
+                    in_app = self._get_in_app_media_service() if hasattr(self, "_get_in_app_media_service") else None
+                    has_in_app = bool(in_app is not None and in_app.has_media_session())
+                    if has_phone or has_in_app:
+                        self.get_hud_media_state(broadcast_if_changed=True)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_watch_loop, daemon=True, name="Soleneth-CompanionMediaWatcher").start()
+
     def _init_companion_deck(self) -> None:
         """Initializes the optional LAN Companion Server and hooks live telemetry/project events."""
         self._companion_recent_transcript = collections.deque(maxlen=20)
         self._companion_last_status = {"state": "standby", "message": ""}
         self._companion_last_error: Optional[str] = None
         self._companion_pending_totp_secret: Optional[str] = None
+        self._start_companion_media_watcher()
 
         from core.paths import user_data_path
         from security.token_vault import OAuthTokenVault, DEFAULT_VAULT_PATH
@@ -14715,7 +14816,7 @@ class GuiBridge:
 
     def _get_companion_tabs_for_game(self, game_id: Optional[str] = None) -> List[Dict[str, Any]]:
         mode = self._get_companion_mode()
-        hud_tab = {"id": "hud", "label": "HUD", "icon": "🎙️", "widget": "hud", "source": "live_hud"}
+        hud_tab = {"id": "hud", "label": "Chat", "icon": "💬", "widget": "hud", "source": "live_hud"}
 
         if mode == "chat":
             return [
@@ -14786,7 +14887,7 @@ class GuiBridge:
         return tab_data
 
     def _get_preview_companion_tabs(self, game_id: str) -> List[Dict[str, Any]]:
-        hud_tab = {"id": "hud", "label": "HUD", "icon": "🎙️", "widget": "hud", "source": "live_hud"}
+        hud_tab = {"id": "hud", "label": "Chat", "icon": "💬", "widget": "hud", "source": "live_hud"}
         gid = str(game_id or "").strip()
         if not gid:
             return [hud_tab]
@@ -15458,6 +15559,11 @@ class GuiBridge:
         if active_game.get("mode") in ("game", "game_preview"):
             self._attach_companion_extension_telemetry(san, gid)
 
+        try:
+            media_state = self.get_hud_media_state(broadcast_if_changed=False)
+        except Exception:
+            media_state = {"active": False}
+
         from core.companion_server import COMPANION_UI_VERSION
         return {
             "ui_version": COMPANION_UI_VERSION,
@@ -15468,6 +15574,7 @@ class GuiBridge:
             "companion_tabs": companion_tabs,
             "companion_panel": self._get_companion_panel_meta(gid, mode=str(active_game.get("mode") or "")),
             "tab_data": tab_data,
+            "media_state": media_state,
             "game_telemetry": san["telemetry"],
             "game_flags": san["flags"],
             "game_status": san["status"],
@@ -16523,6 +16630,65 @@ class GuiBridge:
         mark_companion_activity(35.0)
         if action == "refresh_snapshot":
             return {"ok": True, "snapshot": self._build_companion_snapshot()}
+
+        if action == "cycle_hud_mode":
+            next_mode = self.cycle_hud_mode() if hasattr(self, "cycle_hud_mode") else "normal"
+            return {"ok": True, "mode": next_mode, "message": f"Switched HUD to {next_mode} mode."}
+
+        if action == "cycle_hud_tab":
+            if hasattr(self, "_on_engine_event"):
+                self._on_engine_event("hud_cycle_tab", {})
+            return {"ok": True, "message": "Cycled desktop HUD tab."}
+
+        if action == "media_refresh":
+            return {"ok": True, "media_state": self.get_hud_media_state()}
+
+        if action == "media_control":
+            cmd = str(payload.get("command") or payload.get("action") or "").strip().lower()
+            allowed_media_cmds = {
+                "play", "pause", "toggle", "next", "previous", "stop", "close",
+                "like", "restart", "seek_back", "seek_forward",
+                "mute", "unmute", "volume_up", "volume_down", "set_volume",
+                "show_pip", "show_media_full", "exit_media_mode", "hide_pip", "toggle_pip", "show_hub",
+            }
+            if cmd not in allowed_media_cmds:
+                return {"ok": False, "error": f"Unsupported media command '{cmd}'."}
+            if cmd in ("seek_back", "seek_forward"):
+                try:
+                    secs = max(1, min(300, int(payload.get("seconds", 15))))
+                except Exception:
+                    secs = 15
+                res = self.hud_media_action(f"{cmd}:{secs}", payload)
+            elif cmd == "set_volume":
+                try:
+                    pct = max(0, min(100, int(payload.get("volume", 80))))
+                except Exception:
+                    pct = 80
+                res = self.hud_media_action("set_volume", {**payload, "volume": pct})
+            else:
+                res = self.hud_media_action(cmd, payload)
+                if cmd in ("next", "previous"):
+                    def _delayed_media_refresh():
+                        try:
+                            time.sleep(0.9)
+                            self.get_hud_media_state(broadcast_if_changed=True)
+                        except Exception:
+                            pass
+                    threading.Thread(
+                        target=_delayed_media_refresh,
+                        daemon=True,
+                        name="Soleneth-MediaSkipRefresh",
+                    ).start()
+            res_dict = res if isinstance(res, dict) else {"success": False}
+            logger.info(
+                f"[COMPANION MEDIA] cmd={cmd} -> ok={res_dict.get('success')} "
+                f"msg={res_dict.get('message') or res_dict.get('error') or ''}"
+            )
+            return {
+                "ok": bool(res_dict.get("success")),
+                "media_state": res_dict.get("state") or self.get_hud_media_state(),
+                **res_dict,
+            }
 
         if action == "sync_document_to_drive":
             category = str(payload.get("category") or "dossiers").strip()

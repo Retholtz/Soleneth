@@ -119,6 +119,7 @@ class SystemTrayManager:
                     pystray.MenuItem("Mini Mode (Pill)", lambda icon, item: self.on_set_hud_mode("mini") if self.on_set_hud_mode else None),
                     pystray.MenuItem("Normal Mode (Card)", lambda icon, item: self.on_set_hud_mode("normal") if self.on_set_hud_mode else None),
                     pystray.MenuItem("Max Mode (Transcript)", lambda icon, item: self.on_set_hud_mode("max") if self.on_set_hud_mode else None),
+                    pystray.MenuItem("Media Mode (Player / Hub)", lambda icon, item: self.on_set_hud_mode("media") if self.on_set_hud_mode else None),
                     pystray.Menu.SEPARATOR,
                     pystray.MenuItem("Cycle HUD Mode (Ctrl+Space)", lambda icon, item: self.on_cycle_hud_mode() if self.on_cycle_hud_mode else None),
                 )

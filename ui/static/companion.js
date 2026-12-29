@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const CLIENT_UI_VERSION = 18;
+  const CLIENT_UI_VERSION = 23;
   const THEME_STORAGE_KEY = 'soleneth_companion_theme_pref';
 
   const COMPANION_PANEL_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; connect-src \'none\';">';
@@ -40,14 +40,15 @@
 
   const UNIVERSAL_HUD_TAB = {
     id: 'hud',
-    label: 'HUD',
-    icon: '🎙️',
+    label: 'Chat',
+    icon: '💬',
     widget: 'hud',
     source: 'live_hud',
   };
 
   const WIDGET_PANES = {
     hud: 'pane-hud',
+    media: 'pane-widget-media',
     custom_panel: 'pane-widget-custom-panel',
     controls: 'pane-widget-controls',
     documents: 'pane-widget-documents',
@@ -68,6 +69,10 @@
     snapshot: null,
     activeGame: null,
     companionTabs: [UNIVERSAL_HUD_TAB],
+    baseCompanionTabs: [UNIVERSAL_HUD_TAB],
+    mediaState: { active: false, tab_kind: 'music' },
+    mediaVolDragging: false,
+    mediaVolDebounce: null,
     tabData: {},
     activeTabId: 'hud',
     uiMode: 'chat',
@@ -423,7 +428,7 @@
   }, { passive: true });
 
   // Dynamic Tab Bar Rendering
-  function syncBottomTabBarVisibility() {
+  function getCompanionModeFlags() {
     const ctxMode = String(
       (state.context && state.context.mode) || (state.activeGame && state.activeGame.mode) || 'chat'
     ).toLowerCase();
@@ -438,14 +443,48 @@
       Boolean(state.context && state.context.preview_mode) ||
       hasCustomPanel;
     const docsVisible = isPaneActive('pane-widget-documents');
-    const hideInPlainChat = !isGameOrPreview && ctxMode === 'chat' && state.uiMode === 'chat' && !docsVisible;
+    const mediaActive = Boolean(state.mediaState && state.mediaState.active);
+    return { ctxMode, isGameOrPreview, docsVisible, mediaActive };
+  }
+
+  function rebuildEffectiveCompanionTabs() {
+    const { ctxMode, isGameOrPreview, docsVisible, mediaActive } = getCompanionModeFlags();
+    let tabs = Array.isArray(state.baseCompanionTabs) && state.baseCompanionTabs.length
+      ? [...state.baseCompanionTabs]
+      : [UNIVERSAL_HUD_TAB];
+    if (!isGameOrPreview && ctxMode === 'chat' && state.uiMode === 'chat' && !docsVisible) {
+      tabs = tabs.filter((t) => t && t.id !== 'documents' && t.widget !== 'documents');
+    }
+    if (mediaActive) {
+      const isVideo = String((state.mediaState && state.mediaState.tab_kind) || 'music').toLowerCase() === 'video';
+      tabs = [
+        ...tabs.filter((t) => t && t.id !== 'media'),
+        {
+          id: 'media',
+          label: isVideo ? 'Video' : 'Music',
+          icon: isVideo ? '📺' : '🎵',
+          widget: 'media',
+          source: 'live_media',
+        },
+      ];
+    }
+    state.companionTabs = tabs;
+    return tabs;
+  }
+
+  function syncBottomTabBarVisibility() {
+    const { ctxMode, isGameOrPreview, docsVisible, mediaActive } = getCompanionModeFlags();
+    const hideInPlainChat = !isGameOrPreview && ctxMode === 'chat' && state.uiMode === 'chat' && !docsVisible && !mediaActive;
     document.body.classList.toggle('no-bottom-tabs', hideInPlainChat);
   }
 
   function normalizeTabs(rawTabs) {
-    const list = Array.isArray(rawTabs) ? rawTabs.filter((t) => t && t.id) : [];
+    const list = Array.isArray(rawTabs) ? rawTabs.filter((t) => t && t.id && t.id !== 'media') : [];
     const withoutHud = list.filter((t) => t.id !== 'hud');
-    const hud = list.find((t) => t.id === 'hud') || UNIVERSAL_HUD_TAB;
+    const rawHud = list.find((t) => t.id === 'hud') || UNIVERSAL_HUD_TAB;
+    const hud = String(rawHud.label || '').trim().toUpperCase() === 'HUD'
+      ? { ...rawHud, label: 'Chat', icon: rawHud.icon === '🎙️' ? '💬' : (rawHud.icon || '💬') }
+      : rawHud;
     return [hud, ...withoutHud];
   }
 
@@ -480,6 +519,8 @@
     const data = state.tabData[tab.id];
     if (tab.widget === 'controls') {
       renderControlsWidget(data);
+    } else if (tab.widget === 'media') {
+      renderMediaWidget();
     } else if (tab.widget === 'documents') {
       renderDocumentsWidget(data);
     } else if (tab.widget === 'inventory') {
@@ -2121,6 +2162,188 @@
     container.innerHTML = html;
   }
 
+  function renderMediaWidget() {
+    const st = state.mediaState || { active: false };
+    const isVideo = String(st.tab_kind || 'music').toLowerCase() === 'video';
+    const artWrap = document.getElementById('compMediaArtWrap');
+    const artImg = document.getElementById('compMediaArtImg');
+    const artFallback = document.getElementById('compMediaArtFallback');
+    const titleEl = document.getElementById('compMediaTitle');
+    const artistEl = document.getElementById('compMediaArtist');
+    const badgeEl = document.getElementById('compMediaBadge');
+    const statusEl = document.getElementById('compMediaStatus');
+    const playBtn = document.getElementById('compMediaPlayPauseBtn');
+    const likeBtn = document.getElementById('compMediaLikeBtn');
+    const volRow = document.getElementById('compMediaVolRow');
+    const volSlider = document.getElementById('compMediaVolSlider');
+    const volVal = document.getElementById('compMediaVolVal');
+    const hudCard = document.getElementById('compMediaHudCard');
+    const pipBtn = document.getElementById('compMediaPipBtn');
+
+    if (artWrap) artWrap.classList.toggle('is-video', isVideo);
+    if (artFallback) artFallback.textContent = isVideo ? '🎬' : '🎵';
+    if (artImg && artFallback) {
+      if (st.artwork_url) {
+        if (artImg.getAttribute('src') !== st.artwork_url) {
+          artImg.src = st.artwork_url;
+        }
+        artImg.classList.remove('hidden');
+        artFallback.classList.add('hidden');
+      } else {
+        artImg.removeAttribute('src');
+        artImg.classList.add('hidden');
+        artFallback.classList.remove('hidden');
+      }
+    }
+    if (titleEl) titleEl.textContent = st.title || 'Nothing Playing';
+    if (artistEl) artistEl.textContent = st.artist || st.service_label || '—';
+    if (badgeEl) {
+      const srcTag = st.source === 'in_app' ? 'In-App' : 'External';
+      const label = `${st.service_label || (isVideo ? 'Video' : 'Music')} · ${srcTag}`;
+      badgeEl.textContent = '';
+      if (st.icon_url) {
+        const bImg = document.createElement('img');
+        bImg.className = 'comp-media-badge-icon';
+        bImg.alt = '';
+        bImg.referrerPolicy = 'no-referrer';
+        bImg.src = st.icon_url;
+        bImg.addEventListener('error', () => { bImg.style.display = 'none'; });
+        badgeEl.appendChild(bImg);
+      }
+      badgeEl.appendChild(document.createTextNode(label));
+    }
+    if (statusEl) statusEl.textContent = st.playback_status || '';
+    if (playBtn) {
+      const isPaused = String(st.playback_status || '').toLowerCase() === 'paused';
+      playBtn.textContent = isPaused ? '▶' : '⏸';
+      playBtn.title = isPaused ? 'Resume' : 'Pause';
+    }
+    if (likeBtn) {
+      likeBtn.classList.toggle('hidden', !st.can_like);
+      likeBtn.classList.toggle('active', Boolean(st.liked));
+    }
+    if (volRow && volSlider && volVal) {
+      if (st.volume === null || st.volume === undefined) {
+        volRow.classList.add('hidden');
+      } else {
+        volRow.classList.remove('hidden');
+        const v = Math.max(0, Math.min(100, Number(st.volume)));
+        if (!state.mediaVolDragging) {
+          volSlider.value = String(v);
+          volVal.textContent = `${Math.round(v)}%`;
+        }
+      }
+    }
+    if (hudCard) {
+      hudCard.classList.toggle('hidden', !st.active);
+      const isInApp = st.source === 'in_app';
+      hudCard.querySelectorAll('[data-in-app-only="1"]').forEach((btn) => {
+        btn.classList.toggle('hidden', !isInApp);
+      });
+    }
+    if (pipBtn) {
+      pipBtn.classList.toggle('active', Boolean(st.is_pip));
+      pipBtn.textContent = st.is_pip ? '📺 Exit PiP' : '📺 PiP';
+    }
+  }
+
+  function applyMediaState(nextState) {
+    const prevActive = Boolean(state.mediaState && state.mediaState.active);
+    const prevKind = String((state.mediaState && state.mediaState.tab_kind) || 'music').toLowerCase();
+    state.mediaState = (nextState && typeof nextState === 'object') ? nextState : { active: false, tab_kind: 'music' };
+    const nowActive = Boolean(state.mediaState.active);
+    const nowKind = String(state.mediaState.tab_kind || 'music').toLowerCase();
+
+    if (prevActive !== nowActive || prevKind !== nowKind) {
+      rebuildEffectiveCompanionTabs();
+      renderTabBar();
+      if (!nowActive && state.activeTabId === 'media') {
+        switchTab('hud');
+      } else {
+        syncBottomTabBarVisibility();
+      }
+    }
+    if (state.activeTabId === 'media') {
+      renderMediaWidget();
+    }
+  }
+
+  async function sendMediaControl(command, extra = {}) {
+    const res = await postAction('media_control', { command, ...extra });
+    if (res && res.media_state) {
+      applyMediaState(res.media_state);
+    }
+    return res;
+  }
+
+  function bindMediaControls() {
+    const bindBtn = (id, fn) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('click', fn);
+    };
+    bindBtn('compMediaPrevBtn', () => sendMediaControl('previous'));
+    bindBtn('compMediaPlayPauseBtn', () => sendMediaControl('toggle'));
+    bindBtn('compMediaNextBtn', () => sendMediaControl('next'));
+    bindBtn('compMediaSeekBackBtn', () => sendMediaControl('seek_back', { seconds: 15 }));
+    bindBtn('compMediaSeekFwdBtn', () => sendMediaControl('seek_forward', { seconds: 15 }));
+    bindBtn('compMediaLikeBtn', () => sendMediaControl('like'));
+    bindBtn('compMediaStopBtn', () => sendMediaControl('stop'));
+    bindBtn('compMediaMuteBtn', () => {
+      const curVol = Number((state.mediaState && state.mediaState.volume) || 0);
+      sendMediaControl(curVol > 0 ? 'mute' : 'unmute');
+    });
+    bindBtn('compMediaCycleHudBtn', () => postAction('cycle_hud_mode', {}));
+    bindBtn('compMediaCycleTabBtn', () => postAction('cycle_hud_tab', {}));
+    bindBtn('compMediaPipBtn', () => {
+      sendMediaControl(state.mediaState && state.mediaState.is_pip ? 'show_media_full' : 'show_pip');
+    });
+    bindBtn('compMediaFullBtn', () => sendMediaControl('show_media_full'));
+    bindBtn('compMediaHubBtn', () => sendMediaControl('show_hub'));
+    bindBtn('compMediaExitHudBtn', () => sendMediaControl('exit_media_mode'));
+
+    const volSlider = document.getElementById('compMediaVolSlider');
+    const volVal = document.getElementById('compMediaVolVal');
+    if (volSlider) {
+      const pushVol = (val) => {
+        const st = state.mediaState || {};
+        sendMediaControl('set_volume', {
+          volume: Math.max(0, Math.min(100, Math.round(Number(val)))),
+          source: st.source || '',
+          source_app_id: st.source_app_id || '',
+        });
+      };
+      volSlider.addEventListener('pointerdown', () => { state.mediaVolDragging = true; });
+      volSlider.addEventListener('pointerup', () => { state.mediaVolDragging = false; });
+      volSlider.addEventListener('pointercancel', () => { state.mediaVolDragging = false; });
+      volSlider.addEventListener('input', () => {
+        state.mediaVolDragging = true;
+        if (volVal) volVal.textContent = `${Math.round(Number(volSlider.value))}%`;
+        clearTimeout(state.mediaVolDebounce);
+        state.mediaVolDebounce = setTimeout(() => pushVol(volSlider.value), 120);
+      });
+      volSlider.addEventListener('change', () => {
+        clearTimeout(state.mediaVolDebounce);
+        state.mediaVolDragging = false;
+        pushVol(volSlider.value);
+      });
+    }
+    const artImg = document.getElementById('compMediaArtImg');
+    const artFallback = document.getElementById('compMediaArtFallback');
+    if (artImg && artFallback) {
+      artImg.addEventListener('error', () => {
+        artImg.classList.add('hidden');
+        artFallback.classList.remove('hidden');
+      });
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        postAction('media_refresh', {}).then((res) => {
+          if (res && res.media_state) applyMediaState(res.media_state);
+        });
+      }
+    });
+  }
+
   function applyTabsPayload(payload) {
     if (!payload || typeof payload !== 'object') return;
     if (payload.active_game) {
@@ -2154,15 +2377,16 @@
         widget: 'custom_panel',
         source: 'custom_panel',
       };
-      state.companionTabs = [hudTab, customDeckTab];
+      state.baseCompanionTabs = [hudTab, customDeckTab];
       if (!prevCustomActive && state.activeTabId === 'hud') {
-        // Keep HUD or restore valid selection cleanly
+        // Keep Chat or restore valid selection cleanly
       }
       mountCompanionCustomPanel(panelMeta.game_id);
     } else {
       unmountCompanionCustomPanel();
-      state.companionTabs = rawNormalizedTabs;
+      state.baseCompanionTabs = rawNormalizedTabs;
     }
+    rebuildEffectiveCompanionTabs();
 
     // Check active plotter route selection if plotter tab is present
     const plotterTab = rawNormalizedTabs.find((t) => t.widget === 'plotter');
@@ -2198,6 +2422,9 @@
     if (snap.context) applyContextUpdate(snap.context);
     renderStatus(snap.engine_status);
     renderTranscript(snap.recent_transcript);
+    if (snap.media_state && typeof snap.media_state === 'object') {
+      state.mediaState = snap.media_state;
+    }
     applyTabsPayload({
       active_game: snap.active_game,
       companion_tabs: snap.companion_tabs,
@@ -2432,6 +2659,8 @@
       flushPhoneAudio();
     } else if (type === 'ui_prefs_updated') {
       applyUiPrefs(data);
+    } else if (type === 'media_state_updated') {
+      applyMediaState(data && data.state ? data.state : data);
     } else if (type === 'full_snapshot') {
       applySnapshot(data);
     } else if (type === 'context_updated') {
@@ -3958,6 +4187,8 @@
         sendWsJson({ type: 'set_mode', mode: 'chat' });
         closeNavDrawer();
         showCompanionViewPane('pane-hud');
+        rebuildEffectiveCompanionTabs();
+        renderTabBar();
         syncBottomTabBarVisibility();
       } else if (navMode === 'ttrpg') {
         const sub = document.getElementById('navDrawerCampaignsList');
@@ -4000,6 +4231,8 @@
       }
       closeNavDrawer();
       showCompanionViewPane('pane-widget-documents');
+      rebuildEffectiveCompanionTabs();
+      renderTabBar();
       syncBottomTabBarVisibility();
       loadDocumentsCategory(cat, state.docSearch || '');
     });
@@ -4179,6 +4412,7 @@
   });
 
   // Companion Phone Theme (Auto matches phone setting / Light / Dark)
+  bindMediaControls();
   applyCompanionTheme(getCompanionThemePref(), false);
   const themeBtn = document.getElementById('companionThemeBtn');
   if (themeBtn) {

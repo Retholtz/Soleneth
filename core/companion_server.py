@@ -33,7 +33,7 @@ logger = get_logger("CompanionServer")
 
 COMPANION_COOKIE_NAME = "soleneth_companion_session"
 COMPANION_PENDING_2FA_COOKIE = "soleneth_companion_pending_2fa"
-COMPANION_UI_VERSION = 20
+COMPANION_UI_VERSION = 23
 NO_CACHE_HEADERS = {
     "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
     "Pragma": "no-cache",
@@ -62,6 +62,10 @@ ALLOWED_ACTIONS = frozenset(
         "extension_action",
         "preview_game_module",
         "exit_game_preview",
+        "media_control",
+        "media_refresh",
+        "cycle_hud_mode",
+        "cycle_hud_tab",
     }
 )
 DEBOUNCED_EVENTS = frozenset(

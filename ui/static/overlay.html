@@ -1287,16 +1287,23 @@
 
     .hud-media-controls {
       display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .hud-media-controls-row {
+      display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      flex-wrap: wrap;
+      width: 100%;
     }
 
     .hud-media-btn-group {
       display: flex;
       align-items: center;
       gap: 5px;
+      flex-wrap: nowrap;
     }
 
     .hud-media-btn {
@@ -1701,15 +1708,25 @@
       </div>
 
       <div class="hud-media-controls">
-        <div class="hud-media-btn-group">
-          <button type="button" class="hud-media-btn" id="hudMediaPrevBtn" title="Previous">⏮</button>
-          <button type="button" class="hud-media-btn primary" id="hudMediaPlayPauseBtn" title="Play / Pause">⏸</button>
-          <button type="button" class="hud-media-btn" id="hudMediaNextBtn" title="Next">⏭</button>
-          <button type="button" class="hud-media-btn" id="hudMediaLikeBtn" title="Like / Thumbs Up" style="display:none;">👍</button>
-          <button type="button" class="hud-media-btn" id="hudMediaPipBtn" title="Watch in Media HUD (PiP)" style="display:none;">📺 PiP</button>
-          <button type="button" class="hud-media-btn" id="hudMediaFullBtn" title="Open Full Media HUD" style="display:none;">⤢ Media</button>
+        <div class="hud-media-controls-row">
+          <div class="hud-media-btn-group">
+            <button type="button" class="hud-media-btn" id="hudMediaPrevBtn" title="Previous">⏮</button>
+            <button type="button" class="hud-media-btn primary" id="hudMediaPlayPauseBtn" title="Play / Pause">⏸</button>
+            <button type="button" class="hud-media-btn" id="hudMediaNextBtn" title="Next">⏭</button>
+          </div>
+          <button type="button" class="hud-media-btn" id="hudMediaLikeBtn" title="Like / Thumbs Up" style="display:none;">👍 Like</button>
+          <button type="button" class="hud-media-btn danger" id="hudMediaStopBtn" title="Stop and close tab">⏹ Stop &amp; Close</button>
         </div>
-        <button type="button" class="hud-media-btn danger" id="hudMediaStopBtn" title="Stop and close tab">⏹ Stop &amp; Close</button>
+        <div class="hud-media-controls-row">
+          <div class="hud-media-btn-group">
+            <button type="button" class="hud-media-btn" id="hudMediaSeekBackBtn" title="Rewind 15 seconds">⏪ 15s</button>
+            <button type="button" class="hud-media-btn" id="hudMediaSeekFwdBtn" title="Skip ahead 15 seconds">15s ⏩</button>
+          </div>
+          <div class="hud-media-btn-group">
+            <button type="button" class="hud-media-btn" id="hudMediaPipBtn" title="Watch in Media HUD (PiP)" style="display:none;">📺 PiP</button>
+            <button type="button" class="hud-media-btn" id="hudMediaFullBtn" title="Open Full Media HUD" style="display:none;">⤢ Media</button>
+          </div>
+        </div>
       </div>
 
       <div class="hud-media-vol-row" id="hudMediaVolRow">
@@ -3339,7 +3356,6 @@
       }
 
       async function pollHudMediaState() {
-        if (currentMode !== "normal" && currentMode !== "max") return;
         if (hudMediaVolDragging) return;
         if (!window.pywebview?.api?.get_hud_media_state) return;
         try {
@@ -4007,7 +4023,9 @@
 
       // Native HUD [Music] / [Video] Control Wiring
       const hudMediaPrevBtn = document.getElementById("hudMediaPrevBtn");
+      const hudMediaSeekBackBtn = document.getElementById("hudMediaSeekBackBtn");
       const hudMediaPlayPauseBtn = document.getElementById("hudMediaPlayPauseBtn");
+      const hudMediaSeekFwdBtn = document.getElementById("hudMediaSeekFwdBtn");
       const hudMediaNextBtn = document.getElementById("hudMediaNextBtn");
       const hudMediaLikeBtn = document.getElementById("hudMediaLikeBtn");
       const hudMediaPipBtn = document.getElementById("hudMediaPipBtn");
@@ -4017,7 +4035,9 @@
       const hudMediaVolVal = document.getElementById("hudMediaVolVal");
 
       if (hudMediaPrevBtn) hudMediaPrevBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("previous"); });
+      if (hudMediaSeekBackBtn) hudMediaSeekBackBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("seek_back:15"); });
       if (hudMediaPlayPauseBtn) hudMediaPlayPauseBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("toggle"); });
+      if (hudMediaSeekFwdBtn) hudMediaSeekFwdBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("seek_forward:15"); });
       if (hudMediaNextBtn) hudMediaNextBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("next"); });
       if (hudMediaLikeBtn) hudMediaLikeBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("like"); });
       if (hudMediaPipBtn) hudMediaPipBtn.addEventListener("click", (e) => { e.stopPropagation(); sendHudMediaAction("show_pip"); });

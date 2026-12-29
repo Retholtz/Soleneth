@@ -12,7 +12,7 @@
   <link rel="manifest" href="/companion/manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="/companion/icon-192.png" />
   <link rel="apple-touch-icon" sizes="192x192" href="/companion/icon-192.png" />
-  <link rel="stylesheet" href="/companion/companion.css?v=20" />
+  <link rel="stylesheet" href="/companion/companion.css?v=23" />
 </head>
 <body>
   <!-- PIN & 2FA Authentication Modal -->
@@ -162,8 +162,8 @@
         <button type="button" class="dice-chip-btn" data-roll="1d4">d4</button>
       </div>
     </div>
-    <!-- UNIVERSAL WIDGET: HUD -->
-    <section id="pane-hud" class="tab-pane active" aria-label="Live HUD">
+    <!-- UNIVERSAL WIDGET: HUD / CHAT -->
+    <section id="pane-hud" class="tab-pane active" aria-label="Chat">
       <div class="speech-card">
         <div class="speech-card-header">
           <span class="speech-kicker">LIVE SPEECH SYNC</span>
@@ -179,6 +179,61 @@
         </div>
         <div id="transcriptList" class="transcript-list">
           <div class="empty-state">No recent utterances yet.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- DYNAMIC WIDGET: NOW PLAYING MEDIA ([Music] / [Video]) -->
+    <section id="pane-widget-media" class="tab-pane hidden" aria-label="Now Playing Media">
+      <div class="card comp-media-card">
+        <div class="comp-media-hero">
+          <div id="compMediaArtWrap" class="comp-media-art-wrap">
+            <span id="compMediaArtFallback" aria-hidden="true">🎵</span>
+            <img id="compMediaArtImg" alt="" class="hidden" referrerpolicy="no-referrer" />
+          </div>
+          <div class="comp-media-meta">
+            <div id="compMediaTitle" class="comp-media-title">Nothing Playing</div>
+            <div id="compMediaArtist" class="comp-media-artist">—</div>
+            <div class="comp-media-badge-row">
+              <span id="compMediaBadge" class="comp-media-badge">Media</span>
+              <span id="compMediaStatus" class="comp-media-status"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card comp-media-controls-card">
+        <div class="comp-media-transport">
+          <button id="compMediaPrevBtn" type="button" class="comp-media-btn" aria-label="Previous track" title="Previous">⏮</button>
+          <button id="compMediaPlayPauseBtn" type="button" class="comp-media-btn primary" aria-label="Play or Pause" title="Play / Pause">⏸</button>
+          <button id="compMediaNextBtn" type="button" class="comp-media-btn" aria-label="Next track" title="Next">⏭</button>
+        </div>
+
+        <div class="comp-media-secondary">
+          <button id="compMediaSeekBackBtn" type="button" class="comp-media-btn sm" title="Rewind 15 seconds">⏪ 15s</button>
+          <button id="compMediaSeekFwdBtn" type="button" class="comp-media-btn sm" title="Skip ahead 15 seconds">15s ⏩</button>
+          <button id="compMediaLikeBtn" type="button" class="comp-media-btn sm hidden" title="Like / Thumbs Up">👍 Like</button>
+          <button id="compMediaStopBtn" type="button" class="comp-media-btn sm danger" title="Stop and close media tab">⏹ Stop &amp; Close</button>
+        </div>
+
+        <div id="compMediaVolRow" class="comp-media-vol-row">
+          <button id="compMediaMuteBtn" type="button" class="comp-media-mute-btn" aria-label="Mute or unmute media" title="Mute / Unmute">🔊</button>
+          <input id="compMediaVolSlider" type="range" class="comp-media-vol-slider" min="0" max="100" step="1" value="80" aria-label="Media Volume" />
+          <span id="compMediaVolVal" class="comp-media-vol-val">80%</span>
+        </div>
+      </div>
+
+      <div id="compMediaHudCard" class="card comp-media-hud-card">
+        <div class="section-header" style="margin-bottom: 10px;">
+          <span>Desktop Overlay Controls</span>
+        </div>
+        <div class="comp-media-hud-grid">
+          <button id="compMediaCycleHudBtn" type="button" class="comp-media-btn sm" title="Cycle desktop HUD mode">🔁 Cycle HUD</button>
+          <button id="compMediaCycleTabBtn" type="button" class="comp-media-btn sm" title="Cycle active tab on desktop HUD">⇄ Cycle Tab</button>
+          <button id="compMediaPipBtn" type="button" class="comp-media-btn sm" data-in-app-only="1" title="Toggle Picture-in-Picture on PC">📺 PiP</button>
+          <button id="compMediaFullBtn" type="button" class="comp-media-btn sm" data-in-app-only="1" title="Open Full Media Mode on PC">⤢ Full Media</button>
+          <button id="compMediaHubBtn" type="button" class="comp-media-btn sm" data-in-app-only="1" title="Open Media Hub on PC">🏠 Hub</button>
+          <button id="compMediaExitHudBtn" type="button" class="comp-media-btn sm" data-in-app-only="1" title="Return PC overlay to normal HUD">↩ HUD</button>
         </div>
       </div>
     </section>
@@ -491,6 +546,6 @@
   </div>
 
   <div id="toastBanner" class="toast hidden" role="status"></div>
-  <script src="/companion/companion.js?v=20"></script>
+  <script src="/companion/companion.js?v=23"></script>
 </body>
 </html>

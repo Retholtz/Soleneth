@@ -6305,8 +6305,8 @@ Format strictly as valid JSON.
         tabs: List[Dict[str, Any]] = [
             {
                 "id": "hud",
-                "label": "HUD",
-                "icon": "🎙️",
+                "label": "Chat",
+                "icon": "💬",
                 "widget": "hud",
                 "source": "live_hud",
             }

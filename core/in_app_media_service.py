@@ -666,14 +666,27 @@ def _create_embedded_media_webview(parent_edge: Any, parent_form: Any, parent_wv
             def _on_nav_completed(s, a):
                 try:
                     s_ref = _REGISTERED_MEDIA_SERVICE
-                    if s_ref is not None and s_ref.is_child_visible() and s_ref.get_media_submode() == "pip":
-                        threading.Thread(
-                            target=lambda: s_ref._apply_pip_css(True),
-                            daemon=True,
-                            name="Soleneth-PiPCSSReapply",
-                        ).start()
+                    if s_ref is not None:
+                        if s_ref.is_child_visible() and s_ref.get_media_submode() == "pip":
+                            threading.Thread(
+                                target=lambda: s_ref._apply_pip_css(True),
+                                daemon=True,
+                                name="Soleneth-PiPCSSReapply",
+                            ).start()
+                        if s_ref.is_active():
+                            def _reapply_vol_after_nav():
+                                time.sleep(0.25)
+                                try:
+                                    s_ref._apply_volume_js(s_ref.get_volume())
+                                except Exception:
+                                    pass
+                            threading.Thread(
+                                target=_reapply_vol_after_nav,
+                                daemon=True,
+                                name="Soleneth-MediaVolReapply",
+                            ).start()
                 except Exception as ex:
-                    logger.debug(f"[IN-APP MEDIA] NavigationCompleted PiP reapply error: {ex}")
+                    logger.debug(f"[IN-APP MEDIA] NavigationCompleted reapply error: {ex}")
 
             try:
                 core.NavigationCompleted += _on_nav_completed
@@ -1156,6 +1169,7 @@ class InAppMediaService:
         self._hub_view: bool = False
         self._volume_pct: int = 80
         self._pre_mute_volume_pct: int = 80
+        self._user_set_volume: bool = False
         self._muted: bool = False
         self._last_title: str = ""
         self._last_artist: str = ""
@@ -1833,14 +1847,71 @@ class InAppMediaService:
                 self._last_artist = artist
             if artwork_url:
                 self._last_artwork = artwork_url
-        return self.get_now_playing_state()
+        if getattr(self, "_user_set_volume", False):
+            self._apply_volume_js(self._volume_pct)
+        st = self.get_now_playing_state()
+        if st:
+            self._emit_state(st)
+        return st
 
     # --- Playback ---
     def _apply_volume_js(self, pct: int) -> None:
-        vol = max(0.0, min(1.0, float(pct) / 100.0))
-        muted = "true" if pct <= 0 else "false"
+        clamped = max(0, min(100, int(pct)))
+        vol = max(0.0, min(1.0, float(clamped) / 100.0))
+        muted = "true" if clamped <= 0 else "false"
         self._eval_js(
-            f"(function(){{document.querySelectorAll('audio,video').forEach(function(el){{el.volume={vol:.3f};el.muted={muted};}});}})();"
+            "(function(){"
+            f"var target={{vol:{vol:.3f},pct:{clamped},muted:{muted}}};"
+            "window.__solenethMediaVol=target;"
+            "function applyTarget(el){"
+            "  try{"
+            "    if(el&&el.tagName&&(el.tagName==='VIDEO'||el.tagName==='AUDIO')){"
+            "      if(Math.abs((el.volume||0)-target.vol)>0.015) el.volume=target.vol;"
+            "      if(Boolean(el.muted)!==target.muted) el.muted=target.muted;"
+            "    }"
+            "  }catch(_){}"
+            "}"
+            "function syncPlayerApi(){"
+            "  try{"
+            "    var mp=document.getElementById('movie_player');"
+            "    if(mp&&typeof mp.setVolume==='function'){"
+            "      mp.setVolume(target.pct);"
+            "      if(target.muted&&typeof mp.mute==='function') mp.mute();"
+            "      else if(!target.muted&&typeof mp.unMute==='function') mp.unMute();"
+            "    }"
+            "  }catch(_){}"
+            "}"
+            "syncPlayerApi();"
+            "document.querySelectorAll('audio,video').forEach(applyTarget);"
+            "if(!window.__solenethVolGuardInstalled){"
+            "  window.__solenethVolGuardInstalled=true;"
+            "  window.__solenethLastUserVolClick=0;"
+            "  var markUser=function(e){if(e&&e.isTrusted)window.__solenethLastUserVolClick=Date.now();};"
+            "  document.addEventListener('pointerdown',markUser,true);"
+            "  document.addEventListener('mousedown',markUser,true);"
+            "  var guard=function(e){"
+            "    var t=window.__solenethMediaVol;"
+            "    if(!t)return;"
+            "    if((Date.now()-(window.__solenethLastUserVolClick||0))<=1500)return;"
+            "    var el=e&&e.target;"
+            "    if(el&&el.tagName&&(el.tagName==='VIDEO'||el.tagName==='AUDIO')){"
+            "      try{"
+            "        if(Math.abs((el.volume||0)-t.vol)>0.015) el.volume=t.vol;"
+            "        if(Boolean(el.muted)!==t.muted) el.muted=t.muted;"
+            "      }catch(_){}"
+            "    }"
+            "    try{"
+            "      var mp=document.getElementById('movie_player');"
+            "      if(mp&&typeof mp.setVolume==='function'&&typeof mp.getVolume==='function'){"
+            "        if(Math.abs((Number(mp.getVolume())||0)-t.pct)>2) mp.setVolume(t.pct);"
+            "      }"
+            "    }catch(_){}"
+            "  };"
+            "  ['volumechange','play','playing','loadedmetadata','durationchange'].forEach(function(ev){"
+            "    document.addEventListener(ev,guard,true);"
+            "  });"
+            "}"
+            "})();"
         )
 
     def _try_autoplay_service_js(self, service_key: str) -> bool:
@@ -2340,6 +2411,7 @@ class InAppMediaService:
         clamped = max(0, min(100, int(pct)))
         with self._lock:
             self._volume_pct = clamped
+            self._user_set_volume = True
             self._muted = (clamped <= 0)
             if clamped > 0:
                 self._pre_mute_volume_pct = clamped
@@ -2363,6 +2435,208 @@ class InAppMediaService:
             self._emit_ui_action("exit_media_mode", {})
         self._emit_state()
         return {"ok": True, "is_pip": enter_pip}
+
+    def _skip_track_with_fallback(self, direction: str, svc: str) -> Tuple[bool, str]:
+        """Advances next/previous track reliably across Full Media Mode, PiP, and background playback.
+        Prefers visible player-bar buttons, falls back to #movie_player / playerApi_ on YouTube/YTMusic,
+        and returns False if nothing advanced so MediaControllerService falls back to WinRT SMTC / media keys."""
+        is_next = (direction == "next")
+        if is_next:
+            msg_ok = "Skipped to next track."
+            msg_fail = "Next control did not advance track."
+            yt_api_method = "nextVideo"
+            sels_map = {
+                "spotify": ['[data-testid="control-button-skip-forward"]', 'button[aria-label*="Next" i]'],
+                "pandora": ['[data-qa="skip_button"]', '.SkipButton', 'button[aria-label*="Skip" i]', 'button[aria-label*="Next" i]'],
+                "youtube": ['.ytp-next-button', 'a.ytp-next-button', '#movie_player .ytp-next-button', 'button[aria-label*="Next" i]'],
+                "apple_music": ['button[aria-label*="Next" i]', '[data-testid="next-button"]'],
+                "default": [
+                    'ytmusic-player-bar .next-button',
+                    'ytmusic-player-bar tp-yt-paper-icon-button.next-button',
+                    'ytmusic-player-bar button[aria-label*="Next" i]',
+                    '.next-button',
+                    'button[aria-label*="Next" i]',
+                ],
+            }
+        else:
+            msg_ok = "Returned to previous track."
+            msg_fail = "Previous control did not change track."
+            yt_api_method = "previousVideo"
+            sels_map = {
+                "spotify": ['[data-testid="control-button-skip-back"]', 'button[aria-label*="Previous" i]'],
+                "pandora": ['[data-qa="replay_button"]', '.ReplayButton', 'button[aria-label*="Replay" i]', 'button[aria-label*="Previous" i]'],
+                "youtube": ['.ytp-prev-button', 'a.ytp-prev-button', '#movie_player .ytp-prev-button', 'button[aria-label*="Previous" i]'],
+                "apple_music": ['button[aria-label*="Previous" i]', '[data-testid="previous-button"]'],
+                "default": [
+                    'ytmusic-player-bar .previous-button',
+                    'ytmusic-player-bar tp-yt-paper-icon-button.previous-button',
+                    'ytmusic-player-bar button[aria-label*="Previous" i]',
+                    '.previous-button',
+                    'button[aria-label*="Previous" i]',
+                ],
+            }
+
+        sels = sels_map.get(svc, sels_map["default"])
+        is_yt_family = svc in ("youtube_music", "youtube")
+
+        def _parse_js_dict(raw: Any) -> Optional[Dict[str, Any]]:
+            if isinstance(raw, dict):
+                return raw
+            if isinstance(raw, str) and raw.strip().startswith("{"):
+                try:
+                    val = json.loads(raw)
+                    return val if isinstance(val, dict) else None
+                except Exception:
+                    return None
+            return None
+
+        def _read_snap() -> Dict[str, Any]:
+            raw = self._eval_js(
+                "(function(){"
+                "var t='';var u=location.href||'';var ct=0;"
+                "try{var ms=navigator.mediaSession&&navigator.mediaSession.metadata;if(ms&&ms.title)t=ms.title;}catch(_){}"
+                "if(!t){try{var e=document.querySelector('ytmusic-player-bar .title,h1.ytd-watch-metadata yt-formatted-string,[data-testid=\"context-item-link\"]');if(e)t=(e.textContent||'').trim();}catch(_){}}"
+                "try{var m=document.querySelector('video,audio');if(m&&isFinite(m.currentTime))ct=Number(m.currentTime)||0;}catch(_){}"
+                "return JSON.stringify({title:t,url:u,time:ct});"
+                "})();"
+            )
+            return _parse_js_dict(raw) or {}
+
+        snap_before = _read_snap()
+        click_raw = self._eval_js(f"""
+        (function(){{
+            var sels = {json.dumps(sels)};
+            function isVisible(el) {{
+                try {{
+                    var r = el.getBoundingClientRect();
+                    if (!r || r.width <= 0 || r.height <= 0) return false;
+                    var cs = window.getComputedStyle(el);
+                    return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+                }} catch (_) {{ return false; }}
+            }}
+            function tryClick(el) {{
+                if (!el) return false;
+                if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+                var inner = el.querySelector && el.querySelector('button');
+                if (inner && !inner.disabled && inner.getAttribute('aria-disabled') !== 'true') {{
+                    inner.click();
+                    return true;
+                }}
+                if (el.shadowRoot) {{
+                    var sb = el.shadowRoot.querySelector('button');
+                    if (sb && !sb.disabled && sb.getAttribute('aria-disabled') !== 'true') {{
+                        sb.click();
+                        return true;
+                    }}
+                }}
+                if (typeof el.click === 'function') {{
+                    el.click();
+                    return true;
+                }}
+                return false;
+            }}
+            for (var pass = 0; pass < 2; pass++) {{
+                for (var i = 0; i < sels.length; i++) {{
+                    var nodes = document.querySelectorAll(sels[i]);
+                    for (var j = 0; j < nodes.length; j++) {{
+                        var el = nodes[j];
+                        if (pass === 0 && !isVisible(el)) continue;
+                        if (pass === 1 && isVisible(el)) continue;
+                        if (tryClick(el)) {{
+                            return JSON.stringify({{clicked: true, method: (pass === 0 ? 'dom_visible:' : 'dom_hidden:') + sels[i]}});
+                        }}
+                    }}
+                }}
+            }}
+            return JSON.stringify({{clicked: false, method: 'none'}});
+        }})();
+        """)
+
+        parsed_click = _parse_js_dict(click_raw)
+        if parsed_click is not None:
+            clicked = bool(parsed_click.get("clicked"))
+            method = str(parsed_click.get("method") or "none")
+        else:
+            clicked = bool(click_raw)
+            method = "dom_bool" if clicked else "none"
+
+        def _did_change(before: Dict[str, Any], after: Dict[str, Any]) -> bool:
+            if not before or not after:
+                return False
+            if before.get("title") and after.get("title") and before.get("title") != after.get("title"):
+                return True
+            if before.get("url") and after.get("url") and before.get("url") != after.get("url"):
+                return True
+            if not is_next:
+                bt = float(before.get("time") or 0.0)
+                at = float(after.get("time") or 0.0)
+                if bt > 2.0 and at < bt - 1.5:
+                    return True
+            return False
+
+        if clicked:
+            time.sleep(0.35)
+        snap_after = _read_snap() if is_yt_family else {}
+        changed = _did_change(snap_before, snap_after) if (snap_before and snap_after) else False
+
+        if is_yt_family and (not clicked or (snap_before and snap_after and not changed)):
+            api_raw = self._eval_js(f"""
+            (function(){{
+                try {{
+                    var mp = document.getElementById('movie_player');
+                    if (mp && typeof mp.{yt_api_method} === 'function') {{
+                        mp.{yt_api_method}();
+                        return JSON.stringify({{clicked: true, method: 'movie_player.{yt_api_method}'}});
+                    }}
+                }} catch (_) {{}}
+                try {{
+                    var bar = document.querySelector('ytmusic-player-bar');
+                    var api = bar && bar.playerApi_;
+                    if (api && typeof api.{yt_api_method} === 'function') {{
+                        api.{yt_api_method}();
+                        return JSON.stringify({{clicked: true, method: 'playerApi_.{yt_api_method}'}});
+                    }}
+                }} catch (_) {{}}
+                return JSON.stringify({{clicked: false, method: 'yt_api_missing'}});
+            }})();
+            """)
+            parsed_api = _parse_js_dict(api_raw)
+            if parsed_api is not None:
+                if parsed_api.get("clicked"):
+                    clicked = True
+                    method = str(parsed_api.get("method") or method)
+                    time.sleep(0.35)
+            elif bool(api_raw):
+                clicked = True
+                method = f"yt_api.{yt_api_method}"
+                time.sleep(0.35)
+
+        logger.info(
+            f"[IN-APP MEDIA] control('{direction}') svc={svc} submode={self._media_submode} "
+            f"clicked={clicked} method={method}"
+        )
+        if not clicked:
+            return False, msg_fail
+
+        if getattr(self, "_user_set_volume", False):
+            self._apply_volume_js(self._volume_pct)
+        self._emit_state()
+
+        def _post_skip_sync():
+            time.sleep(1.0)
+            try:
+                if getattr(self, "_user_set_volume", False):
+                    self._apply_volume_js(self.get_volume())
+                self._emit_state()
+            except Exception:
+                pass
+
+        threading.Thread(
+            target=_post_skip_sync,
+            daemon=True,
+            name=f"Soleneth-Media{direction.title()}Sync",
+        ).start()
+        return True, msg_ok
 
     def control(self, action: str, value: Optional[int] = None) -> Tuple[bool, str]:
         raw_act = str(action or "").strip().lower()
@@ -2510,48 +2784,10 @@ class InAppMediaService:
             return self.control("play" if self._paused else "pause")
 
         if act in ("next", "skip", "next_track"):
-            self._eval_js(f"""
-            (function(){{
-                var svc = {json.dumps(svc)};
-                var sels = svc === 'spotify'
-                    ? ['[data-testid="control-button-skip-forward"]']
-                    : svc === 'pandora'
-                        ? ['[data-qa="skip_button"]', '.SkipButton']
-                        : svc === 'youtube'
-                            ? ['.ytp-next-button']
-                            : ['.next-button', 'tp-yt-paper-icon-button.next-button'];
-                for (var i = 0; i < sels.length; i++) {{
-                    var b = document.querySelector(sels[i]);
-                    if (b) {{ b.click(); return true; }}
-                }}
-                return false;
-            }})();
-            """)
-            time.sleep(0.25)
-            self._emit_state()
-            return True, "Skipped to next track."
+            return self._skip_track_with_fallback("next", svc)
 
         if act in ("previous", "prev", "previous_track"):
-            self._eval_js(f"""
-            (function(){{
-                var svc = {json.dumps(svc)};
-                var sels = svc === 'spotify'
-                    ? ['[data-testid="control-button-skip-back"]']
-                    : svc === 'pandora'
-                        ? ['[data-qa="replay_button"]', '.ReplayButton']
-                        : svc === 'youtube'
-                            ? ['.ytp-prev-button']
-                            : ['.previous-button', 'tp-yt-paper-icon-button.previous-button'];
-                for (var i = 0; i < sels.length; i++) {{
-                    var b = document.querySelector(sels[i]);
-                    if (b) {{ b.click(); return true; }}
-                }}
-                return false;
-            }})();
-            """)
-            time.sleep(0.25)
-            self._emit_state()
-            return True, "Returned to previous track."
+            return self._skip_track_with_fallback("previous", svc)
 
         if act in ("like", "thumbs_up"):
             liked = self._eval_js(f"""
@@ -2656,7 +2892,15 @@ class InAppMediaService:
 
             try {{
                 var els = document.querySelectorAll('video, audio');
+                var vt = window.__solenethMediaVol;
+                var allowClamp = Boolean(vt && (Date.now() - (window.__solenethLastUserVolClick || 0)) > 1500);
                 for (var i = 0; i < els.length; i++) {{
+                    if (allowClamp) {{
+                        try {{
+                            if (Math.abs((els[i].volume || 0) - vt.vol) > 0.015) els[i].volume = vt.vol;
+                            if (Boolean(els[i].muted) !== vt.muted) els[i].muted = vt.muted;
+                        }} catch (_) {{}}
+                    }}
                     if (els[i].readyState >= 1 || els[i].currentSrc) {{
                         out.paused = els[i].paused;
                         if (!els[i].paused) break;
