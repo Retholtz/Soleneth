@@ -7957,6 +7957,17 @@ body.bridge-fullscreen-active #game-active-banner {
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);
 }
 
+.setup-helper-modal.setup-step2-wide {
+  max-width: 1180px;
+  width: 96vw;
+  max-height: 94vh;
+}
+
+#setupStep2Pane.setup-helper-body {
+  padding: 12px 16px;
+  gap: 10px;
+}
+
 .setup-helper-header {
   display: flex;
   align-items: center;
@@ -8212,8 +8223,30 @@ body.bridge-fullscreen-active #game-active-banner {
 
 .setup-step2-grid {
   display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+
+.setup-card-hud {
+  grid-column: span 2;
+}
+
+.setup-hud-fields-grid {
+  display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px 12px;
+}
+
+.setup-side-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.setup-side-stack .setup-card-fill {
+  flex: 1;
 }
 
 .setup-voice-card {
@@ -8271,6 +8304,27 @@ body.bridge-fullscreen-active #game-active-banner {
   margin-top: 2px;
 }
 
+.setup-hotkey-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin-top: 8px;
+}
+
+.setup-keybind-row {
+  margin-bottom: 0;
+  gap: 8px;
+}
+
+.setup-keybind-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .setup-toggle-row {
   margin: 0;
 }
@@ -8309,10 +8363,30 @@ body.bridge-fullscreen-active #game-active-banner {
   gap: 8px;
 }
 
+@media (max-width: 939px) {
+  .setup-step2-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .setup-card-hud {
+    grid-column: 1 / -1;
+    order: 5;
+  }
+  .setup-side-stack {
+    order: 4;
+  }
+}
+
 @media (max-width: 720px) {
   .setup-links-grid,
-  .setup-step2-grid {
+  .setup-step2-grid,
+  .setup-hud-fields-grid,
+  .setup-hotkey-list {
     grid-template-columns: 1fr;
+  }
+  .setup-card-hud,
+  .setup-side-stack {
+    grid-column: auto;
+    order: 0;
   }
   .setup-helper-steps {
     margin-left: 0;

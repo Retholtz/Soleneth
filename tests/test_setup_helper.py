@@ -136,6 +136,57 @@ class TestSetupHelperBridgeApi(unittest.TestCase):
                 self.assertFalse(res["success"])
                 self.assertEqual(res["category"], "network")
 
+    def test_save_config_persists_and_clears_setup_helper_hud_hotkeys(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bridge, fake_engine = self._make_bridge(tmpdir)
+            fake_engine.hotkey_manager = MagicMock()
+
+            payload = {
+                "ui": {
+                    "hud_mode_hotkey": "Ctrl+Alt+H",
+                    "hud_mode_key_display": "Ctrl+Alt+H",
+                    "hud_mode_vk": 72,
+                    "hud_mode_modifiers": ["Control", "Alt"],
+                    "hud_tab_cycle_hotkey": "Ctrl+Tab",
+                    "hud_tab_cycle_key_display": "Ctrl+Tab",
+                    "hud_tab_cycle_vk": 9,
+                    "hud_tab_cycle_modifiers": ["Control"],
+                }
+            }
+            res = bridge.save_config(payload)
+            self.assertTrue(res["success"])
+            cfg = bridge.get_config()
+            self.assertEqual(cfg["hud_mode_hotkey"], "Ctrl+Alt+H")
+            self.assertEqual(cfg["hud_mode_key_display"], "Ctrl+Alt+H")
+            self.assertEqual(cfg["hud_mode_vk"], 72)
+            self.assertEqual(cfg["hud_mode_modifiers"], ["Control", "Alt"])
+            self.assertEqual(cfg["ui"]["hud_mode_hotkey"], "Ctrl+Alt+H")
+            self.assertEqual(cfg["ui"]["hud_mode_key_display"], "Ctrl+Alt+H")
+            self.assertEqual(cfg["ui"]["hud_mode_vk"], 72)
+            self.assertEqual(cfg["ui"]["hud_mode_modifiers"], ["Control", "Alt"])
+            self.assertEqual(cfg["ui"]["hud_tab_cycle_hotkey"], "Ctrl+Tab")
+            self.assertEqual(cfg["ui"]["hud_tab_cycle_key_display"], "Ctrl+Tab")
+            self.assertEqual(cfg["ui"]["hud_tab_cycle_vk"], 9)
+            self.assertEqual(cfg["ui"]["hud_tab_cycle_modifiers"], ["Control"])
+            fake_engine.hotkey_manager.update_config.assert_called()
+
+            fake_engine.hotkey_manager.update_config.reset_mock()
+            clear_res = bridge.save_config({
+                "ui": {
+                    "hud_tab_cycle_hotkey": "",
+                    "hud_tab_cycle_key_display": "",
+                    "hud_tab_cycle_vk": None,
+                    "hud_tab_cycle_modifiers": [],
+                }
+            })
+            self.assertTrue(clear_res["success"])
+            cfg_after = bridge.get_config()
+            self.assertEqual(cfg_after["ui"]["hud_tab_cycle_hotkey"], "")
+            self.assertEqual(cfg_after["ui"]["hud_tab_cycle_key_display"], "")
+            self.assertIsNone(cfg_after["ui"]["hud_tab_cycle_vk"])
+            self.assertEqual(cfg_after["ui"]["hud_tab_cycle_modifiers"], [])
+            fake_engine.hotkey_manager.update_config.assert_called()
+
 
 class TestInitializeWindowTrayGuard(unittest.TestCase):
     def test_start_minimized_overridden_without_api_key(self):
@@ -195,6 +246,53 @@ class TestSetupHelperFrontendBootstrapGuards(unittest.TestCase):
         overlay_html = self._read_static("overlay.html")
         self.assertIn("Object.keys(window.pywebview.api).length > 0", overlay_html)
         self.assertIn("if (isOverlayApiReady())", overlay_html)
+
+    def test_setup_helper_includes_hud_hotkey_recorders_and_save_fields(self):
+        index_html = self._read_static("index.html")
+        setup_js = self._read_static("setup_helper.js")
+
+        modal_start = index_html.index('id="modal-setup-helper"')
+        modal_end = index_html.index("<!-- Footer -->", modal_start)
+        modal_html = index_html[modal_start:modal_end]
+
+        for element_id in (
+            "setupHudModeKeybindBtn",
+            "setupHudModeKeybindDisplay",
+            "setupHudModeKeybindResetBtn",
+            "setupHudTabCycleKeybindBtn",
+            "setupHudTabCycleKeybindDisplay",
+            "setupHudTabCycleKeybindResetBtn",
+        ):
+            self.assertIn(f'id="{element_id}"', modal_html)
+
+        self.assertNotIn("Press <strong>Ctrl+Space</strong> anytime to cycle HUD tiers globally.", modal_html)
+        self.assertIn('el("setupHudModeKeybindBtn")', setup_js)
+        self.assertIn('el("setupHudModeKeybindResetBtn")', setup_js)
+        self.assertIn('el("setupHudTabCycleKeybindBtn")', setup_js)
+        self.assertIn('el("setupHudTabCycleKeybindResetBtn")', setup_js)
+        self.assertIn('window.addEventListener("keydown", handleSetupHotkeyKeydown, true)', setup_js)
+        self.assertIn("hud_mode_hotkey:", setup_js)
+        self.assertIn("hud_tab_cycle_hotkey:", setup_js)
+
+    def test_setup_helper_step2_uses_wide_three_column_bento_layout(self):
+        index_html = self._read_static("index.html")
+        style_css = self._read_static("style.css")
+        setup_js = self._read_static("setup_helper.js")
+
+        modal_start = index_html.index('id="modal-setup-helper"')
+        modal_end = index_html.index("<!-- Footer -->", modal_start)
+        modal_html = index_html[modal_start:modal_end]
+
+        self.assertIn('id="setupHelperModalCard"', modal_html)
+        self.assertIn("setup-card-hud", modal_html)
+        self.assertIn("setup-hud-fields-grid", modal_html)
+        self.assertIn("setup-side-stack", modal_html)
+
+        self.assertIn(".setup-helper-modal.setup-step2-wide", style_css)
+        self.assertIn("grid-template-columns: repeat(3, minmax(0, 1fr));", style_css)
+
+        self.assertIn('el("setupHelperModalCard")', setup_js)
+        self.assertIn("setup-step2-wide", setup_js)
 
 
 if __name__ == "__main__":

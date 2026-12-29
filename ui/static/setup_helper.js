@@ -24,6 +24,19 @@
     micPollTimer: null,
     playingVoiceId: "",
     eventsWired: false,
+    recordingTarget: null, // null | "hud_mode" | "hud_tab_cycle"
+    hudModeHotkey: {
+      hotkey: "Ctrl+Space",
+      display: "Ctrl+Space",
+      vk: 32,
+      modifiers: ["Control"],
+    },
+    hudTabCycleHotkey: {
+      hotkey: "",
+      display: "",
+      vk: null,
+      modifiers: [],
+    },
   };
 
   function el(id) {
@@ -166,6 +179,100 @@
     const hudMode = el("setupHudModeSelect")?.value || "normal";
     const dotGroup = el("setupDotPositionGroup");
     if (dotGroup) dotGroup.classList.toggle("hidden", hudMode !== "dot");
+  }
+
+  function renderHudHotkeys() {
+    const modeDisp = el("setupHudModeKeybindDisplay");
+    if (modeDisp) {
+      modeDisp.textContent = state.hudModeHotkey.display || state.hudModeHotkey.hotkey || "Ctrl+Space";
+    }
+    const tabDisp = el("setupHudTabCycleKeybindDisplay");
+    if (tabDisp) {
+      tabDisp.textContent = state.hudTabCycleHotkey.display || state.hudTabCycleHotkey.hotkey || "Not Set";
+    }
+  }
+
+  function stopHotkeyRecording() {
+    state.recordingTarget = null;
+    const modeBtn = el("setupHudModeKeybindBtn");
+    const tabBtn = el("setupHudTabCycleKeybindBtn");
+    if (modeBtn) modeBtn.classList.remove("recording");
+    if (tabBtn) tabBtn.classList.remove("recording");
+    renderHudHotkeys();
+  }
+
+  function startHotkeyRecording(target) {
+    stopHotkeyRecording();
+    const app = getApp();
+    if (app) {
+      if (typeof app.stopKeybindRecording === "function") app.stopKeybindRecording();
+      if (typeof app.stopHudModeKeybindRecording === "function") app.stopHudModeKeybindRecording();
+      if (typeof app.stopHudTabCycleKeybindRecording === "function") app.stopHudTabCycleKeybindRecording();
+    }
+    state.recordingTarget = target;
+    const btnId = target === "hud_mode" ? "setupHudModeKeybindBtn" : "setupHudTabCycleKeybindBtn";
+    const dispId = target === "hud_mode" ? "setupHudModeKeybindDisplay" : "setupHudTabCycleKeybindDisplay";
+    const btn = el(btnId);
+    const disp = el(dispId);
+    if (btn) btn.classList.add("recording");
+    if (disp) disp.textContent = "PRESS ANY KEY COMBO...";
+  }
+
+  function handleSetupHotkeyKeydown(e) {
+    if (!state.isOpen || !state.recordingTarget) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+
+    if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) {
+      return;
+    }
+
+    if (e.key === "Escape") {
+      stopHotkeyRecording();
+      return;
+    }
+
+    const mods = [];
+    if (e.ctrlKey) mods.push("Control");
+    if (e.altKey) mods.push("Alt");
+    if (e.shiftKey) mods.push("Shift");
+
+    let keyName = e.code || e.key;
+    if (keyName.startsWith("Key")) keyName = keyName.substring(3);
+    if (keyName.startsWith("Digit")) keyName = keyName.substring(5);
+
+    let displayKey = keyName;
+    if (keyName === "Space") displayKey = "Space";
+    else if (keyName === "Backquote") displayKey = "~";
+
+    const displayParts = [];
+    if (e.ctrlKey) displayParts.push("Ctrl");
+    if (e.altKey) displayParts.push("Alt");
+    if (e.shiftKey) displayParts.push("Shift");
+    displayParts.push(displayKey);
+
+    const hotkeyStr = displayParts.join("+");
+    const target = state.recordingTarget;
+    if (target === "hud_mode") {
+      state.hudModeHotkey = {
+        hotkey: hotkeyStr,
+        display: hotkeyStr,
+        vk: e.keyCode || 32,
+        modifiers: mods,
+      };
+      el("setupHudModeKeybindBtn")?.blur();
+    } else if (target === "hud_tab_cycle") {
+      state.hudTabCycleHotkey = {
+        hotkey: hotkeyStr,
+        display: hotkeyStr,
+        vk: e.keyCode || null,
+        modifiers: mods,
+      };
+      el("setupHudTabCycleKeybindBtn")?.blur();
+    }
+
+    stopHotkeyRecording();
   }
 
   function populateThemeOptions(currentThemePref) {
@@ -354,6 +461,7 @@
   }
 
   function setStep(stepNum) {
+    stopHotkeyRecording();
     const target = stepNum === 2 ? 2 : 1;
     state.step = target;
 
@@ -366,6 +474,9 @@
     const nextBtn = el("setupNextBtn");
     const finishBtn = el("setupFinishBtn");
     const quickFinishBtn = el("setupQuickFinishBtn");
+
+    const modalCard = el("setupHelperModalCard");
+    if (modalCard) modalCard.classList.toggle("setup-step2-wide", target === 2);
 
     if (p1) p1.classList.toggle("hidden", target !== 1);
     if (p2) p2.classList.toggle("hidden", target !== 2);
@@ -648,6 +759,7 @@
     }
 
     try {
+      stopHotkeyRecording();
       const cfg = app?.currentConfig || {};
       const inChoice = readDeviceSelection(el("setupInputDeviceSelect"));
       const outChoice = readDeviceSelection(el("setupOutputDeviceSelect"));
@@ -699,6 +811,14 @@
           hud_mode: hudMode,
           dot_position: dotPosition,
           minimize_to_tray: minimizeToTray,
+          hud_mode_hotkey: state.hudModeHotkey.hotkey || "Ctrl+Space",
+          hud_mode_key_display: state.hudModeHotkey.display || state.hudModeHotkey.hotkey || "Ctrl+Space",
+          hud_mode_vk: state.hudModeHotkey.vk ?? 32,
+          hud_mode_modifiers: Array.isArray(state.hudModeHotkey.modifiers) ? [...state.hudModeHotkey.modifiers] : ["Control"],
+          hud_tab_cycle_hotkey: state.hudTabCycleHotkey.hotkey || "",
+          hud_tab_cycle_key_display: state.hudTabCycleHotkey.display || state.hudTabCycleHotkey.hotkey || "",
+          hud_tab_cycle_vk: state.hudTabCycleHotkey.hotkey ? (state.hudTabCycleHotkey.vk ?? null) : null,
+          hud_tab_cycle_modifiers: state.hudTabCycleHotkey.hotkey && Array.isArray(state.hudTabCycleHotkey.modifiers) ? [...state.hudTabCycleHotkey.modifiers] : [],
         },
       };
 
@@ -717,6 +837,9 @@
       if (app) {
         if (typeof app.loadConfig === "function") {
           await app.loadConfig();
+        }
+        if (typeof window.refreshGameHudTabSettings === "function") {
+          try { await window.refreshGameHudTabSettings(); } catch (_) {}
         }
         if (typeof app.loadAudioDevices === "function") {
           await app.loadAudioDevices(false);
@@ -821,6 +944,46 @@
     });
 
     el("setupHudModeSelect")?.addEventListener("change", syncHudDotVisibility);
+
+    el("setupHudModeKeybindBtn")?.addEventListener("click", () => {
+      if (state.recordingTarget === "hud_mode") {
+        stopHotkeyRecording();
+      } else {
+        startHotkeyRecording("hud_mode");
+      }
+    });
+
+    el("setupHudModeKeybindResetBtn")?.addEventListener("click", () => {
+      stopHotkeyRecording();
+      state.hudModeHotkey = {
+        hotkey: "Ctrl+Space",
+        display: "Ctrl+Space",
+        vk: 32,
+        modifiers: ["Control"],
+      };
+      renderHudHotkeys();
+    });
+
+    el("setupHudTabCycleKeybindBtn")?.addEventListener("click", () => {
+      if (state.recordingTarget === "hud_tab_cycle") {
+        stopHotkeyRecording();
+      } else {
+        startHotkeyRecording("hud_tab_cycle");
+      }
+    });
+
+    el("setupHudTabCycleKeybindResetBtn")?.addEventListener("click", () => {
+      stopHotkeyRecording();
+      state.hudTabCycleHotkey = {
+        hotkey: "",
+        display: "",
+        vk: null,
+        modifiers: [],
+      };
+      renderHudHotkeys();
+    });
+
+    window.addEventListener("keydown", handleSetupHotkeyKeydown, true);
   }
 
   async function open(opts = {}) {
@@ -912,6 +1075,38 @@
     syncActivationVisibility();
     syncHudDotVisibility();
 
+    stopHotkeyRecording();
+    const resolvedHudHotkey = uiCfg.hud_mode_hotkey || cfg.hud_mode_hotkey || app?.hudModeKey || "Ctrl+Space";
+    const resolvedHudDisplay = uiCfg.hud_mode_key_display || cfg.hud_mode_key_display || app?.hudModeKeyDisplay || resolvedHudHotkey;
+    const resolvedHudVk = uiCfg.hud_mode_vk !== undefined
+      ? uiCfg.hud_mode_vk
+      : (cfg.hud_mode_vk !== undefined ? cfg.hud_mode_vk : (app?.hudModeVk !== undefined ? app.hudModeVk : 32));
+    const resolvedHudMods = Array.isArray(uiCfg.hud_mode_modifiers)
+      ? [...uiCfg.hud_mode_modifiers]
+      : (Array.isArray(cfg.hud_mode_modifiers)
+        ? [...cfg.hud_mode_modifiers]
+        : (Array.isArray(app?.hudModeModifiers) ? [...app.hudModeModifiers] : ["Control"]));
+    state.hudModeHotkey = {
+      hotkey: resolvedHudHotkey,
+      display: resolvedHudDisplay,
+      vk: resolvedHudVk,
+      modifiers: resolvedHudMods,
+    };
+
+    const resolvedTabHotkey = String(uiCfg.hud_tab_cycle_hotkey || "").trim();
+    const resolvedTabDisplay = String(uiCfg.hud_tab_cycle_key_display || resolvedTabHotkey).trim();
+    const resolvedTabVk = resolvedTabHotkey && uiCfg.hud_tab_cycle_vk !== undefined ? uiCfg.hud_tab_cycle_vk : null;
+    const resolvedTabMods = resolvedTabHotkey && Array.isArray(uiCfg.hud_tab_cycle_modifiers)
+      ? [...uiCfg.hud_tab_cycle_modifiers]
+      : [];
+    state.hudTabCycleHotkey = {
+      hotkey: resolvedTabHotkey,
+      display: resolvedTabDisplay,
+      vk: resolvedTabVk,
+      modifiers: resolvedTabMods,
+    };
+    renderHudHotkeys();
+
     const finishBtn = el("setupFinishBtn");
     if (finishBtn) finishBtn.disabled = false;
 
@@ -935,6 +1130,7 @@
     if (modal) modal.classList.add("hidden");
     const wasOpen = state.isOpen;
     state.isOpen = false;
+    stopHotkeyRecording();
     stopMicMonitor();
     stopVoicePreview();
 

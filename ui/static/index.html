@@ -9829,7 +9829,7 @@
 
   <!-- MODAL: First-Run / Initial Setup Helper (2-Step Wizard) -->
   <div id="modal-setup-helper" class="modal-overlay hidden setup-helper-overlay" role="dialog" aria-modal="true" aria-labelledby="setupHelperTitle" style="z-index: 100100;">
-    <div class="modal-card setup-helper-modal">
+    <div id="setupHelperModalCard" class="modal-card setup-helper-modal">
       <div class="modal-header setup-helper-header">
         <div class="setup-helper-title-block">
           <h3 id="setupHelperTitle" class="setup-helper-title">✨ Soleneth Setup Helper</h3>
@@ -9981,39 +9981,30 @@
             </label>
           </div>
 
-          <!-- Card 4: Appearance & Color Theme -->
-          <div class="setup-card">
-            <div class="setup-card-title">🎨 Appearance &amp; Color Theme</div>
-            <div class="setup-field-group">
-              <label for="setupThemeSelect" class="setup-field-label">Color Theme</label>
-              <select id="setupThemeSelect" class="hud-select"></select>
-              <div class="setup-hint">Changes preview live immediately. You can create custom palettes anytime in Settings.</div>
-            </div>
-          </div>
-
-          <!-- Card 5: Floating HUD Preferences -->
-          <div class="setup-card">
+          <!-- Card 4: Floating HUD Preferences -->
+          <div class="setup-card setup-card-hud">
             <div class="setup-card-title">🪟 Floating HUD Preferences</div>
-            <div class="setup-field-group">
-              <label for="setupFloatingOverlayMode" class="setup-field-label">Overlay Behavior</label>
-              <select id="setupFloatingOverlayMode" class="hud-select">
-                <option value="on_minimize" selected>Show On Minimize (Recommended)</option>
-                <option value="always">Always On Top (Always Visible)</option>
-                <option value="disabled">Disabled (Hidden)</option>
-              </select>
+            <div class="setup-hud-fields-grid">
+              <div class="setup-field-group">
+                <label for="setupFloatingOverlayMode" class="setup-field-label">Overlay Behavior</label>
+                <select id="setupFloatingOverlayMode" class="hud-select">
+                  <option value="on_minimize" selected>Show On Minimize (Recommended)</option>
+                  <option value="always">Always On Top (Always Visible)</option>
+                  <option value="disabled">Disabled (Hidden)</option>
+                </select>
+              </div>
+              <div class="setup-field-group">
+                <label for="setupHudModeSelect" class="setup-field-label">Default View Tier</label>
+                <select id="setupHudModeSelect" class="hud-select">
+                  <option value="dot">Dot Mode (Floating Corner Indicator)</option>
+                  <option value="mini">Mini Mode (Compact Pill)</option>
+                  <option value="normal" selected>Normal Mode (Card Dock)</option>
+                  <option value="max">Max Mode (Teleprompter Transcript)</option>
+                  <option value="media">Media Mode (Floating Media &amp; PiP Dock)</option>
+                </select>
+              </div>
             </div>
-            <div class="setup-field-group" style="margin-top: 8px;">
-              <label for="setupHudModeSelect" class="setup-field-label">Default View Tier</label>
-              <select id="setupHudModeSelect" class="hud-select">
-                <option value="dot">Dot Mode (Floating Corner Indicator)</option>
-                <option value="mini">Mini Mode (Compact Pill)</option>
-                <option value="normal" selected>Normal Mode (Card Dock)</option>
-                <option value="max">Max Mode (Teleprompter Transcript)</option>
-                <option value="media">Media Mode (Floating Media &amp; PiP Dock)</option>
-              </select>
-              <div class="setup-hint">Press <strong>Ctrl+Space</strong> anytime to cycle HUD tiers globally.</div>
-            </div>
-            <div id="setupDotPositionGroup" class="setup-field-group hidden" style="margin-top: 8px;">
+            <div id="setupDotPositionGroup" class="setup-field-group hidden" style="margin-top: 6px;">
               <label for="setupDotPositionSelect" class="setup-field-label">Dot Corner Position</label>
               <select id="setupDotPositionSelect" class="hud-select">
                 <option value="top_left">Upper Left Corner</option>
@@ -10022,32 +10013,66 @@
                 <option value="bottom_right">Lower Right Corner</option>
               </select>
             </div>
+            <div class="setup-hotkey-list">
+              <div class="setup-field-group">
+                <label for="setupHudModeKeybindBtn" class="setup-field-label">Cycle HUD Hotkey</label>
+                <div class="keybind-recorder-container setup-keybind-row">
+                  <button type="button" id="setupHudModeKeybindBtn" class="hud-btn-keybind setup-keybind-btn" title="Click and press any key or combo to cycle HUD tiers globally">
+                    <span id="setupHudModeKeybindDisplay">Ctrl+Space</span>
+                  </button>
+                  <button type="button" id="setupHudModeKeybindResetBtn" class="hud-btn-ghost sm" title="Reset Cycle HUD hotkey to default (Ctrl+Space)">RESET</button>
+                </div>
+              </div>
+              <div class="setup-field-group">
+                <label for="setupHudTabCycleKeybindBtn" class="setup-field-label">Cycle HUD Tabs Hotkey</label>
+                <div class="keybind-recorder-container setup-keybind-row">
+                  <button type="button" id="setupHudTabCycleKeybindBtn" class="hud-btn-keybind setup-keybind-btn" title="Click and press any key or combo to cycle Floating HUD tabs globally">
+                    <span id="setupHudTabCycleKeybindDisplay">Not Set</span>
+                  </button>
+                  <button type="button" id="setupHudTabCycleKeybindResetBtn" class="hud-btn-ghost sm" title="Clear Cycle HUD Tabs hotkey">CLEAR</button>
+                </div>
+              </div>
+            </div>
+            <div class="setup-hint">Click a hotkey and press any key or combo (Esc to cancel). Both work globally across all apps.</div>
           </div>
 
-          <!-- Card 6: Application Behavior -->
-          <div class="setup-card">
-            <div class="setup-card-title">⚙️ Application Behavior</div>
-            <div class="setup-toggle-list">
-              <label class="toggle-container setup-toggle-row">
-                <input type="checkbox" id="setupBootStartupCheck" />
-                <span class="toggle-slider"></span>
-                <span class="toggle-label">Launch Soleneth on Windows Startup</span>
-              </label>
-
-              <label class="toggle-container setup-toggle-row" id="setupStartMinimizedLabel">
-                <input type="checkbox" id="setupStartMinimizedCheck" />
-                <span class="toggle-slider"></span>
-                <span class="toggle-label">Start Minimized to Tray</span>
-              </label>
-
-              <label class="toggle-container setup-toggle-row" id="setupMinimizeToTrayLabel">
-                <input type="checkbox" id="setupMinimizeToTrayCheck" checked />
-                <span class="toggle-slider"></span>
-                <span class="toggle-label">Minimize Main Program to System Tray</span>
-              </label>
+          <!-- Right Stack: Appearance & Application Behavior -->
+          <div class="setup-side-stack">
+            <!-- Card 5: Appearance & Color Theme -->
+            <div class="setup-card">
+              <div class="setup-card-title">🎨 Appearance &amp; Color Theme</div>
+              <div class="setup-field-group">
+                <label for="setupThemeSelect" class="setup-field-label">Color Theme</label>
+                <select id="setupThemeSelect" class="hud-select"></select>
+                <div class="setup-hint">Changes preview live immediately. You can create custom palettes anytime in Settings.</div>
+              </div>
             </div>
-            <div id="setupTrayLockHint" class="setup-inline-warning hidden" style="margin-top: 6px;">
-              🔒 Tray options unlock once a Gemini API key is saved in Step 1.
+
+            <!-- Card 6: Application Behavior -->
+            <div class="setup-card setup-card-fill">
+              <div class="setup-card-title">⚙️ Application Behavior</div>
+              <div class="setup-toggle-list">
+                <label class="toggle-container setup-toggle-row">
+                  <input type="checkbox" id="setupBootStartupCheck" />
+                  <span class="toggle-slider"></span>
+                  <span class="toggle-label">Launch Soleneth on Windows Startup</span>
+                </label>
+
+                <label class="toggle-container setup-toggle-row" id="setupStartMinimizedLabel">
+                  <input type="checkbox" id="setupStartMinimizedCheck" />
+                  <span class="toggle-slider"></span>
+                  <span class="toggle-label">Start Minimized to Tray</span>
+                </label>
+
+                <label class="toggle-container setup-toggle-row" id="setupMinimizeToTrayLabel">
+                  <input type="checkbox" id="setupMinimizeToTrayCheck" checked />
+                  <span class="toggle-slider"></span>
+                  <span class="toggle-label">Minimize Main Program to System Tray</span>
+                </label>
+              </div>
+              <div id="setupTrayLockHint" class="setup-inline-warning hidden" style="margin-top: 6px;">
+                🔒 Tray options unlock once a Gemini API key is saved in Step 1.
+              </div>
             </div>
           </div>
         </div>
