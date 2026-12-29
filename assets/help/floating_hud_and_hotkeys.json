@@ -23,7 +23,7 @@
     "Open Settings -> Floating HUD Overlay.",
     "Pick Floating HUD Overlay Mode: Show On Minimize (recommended), Always On Top, or Disabled.",
     "Choose your Default HUD Overlay View Tier (Dot, Mini, Normal, Max, or Media).",
-    "Optionally customize Dot Corner Position, Dot Target Monitor, Dot Indicator Size, and the 5 status colors.",
+    "Optionally customize Dot Corner Position, Dot Target Monitor, Dot Indicator Size, Desktop HUD Opacity (20%–100%), and the 5 status colors.",
     "Click the HUD Mode Switch Keybind or Cycle HUD Tab Keybind buttons to rebind global hotkeys."
   ],
   "verbal_controls": [
@@ -43,7 +43,7 @@
     },
     {
       "location": "Settings -> Floating HUD Overlay",
-      "control": "Dot Corner Position (top_left, top_right, bottom_left, bottom_right), Dot Target Monitor (Auto or Monitor 1..N), and Dot Indicator Size slider (12–48 px, click-through)."
+      "control": "Dot Corner Position (top_left, top_right, bottom_left, bottom_right), Dot Target Monitor (Auto or Monitor 1..N), Dot Indicator Size slider (12–48 px, click-through), and Desktop HUD Opacity slider (20%–100%, applies across Dot, Mini, Normal, Max, and Media modes)."
     },
     {
       "location": "Settings -> Floating HUD Overlay",

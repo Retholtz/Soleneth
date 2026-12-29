@@ -3729,13 +3729,28 @@
                   <span class="input-hint">Choose which monitor displays the Dot indicator (Monitor 1, 2, 3, etc.).</span>
                 </div>
 
-                <div class="form-group full">
+                <div class="form-group">
                   <div class="slider-header">
                     <label for="dotSizeSlider">Dot Indicator Size (Dot Mode Only)</label>
                     <span id="dotSizeVal" class="slider-val">22 px</span>
                   </div>
-                  <input type="range" id="dotSizeSlider" class="hud-slider" min="12" max="48" step="2" value="22">
+                  <div style="display: flex; align-items: center; min-height: 28px;">
+                    <input type="range" id="dotSizeSlider" class="hud-slider" min="12" max="48" step="2" value="22" style="width: 100%;">
+                  </div>
                   <span class="input-hint">Adjusts the floating dot diameter in Dot Mode without changing Mini, Normal, or Max.</span>
+                </div>
+
+                <div class="form-group">
+                  <div class="slider-header">
+                    <label for="desktopHudOpacitySlider">Desktop HUD Opacity</label>
+                    <span id="desktopHudOpacityVal" class="slider-val">100%</span>
+                  </div>
+                  <div style="display: flex; align-items: center; gap: 6px;">
+                    <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="desktopHudOpacitySlider" data-step="-2" aria-label="Decrease Desktop HUD Opacity">−</button>
+                    <input type="range" id="desktopHudOpacitySlider" class="hud-slider" min="20" max="100" step="2" value="100" style="flex: 1;">
+                    <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="desktopHudOpacitySlider" data-step="2" aria-label="Increase Desktop HUD Opacity">+</button>
+                  </div>
+                  <span class="input-hint">Adjusts desktop HUD overlay transparency (20%–100%) across Dot, Mini, Normal, Max, and Media modes.</span>
                 </div>
 
                 <!-- Custom HUD Status Colors (Applies to Dot, Mini, Normal, and Max) -->

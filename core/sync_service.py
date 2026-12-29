@@ -167,6 +167,7 @@ PORTABLE_NESTED_ALLOWLIST: Dict[str, Optional[frozenset]] = {
         "hud_mode",
         "dot_size",
         "dot_position",
+        "hud_opacity",
         "hud_colors",
         "floating_overlay",
         "minimize_to_tray",

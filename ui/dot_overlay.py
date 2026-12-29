@@ -20,6 +20,8 @@ from core.logger import get_logger
 
 logger = get_logger("DotOverlay")
 
+DEFAULT_HUD_OPACITY: float = 1.0
+
 DEFAULT_HUD_STATUS_COLORS: Dict[str, str] = {
     "standby": "#8e9bb0",
     "listening": "#00d2ff",
@@ -31,6 +33,17 @@ DEFAULT_HUD_STATUS_COLORS: Dict[str, str] = {
 VALID_DOT_POSITIONS = ("top_left", "top_right", "bottom_left", "bottom_right")
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def normalize_hud_opacity(val: Any) -> float:
+    """Clamps desktop HUD overlay opacity (alpha) to [0.20, 1.00] (default 1.00)."""
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return DEFAULT_HUD_OPACITY
+    if math.isnan(v) or math.isinf(v):
+        return DEFAULT_HUD_OPACITY
+    return round(max(0.20, min(1.00, v)), 2)
 
 
 def sanitize_hud_colors(raw: Optional[Dict[str, Any]]) -> Dict[str, str]:

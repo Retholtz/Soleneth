@@ -2297,6 +2297,12 @@ window.solenethUI = {
         if (dotSlider) dotSlider.value = String(dotSizeVal);
         if (dotSliderDisp) dotSliderDisp.innerText = `${dotSizeVal} px`;
 
+        const desktopHudOpacityPct = Math.round(Number(cfg.ui.hud_opacity ?? 1.0) * 100);
+        const desktopHudOpacitySlider = document.getElementById("desktopHudOpacitySlider");
+        const desktopHudOpacityDisp = document.getElementById("desktopHudOpacityVal");
+        if (desktopHudOpacitySlider) desktopHudOpacitySlider.value = String(desktopHudOpacityPct);
+        if (desktopHudOpacityDisp) desktopHudOpacityDisp.innerText = `${desktopHudOpacityPct}%`;
+
         // Unified VR Overlay (OpenVR / SteamVR: Dot, Mini, Normal, Max) controls
         const fmtSignedM = (v) => `${v > 0 ? "+" : ""}${Number(v).toFixed(2)} m`;
         const vrHudEnabledChk = document.getElementById("vrHudEnabledCheck");
@@ -2461,8 +2467,10 @@ window.solenethUI = {
                 const vrWristSmoothing = parseInt(document.getElementById("vrWristSmoothingSlider")?.value || "60", 10) / 100.0;
                 const vrHmdSmoothing = parseInt(document.getElementById("vrHmdSmoothingSlider")?.value || "60", 10) / 100.0;
                 const vrRuntime = document.getElementById("vrRuntimeSelect")?.value || "auto";
+                const desktopHudOpacity = parseInt(document.getElementById("desktopHudOpacitySlider")?.value || "100", 10) / 100.0;
                 window.pywebview.api.preview_hud_settings({
                   dot_size: parseInt(document.getElementById("dotSizeSlider")?.value || "22", 10),
+                  hud_opacity: desktopHudOpacity,
                   dot_position: document.getElementById("dotPositionSelect")?.value || "top_right",
                   dot_monitor: document.getElementById("dotMonitorSelect")?.value || "auto",
                   vr_dot_enabled: vrEnabled,
@@ -2496,6 +2504,11 @@ window.solenethUI = {
             pushHudPreview();
           });
           dotSlider?.addEventListener("change", () => this.scheduleAutoSave("HUD setting saved"));
+          desktopHudOpacitySlider?.addEventListener("input", () => {
+            if (desktopHudOpacityDisp) desktopHudOpacityDisp.innerText = `${desktopHudOpacitySlider.value}%`;
+            pushHudPreview();
+          });
+          desktopHudOpacitySlider?.addEventListener("change", () => this.scheduleAutoSave("HUD setting saved"));
           dotPosSel?.addEventListener("change", () => {
             pushHudPreview();
             this.scheduleAutoSave("HUD setting saved");
@@ -3021,6 +3034,7 @@ window.solenethUI = {
           minimize_to_tray: document.getElementById("minimizeToTrayCheck") ? document.getElementById("minimizeToTrayCheck").checked : (this.currentConfig?.ui?.minimize_to_tray ?? true),
           hud_mode: document.getElementById("defaultHudModeSelect")?.value || this.hudMode || this.currentConfig?.ui?.hud_mode || "normal",
           dot_size: document.getElementById("dotSizeSlider") ? parseInt(document.getElementById("dotSizeSlider").value, 10) : (this.currentConfig?.ui?.dot_size ?? 22),
+          hud_opacity: document.getElementById("desktopHudOpacitySlider") ? (parseInt(document.getElementById("desktopHudOpacitySlider").value, 10) / 100.0) : (this.currentConfig?.ui?.hud_opacity ?? 1.0),
           dot_position: document.getElementById("dotPositionSelect")?.value || this.currentConfig?.ui?.dot_position || "top_right",
           dot_monitor: document.getElementById("dotMonitorSelect")?.value || this.currentConfig?.ui?.dot_monitor || "auto",
           vr_dot_enabled: document.getElementById("vrHudEnabledCheck") ? document.getElementById("vrHudEnabledCheck").checked : (this.currentConfig?.ui?.vr_hud_enabled ?? true),

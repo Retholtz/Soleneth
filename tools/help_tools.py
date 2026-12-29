@@ -202,6 +202,7 @@ def collect_live_state(hooks: Iterable[str], engine: Any = None, dispatcher: Any
                 "dot_position": ui_cfg.get("dot_position", "top_right"),
                 "dot_monitor": ui_cfg.get("dot_monitor", "auto"),
                 "dot_size": ui_cfg.get("dot_size", 22),
+                "hud_opacity": ui_cfg.get("hud_opacity", 1.0),
             }
         except Exception as e:
             logger.debug(f"[HELP_TOOLS] hud_settings hook error: {e}")

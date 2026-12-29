@@ -2164,6 +2164,7 @@ class GuiBridge:
                 from ui.dot_overlay import (
                     normalize_dot_position,
                     normalize_dot_size,
+                    normalize_hud_opacity,
                     sanitize_hud_colors,
                 )
                 from ui.vr_dot_overlay import (
@@ -2194,6 +2195,8 @@ class GuiBridge:
                     ui_in["dot_position"] = normalize_dot_position(ui_in["dot_position"])
                 if "dot_monitor" in ui_in:
                     ui_in["dot_monitor"] = str(ui_in["dot_monitor"] or "auto")
+                if "hud_opacity" in ui_in:
+                    ui_in["hud_opacity"] = normalize_hud_opacity(ui_in["hud_opacity"])
                 if "hud_colors" in ui_in:
                     ui_in["hud_colors"] = sanitize_hud_colors(ui_in["hud_colors"])
                 from core.theme_config import (
@@ -3841,9 +3844,14 @@ class GuiBridge:
         """Applies latest dot size, corner position, monitor, and colors when Dot Mode is active."""
         self._active_game_process_for_dot = active_game_process if active_game_process is not None else getattr(self, "_active_game_process_for_dot", "")
         hud_b = getattr(self, "_hud_bridge", None)
+        ui_cfg = self.get_raw_config().get("ui", {}) or {}
+        if hud_b is not None and hasattr(hud_b, "apply_hud_opacity"):
+            try:
+                hud_b.apply_hud_opacity(ui_cfg.get("hud_opacity", 1.0))
+            except Exception:
+                pass
         if hud_b is not None and hasattr(hud_b, "set_dot_status"):
             try:
-                ui_cfg = self.get_raw_config().get("ui", {}) or {}
                 if isinstance(ui_cfg.get("hud_colors"), dict):
                     hud_b.set_dot_status(colors=ui_cfg["hud_colors"])
             except Exception:
@@ -3968,6 +3976,7 @@ class GuiBridge:
             from ui.dot_overlay import (
                 normalize_dot_position,
                 normalize_dot_size,
+                normalize_hud_opacity,
                 sanitize_hud_colors,
             )
             from ui.vr_dot_overlay import (
@@ -4057,6 +4066,8 @@ class GuiBridge:
                     ui_cfg.update(vr_norm_updates)
 
             hud_b = getattr(self, "_hud_bridge", None)
+            if "hud_opacity" in updates and hud_b is not None and hasattr(hud_b, "apply_hud_opacity"):
+                hud_b.apply_hud_opacity(normalize_hud_opacity(updates["hud_opacity"]))
             if "hud_colors" in updates:
                 clean_colors = sanitize_hud_colors(updates["hud_colors"])
                 if hud_b is not None and hasattr(hud_b, "set_dot_status"):
@@ -4927,9 +4938,10 @@ class GuiBridge:
 
                     overlay_win.resize(560, 480)
 
-                from ui.hud_window import apply_hud_window_shape
+                from ui.hud_window import apply_hud_window_opacity, apply_hud_window_shape
 
                 apply_hud_window_shape(overlay_win, mode)
+                apply_hud_window_opacity(overlay_win, (self.get_raw_config().get("ui", {}) or {}).get("hud_opacity", 1.0))
 
             except Exception as ex:
 

@@ -13,10 +13,12 @@ from unittest.mock import MagicMock
 from core.config_manager import sync_config_schema
 from core.game_manager import GameManager
 from ui.dot_overlay import (
+    DEFAULT_HUD_OPACITY,
     DEFAULT_HUD_STATUS_COLORS,
     DotOverlayWindow,
     normalize_dot_position,
     normalize_dot_size,
+    normalize_hud_opacity,
     render_dot_bgra,
     resolve_dot_position,
     resolve_status_color,
@@ -96,15 +98,30 @@ class TestDotOverlayGeometryAndRendering(unittest.TestCase):
         self.assertGreater(b, 200)
         self.assertGreater(g, 180)
 
+    def test_normalize_hud_opacity_clamping_and_defaults(self):
+        self.assertEqual(DEFAULT_HUD_OPACITY, 1.0)
+        self.assertEqual(normalize_hud_opacity(None), 1.0)
+        self.assertEqual(normalize_hud_opacity("invalid"), 1.0)
+        self.assertEqual(normalize_hud_opacity(float("nan")), 1.0)
+        self.assertEqual(normalize_hud_opacity(float("inf")), 1.0)
+        self.assertEqual(normalize_hud_opacity(float("-inf")), 1.0)
+        self.assertEqual(normalize_hud_opacity(0.05), 0.20)
+        self.assertEqual(normalize_hud_opacity(0.19), 0.20)
+        self.assertEqual(normalize_hud_opacity(1.5), 1.00)
+        self.assertEqual(normalize_hud_opacity(0.64), 0.64)
+        self.assertEqual(normalize_hud_opacity("0.72"), 0.72)
+
 
 class TestConfigAndGameHudPreference(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.profiles_path = os.path.join(self._tmp.name, "games_profiles.json")
         self.gm = GameManager(profiles_path=self.profiles_path)
         self.gm.add_game("Elite Dangerous", "EliteDangerous64.exe")
 
     def tearDown(self):
+        if getattr(self, "gm", None) and hasattr(self.gm, "close"):
+            self.gm.close()
         self._tmp.cleanup()
 
     def test_config_schema_defaults_and_dot_mode(self):
@@ -114,7 +131,16 @@ class TestConfigAndGameHudPreference(unittest.TestCase):
         self.assertEqual(synced["ui"]["dot_size"], 30)
         self.assertEqual(synced["ui"]["dot_position"], "bottom_left")
         self.assertEqual(synced["ui"]["dot_monitor"], "2")
+        self.assertEqual(synced["ui"]["hud_opacity"], 1.0)
         self.assertEqual(synced["ui"]["hud_colors"], DEFAULT_HUD_STATUS_COLORS)
+
+        synced_custom = sync_config_schema({"ui": {"hud_opacity": 0.05}})
+        self.assertEqual(synced_custom["ui"]["hud_opacity"], 0.20)
+        synced_mid = sync_config_schema({"ui": {"hud_opacity": 0.68}})
+        self.assertEqual(synced_mid["ui"]["hud_opacity"], 0.68)
+
+        from core.sync_service import PORTABLE_NESTED_ALLOWLIST
+        self.assertIn("hud_opacity", PORTABLE_NESTED_ALLOWLIST["ui"])
 
     def test_game_manager_hud_preference_crud(self):
         self.assertEqual(self.gm.get_hud_preference("elite_dangerous"), "default")
@@ -228,6 +254,8 @@ class TestConfigAndGameHudPreference(unittest.TestCase):
             "dotPositionSelect",
             "dotMonitorSelect",
             "dotSizeSlider",
+            "desktopHudOpacitySlider",
+            "desktopHudOpacityVal",
             "hudColorStandby",
             "hudColorListening",
             "hudColorThinking",
@@ -238,10 +266,86 @@ class TestConfigAndGameHudPreference(unittest.TestCase):
         ):
             self.assertIn(el_id, html, f"Missing element id '{el_id}' in index.html")
 
+        # Dot Indicator Size and Desktop HUD Opacity share the same 2-column .form-grid row
+        dot_marker = html.index('for="dotSizeSlider"')
+        dot_group_start = html.rindex('<div class="form-group', 0, dot_marker)
+        dot_group_tag = html[dot_group_start:html.index('>', dot_group_start) + 1]
+        self.assertNotIn("full", dot_group_tag, "Dot Indicator Size must not use 'full' so Desktop HUD Opacity shares its row")
+
         self.assertIn("applyCustomStatusColors", overlay)
         self.assertIn("modeDotBtn", overlay)
         self.assertIn("preview_hud_settings", app_js)
+        self.assertIn("hud_opacity", app_js)
         self.assertIn("set_game_hud_preference", games_js)
+
+    def test_apply_hud_window_opacity_and_bridge_wiring(self):
+        from unittest.mock import patch
+        from core.gui_bridge import GuiBridge
+        from ui.hud_window import HUDBridge, apply_hud_window_opacity
+
+        GWL_EXSTYLE = -20
+        WS_EX_LAYERED = 0x00080000
+        LWA_ALPHA = 0x00000002
+
+        fake_win = MagicMock()
+        fake_u32 = MagicMock()
+
+        # 0.50 adds WS_EX_LAYERED and calls SetLayeredWindowAttributes(hwnd, 0, 128, LWA_ALPHA)
+        with patch("ui.hud_window.sys.platform", "win32"), \
+             patch("ui.hud_window._get_overlay_hwnd", return_value=777), \
+             patch("ui.hud_window._get_user32", return_value=fake_u32), \
+             patch("ui.hud_window._get_win_exstyle", return_value=0x00000080), \
+             patch("ui.hud_window._set_win_exstyle") as mock_set_style:
+            self.assertTrue(apply_hud_window_opacity(fake_win, 0.5))
+            mock_set_style.assert_called_once_with(fake_u32, 777, GWL_EXSTYLE, 0x00000080 | WS_EX_LAYERED)
+            fake_u32.SetLayeredWindowAttributes.assert_called_once_with(777, 0, 128, LWA_ALPHA)
+
+        # 1.00 when WS_EX_LAYERED is set resets alpha to 255 and removes WS_EX_LAYERED
+        fake_u32.reset_mock()
+        with patch("ui.hud_window.sys.platform", "win32"), \
+             patch("ui.hud_window._get_overlay_hwnd", return_value=777), \
+             patch("ui.hud_window._get_user32", return_value=fake_u32), \
+             patch("ui.hud_window._get_win_exstyle", return_value=0x00000080 | WS_EX_LAYERED), \
+             patch("ui.hud_window._set_win_exstyle") as mock_set_style:
+            self.assertTrue(apply_hud_window_opacity(fake_win, 1.0))
+            fake_u32.SetLayeredWindowAttributes.assert_called_once_with(777, 0, 255, LWA_ALPHA)
+            mock_set_style.assert_called_once_with(fake_u32, 777, GWL_EXSTYLE, 0x00000080)
+
+        # 1.00 when WS_EX_LAYERED is absent does not modify exstyle
+        fake_u32.reset_mock()
+        with patch("ui.hud_window.sys.platform", "win32"), \
+             patch("ui.hud_window._get_overlay_hwnd", return_value=777), \
+             patch("ui.hud_window._get_user32", return_value=fake_u32), \
+             patch("ui.hud_window._get_win_exstyle", return_value=0x00000080), \
+             patch("ui.hud_window._set_win_exstyle") as mock_set_style:
+            self.assertTrue(apply_hud_window_opacity(fake_win, 1.0))
+            mock_set_style.assert_not_called()
+            fake_u32.SetLayeredWindowAttributes.assert_not_called()
+
+        # HUDBridge.get_overlay_config + apply_hud_opacity
+        bridge_mock = MagicMock()
+        bridge_mock.get_raw_config.return_value = {"ui": {"hud_opacity": 0.72}}
+        hud_b = HUDBridge(fake_win, bridge_mock)
+        self.assertEqual(hud_b.get_overlay_config()["hud_opacity"], 0.72)
+
+        with patch("ui.hud_window.apply_hud_window_opacity") as mock_apply:
+            res = hud_b.apply_hud_opacity(0.6)
+            self.assertEqual(res, {"success": True, "hud_opacity": 0.6})
+            mock_apply.assert_called_once_with(fake_win, 0.6)
+
+        # GuiBridge.preview_hud_settings dispatches hud_opacity to hud_bridge.apply_hud_opacity
+        gb = GuiBridge.__new__(GuiBridge)
+        gb._config_lock = threading.Lock()
+        gb._config = sync_config_schema({"ui": {"hud_opacity": 1.0}})
+        gb._config_path = None
+        gb._hud_bridge = MagicMock()
+        gb._overlay_visible = True
+        gb._current_hud_mode = "normal"
+        gb._on_engine_event = MagicMock()
+        gb.get_raw_config = lambda: gb._config
+        prev_res = gb.preview_hud_settings({"hud_opacity": 0.6})
+        self.assertTrue(prev_res["success"])
+        gb._hud_bridge.apply_hud_opacity.assert_called_once_with(0.6)
 
     def test_no_activate_show_and_resize_prevent_focus_loss(self):
         from types import SimpleNamespace

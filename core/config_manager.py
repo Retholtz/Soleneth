@@ -309,9 +309,11 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     # Dot Mode & Custom HUD Status Colors
     from ui.dot_overlay import (
+        DEFAULT_HUD_OPACITY,
         DEFAULT_HUD_STATUS_COLORS,
         normalize_dot_position,
         normalize_dot_size,
+        normalize_hud_opacity,
         sanitize_hud_colors,
     )
     from ui.vr_dot_overlay import (
@@ -339,6 +341,7 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     ui_cfg["dot_size"] = normalize_dot_size(ui_cfg.get("dot_size", 22))
     ui_cfg["dot_position"] = normalize_dot_position(ui_cfg.get("dot_position", "top_right"))
     ui_cfg["dot_monitor"] = str(ui_cfg.get("dot_monitor") or "auto")
+    ui_cfg["hud_opacity"] = normalize_hud_opacity(ui_cfg.get("hud_opacity", DEFAULT_HUD_OPACITY))
     ui_cfg["hud_colors"] = sanitize_hud_colors(ui_cfg.get("hud_colors") or DEFAULT_HUD_STATUS_COLORS)
     ui_cfg["vr_dot_enabled"] = bool(ui_cfg.get("vr_dot_enabled", True))
     ui_cfg["vr_dot_anchor"] = normalize_vr_dot_anchor(ui_cfg.get("vr_dot_anchor", "cockpit"))

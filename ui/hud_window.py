@@ -68,6 +68,13 @@ def _get_user32():
         u32.GetWindowLongW.restype = ctypes.c_long
         u32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
         u32.SetWindowLongW.restype = ctypes.c_long
+    u32.SetLayeredWindowAttributes.argtypes = [
+        wintypes.HWND,
+        wintypes.COLORREF,
+        ctypes.c_ubyte,
+        wintypes.DWORD,
+    ]
+    u32.SetLayeredWindowAttributes.restype = wintypes.BOOL
     _CACHED_USER32 = u32
     return u32
 
@@ -405,6 +412,41 @@ def apply_hud_window_shape(window: Optional[webview.Window], mode: str):
         logger.warning("Failed to apply window shape: %s", e)
 
 
+def apply_hud_window_opacity(window: Optional[webview.Window], opacity: float) -> bool:
+    """
+    Applies native desktop window opacity (0.20..1.00) to the floating HUD overlay HWND
+    using GIL-releasing ctypes calls (`WS_EX_LAYERED` + `SetLayeredWindowAttributes`).
+    Removes `WS_EX_LAYERED` at 100% opacity to avoid layered-window overhead.
+    """
+    from ui.dot_overlay import normalize_hud_opacity
+
+    if sys.platform != "win32" or not window:
+        return False
+    norm_opacity = normalize_hud_opacity(opacity)
+    hwnd = _get_overlay_hwnd(window)
+    if not hwnd:
+        return False
+    try:
+        u32 = _get_user32()
+        GWL_EXSTYLE = -20
+        WS_EX_LAYERED = 0x00080000
+        LWA_ALPHA = 0x00000002
+        alpha_byte = max(51, min(255, int(round(norm_opacity * 255.0))))
+        ex_style = _get_win_exstyle(u32, hwnd, GWL_EXSTYLE)
+        if alpha_byte >= 255:
+            if ex_style & WS_EX_LAYERED:
+                u32.SetLayeredWindowAttributes(int(hwnd), 0, 255, LWA_ALPHA)
+                _set_win_exstyle(u32, hwnd, GWL_EXSTYLE, ex_style & ~WS_EX_LAYERED)
+            return True
+        if not (ex_style & WS_EX_LAYERED):
+            _set_win_exstyle(u32, hwnd, GWL_EXSTYLE, ex_style | WS_EX_LAYERED)
+        u32.SetLayeredWindowAttributes(int(hwnd), 0, alpha_byte, LWA_ALPHA)
+        return True
+    except Exception as e:
+        logger.warning("Failed to apply HUD window opacity: %s", e)
+        return False
+
+
 def get_monitor_work_areas() -> list:
     """
     Returns a list of connected monitor work areas (excluding taskbars)
@@ -575,6 +617,8 @@ class HUDBridge:
         )
         self._dot_state = "standby"
         self._dot_colors = None
+        from ui.dot_overlay import DEFAULT_HUD_OPACITY, normalize_hud_opacity
+        self._hud_opacity = normalize_hud_opacity(ui_cfg.get("hud_opacity", DEFAULT_HUD_OPACITY))
         self._dot_form = None
         self._dot_bitmap = None
         self._dot_visible = False
@@ -601,7 +645,7 @@ class HUDBridge:
 
     def get_overlay_config(self) -> dict:
         """Returns initial overlay configuration including agent name, hud mode, custom colors, and engine state."""
-        from ui.dot_overlay import DEFAULT_HUD_STATUS_COLORS, sanitize_hud_colors
+        from ui.dot_overlay import DEFAULT_HUD_OPACITY, DEFAULT_HUD_STATUS_COLORS, normalize_hud_opacity, sanitize_hud_colors
 
         cfg = self._bridge.get_raw_config()
         ui_cfg = cfg.get("ui", {}) or {}
@@ -630,6 +674,7 @@ class HUDBridge:
             "dot_size": ui_cfg.get("dot_size", 22),
             "dot_position": ui_cfg.get("dot_position", "top_right"),
             "dot_monitor": ui_cfg.get("dot_monitor", "auto"),
+            "hud_opacity": normalize_hud_opacity(ui_cfg.get("hud_opacity", DEFAULT_HUD_OPACITY)),
             "vr_dot_enabled": bool(ui_cfg.get("vr_dot_enabled", True)),
             "vr_dot_anchor": ui_cfg.get("vr_dot_anchor", "hmd"),
             "vr_dot_inset": ui_cfg.get("vr_dot_inset", 0.62),
@@ -850,11 +895,12 @@ class HUDBridge:
         """Creates/updates the tiny circular WinForms Dot Form on the UI thread (zero Python Paint hooks or UI-thread imports)."""
         if sys.platform != "win32":
             return
-        from ui.dot_overlay import resolve_status_color
+        from ui.dot_overlay import normalize_hud_opacity, resolve_status_color
 
         ui_cfg = self._bridge.get_raw_config().get("ui", {}) or {}
         colors = self._dot_colors if isinstance(self._dot_colors, dict) else ui_cfg.get("hud_colors")
         hex_color = resolve_status_color(self._dot_state, colors)
+        dot_opacity = float(normalize_hud_opacity(self._hud_opacity))
 
         # Resolve ALL Python / .NET imports on the caller thread BEFORE BeginInvoke
         # so the WinForms STA UI thread never contends for Python's import lock during startup.
@@ -902,6 +948,10 @@ class HUDBridge:
 
             form.Location = Point(int(px), int(py))
             form.Size = Size(dim, dim)
+            try:
+                form.Opacity = dot_opacity
+            except Exception:
+                pass
             hwnd = int(form.Handle.ToInt64())
 
             # Disable Windows 11 DWM rounded border / shadow behind the circular TransparencyKey dot
@@ -1305,6 +1355,27 @@ class HUDBridge:
 
         self._run_on_ui_thread(_dispose)
 
+    def apply_hud_opacity(self, hud_opacity: Optional[float] = None) -> dict:
+        """Applies desktop HUD opacity (0.20..1.00) to the overlay window and Dot Form."""
+        from ui.dot_overlay import normalize_hud_opacity
+
+        if hud_opacity is None:
+            raw_cfg = self._bridge.get_raw_config() if (self._bridge and hasattr(self._bridge, "get_raw_config")) else {}
+            ui_cfg = (raw_cfg or {}).get("ui", {}) or {}
+            norm = normalize_hud_opacity(ui_cfg.get("hud_opacity", self._hud_opacity))
+        else:
+            norm = normalize_hud_opacity(hud_opacity)
+        self._hud_opacity = norm
+        apply_hud_window_opacity(self._window, norm)
+        if sys.platform == "win32" and self._dot_form is not None:
+            def _set_dot_opacity():
+                form = self._dot_form
+                if form is not None and not getattr(form, "IsDisposed", False):
+                    form.Opacity = float(norm)
+
+            self._run_on_ui_thread(_set_dot_opacity)
+        return {"success": True, "hud_opacity": norm}
+
     def set_dot_status(self, state: Optional[str] = None, colors: Optional[dict] = None) -> None:
         """Updates active status state and/or custom color palette for the circular Dot Form and VR Dot."""
         if state is not None:
@@ -1444,6 +1515,7 @@ class HUDBridge:
 
             set_overlay_bounds_physical(self._window, cx, cy, phys_w, phys_h)
             apply_hud_window_shape(self._window, norm_mode)
+            apply_hud_window_opacity(self._window, self._hud_opacity)
             events = getattr(self._window, "events", None)
             loaded_ok = (events is None or not hasattr(events, "loaded") or not hasattr(events.loaded, "is_set") or events.loaded.is_set())
             if loaded_ok:
@@ -1503,6 +1575,7 @@ class HUDBridge:
                         move_overlay_physical(self._window, cx, cy)
                     self._suppress_move_save_until = time.monotonic() + 0.75
                     apply_hud_window_shape(self._window, mode)
+                    apply_hud_window_opacity(self._window, self._hud_opacity)
                     hub_open = False
                     if mode == "media":
                         svc = self._get_in_app_media_service()
