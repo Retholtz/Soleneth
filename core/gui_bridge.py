@@ -9381,6 +9381,83 @@ class GuiBridge:
 
 
 
+    def auto_detect_game_executable(self, game_id: str) -> dict:
+        """Auto-detects and saves the runtime game client executable (e.g. EliteDangerous64.exe) for a profile."""
+        if not self.game_mgr:
+            return {"success": False, "found": False, "error": "Game manager unavailable."}
+        gid = str(game_id or self.game_mgr.data.get("active_profile") or "").strip()
+        profile = self.game_mgr.get_profile(gid) if gid else None
+        if not profile:
+            return {"success": False, "found": False, "error": f"Game profile '{gid}' not found."}
+        from core.game_modules import get_module_for_game
+        from core.game_setup_helper import (
+            auto_detect_game_executable as _detect_exe,
+            evaluate_executable_check,
+            sanitize_setup_helper,
+        )
+        mod = get_module_for_game(gid, profile=profile) or {}
+        helper_spec = sanitize_setup_helper(mod.get("setup_helper")) if mod.get("setup_helper") else None
+        res = _detect_exe(gid, profile, mod, helper_spec)
+        if res.get("found") and res.get("process_name"):
+            profile["process_name"] = res["process_name"]
+            if res.get("file_path"):
+                profile["executable_path"] = res["file_path"]
+            self.game_mgr._save_profiles(self.game_mgr.data, target_game_id=gid)
+            logger.info(
+                "[BRIDGE] auto_detect_game_executable('%s') -> %s (%s, source=%s)",
+                gid,
+                res["process_name"],
+                res.get("file_path") or "",
+                res.get("source"),
+            )
+            return {
+                "success": True,
+                **res,
+                "executable_check": evaluate_executable_check(profile, mod, helper_spec),
+            }
+        return {
+            "success": False,
+            **res,
+            "executable_check": evaluate_executable_check(profile, mod, helper_spec),
+        }
+
+    def set_game_executable(self, game_id: str, file_path: str) -> dict:
+        """Updates a game profile's runtime executable (auto-resolving launcher dirs like EDLaunch.exe)."""
+        if not self.game_mgr:
+            return {"success": False, "error": "Game manager unavailable."}
+        gid = str(game_id or self.game_mgr.data.get("active_profile") or "").strip()
+        profile = self.game_mgr.get_profile(gid) if gid else None
+        if not profile:
+            return {"success": False, "error": f"Game profile '{gid}' not found."}
+        raw_path = str(file_path or "").strip()
+        if not raw_path:
+            return {"success": False, "error": "Executable path is empty."}
+        from core.game_modules import get_module_for_game
+        from core.game_setup_helper import (
+            evaluate_executable_check,
+            resolve_runtime_from_launcher_dir,
+            sanitize_setup_helper,
+        )
+        mod = get_module_for_game(gid, profile=profile) or {}
+        helper_spec = sanitize_setup_helper(mod.get("setup_helper")) if mod.get("setup_helper") else None
+        resolved_from_launcher = ""
+        resolved = resolve_runtime_from_launcher_dir(raw_path)
+        if resolved and os.path.isfile(resolved) and os.path.basename(resolved).lower() != os.path.basename(raw_path).lower():
+            resolved_from_launcher = os.path.basename(raw_path)
+            raw_path = resolved
+        profile["process_name"] = os.path.basename(raw_path)
+        profile["executable_path"] = raw_path
+        self.game_mgr._save_profiles(self.game_mgr.data, target_game_id=gid)
+        out = {
+            "success": True,
+            "file_path": raw_path,
+            "process_name": os.path.basename(raw_path),
+            "executable_check": evaluate_executable_check(profile, mod, helper_spec),
+        }
+        if resolved_from_launcher:
+            out["resolved_from_launcher"] = resolved_from_launcher
+        return out
+
     def browse_game_executable(self) -> dict:
 
         """
@@ -9394,6 +9471,21 @@ class GuiBridge:
         selected_path = self._open_native_file_dialog("Select Game Executable")
 
         if selected_path:
+
+            resolved_from_launcher = ""
+            try:
+                from core.game_setup_helper import resolve_runtime_from_launcher_dir
+                resolved = resolve_runtime_from_launcher_dir(selected_path)
+                if resolved and os.path.isfile(resolved) and os.path.basename(resolved).lower() != os.path.basename(selected_path).lower():
+                    resolved_from_launcher = os.path.basename(selected_path)
+                    logger.info(
+                        "[BRIDGE] browse_game_executable auto-resolved launcher '%s' -> runtime '%s'",
+                        selected_path,
+                        resolved,
+                    )
+                    selected_path = resolved
+            except Exception:
+                pass
 
             file_name = os.path.basename(selected_path)
 
@@ -9411,7 +9503,7 @@ class GuiBridge:
 
             logger.info(f"[BRIDGE] browse_game_executable successfully resolved: {selected_path} (dir: {directory})")
 
-            return {
+            out = {
 
                 "success": True,
 
@@ -9424,6 +9516,9 @@ class GuiBridge:
                 "directory": directory
 
             }
+            if resolved_from_launcher:
+                out["resolved_from_launcher"] = resolved_from_launcher
+            return out
 
 
 

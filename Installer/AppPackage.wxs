@@ -3,7 +3,7 @@
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Package Name="Soleneth"
            Manufacturer="Retholtz"
-           Version="0.86.7.0"
+           Version="0.87.4.2"
            UpgradeCode="7C9E4F2A-8B31-4E5D-9A14-3F6C2B8E1D90">
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />

@@ -2,7 +2,7 @@
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Bundle Name="Soleneth Installer"
-          Version="0.86.7.0"
+          Version="0.87.4.2"
           Manufacturer="Retholtz"
           UpgradeCode="D3A58F1C-2E74-4B90-9C63-8A1F5E7D2B04">
 

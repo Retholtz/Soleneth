@@ -75,11 +75,33 @@ def _is_valid_stt_dir(cand: Path) -> bool:
         return False
     if not (cand / "tokens.txt").is_file():
         return False
-    return bool(
-        (cand / "encoder.int8.onnx").is_file()
-        or (cand / "encode.int8.onnx").is_file()
-        or any(cand.glob("*encoder*.onnx"))
-    )
+    encoders = []
+    for name in ("encoder.int8.onnx", "encode.int8.onnx"):
+        p = cand / name
+        if p.is_file():
+            encoders.append(p)
+    if not encoders:
+        encoders = list(cand.glob("*encoder*.onnx"))
+    if not encoders:
+        return False
+    # Verify external ONNX weight files (e.g. upstream Parakeet encoder.int8.weights) exist & are non-empty
+    for enc in encoders:
+        try:
+            if enc.stat().st_size < 25 * 1024 * 1024:
+                blob = enc.read_bytes()
+                if b".weights" in blob:
+                    expected_weights = cand / f"{enc.stem}.weights"
+                    if not expected_weights.is_file() or expected_weights.stat().st_size <= 0:
+                        logger.warning(
+                            "[LOCAL STT] Invalid STT dir '%s': '%s' references external weights '%s' which is missing/empty.",
+                            cand,
+                            enc.name,
+                            expected_weights.name,
+                        )
+                        return False
+        except Exception:
+            return False
+    return True
 
 
 def _resolve_stt_model_dir(custom_dir: Optional[str] = None) -> Optional[Path]:
@@ -557,7 +579,7 @@ def start_local_stt_download() -> Dict[str, Any]:
                 _dl_state["stage"] = "extracting"
                 _dl_state["percent"] = 99
 
-            # Extract only needed .onnx and .txt files (skip test_wavs to save disk space)
+            # Extract model files including external ONNX weights (skip test_wavs/docs to save disk space)
             with tarfile.open(archive_path, "r:bz2") as tf:
                 for member in tf.getmembers():
                     if not member.isfile():
@@ -565,7 +587,7 @@ def start_local_stt_download() -> Dict[str, Any]:
                     norm_name = member.name.replace("\\", "/")
                     if "/test_wavs/" in norm_name or norm_name.startswith("test_wavs/"):
                         continue
-                    if not norm_name.endswith((".onnx", ".txt")):
+                    if not norm_name.endswith((".onnx", ".weights", ".data", ".bin", ".txt")):
                         continue
                     # Safe path guard against traversal
                     target_path = (stt_root / norm_name).resolve()
@@ -581,6 +603,9 @@ def start_local_stt_download() -> Dict[str, Any]:
                 archive_path.unlink(missing_ok=True)
             except Exception:
                 pass
+
+            if not _is_valid_stt_dir(stt_root / DEFAULT_MODEL_SUBDIR) and _resolve_stt_model_dir() is None:
+                raise RuntimeError("Extracted STT model failed integrity check (missing external weights).")
 
             # Reset singleton load error so next Game Mode turn loads Parakeet immediately
             stt = get_local_game_stt()

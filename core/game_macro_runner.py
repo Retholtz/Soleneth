@@ -1066,20 +1066,16 @@ class MacroRunner:
                 if abort_missing:
                     return {"status": "failed", "message": f"Vision client unavailable to locate '{target}' on screen."}
             else:
-                from core.game_nav import UniversalGameNavigator
-                proc = profile.get("process_name") or profile.get("display_name") or ""
-                if proc:
-                    try:
-                        os_controls.focus_window(proc)
-                        time.sleep(0.12)
-                    except Exception:
-                        pass
+                from core.game_nav import UniversalGameNavigator, resolve_preferred_game_process
+                proc = resolve_preferred_game_process(profile)
                 nav = UniversalGameNavigator(
                     client=vision_client,
                     model_endpoint=model_endpoint,
                     target_process=proc,
                     game_name=profile.get("display_name", ""),
                 )
+                if proc:
+                    nav._focus_game_window_safe(proc, wait_sec=0.12)
                 pt = nav.locate_ui_element_point(target)
                 if not pt:
                     if abort_missing:
@@ -1088,6 +1084,18 @@ class MacroRunner:
                             "message": f"Could not find UI element '{target}' on screen.",
                         }
                 else:
+                    inside, win_rect = nav._is_point_inside_game_window(pt[0], pt[1], proc)
+                    if not inside:
+                        logger.warning(
+                            "[MACRO] Refused out-of-bounds vision_click (%d, %d) outside game window %s",
+                            pt[0],
+                            pt[1],
+                            win_rect,
+                        )
+                        return {
+                            "status": "click_out_of_bounds",
+                            "message": f"Refused click for '{target}' outside game window bounds ({pt[0]}, {pt[1]}).",
+                        }
                     os_controls.move_mouse_absolute(pt[0], pt[1])
                     if hasattr(os_controls, "nudge_mouse_relative"):
                         os_controls.nudge_mouse_relative(1, 0)

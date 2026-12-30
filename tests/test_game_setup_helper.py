@@ -111,6 +111,8 @@ class TestGameSetupHelperSanitizer(unittest.TestCase):
         fake_mgr.data = {"profiles": {"elite_dangerous": {"display_name": "Elite Dangerous"}}}
         state = build_game_setup_state("elite_dangerous", fake_mgr, sanitized, {})
         self.assertEqual(state["default_navigation_mode"], "search_bar")
+        step1_types = [w["type"] for w in sanitized["setup_helper"]["steps"][0]["widgets"]]
+        self.assertIn("executable_check", step1_types)
 
         cc_hints = step3_widgets["chitchat"].get("field_hints", {})
         for key in ("web_discovery", "translate_english", "radio_bandpass"):
@@ -287,6 +289,60 @@ class TestGameSetupSyncAndBridge(unittest.TestCase):
             self.assertTrue(res["success"])
             self.assertTrue(fake_engine._reset_context_flag)
             self.assertEqual(fake_engine._frozen_economy_sys_inst, "")
+
+
+class TestExecutableCheckAndAutoDetect(unittest.TestCase):
+    def test_resolve_runtime_prefers_odyssey_over_horizons(self):
+        from core.game_setup_helper import resolve_runtime_from_launcher_dir
+
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher = os.path.join(tmp, "EDLaunch", "EDLaunch.exe")
+            legacy = os.path.join(tmp, "EDLaunch", "Products", "elite-dangerous-64", "EliteDangerous64.exe")
+            odyssey = os.path.join(tmp, "EDLaunch", "Products", "elite-dangerous-odyssey-64", "EliteDangerous64.exe")
+            for p in (launcher, legacy, odyssey):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "wb") as fh:
+                    fh.write(b"MZ")
+
+            resolved = resolve_runtime_from_launcher_dir(launcher)
+            self.assertEqual(os.path.normpath(resolved), os.path.normpath(odyssey))
+
+    def test_evaluate_executable_check_states(self):
+        from core.game_setup_helper import evaluate_executable_check
+
+        mod = {"executables": ["EliteDangerous64.exe", "EDLaunch.exe"]}
+        self.assertEqual(evaluate_executable_check({"process_name": "EDLaunch.exe"}, mod)["status"], "launcher_conflict")
+        self.assertEqual(evaluate_executable_check({"process_name": "EliteDangerous64.exe"}, mod)["status"], "ok")
+        self.assertEqual(evaluate_executable_check({"process_name": ""}, mod)["status"], "missing")
+
+    def test_bridge_auto_detect_updates_launcher_profile(self):
+        from core.gui_bridge import GuiBridge
+
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher = os.path.join(tmp, "EDLaunch", "EDLaunch.exe")
+            odyssey = os.path.join(tmp, "EDLaunch", "Products", "elite-dangerous-odyssey-64", "EliteDangerous64.exe")
+            for p in (launcher, odyssey):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "wb") as fh:
+                    fh.write(b"MZ")
+
+            prof = {
+                "display_name": "Elite Dangerous",
+                "process_name": "EDLaunch.exe",
+                "executable_path": launcher,
+            }
+            fake_engine = MagicMock()
+            fake_engine.game_mgr = MagicMock()
+            fake_engine.game_mgr.data = {"active_profile": "elite_dangerous", "profiles": {"elite_dangerous": prof}}
+            fake_engine.game_mgr.get_profile.return_value = prof
+            bridge = GuiBridge(config_path=os.path.join(tmp, "cfg.json"), engine=fake_engine)
+
+            with patch("psutil.process_iter", return_value=[]):
+                res = bridge.auto_detect_game_executable("elite_dangerous")
+            self.assertTrue(res["success"])
+            self.assertEqual(res["process_name"], "EliteDangerous64.exe")
+            self.assertEqual(prof["process_name"], "EliteDangerous64.exe")
+            self.assertEqual(res["executable_check"]["status"], "ok")
 
 
 if __name__ == "__main__":

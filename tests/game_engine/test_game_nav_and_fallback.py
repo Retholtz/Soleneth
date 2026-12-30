@@ -1109,6 +1109,7 @@ class TestKeyboardGameBookmarks(unittest.TestCase):
         self.assertIsNone(self.mgr.resolve_game_bookmark_query("elite_dangerous", "Beagle Point"))
 
         # Context includes saved Game Bookmarks & respects module search_bar default
+        self.mgr.set_game_mode(True, user_explicit=True)
         prof = self.mgr.get_profile("elite_dangerous")
         prof.pop("navigation_mode", None)
         ctx = self.mgr.get_active_game_context()
@@ -1270,6 +1271,185 @@ class TestKeyboardGameBookmarks(unittest.TestCase):
         del_res = bridge.panel_companion_action("delete_game_bookmark", {"game_id": "elite_dangerous", "bookmark_id": bid})
         self.assertTrue(del_res["ok"])
         self.assertEqual(len(del_res["bookmarks"]), 0)
+
+
+class TestSearchResultRetry(unittest.TestCase):
+    def setUp(self):
+        ed_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+            "assets",
+            "game_modules",
+            "elite_dangerous",
+            "module.json",
+        )
+        with open(ed_path, "r", encoding="utf-8") as fh:
+            self.ed_mod = json.load(fh)
+        self.ed_keybinds = {
+            "open galaxy map": {"key": "g", "modifiers": ["shift"], "device": "keyboard", "action_id": "GalaxyMapOpen"},
+            "ui panel up": {"key": "up", "modifiers": [], "device": "keyboard", "action_id": "UI_Up"},
+            "ui panel down": {"key": "down", "modifiers": [], "device": "keyboard", "action_id": "UI_Down"},
+            "ui panel select": {"key": "space", "modifiers": [], "device": "keyboard", "action_id": "UI_Select"},
+            "galaxy cam yaw left": {"key": "q", "modifiers": [], "device": "keyboard", "action_id": "CamYawLeft"},
+        }
+
+    def _make_nav(self, tel):
+        import copy
+        mc = copy.deepcopy(self.ed_mod["map_controls"])
+        mc["search_routing"]["verify_timeout_sec"] = 0.05
+        return GameNavigator(
+            client=None,
+            target_process="EliteDangerous64.exe",
+            map_controls=mc,
+            keybinds=self.ed_keybinds,
+            telemetry_adapter=tel,
+        )
+
+    def _run_search(self, nav, dest, attempt_routes):
+        """
+        Simulates telemetry returning `attempt_routes[i]` after the i-th plot key hold
+        (keys recorded per attempt by splitting on plot hold duration == 1.25s).
+        """
+        state = {"star_system": "Col 285 Sector SJ-Q d5-68", "gui_focus": 0, "route_destination": "", "route_jumps": 0}
+        plot_count = {"n": 0}
+        down_counts = []
+        cur_attempt_downs = {"c": 0}
+        events = []
+
+        def fake_key(k, duration_sec=0.08):
+            events.append((k, round(duration_sec, 2)))
+            if k == "down":
+                cur_attempt_downs["c"] += 1
+            elif k == "space" and round(duration_sec, 2) == 1.25:
+                down_counts.append(cur_attempt_downs["c"])
+                cur_attempt_downs["c"] = 0
+                idx = plot_count["n"]
+                plot_count["n"] += 1
+                if idx < len(attempt_routes):
+                    state["route_destination"] = attempt_routes[idx]
+                    state["route_jumps"] = 4
+            return True
+
+        def fake_combo(mods, k, hold_duration=0.08):
+            events.append(("+".join(mods) + "+" + k, round(hold_duration, 2)))
+            return True
+
+        nav.telemetry_adapter.get_state.side_effect = lambda: dict(state)
+
+        with patch.object(nav, "_focus_game_window_safe"), \
+             patch("core.game_nav.send_directinput_key", side_effect=fake_key), \
+             patch("tools.os_controls.send_directinput_combo", side_effect=fake_combo), \
+             patch("tools.clipboard.set_clipboard_text", return_value=True), \
+             patch("core.game_nav.time.sleep"):
+            res = nav.search_and_route_destination(dest)
+        return res, down_counts, events
+
+    def test_ed_module_result_retry_config_validates(self):
+        from core.game_modules import validate_game_module
+        ok, sanitized, err = validate_game_module(self.ed_mod)
+        self.assertTrue(ok, f"module.json invalid: {err}")
+        retry = sanitized["map_controls"]["search_routing"]["result_retry"]
+        self.assertTrue(retry["enabled"])
+        self.assertEqual(retry["max_attempts"], 6)
+        self.assertEqual(retry["max_no_change_attempts"], 2)
+
+    def test_sol_retries_past_solibamba_and_verifies(self):
+        tel = MagicMock()
+        nav = self._make_nav(tel)
+        res, down_counts, events = self._run_search(nav, "Sol", ["Solibamba", "Sol"])
+        self.assertEqual(res["status"], "success")
+        self.assertTrue(res["verified"])
+        self.assertEqual(res["attempts"], 2)
+        self.assertEqual(res["mismatched_systems"], ["Solibamba"])
+        self.assertEqual(down_counts, [1, 2])
+        self.assertEqual(events[-1][0], "shift+g")
+
+    def test_no_change_stops_after_2_consecutive_attempts(self):
+        tel = MagicMock()
+        nav = self._make_nav(tel)
+        res, down_counts, _ = self._run_search(nav, "Sol", ["", "", "", "", "", ""])
+        self.assertEqual(res["status"], "partial")
+        self.assertFalse(res["verified"])
+        self.assertEqual(res["attempts"], 2)
+        self.assertEqual(down_counts, [1, 2])
+
+    def test_max_attempts_caps_at_6_on_repeated_mismatches(self):
+        tel = MagicMock()
+        nav = self._make_nav(tel)
+        wrongs = ["Solibamba", "Solati", "Sola", "Solitude", "Solstice", "Solaris", "Sol"]
+        res, down_counts, _ = self._run_search(nav, "Sol", wrongs)
+        self.assertEqual(res["status"], "partial")
+        self.assertFalse(res["verified"])
+        self.assertEqual(res["attempts"], 6)
+        self.assertEqual(down_counts, [1, 2, 3, 4, 5, 6])
+        self.assertEqual(res["mismatched_systems"], wrongs[:6])
+        self.assertIn("Solibamba", res["message"])
+
+    def test_mismatch_resets_consecutive_no_change_counter(self):
+        tel = MagicMock()
+        nav = self._make_nav(tel)
+        res, down_counts, _ = self._run_search(nav, "Sol", ["", "Solibamba", "Sol"])
+        self.assertEqual(res["status"], "success")
+        self.assertTrue(res["verified"])
+        self.assertEqual(res["attempts"], 3)
+        self.assertEqual(down_counts, [1, 2, 3])
+
+    def test_already_in_target_system_short_circuits(self):
+        tel = MagicMock()
+        tel.get_state.return_value = {"star_system": "Sol", "gui_focus": 0}
+        nav = self._make_nav(tel)
+        with patch.object(nav, "_focus_game_window_safe"), \
+             patch("core.game_nav.send_directinput_key") as mock_k, \
+             patch("tools.os_controls.send_directinput_combo") as mock_c, \
+             patch("tools.clipboard.set_clipboard_text", return_value=True):
+            res = nav.search_and_route_destination("Sol")
+        self.assertEqual(res["status"], "success")
+        self.assertTrue(res["already_in_system"])
+        mock_k.assert_not_called()
+        mock_c.assert_not_called()
+
+
+class TestSyntheticInputTagGuard(unittest.TestCase):
+    def test_send_scancode_event_stamps_soleneth_tag(self):
+        import ctypes
+        import tools.os_controls as osc
+
+        captured = []
+
+        def fake_send_input(_n, inp_ptr, _cb):
+            inp_obj = ctypes.cast(inp_ptr, ctypes.POINTER(osc.INPUT)).contents
+            captured.append(inp_obj.ki.dwExtraInfo)
+            return 1
+
+        with patch("core.screen_stream.ensure_thread_desktop"), \
+             patch.object(osc, "ensure_thread_desktop"), \
+             patch("ctypes.windll.user32.SendInput", side_effect=fake_send_input):
+            osc._send_scancode_event(0x39, 0)
+        self.assertEqual(captured, [osc.SOLENETH_SYNTHETIC_INPUT_TAG])
+
+    def test_hotkey_manager_ignores_soleneth_synthetic_keystrokes(self):
+        import ctypes
+        from core.hotkey_manager import HotkeyManager, KBDLLHOOKSTRUCT, WM_KEYDOWN, SOLENETH_SYNTHETIC_INPUT_TAG
+
+        hm = HotkeyManager()
+        hm._running = True
+        hm.enabled = True
+        hm.target_vk = 0x20  # Space
+        hm.target_modifiers = []
+        hm.on_ptt_press = MagicMock()
+        hm.on_ptt_down = MagicMock()
+
+        def _fire(extra_info):
+            kb = KBDLLHOOKSTRUCT(vkCode=0x20, scanCode=0x39, flags=0, time=0, dwExtraInfo=extra_info)
+            with patch("ctypes.windll.user32.CallNextHookEx", return_value=0), \
+                 patch.object(hm, "_is_soleneth_foreground", return_value=False), \
+                 patch.object(hm, "_dispatch_callback") as mock_disp:
+                hm._low_level_keyboard_proc(0, WM_KEYDOWN, ctypes.addressof(kb))
+                return mock_disp.call_count
+
+        # Soleneth's own Space keystroke must be ignored
+        self.assertEqual(_fire(SOLENETH_SYNTHETIC_INPUT_TAG), 0)
+        # Physical Space keystroke (dwExtraInfo == 0) must still dispatch PTT
+        self.assertGreater(_fire(0), 0)
 
 
 if __name__ == "__main__":

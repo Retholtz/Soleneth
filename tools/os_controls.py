@@ -1658,6 +1658,10 @@ class INPUT(ctypes.Structure):
     ]
 
 
+# Magic dwExtraInfo tag stamped onto Soleneth's own SendInput keystrokes so HotkeyManager ignores them
+SOLENETH_SYNTHETIC_INPUT_TAG = 0x534F4C4E  # "SOLN"
+
+
 def _send_scancode_event(scancode: int, flags: int):
     """Low-level Win32 SendInput call."""
     if sys.platform != "win32":
@@ -1665,7 +1669,7 @@ def _send_scancode_event(scancode: int, flags: int):
     ensure_thread_desktop()
     inp = INPUT()
     inp.type = INPUT_KEYBOARD
-    inp.ki = KEYBDINPUT(0, scancode, KEYEVENTF_SCANCODE | flags, 0, 0)
+    inp.ki = KEYBDINPUT(0, scancode, KEYEVENTF_SCANCODE | flags, 0, SOLENETH_SYNTHETIC_INPUT_TAG)
     ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 def send_directinput_key(key_name: str, duration_sec: float = 0.08) -> bool:

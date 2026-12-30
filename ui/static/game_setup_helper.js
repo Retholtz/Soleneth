@@ -410,6 +410,132 @@
     return card;
   }
 
+  function renderExecutableCheckInner(container, w) {
+    const check = state.setupData?.executable_check || { status: "missing", current_process: "", current_path: "", expected_executables: w.expected_executables || [] };
+    const status = String(check.status || "missing");
+    const expectedList = (Array.isArray(check.expected_executables) && check.expected_executables.length)
+      ? check.expected_executables
+      : (w.expected_executables || []);
+    const expectedTxt = expectedList.join(", ") || "Game runtime .exe";
+
+    let bannerClass = "neutral";
+    let bannerIcon = "ℹ️";
+    let bannerText = `No game executable linked yet. Click Auto-Detect to locate ${expectedTxt}.`;
+    let badgeCls = "warning";
+    let badgeTxt = check.current_process || "Not Set";
+
+    if (status === "ok") {
+      bannerClass = "success";
+      bannerIcon = "✅";
+      bannerText = `Linked to the live game client (${check.current_process}).`;
+      badgeCls = "ok";
+      badgeTxt = `✅ ${check.current_process}`;
+    } else if (status === "launcher_conflict") {
+      bannerClass = "error";
+      bannerIcon = "⚠️";
+      bannerText = `Currently linked to the launcher (${check.current_process}), NOT the game client! Click Auto-Detect to switch to ${expectedTxt}.`;
+      badgeCls = "conflict";
+      badgeTxt = `❌ ${check.current_process} (Launcher)`;
+    } else if (status === "mismatch") {
+      bannerClass = "warning";
+      bannerIcon = "⚠️";
+      bannerText = `Currently linked to ${check.current_process}. Expected: ${expectedTxt}.`;
+      badgeCls = "warning";
+      badgeTxt = `⚠️ ${check.current_process}`;
+    }
+
+    container.innerHTML = `
+      <div class="setup-card-title" style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span>🎯 ${esc(w.title || "Game Executable Check")}</span>
+        <div style="display:inline-flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn-primary-sm" data-gsh-exe-detect style="padding:4px 10px; font-size:0.76rem;">🔍 Auto-Detect Executable</button>
+          <button type="button" class="hud-btn-secondary sm" data-gsh-exe-browse style="padding:4px 10px; font-size:0.76rem;">Browse...</button>
+        </div>
+      </div>
+      ${w.description ? `<p class="setup-card-desc">${esc(w.description)}</p>` : ""}
+      <div class="gsh-status-banner ${bannerClass}">${bannerIcon} ${esc(bannerText)}</div>
+      <div class="gsh-check-list">
+        <div class="gsh-check-row">
+          <div class="gsh-check-row-meta">
+            <strong>Active Executable</strong>
+            <small>${check.current_path ? esc(check.current_path) : `Expected: ${esc(expectedTxt)}`}</small>
+          </div>
+          <span class="gsh-badge ${badgeCls}">${esc(badgeTxt)}</span>
+        </div>
+      </div>
+      <div class="gsh-exe-msg hidden" style="margin-top:6px; font-size:0.78rem; color:var(--text-dim);"></div>
+    `;
+
+    const msgEl = container.querySelector(".gsh-exe-msg");
+    const showMsg = (txt, isErr = false) => {
+      if (!msgEl) return;
+      msgEl.textContent = txt || "";
+      msgEl.style.color = isErr ? "var(--accent-rose, #fb7185)" : "var(--accent-emerald, #34d399)";
+      msgEl.classList.toggle("hidden", !txt);
+    };
+
+    container.querySelector("[data-gsh-exe-detect]")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const api = getApi();
+      if (!api?.auto_detect_game_executable) return;
+      btn.disabled = true;
+      const origTxt = btn.textContent;
+      btn.textContent = "Scanning...";
+      try {
+        const res = await api.auto_detect_game_executable(state.gameId);
+        if (res && res.executable_check) {
+          state.setupData.executable_check = res.executable_check;
+        }
+        if (res && res.success && res.process_name) {
+          state.profile.process_name = res.process_name;
+          if (res.file_path) state.profile.executable_path = res.file_path;
+          renderExecutableCheckInner(container, w);
+          showMsg(`Updated to ${res.process_name}${res.file_path ? ` (${res.file_path})` : ""}`);
+          return;
+        }
+        showMsg(res?.message || res?.error || "Could not auto-detect executable.", true);
+      } catch (err) {
+        showMsg(String(err), true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origTxt;
+      }
+    });
+
+    container.querySelector("[data-gsh-exe-browse]")?.addEventListener("click", async () => {
+      const api = getApi();
+      if (!api?.browse_game_executable || !api?.set_game_executable) return;
+      try {
+        const pick = await api.browse_game_executable();
+        if (!pick || !pick.success || !pick.file_path) return;
+        const saved = await api.set_game_executable(state.gameId, pick.file_path);
+        if (saved && saved.executable_check) {
+          state.setupData.executable_check = saved.executable_check;
+        }
+        if (saved && saved.success) {
+          state.profile.process_name = saved.process_name;
+          state.profile.executable_path = saved.file_path;
+          renderExecutableCheckInner(container, w);
+          const note = saved.resolved_from_launcher
+            ? `Resolved launcher ${saved.resolved_from_launcher} -> ${saved.process_name}`
+            : `Updated to ${saved.process_name}`;
+          showMsg(note);
+        } else {
+          showMsg(saved?.error || "Failed to save executable.", true);
+        }
+      } catch (err) {
+        showMsg(String(err), true);
+      }
+    });
+  }
+
+  function buildExecutableCheckWidget(w) {
+    const card = document.createElement("div");
+    card.className = "setup-card";
+    renderExecutableCheckInner(card, w);
+    return card;
+  }
+
   function renderKeybindCheckInner(container, w) {
     const check = (state.setupData?.keybind_checks || {})[w.id] || { overall_status: "no_binds_file", rules: [] };
     const status = String(check.overall_status || "no_binds_file");
@@ -1176,6 +1302,7 @@
 
     (step.widgets || []).forEach((w) => {
       if (w.type === "performance_mode") body.appendChild(buildPerformanceWidget(w));
+      else if (w.type === "executable_check") body.appendChild(buildExecutableCheckWidget(w));
       else if (w.type === "keybind_check") body.appendChild(buildKeybindCheckWidget(w));
       else if (w.type === "sync_checklist") body.appendChild(buildSyncChecklistWidget(w));
       else if (w.type === "eddn_prefs") body.appendChild(buildEddnWidget(w));

@@ -929,21 +929,30 @@ If the element is not visible on screen, return {{"found": false}}.
         open_wait = float(routing_cfg.get("open_wait_sec") or 0.9)
 
         # Open map if not already visible (fast telemetry GuiFocus check first -> avoids ~3s Vision screenshot)
+        # Also short-circuit cleanly if live telemetry reports we are already in the requested star system.
         map_is_open: Optional[bool] = None
         open_tel_field = str(routing_cfg.get("map_open_telemetry_field") or "").strip()
         open_tel_val = routing_cfg.get("map_open_telemetry_value")
         adapter_open = getattr(self, "telemetry_adapter", None)
-        if (
-            open_tel_field
-            and open_tel_val is not None
-            and adapter_open is not None
-            and hasattr(adapter_open, "get_state")
-        ):
+        if adapter_open is not None and hasattr(adapter_open, "get_state"):
             try:
                 cur_state = adapter_open.get_state() or {}
-                cur_open_val = cur_state.get(open_tel_field)
-                if cur_open_val is not None:
-                    map_is_open = (cur_open_val == open_tel_val)
+                cur_sys = str(cur_state.get("star_system") or "").strip()
+                if cur_sys and cur_sys.lower() == dest_clean.lower():
+                    logger.info("[GAME_NAV] Already in target system %r — skipping Galaxy Map routing.", cur_sys)
+                    return {
+                        "status": "success",
+                        "destination": dest_clean,
+                        "route_action": action_mode,
+                        "clipboard_copied": clipboard_copied,
+                        "verified": True,
+                        "already_in_system": True,
+                        "message": f"You are already in '{cur_sys}'.",
+                    }
+                if open_tel_field and open_tel_val is not None:
+                    cur_open_val = cur_state.get(open_tel_field)
+                    if cur_open_val is not None:
+                        map_is_open = (cur_open_val == open_tel_val)
             except Exception:
                 map_is_open = None
         if map_is_open is None:
@@ -1028,82 +1037,17 @@ If the element is not visible on screen, return {{"found": false}}.
                         break
             return sent
 
-        # 2. Focus search bar (deterministic pre_input_steps first, else vision-located mouse click, else focus key)
+        # 2. Pre-resolve plot/target keybind so missing binds abort before running search retries
         eff_focus_key = str(routing_cfg.get("search_focus_key") or search_focus_key or "").strip()
         search_hint = str(routing_cfg.get("search_box_visual_hint") or "").strip()
         pre_steps = routing_cfg.get("pre_input_steps")
-        focused_via_steps = False
-        focused_via_vision = False
-
-        if isinstance(pre_steps, list) and pre_steps:
-            all_ok = True
-            for ps in pre_steps:
-                if not _exec_routing_step(ps):
-                    all_ok = False
-                    break
-            focused_via_steps = all_ok
-            if missing_binds:
-                return {
-                    "status": "missing_keybinds",
-                    "missing_keybinds": missing_binds,
-                    "destination": dest_clean,
-                    "message": (
-                        f"Missing synced keybind(s) required for map navigation: {', '.join(missing_binds)}. "
-                        f"Please run 'Scan / Sync Keybinds' in the Games tab (and verify Special Instructions)."
-                    ),
-                }
-
-        if not focused_via_steps and search_hint and self.client:
-            pt = self.locate_ui_element_point(search_hint)
-            if pt:
-                inside, win_rect = self._is_point_inside_game_window(pt[0], pt[1], proc)
-                if not inside:
-                    logger.warning(
-                        "[GAME_NAV] Refused out-of-bounds Vision search click (%d, %d) outside game window %s",
-                        pt[0],
-                        pt[1],
-                        win_rect,
-                    )
-                else:
-                    move_mouse_absolute(pt[0], pt[1])
-                    time.sleep(0.1)
-                    click_mouse_button("left", hold_duration=0.06)
-                    time.sleep(0.2)
-                    focused_via_vision = True
-
-        if not focused_via_steps and not focused_via_vision and eff_focus_key:
-            send_directinput_key(eff_focus_key, duration_sec=0.1)
-            time.sleep(0.3)
-
-        # 3. Enter destination (Clipboard Ctrl+A + Ctrl+V preferred for speed & exact punctuation, else DirectInput typing)
         input_method = str(routing_cfg.get("input_method") or ("clipboard_paste" if routing_cfg else "directinput")).lower()
-        if input_method == "clipboard_paste" and clipboard_copied:
-            send_directinput_combo(["ctrl"], "a", hold_duration=0.05)
-            time.sleep(0.06)
-            send_directinput_combo(["ctrl"], "v", hold_duration=0.06)
-            time.sleep(0.25)
-        else:
-            send_directinput_string(dest_clean, delay_sec=0.04)
-            time.sleep(0.2)
-
         submit_key = str(routing_cfg["submit_key"] if "submit_key" in routing_cfg else "enter").strip()
-        if submit_key:
-            send_directinput_key(submit_key, duration_sec=0.1)
         select_wait = float(routing_cfg.get("select_result_wait_sec") or 0.9)
-        time.sleep(select_wait)
-
-        # Optional declarative post-input navigation steps (supports gamepad D-pad & keyboard keys)
         target_post_keys = routing_cfg.get("target_post_input_keys") if is_target_mode else None
         used_target_post_keys = isinstance(target_post_keys, list) and len(target_post_keys) > 0
         post_keys = target_post_keys if used_target_post_keys else routing_cfg.get("post_input_keys")
-        if isinstance(post_keys, list) and post_keys:
-            for pk in post_keys:
-                _exec_routing_step(pk)
-        elif routing_cfg.get("confirm_dropdown_enter"):
-            send_directinput_key("enter", duration_sec=0.1)
-            time.sleep(0.6)
 
-        # 4. Trigger Plot Route or Set Target (declarative pre-plot cursor nudge + key hold and/or vision click-hold)
         if is_target_mode:
             plot_hint = str(routing_cfg.get("target_visual_hint") or "").strip()
             plot_hold_sec = float(routing_cfg.get("target_hold_sec") or 0.12)
@@ -1135,6 +1079,84 @@ If the element is not visible on screen, return {{"found": false}}.
                     f"Please run 'Scan / Sync Keybinds' in the Games tab (and verify Special Instructions)."
                 ),
             }
+
+        retry_cfg = routing_cfg.get("result_retry") if isinstance(routing_cfg.get("result_retry"), dict) else {}
+        extra_down_step = retry_cfg.get("extra_down_step") or {
+            "bind_actions": ["ui panel down", "UI_Down"],
+            "hold_ms": 90,
+            "delay_ms": 220,
+        }
+
+        def _run_search_and_select(attempt_idx: int) -> Optional[Dict[str, Any]]:
+            focused_via_steps = False
+            focused_via_vision = False
+
+            if isinstance(pre_steps, list) and pre_steps:
+                all_ok = True
+                for ps in pre_steps:
+                    if not _exec_routing_step(ps):
+                        all_ok = False
+                        break
+                focused_via_steps = all_ok
+                if missing_binds:
+                    return {
+                        "status": "missing_keybinds",
+                        "missing_keybinds": missing_binds,
+                        "destination": dest_clean,
+                        "message": (
+                            f"Missing synced keybind(s) required for map navigation: {', '.join(missing_binds)}. "
+                            f"Please run 'Scan / Sync Keybinds' in the Games tab (and verify Special Instructions)."
+                        ),
+                    }
+
+            if not focused_via_steps and search_hint and self.client:
+                pt = self.locate_ui_element_point(search_hint)
+                if pt:
+                    inside, win_rect = self._is_point_inside_game_window(pt[0], pt[1], proc)
+                    if not inside:
+                        logger.warning(
+                            "[GAME_NAV] Refused out-of-bounds Vision search click (%d, %d) outside game window %s",
+                            pt[0],
+                            pt[1],
+                            win_rect,
+                        )
+                    else:
+                        move_mouse_absolute(pt[0], pt[1])
+                        time.sleep(0.1)
+                        click_mouse_button("left", hold_duration=0.06)
+                        time.sleep(0.2)
+                        focused_via_vision = True
+
+            if not focused_via_steps and not focused_via_vision and eff_focus_key:
+                send_directinput_key(eff_focus_key, duration_sec=0.1)
+                time.sleep(0.3)
+
+            # Enter destination (Clipboard Ctrl+A + Ctrl+V preferred for speed & exact punctuation, else DirectInput typing)
+            if input_method == "clipboard_paste" and clipboard_copied:
+                send_directinput_combo(["ctrl"], "a", hold_duration=0.05)
+                time.sleep(0.06)
+                send_directinput_combo(["ctrl"], "v", hold_duration=0.06)
+                time.sleep(0.25)
+            else:
+                send_directinput_string(dest_clean, delay_sec=0.04)
+                time.sleep(0.2)
+
+            if submit_key:
+                send_directinput_key(submit_key, duration_sec=0.1)
+            time.sleep(select_wait)
+
+            # On autocomplete retry attempts (attempt_idx >= 2), step down extra slots in the dropdown
+            for _ in range(max(0, attempt_idx - 1)):
+                _exec_routing_step(extra_down_step)
+
+            if isinstance(post_keys, list) and post_keys:
+                for pk in post_keys:
+                    _exec_routing_step(pk)
+            elif routing_cfg.get("confirm_dropdown_enter"):
+                send_directinput_key("enter", duration_sec=0.1)
+                time.sleep(0.6)
+            return None
+
         pre_plot_move_center = bool(routing_cfg.get("pre_plot_move_center", False))
         pre_plot_nudge = routing_cfg.get("pre_plot_mouse_nudge")
 
@@ -1211,62 +1233,196 @@ If the element is not visible on screen, return {{"found": false}}.
                 or routing_cfg.get("verify_telemetry_field")
                 or ""
             ).strip()
+            alt_verify_field = str(routing_cfg.get("verify_telemetry_field") or "").strip()
             verify_timeout = float(routing_cfg.get("target_verify_timeout_sec") or 2.5)
         else:
             verify_field = str(routing_cfg.get("verify_telemetry_field") or "").strip()
+            alt_verify_field = str(routing_cfg.get("target_verify_telemetry_field") or "").strip()
             verify_timeout = float(routing_cfg.get("verify_timeout_sec") or 2.5)
 
-        def _check_route_verified(timeout_sec: float):
+        def _poll_plot_outcome(
+            timeout_sec: float,
+            baseline_val: str = "",
+            baseline_alt: str = "",
+        ) -> Tuple[str, str, Any]:
             adapter_local = getattr(self, "telemetry_adapter", None)
             if not (verify_field and adapter_local is not None and hasattr(adapter_local, "get_state")):
-                return None, None
-            deadline_local = time.time() + max(0.2, timeout_sec)
-            while time.time() < deadline_local:
+                return "no_change", "", None
+            dest_low = dest_clean.lower()
+            base_low = baseline_val.lower()
+            base_alt_low = baseline_alt.lower()
+            last_seen = ""
+            deadline_local = time.time() + max(0.02, timeout_sec)
+            while True:
                 try:
                     st = adapter_local.get_state() or {}
                     val = str(st.get(verify_field) or "").strip()
-                    if val and val.lower() == dest_clean.lower():
-                        return val, (1 if is_target_mode else st.get("route_jumps"))
+                    alt_val = (
+                        str(st.get(alt_verify_field) or "").strip()
+                        if (alt_verify_field and alt_verify_field != verify_field)
+                        else ""
+                    )
+                    if val and val.lower() == dest_low:
+                        return "matched", val, (1 if is_target_mode else st.get("route_jumps"))
+                    if alt_val and alt_val.lower() == dest_low:
+                        return "matched", alt_val, (1 if is_target_mode else st.get("route_jumps"))
+                    if val and val.lower() != base_low and val.lower() != dest_low:
+                        return "mismatch", val, st.get("route_jumps")
+                    if (
+                        alt_val
+                        and alt_val.lower() != base_alt_low
+                        and alt_val.lower() != dest_low
+                        and not val
+                    ):
+                        return "mismatch", alt_val, None
+                    last_seen = val or alt_val
                 except Exception:
                     break
+                if time.time() >= deadline_local:
+                    break
                 time.sleep(0.2)
-            return None, None
+            return "no_change", last_seen, None
 
         adapter = getattr(self, "telemetry_adapter", None)
         verification_expected = bool(verify_field and adapter is not None and hasattr(adapter, "get_state"))
+        retry_enabled = bool(retry_cfg.get("enabled")) and verification_expected and prefer_key_first and bool(eff_plot_key)
+        max_attempts = max(1, min(10, int(retry_cfg.get("max_attempts") or 6))) if retry_enabled else 1
+        max_no_change = max(1, min(max_attempts, int(retry_cfg.get("max_no_change_attempts") or 2)))
+
         verified_route = None
         route_jumps = None
+        attempts_used = 0
+        consecutive_no_change = 0
+        seen_mismatches: List[str] = []
 
-        if prefer_key_first and eff_plot_key:
-            _try_plot_via_key()
+        for attempt in range(1, max_attempts + 1):
+            baseline_val = ""
+            baseline_alt = ""
             if verification_expected:
-                verified_route, route_jumps = _check_route_verified(min(2.5, verify_timeout))
-                if verified_route:
+                try:
+                    st_base = adapter.get_state() or {}
+                    baseline_val = str(st_base.get(verify_field) or "").strip()
+                    if alt_verify_field and alt_verify_field != verify_field:
+                        baseline_alt = str(st_base.get(alt_verify_field) or "").strip()
+                except Exception:
+                    pass
+
+            search_err = _run_search_and_select(attempt)
+            if search_err is not None:
+                return search_err
+
+            attempts_used = attempt
+            if prefer_key_first and eff_plot_key:
+                _try_plot_via_key()
+                if not verification_expected:
+                    break
+                outcome, actual_val, jumps = _poll_plot_outcome(
+                    min(2.5, verify_timeout),
+                    baseline_val=baseline_val,
+                    baseline_alt=baseline_alt,
+                )
+                if outcome == "matched":
+                    verified_route, route_jumps = actual_val, jumps
                     logger.info(
-                        "[GAME_NAV] Keyboard %s verified for %r (jumps=%s)",
+                        "[GAME_NAV] Keyboard %s verified for %r on attempt %d/%d (jumps=%s)",
                         action_mode,
                         dest_clean,
+                        attempt,
+                        max_attempts,
                         route_jumps,
                     )
-                elif plot_hint and self.client:
+                    break
+                if outcome == "mismatch":
+                    consecutive_no_change = 0
+                    if actual_val and actual_val not in seen_mismatches:
+                        seen_mismatches.append(actual_val)
+                    if attempt < max_attempts:
+                        logger.info(
+                            "[GAME_NAV] Autocomplete mismatch on attempt %d/%d for %r: got %r — retrying slot #%d",
+                            attempt,
+                            max_attempts,
+                            dest_clean,
+                            actual_val,
+                            attempt + 1,
+                        )
+                        continue
+                    logger.info(
+                        "[GAME_NAV] Autocomplete mismatch on final attempt %d/%d for %r: got %r",
+                        attempt,
+                        max_attempts,
+                        dest_clean,
+                        actual_val,
+                    )
+                    break
+
+                # outcome == "no_change"
+                consecutive_no_change += 1
+                if plot_hint and self.client and attempt == 1:
                     logger.info(
                         "[GAME_NAV] Keyboard %s unverified after timeout for %r — attempting Vision fallback",
                         action_mode,
                         dest_clean,
                     )
                     if _try_plot_via_vision():
-                        verified_route, route_jumps = _check_route_verified(verify_timeout)
-        else:
-            plotted_via_vision = _try_plot_via_vision()
-            if plotted_via_vision and verification_expected:
-                verified_route, route_jumps = _check_route_verified(min(2.5, verify_timeout))
-                if not verified_route and eff_plot_key:
+                        v_out, v_val, v_jumps = _poll_plot_outcome(
+                            verify_timeout,
+                            baseline_val=baseline_val,
+                            baseline_alt=baseline_alt,
+                        )
+                        if v_out == "matched":
+                            verified_route, route_jumps = v_val, v_jumps
+                            break
+                        if v_out == "mismatch" and v_val and v_val not in seen_mismatches:
+                            seen_mismatches.append(v_val)
+                            consecutive_no_change = 0
+                            if attempt < max_attempts:
+                                continue
+                if consecutive_no_change >= max_no_change:
+                    if retry_enabled:
+                        logger.info(
+                            "[GAME_NAV] Stopping search retry for %r after %d consecutive attempt(s) with no telemetry change",
+                            dest_clean,
+                            consecutive_no_change,
+                        )
+                    break
+                if attempt < max_attempts:
+                    logger.info(
+                        "[GAME_NAV] No telemetry change on attempt %d/%d for %r — retrying slot #%d",
+                        attempt,
+                        max_attempts,
+                        dest_clean,
+                        attempt + 1,
+                    )
+            else:
+                plotted_via_vision = _try_plot_via_vision()
+                if plotted_via_vision and verification_expected:
+                    outcome, actual_val, jumps = _poll_plot_outcome(
+                        min(2.5, verify_timeout),
+                        baseline_val=baseline_val,
+                        baseline_alt=baseline_alt,
+                    )
+                    if outcome == "matched":
+                        verified_route, route_jumps = actual_val, jumps
+                    elif eff_plot_key:
+                        _try_plot_via_key()
+                        outcome2, actual_val2, jumps2 = _poll_plot_outcome(
+                            verify_timeout,
+                            baseline_val=baseline_val,
+                            baseline_alt=baseline_alt,
+                        )
+                        if outcome2 == "matched":
+                            verified_route, route_jumps = actual_val2, jumps2
+                elif not plotted_via_vision:
                     _try_plot_via_key()
-                    verified_route, route_jumps = _check_route_verified(verify_timeout)
-            elif not plotted_via_vision:
-                _try_plot_via_key()
-                if verification_expected:
-                    verified_route, route_jumps = _check_route_verified(verify_timeout)
+                    if verification_expected:
+                        outcome, actual_val, jumps = _poll_plot_outcome(
+                            verify_timeout,
+                            baseline_val=baseline_val,
+                            baseline_alt=baseline_alt,
+                        )
+                        if outcome == "matched":
+                            verified_route, route_jumps = actual_val, jumps
+                break
 
         if verified_route:
             if routing_cfg.get("close_map_on_verified") and resolved_map_key:
@@ -1283,7 +1439,12 @@ If the element is not visible on screen, return {{"found": false}}.
                 msg = f"Route plotted and confirmed to '{verified_route}'{jump_note}."
         elif verification_expected:
             status = "partial"
-            if is_target_mode:
+            if seen_mismatches:
+                msg = (
+                    f"Tried {attempts_used} search result(s) for '{dest_clean}' "
+                    f"(saw: {', '.join(seen_mismatches)}), but telemetry did not confirm '{dest_clean}'."
+                )
+            elif is_target_mode:
                 msg = (
                     f"Entered '{dest_clean}' in the map search bar and attempted to target system, "
                     f"but live telemetry did not confirm the target lock yet."
@@ -1310,8 +1471,11 @@ If the element is not visible on screen, return {{"found": false}}.
             "route_action": action_mode,
             "clipboard_copied": clipboard_copied,
             "verified": bool(verified_route),
+            "attempts": attempts_used,
             "message": msg,
         }
+        if seen_mismatches:
+            res["mismatched_systems"] = seen_mismatches
         if route_jumps is not None:
             res["route_jumps"] = route_jumps
         return res

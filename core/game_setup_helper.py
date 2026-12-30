@@ -18,6 +18,7 @@ logger = get_logger("GameSetupHelper")
 
 ALLOWED_WIDGET_TYPES = frozenset({
     "performance_mode",
+    "executable_check",
     "keybind_check",
     "sync_checklist",
     "eddn_prefs",
@@ -131,6 +132,16 @@ def _sanitize_widget(raw_widget: Any) -> Optional[Dict[str, Any]]:
         if hints:
             res["field_hints"] = hints
         return res
+
+    if w_type == "executable_check":
+        return {
+            "type": w_type,
+            "id": _clean_str(raw_widget.get("id") or "game_executable", 80) or "game_executable",
+            "title": _clean_str(raw_widget.get("title") or "Game Executable Check", 120),
+            "description": _clean_str(raw_widget.get("description") or "", 500),
+            "expected_executables": _clean_str_list(raw_widget.get("expected_executables"), lower=False),
+            "launcher_executables": _clean_str_list(raw_widget.get("launcher_executables"), lower=False),
+        }
 
     if w_type == "keybind_check":
         raw_rules = raw_widget.get("rules")
@@ -582,6 +593,317 @@ def evaluate_keybind_checks(
     return results
 
 
+def _is_launcher_basename(name: str) -> bool:
+    base = os.path.basename(str(name or "").strip()).lower()
+    if not base:
+        return False
+    stem = base[:-4] if base.endswith(".exe") else base
+    return stem.endswith("launch") or stem.endswith("launcher")
+
+
+def _extract_expected_and_launcher_exes(
+    module_data: Optional[Dict[str, Any]],
+    helper_spec: Optional[Dict[str, Any]] = None,
+) -> Tuple[List[str], List[str]]:
+    mod = module_data if isinstance(module_data, dict) else {}
+    expected: List[str] = []
+    launchers: List[str] = []
+
+    if isinstance(helper_spec, dict):
+        for step in (helper_spec.get("steps") or []):
+            for w in (step.get("widgets") or []):
+                if isinstance(w, dict) and w.get("type") == "executable_check":
+                    for ex in (w.get("expected_executables") or []):
+                        sx = str(ex or "").strip()
+                        if sx and sx not in expected:
+                            expected.append(sx)
+                    for lx in (w.get("launcher_executables") or []):
+                        sx = str(lx or "").strip()
+                        if sx and sx not in launchers:
+                            launchers.append(sx)
+
+    for ex in (mod.get("executables") or []):
+        sx = str(ex or "").strip()
+        if not sx:
+            continue
+        if _is_launcher_basename(sx):
+            if sx not in launchers:
+                launchers.append(sx)
+        else:
+            if sx not in expected:
+                expected.append(sx)
+
+    return expected, launchers
+
+
+def resolve_runtime_from_launcher_dir(
+    selected_path: str,
+    expected_executables: Optional[List[str]] = None,
+) -> Optional[str]:
+    """
+    Given a launcher executable path (e.g. `.../EDLaunch/EDLaunch.exe`), searches its
+    directory tree (depth <= 4) for the actual game runtime executable (e.g. `EliteDangerous64.exe`),
+    preferring `odyssey` subdirectories when multiple clients are installed.
+    """
+    raw = str(selected_path or "").strip()
+    if not raw:
+        return None
+    base_low = os.path.basename(raw).lower()
+    targets = [str(x).strip().lower() for x in (expected_executables or []) if str(x).strip()]
+    if not targets:
+        if base_low == "edlaunch.exe":
+            targets = ["elitedangerous64.exe"]
+        else:
+            return None
+
+    target_set = set(targets)
+    start_dir = raw if os.path.isdir(raw) else os.path.dirname(raw)
+    if not start_dir or not os.path.isdir(start_dir):
+        return None
+
+    search_roots = [start_dir]
+    parent_dir = os.path.dirname(start_dir)
+    if parent_dir and os.path.isdir(parent_dir) and parent_dir != start_dir:
+        # Only peek into sibling `Products` folder under parent to avoid wide disk walks
+        sibling_products = os.path.join(parent_dir, "Products")
+        if os.path.isdir(sibling_products):
+            search_roots.append(sibling_products)
+
+    matches: List[Tuple[int, str]] = []
+    for root in search_roots:
+        root_depth = root.rstrip("\\/").count(os.sep)
+        try:
+            for dirpath, dirnames, filenames in os.walk(root):
+                cur_depth = dirpath.rstrip("\\/").count(os.sep) - root_depth
+                if cur_depth > 4:
+                    dirnames[:] = []
+                    continue
+                for fn in filenames:
+                    if fn.lower() in target_set:
+                        full = os.path.normpath(os.path.join(dirpath, fn))
+                        low_full = full.lower()
+                        score = 0
+                        if "odyssey" in low_full:
+                            score += 10
+                        elif "elite-dangerous-64" in low_full:
+                            score += 5
+                        if "forc-fdev" in low_full or "legacy" in low_full:
+                            score -= 5
+                        matches.append((score, full))
+        except Exception:
+            continue
+
+    if not matches:
+        return None
+    matches.sort(key=lambda pair: (-pair[0], len(pair[1])))
+    return matches[0][1]
+
+
+def _collect_steam_library_dirs() -> List[str]:
+    libs: List[str] = []
+    candidates = [
+        os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Steam"),
+        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Steam"),
+    ]
+    try:
+        import winreg
+        for root_key, subkey in (
+            (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Valve\Steam"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam"),
+        ):
+            try:
+                with winreg.OpenKey(root_key, subkey) as k:
+                    val, _ = winreg.QueryValueEx(k, "SteamPath")
+                    if val:
+                        candidates.append(str(val))
+            except OSError:
+                continue
+    except Exception:
+        pass
+
+    import re as _re
+    for root in candidates:
+        norm_r = os.path.normpath(root)
+        if not os.path.isdir(norm_r):
+            continue
+        if norm_r not in libs:
+            libs.append(norm_r)
+        vdf = os.path.join(norm_r, "steamapps", "libraryfolders.vdf")
+        if os.path.isfile(vdf):
+            try:
+                txt = open(vdf, "r", encoding="utf-8", errors="ignore").read()
+                for m in _re.findall(r'"path"\s+"([^"]+)"', txt):
+                    lp = os.path.normpath(m.replace("\\\\", "\\"))
+                    if os.path.isdir(lp) and lp not in libs:
+                        libs.append(lp)
+            except Exception:
+                continue
+    return libs
+
+
+def auto_detect_game_executable(
+    game_id: str,
+    profile: Optional[Dict[str, Any]],
+    module_data: Optional[Dict[str, Any]],
+    helper_spec: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Auto-detects the actual runtime game executable (e.g. `EliteDangerous64.exe`),
+    never returning a launcher like `EDLaunch.exe`.
+    Priority:
+      1. Live running process matching expected runtime `.exe`
+      2. Sibling/Products directory scan starting from saved profile launcher path
+      3. Registry / ProgramManager + Steam library folders + common Frontier paths
+    """
+    prof = profile if isinstance(profile, dict) else {}
+    mod = module_data if isinstance(module_data, dict) else {}
+    expected_exes, _ = _extract_expected_and_launcher_exes(mod, helper_spec)
+    if not expected_exes:
+        return {
+            "found": False,
+            "file_path": "",
+            "process_name": "",
+            "source": "none",
+            "message": "No runtime executable defined for this game module.",
+        }
+    expected_low = {e.lower() for e in expected_exes}
+
+    # 1. Live running process
+    try:
+        import psutil
+        for proc in psutil.process_iter(["name", "exe"]):
+            try:
+                pname = str(proc.info.get("name") or "").strip()
+                pexe = str(proc.info.get("exe") or "").strip()
+                if pname.lower() in expected_low:
+                    return {
+                        "found": True,
+                        "file_path": pexe,
+                        "process_name": pname,
+                        "source": "running_process",
+                        "message": f"Detected running game client: {pname}",
+                    }
+            except (psutil.NoSuchProcess, psutil.AccessDenied, Exception):
+                continue
+    except Exception:
+        pass
+
+    # 2. Scan from saved profile path / directory (handles EDLaunch\EDLaunch.exe -> Products\...\EliteDangerous64.exe)
+    for key in ("executable_path", "executable", "process_name"):
+        saved = str(prof.get(key) or "").strip()
+        if saved and (os.path.exists(saved) or os.path.isdir(os.path.dirname(saved))):
+            resolved = resolve_runtime_from_launcher_dir(saved, expected_exes)
+            if resolved and os.path.isfile(resolved):
+                return {
+                    "found": True,
+                    "file_path": resolved,
+                    "process_name": os.path.basename(resolved),
+                    "source": "launcher_directory",
+                    "message": f"Found game client at {resolved}",
+                }
+
+    # 3. Steam library folders + common Frontier / Epic locations + ProgramManager deep resolver
+    disp_name = str(prof.get("display_name") or mod.get("display_name") or game_id or "").strip()
+    common_dirs: List[str] = []
+    for lib in _collect_steam_library_dirs():
+        for folder_name in filter(None, [disp_name, "Elite Dangerous"]):
+            cand_dir = os.path.join(lib, "steamapps", "common", folder_name)
+            if os.path.isdir(cand_dir) and cand_dir not in common_dirs:
+                common_dirs.append(cand_dir)
+    for env_key, rel in (
+        ("LOCALAPPDATA", r"Frontier_Developments\Products"),
+        ("ProgramFiles(x86)", r"Frontier\EDLaunch\Products"),
+        ("ProgramFiles", r"Frontier\EDLaunch\Products"),
+        ("ProgramFiles", r"Epic Games\EliteDangerous\Products"),
+    ):
+        base = os.environ.get(env_key, "")
+        if base:
+            d = os.path.join(base, rel)
+            if os.path.isdir(d) and d not in common_dirs:
+                common_dirs.append(d)
+
+    for cdir in common_dirs:
+        resolved = resolve_runtime_from_launcher_dir(cdir, expected_exes)
+        if resolved and os.path.isfile(resolved):
+            return {
+                "found": True,
+                "file_path": resolved,
+                "process_name": os.path.basename(resolved),
+                "source": "library_scan",
+                "message": f"Found game client at {resolved}",
+            }
+
+    try:
+        from core.program_manager import ProgramManager
+        pm_path = ProgramManager.resolve_program_path(disp_name)
+        if pm_path and os.path.exists(pm_path):
+            if os.path.basename(pm_path).lower() in expected_low:
+                return {
+                    "found": True,
+                    "file_path": pm_path,
+                    "process_name": os.path.basename(pm_path),
+                    "source": "registry",
+                    "message": f"Found game client at {pm_path}",
+                }
+            resolved = resolve_runtime_from_launcher_dir(pm_path, expected_exes)
+            if resolved and os.path.isfile(resolved):
+                return {
+                    "found": True,
+                    "file_path": resolved,
+                    "process_name": os.path.basename(resolved),
+                    "source": "registry_launcher_dir",
+                    "message": f"Found game client at {resolved}",
+                }
+    except Exception:
+        pass
+
+    return {
+        "found": False,
+        "file_path": "",
+        "process_name": "",
+        "source": "not_found",
+        "message": (
+            f"Could not auto-detect {', '.join(expected_exes)}. "
+            "Start the game once and click Auto-Detect again, or use Browse to locate it manually."
+        ),
+    }
+
+
+def evaluate_executable_check(
+    profile: Optional[Dict[str, Any]],
+    module_data: Optional[Dict[str, Any]],
+    helper_spec: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Evaluates whether the profile points to the runtime game client or a launcher."""
+    prof = profile if isinstance(profile, dict) else {}
+    mod = module_data if isinstance(module_data, dict) else {}
+    expected_exes, launcher_exes = _extract_expected_and_launcher_exes(mod, helper_spec)
+    expected_low = {e.lower() for e in expected_exes}
+    launcher_low = {l.lower() for l in launcher_exes}
+
+    current_proc = str(prof.get("process_name") or prof.get("executable") or "").strip()
+    current_path = str(prof.get("executable_path") or "").strip()
+    current_base = os.path.basename(current_proc or current_path).strip()
+    current_low = current_base.lower()
+
+    if not current_base:
+        status = "missing"
+    elif current_low in launcher_low or _is_launcher_basename(current_base):
+        status = "launcher_conflict"
+    elif not expected_low or current_low in expected_low:
+        status = "ok"
+    else:
+        status = "mismatch"
+
+    return {
+        "status": status,
+        "current_process": current_base,
+        "current_path": current_path,
+        "expected_executables": expected_exes,
+        "launcher_executables": launcher_exes,
+    }
+
+
 def build_game_setup_state(
     game_id: str,
     game_mgr: Any,
@@ -648,6 +970,7 @@ def build_game_setup_state(
         "setup_completed": setup_completed,
         "auto_open_eligible": auto_open_eligible,
         "helper": helper_spec,
+        "executable_check": evaluate_executable_check(profile, mod, helper_spec),
         "keybind_checks": keybind_checks,
         "keybinds_count": len(keybinds_map),
         "pois_count": pois_count,

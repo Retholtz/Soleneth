@@ -320,6 +320,75 @@ class TestLocalGameSTT(unittest.TestCase):
         fixed = apply_game_stt_corrections("Request documents.", {"request documents": "request docking"})
         self.assertEqual(fixed, "Request docking.")
 
+    def test_is_valid_stt_dir_rejects_stub_missing_external_weights(self):
+        import tempfile
+        from core.local_stt import _is_valid_stt_dir
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = pathlib.Path(tmp) / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+            mdir.mkdir()
+            (mdir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
+            # Small stub referencing external encoder.int8.weights
+            (mdir / "encoder.int8.onnx").write_bytes(b"ONNX\x00encoder.int8.weights\x00stub")
+            self.assertFalse(_is_valid_stt_dir(mdir))
+
+            # Empty weights file still rejected
+            (mdir / "encoder.int8.weights").write_bytes(b"")
+            self.assertFalse(_is_valid_stt_dir(mdir))
+
+            # Non-empty weights file passes integrity check
+            (mdir / "encoder.int8.weights").write_bytes(b"WEIGHTS_PAYLOAD")
+            self.assertTrue(_is_valid_stt_dir(mdir))
+
+    def test_download_extractor_keeps_external_weights_files(self):
+        import io
+        import tarfile
+        import tempfile
+        import time
+        from unittest.mock import patch
+        import core.local_stt as lstt
+
+        buf = io.BytesIO()
+        base = lstt.DEFAULT_MODEL_SUBDIR
+        with tarfile.open(fileobj=buf, mode="w:bz2") as tf:
+            for rel, data in (
+                (f"{base}/tokens.txt", b"a 0\n"),
+                (f"{base}/encoder.int8.onnx", b"ONNX\x00encoder.int8.weights\x00stub"),
+                (f"{base}/encoder.int8.weights", b"REAL_WEIGHTS_DATA"),
+                (f"{base}/test_wavs/0.wav", b"RIFF_SKIP"),
+            ):
+                ti = tarfile.TarInfo(name=rel)
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+        archive_bytes = buf.getvalue()
+
+        class _FakeResp:
+            headers = {"Content-Length": str(len(archive_bytes))}
+            def __init__(self):
+                self._bio = io.BytesIO(archive_bytes)
+            def read(self, n=-1):
+                return self._bio.read(n)
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stt_root = pathlib.Path(tmp) / "models" / "stt"
+            with patch.object(lstt, "_get_persistent_stt_root", return_value=stt_root), \
+                 patch.object(lstt, "_dl_state", dict(lstt._dl_state, downloading=False, stage="idle", error="")), \
+                 patch("urllib.request.urlopen", return_value=_FakeResp()):
+                lstt.start_local_stt_download()
+                for _ in range(50):
+                    st = lstt.get_local_stt_download_status()
+                    if not st["downloading"]:
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(lstt._dl_state["stage"], "installed", lstt._dl_state)
+                self.assertTrue((stt_root / base / "encoder.int8.weights").is_file())
+                self.assertFalse((stt_root / base / "test_wavs" / "0.wav").exists())
+                self.assertTrue(lstt._is_valid_stt_dir(stt_root / base))
+
 
 if __name__ == "__main__":
     unittest.main()

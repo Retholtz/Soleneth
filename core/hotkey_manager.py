@@ -67,6 +67,9 @@ GAMEPAD_BUTTON_MASKS = {
     "gamepad_y": 0x8000,
 }
 
+# Magic dwExtraInfo tag stamped onto Soleneth's own SendInput keystrokes (mirrors tools/os_controls.py)
+SOLENETH_SYNTHETIC_INPUT_TAG = 0x534F4C4E  # "SOLN"
+
 # 64-bit safe Win32 type definitions
 LRESULT = ctypes.c_longlong
 HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
@@ -731,6 +734,9 @@ class HotkeyManager:
         if nCode >= 0 and self._running:
             try:
                 kb = KBDLLHOOKSTRUCT.from_address(lParam)
+                # Ignore Soleneth's own synthetic SendInput keystrokes (e.g. Space during Galaxy Map plotting)
+                if (kb.dwExtraInfo or 0) == SOLENETH_SYNTHETIC_INPUT_TAG:
+                    return ctypes.windll.user32.CallNextHookEx(self._hook_handle, nCode, wParam, lParam)
                 vk = kb.vkCode
 
                 is_down = wParam in (WM_KEYDOWN, WM_SYSKEYDOWN)

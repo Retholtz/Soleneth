@@ -484,6 +484,18 @@
             }
           },
           {
+            "type": "executable_check",
+            "id": "ed_runtime_executable",
+            "title": "Game Client Executable Check",
+            "description": "Verifies your profile points to EliteDangerous64.exe (the live game client) rather than EDLaunch.exe (the Frontier Launcher), preventing desktop focus drops and fixing FPS tracking.",
+            "expected_executables": [
+              "EliteDangerous64.exe"
+            ],
+            "launcher_executables": [
+              "EDLaunch.exe"
+            ]
+          },
+          {
             "type": "keybind_check",
             "id": "ed_galaxy_map_ui_nav",
             "title": "Galaxy Map UI Navigation Keybind Check",
@@ -2365,6 +2377,19 @@
       "close_map_on_verified": true,
       "verify_telemetry_field": "route_destination",
       "verify_timeout_sec": 3.0,
+      "result_retry": {
+        "enabled": true,
+        "max_attempts": 6,
+        "max_no_change_attempts": 2,
+        "extra_down_step": {
+          "bind_actions": [
+            "ui panel down",
+            "UI_Down"
+          ],
+          "hold_ms": 90,
+          "delay_ms": 220
+        }
+      },
       "target_post_input_keys": [
         {
           "bind_actions": [
