@@ -593,7 +593,7 @@
             "field_hints": {
               "navigation_mode": {
                 "text": "Controls how Soleneth operates the in-game Galaxy Map to plot routes and target bookmarks.",
-                "recommended": "Mouse & Keyboard (Supported interface for Elite Dangerous)"
+                "recommended": "Search Bar (Recommended for Elite Dangerous Galaxy Map)"
               },
               "guidance_level": {
                 "text": "Controls how directly Soleneth helps with quests, mechanics, and puzzles (Companion = subtle hints; Tactical = mechanics & clues; Walkthrough = direct step-by-step guide). Live intel lookups (markets, stations, systems) always answer directly.",
@@ -2325,7 +2325,6 @@
           "delay_ms": 250
         }
       ],
-      "search_box_visual_hint": "Galaxy Map search text box labeled 'Search' near the top of the screen",
       "input_method": "clipboard_paste",
       "submit_key": "",
       "select_result_wait_sec": 0.75,
@@ -2355,7 +2354,6 @@
           "delay_ms": 450
         }
       ],
-      "plot_visual_hint": "Route Plotter / Plot Route button icon on the right-hand system info sidebar",
       "prefer_plot_key_first": true,
       "pre_plot_move_center": false,
       "pre_plot_mouse_nudge": false,
@@ -2465,7 +2463,6 @@
           "delay_ms": 160
         }
       ],
-      "target_visual_hint": "Right-hand vertical sidebar 'Set Target' map-pin icon located directly below the yellow Route Plotter zigzag icon and above the bookmark ribbon icon",
       "prefer_target_key_first": true,
       "target_bind_actions": [
         "ui panel select",
@@ -2488,8 +2485,78 @@
         "squadron_stations",
         "squadron_settlements"
       ],
-      "open_bookmarks_visual_hint": "Bookmarks ribbon icon at the top-left of the Galaxy Map sidebar",
-      "plot_hold_sec": 1.25
+      "category_labels": {
+        "favorites": "Favourites",
+        "systems": "Systems",
+        "bodies": "Bodies",
+        "stations": "Stations",
+        "settlements": "Settlements",
+        "squadron_systems": "Squadron Systems",
+        "squadron_bodies": "Squadron Bodies",
+        "squadron_stations": "Squadron Stations",
+        "squadron_settlements": "Squadron Settlements"
+      },
+      "plot_hold_sec": 1.25,
+      "close_map_on_verified": true,
+      "keyboard_navigation": {
+        "enabled": true,
+        "reopen_if_already_open": true,
+        "open_bookmarks_steps": [
+          {
+            "bind_actions": [
+              "ui panel left",
+              "UI_Left"
+            ],
+            "hold_ms": 90,
+            "delay_ms": 220
+          },
+          {
+            "bind_actions": [
+              "ui panel select",
+              "UI_Select"
+            ],
+            "hold_ms": 90,
+            "delay_ms": 300
+          },
+          {
+            "bind_actions": [
+              "ui panel right",
+              "UI_Right"
+            ],
+            "hold_ms": 90,
+            "delay_ms": 220
+          }
+        ],
+        "first_category_enter_steps": [
+          {
+            "bind_actions": [
+              "ui panel right",
+              "UI_Right"
+            ],
+            "hold_ms": 90,
+            "delay_ms": 220
+          }
+        ],
+        "category_step_down_actions": [
+          "ui panel down",
+          "UI_Down"
+        ],
+        "category_enter_actions": [
+          "ui panel select",
+          "UI_Select"
+        ],
+        "item_step_down_actions": [
+          "ui panel down",
+          "UI_Down"
+        ],
+        "plot_bind_actions": [
+          "ui panel select",
+          "UI_Select"
+        ],
+        "step_hold_ms": 90,
+        "step_delay_ms": 200,
+        "category_enter_delay_ms": 320
+      }
     }
   },
   "binds_scanner": {

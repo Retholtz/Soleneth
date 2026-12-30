@@ -548,12 +548,13 @@ class GameEngine:
             err_msg = (hop_res.get("error") if isinstance(hop_res, dict) else None) or "No active route loaded in the plotter."
             return {"ok": False, "success": False, "status": "no_route", "message": err_msg}
 
-        from core.game_nav import GameNavigator, should_target_next_hop_instead_of_plot
+        from core.game_nav import GameNavigator, resolve_preferred_game_process, should_target_next_hop_instead_of_plot
         use_target_mode = should_target_next_hop_instead_of_plot(hop_res, live_state)
         action_mode = "target" if use_target_mode else "plot"
 
         prof = self.manager.get_profile(active_id) if active_id else None
         merged_map_controls: Dict[str, Any] = {}
+        mod = None
         try:
             from core.game_modules import get_module_for_game
             mod = get_module_for_game(active_id, profile=prof) if active_id else None
@@ -579,7 +580,7 @@ class GameEngine:
         nav = GameNavigator(
             client=client,
             model_endpoint=model_endpoint,
-            target_process=(prof or {}).get("process_name") or (prof or {}).get("display_name") or "EliteDangerous64.exe",
+            target_process=resolve_preferred_game_process(prof, mod, fallback="EliteDangerous64.exe"),
             map_controls=merged_map_controls or None,
             game_name=(prof or {}).get("display_name") or active_id or "Elite Dangerous",
             keybinds=(prof or {}).get("keybinds") or {},

@@ -62,6 +62,15 @@ FILE_EXPLORER_QUERIES = {
     "files",
 }
 
+_BROWSER_EXECUTABLES = {
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+}
+
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAKED = 14
 
@@ -212,13 +221,17 @@ def find_hwnd_by_query(query: str) -> Optional[int]:
         return None
     norm_exe = WhitelistValidator.normalize_app_name(raw_query)
     query_base = norm_exe[:-4] if norm_exe.endswith(".exe") else norm_exe
+    query_alnum = re.sub(r"[^a-z0-9]", "", query_base)
     query_tokens = [t for t in re.split(r"[\s_\-]+", raw_query) if len(t) >= 3]
     is_explorer_query = _is_file_explorer_query(raw_query)
+    is_browser_query = norm_exe in _BROWSER_EXECUTABLES
+    wants_launcher = "launch" in raw_query
 
     exact_proc_titled: List[int] = []
     title_matches: List[int] = []
     fuzzy_proc_titled: List[int] = []
     process_matches: List[int] = []
+    browser_title_matches: List[int] = []
 
     def enum_windows_callback(hwnd, extra):
         try:
@@ -227,6 +240,7 @@ def find_hwnd_by_query(query: str) -> Optional[int]:
 
             title = (win32gui.GetWindowText(hwnd) or "").strip()
             title_lower = title.lower()
+            title_alnum = re.sub(r"[^a-z0-9]", "", title_lower)
 
             # File Explorer queries match exclusively against CabinetWClass / ExploreWClass
             if is_explorer_query:
@@ -250,6 +264,8 @@ def find_hwnd_by_query(query: str) -> Optional[int]:
                 except (psutil.NoSuchProcess, psutil.AccessDenied, Exception):
                     proc_name = ""
                     proc_base = ""
+            proc_alnum = re.sub(r"[^a-z0-9]", "", proc_base)
+            is_launcher_proc = bool(proc_base) and (proc_base.endswith("launch") or proc_base.endswith("launcher"))
 
             # 1. Exact process match (e.g. 'chrome' -> chrome.exe, 'notepad' -> notepad.exe)
             if proc_base and (proc_base == query_base or proc_name == norm_exe):
@@ -259,10 +275,20 @@ def find_hwnd_by_query(query: str) -> Optional[int]:
                     process_matches.append(hwnd)
                 return True
 
-            # 2. Window title match (e.g. 'Google Docs', 'Inara', UWP 'Calculator'/'Settings')
+            # 2. Window title match (e.g. 'Google Docs', 'Inara', 'Elite Dangerous' -> 'Elite - Dangerous (CLIENT)')
             if title_lower:
-                if raw_query in title_lower or (len(query_base) >= 2 and query_base in title_lower):
-                    title_matches.append(hwnd)
+                title_matched = (
+                    raw_query in title_lower
+                    or (len(query_base) >= 2 and query_base in title_lower)
+                    or (len(query_alnum) >= 5 and query_alnum in title_alnum)
+                )
+                if title_matched:
+                    if proc_name in _BROWSER_EXECUTABLES and not is_browser_query:
+                        browser_title_matches.append(hwnd)
+                    elif is_launcher_proc and not wants_launcher:
+                        process_matches.append(hwnd)
+                    else:
+                        title_matches.append(hwnd)
                     return True
 
             # 3. Fuzzy / token process match (guarding against short-name false positives)
@@ -270,11 +296,14 @@ def find_hwnd_by_query(query: str) -> Optional[int]:
                 proc_matched = (
                     (len(proc_base) >= 3 and proc_base in query_base)
                     or (len(query_base) >= 3 and query_base in proc_base)
+                    or (len(query_alnum) >= 5 and query_alnum in proc_alnum)
                     or (len(raw_query) >= 3 and raw_query in proc_name)
                     or any(token in proc_name for token in query_tokens)
                 )
                 if proc_matched:
-                    if title:
+                    if is_launcher_proc and not wants_launcher:
+                        process_matches.append(hwnd)
+                    elif title:
                         fuzzy_proc_titled.append(hwnd)
                     else:
                         process_matches.append(hwnd)
@@ -285,13 +314,16 @@ def find_hwnd_by_query(query: str) -> Optional[int]:
     try:
         win32gui.EnumWindows(enum_windows_callback, None)
     except Exception as e:
-        if not (exact_proc_titled or title_matches or fuzzy_proc_titled or process_matches):
+        if not (exact_proc_titled or title_matches or fuzzy_proc_titled or process_matches or browser_title_matches):
             print(f"[OS_CONTROLS] EnumWindows note: {e}")
 
-    for bucket in (exact_proc_titled, title_matches, fuzzy_proc_titled, process_matches):
+    for bucket in (exact_proc_titled, title_matches, fuzzy_proc_titled, process_matches, browser_title_matches):
         if bucket:
             return bucket[0]
     return None
+
+
+find_window_hwnd = find_hwnd_by_query
 
 
 def bring_hwnd_to_foreground(hwnd: int) -> bool:

@@ -771,6 +771,8 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         merged_map_controls: Dict[str, Any] = {}
         keybinds: Dict[str, Any] = {}
         tel_adapter = None
+        mod = None
+        prof = None
         if game_manager:
             active_id = game_manager.data.get("active_profile", "")
             prof = game_manager.get_profile(active_id) if active_id else None
@@ -783,12 +785,13 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             except Exception:
                 pass
             if prof:
-                target_process = prof.get("process_name") or prof.get("display_name") or ""
                 game_name = prof.get("display_name") or active_id
                 if isinstance(prof.get("map_controls"), dict):
                     merged_map_controls.update(prof["map_controls"])
                 if isinstance(prof.get("keybinds"), dict):
                     keybinds = prof["keybinds"]
+            from core.game_nav import resolve_preferred_game_process
+            target_process = resolve_preferred_game_process(prof, mod)
         return active_id, nav_cls(
             client=client,
             model_endpoint=model_endpoint,
@@ -1210,6 +1213,56 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         from core.game_nav import GameNavigator
         nav_gid, nav = _build_game_navigator(GameNavigator)
         profile = game_manager.get_profile(nav_gid) if (game_manager and nav_gid) else None
+
+        # Check saved Game Bookmarks (in-game slots) first when keyboard bookmark nav is enabled
+        kb_bm_enabled = bool(
+            (((getattr(nav, "map_controls", None) or {}).get("bookmarks") or {}).get("keyboard_navigation") or {}).get("enabled")
+        )
+        matched_gb = None
+        if kb_bm_enabled and game_manager and hasattr(game_manager, "resolve_game_bookmark_query"):
+            try:
+                matched_gb = game_manager.resolve_game_bookmark_query(nav_gid or active_id, destination_name)
+            except Exception:
+                matched_gb = None
+        if matched_gb:
+            res = nav.route_to_map_bookmark(
+                bookmark_number=int(matched_gb.get("slot") or 1),
+                category=str(matched_gb.get("category") or ""),
+                bookmark_label=str(matched_gb.get("preferred_name") or ""),
+                in_game_name=str(matched_gb.get("in_game_name") or ""),
+            )
+            if isinstance(res, dict):
+                res["matched_game_bookmark"] = matched_gb
+            if isinstance(res, dict) and res.get("status") in ("success", "verified_done", "routed"):
+                dest_sys = str(res.get("destination") or matched_gb.get("in_game_name") or matched_gb.get("preferred_name") or "").strip()
+                ed_pl = getattr(game_manager, "ed_plotter", None) if game_manager else None
+                if ed_pl is not None and hasattr(ed_pl, "handle_in_game_route_plotted"):
+                    try:
+                        ed_pl.handle_in_game_route_plotted(
+                            destination_system=dest_sys,
+                            clear_unrelated_active=True,
+                        )
+                    except Exception:
+                        pass
+                try:
+                    tel = getattr(nav, "telemetry_adapter", None)
+                    st = (tel.get_state() or {}) if (tel is not None and hasattr(tel, "get_state")) else {}
+                    trig_mgr = getattr(engine, "game_trigger_manager", None) if engine else None
+                    if st.get("docked") and trig_mgr is not None and hasattr(trig_mgr, "evaluate_event"):
+                        trig_mgr.evaluate_event(
+                            nav_gid or active_id,
+                            "RoutePlotted",
+                            {
+                                "event": "RoutePlotted",
+                                "destination_system": dest_sys,
+                                "destination_station": str(matched_gb.get("preferred_name") or ""),
+                            },
+                            st,
+                        )
+                except Exception:
+                    pass
+            return res
+
         resolved_dest, matched_poi = _resolve_known_poi_destination(
             destination_name, profile, getattr(nav, "telemetry_adapter", None)
         )
@@ -1270,35 +1323,96 @@ def register_game_tools(dispatcher, game_manager, engine=None):
     @dispatcher.register(
         name="route_to_map_bookmark",
         description=(
-            "Plots a route to a numbered map bookmark inside the active game's Bookmarks panel "
-            "(e.g. 'Bookmark 2' defaults to the module's default category such as Favorites; "
-            "'System Bookmark 3' selects the Systems bookmark category and plots item #3)."
+            "Plots a route using the active game's in-game Bookmarks panel. "
+            "Players can route either by Preferred Name of a saved Game Bookmark "
+            "(e.g. bookmark_name='my home system' or 'Lone Wolf'), OR by category and slot number "
+            "(e.g. 'Bookmark 2' defaults to Favorites; 'System Bookmark 3' selects Systems #3)."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "bookmark_number": {
                     "type": "integer",
-                    "description": "1-indexed bookmark number from top of the category list (e.g. 1, 2, 3)."
+                    "description": "Optional 1-indexed bookmark number from top of the category list (e.g. 1, 2, 3)."
                 },
                 "category": {
                     "type": "string",
                     "description": "Optional bookmark category name (e.g. 'favorites', 'systems', 'bodies', 'stations', 'settlements', 'squadron_systems'). Leave empty to use the default category."
+                },
+                "bookmark_name": {
+                    "type": "string",
+                    "description": "Optional Preferred Name or in-game name of a saved Game Bookmark (e.g. 'Home System', 'Lone Wolf', 'Boewnst KS-S C20-959')."
                 }
             },
-            "required": ["bookmark_number"]
+            "required": []
         }
     )
-    def route_to_map_bookmark(bookmark_number: int, category: str = "") -> dict:
+    def route_to_map_bookmark(
+        bookmark_number: Optional[int] = None,
+        category: str = "",
+        bookmark_name: str = "",
+    ) -> dict:
         active_id = game_manager.data.get("active_profile", "") if game_manager else ""
         if active_id and hasattr(game_manager, "get_input_mode") and game_manager.get_input_mode(active_id) == "spotter_only":
             return {
                 "status": "blocked_by_spotter_only",
-                "message": "Synthetic map bookmark clicks are disabled in Spotter-Only (Anti-Cheat Safe) mode.",
+                "message": "Synthetic map bookmark inputs are disabled in Spotter-Only (Anti-Cheat Safe) mode.",
             }
         from core.game_nav import GameNavigator
-        _, nav = _build_game_navigator(GameNavigator)
-        res = nav.route_to_map_bookmark(bookmark_number=bookmark_number, category=category)
+        nav_gid, nav = _build_game_navigator(GameNavigator)
+        gid = nav_gid or active_id
+        resolved_slot = bookmark_number
+        resolved_cat = category
+        bm_label = ""
+        bm_ign = ""
+        if bookmark_name and str(bookmark_name).strip():
+            matched = (
+                game_manager.resolve_game_bookmark_query(gid, bookmark_name)
+                if (game_manager and hasattr(game_manager, "resolve_game_bookmark_query"))
+                else None
+            )
+            if not matched:
+                return {
+                    "status": "not_found",
+                    "bookmark_name": bookmark_name,
+                    "message": f"No saved Game Bookmark matched '{bookmark_name}'.",
+                }
+            resolved_slot = int(matched.get("slot") or 1)
+            resolved_cat = str(matched.get("category") or "")
+            bm_label = str(matched.get("preferred_name") or "")
+            bm_ign = str(matched.get("in_game_name") or "")
+        elif resolved_slot is not None:
+            try:
+                slot_int = max(1, int(resolved_slot))
+            except (TypeError, ValueError):
+                return {"status": "error", "message": f"Invalid bookmark number: {resolved_slot!r}."}
+            resolved_slot = slot_int
+            if game_manager and hasattr(game_manager, "get_game_bookmarks"):
+                try:
+                    norm_cat = (
+                        game_manager.normalize_game_bookmark_category(gid, resolved_cat)
+                        if hasattr(game_manager, "normalize_game_bookmark_category")
+                        else str(resolved_cat or "").strip().lower()
+                    )
+                    for bm in game_manager.get_game_bookmarks(gid):
+                        if bm.get("category") == norm_cat and int(bm.get("slot") or 0) == slot_int:
+                            bm_label = str(bm.get("preferred_name") or "")
+                            bm_ign = str(bm.get("in_game_name") or "")
+                            break
+                except Exception:
+                    pass
+        else:
+            return {
+                "status": "error",
+                "message": "Provide either bookmark_name or bookmark_number.",
+            }
+
+        res = nav.route_to_map_bookmark(
+            bookmark_number=int(resolved_slot),
+            category=resolved_cat,
+            bookmark_label=bm_label,
+            in_game_name=bm_ign,
+        )
         if isinstance(res, dict) and res.get("status") in ("success", "verified_done", "routed"):
             ed_pl = getattr(game_manager, "ed_plotter", None) if game_manager else None
             if ed_pl is not None and hasattr(ed_pl, "handle_in_game_route_plotted"):

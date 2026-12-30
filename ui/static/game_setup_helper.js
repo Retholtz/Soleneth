@@ -703,7 +703,7 @@
     card.className = "setup-card";
     const p = state.profile || {};
     const callsign = p.callsign || "";
-    const navMode = p.navigation_mode || "mouse_keyboard";
+    const navMode = p.navigation_mode || state.setupData?.default_navigation_mode || "mouse_keyboard";
     const guidance = p.guidance_level || "tactical";
     const confirmLvl = p.confirmation_level || "succinct";
     const respLen = p.response_length || "balanced";

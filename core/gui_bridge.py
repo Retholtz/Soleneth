@@ -6928,6 +6928,181 @@ class GuiBridge:
         """Deletes a saved POI from a game profile."""
         return self.game_mgr.delete_poi(game_id, poi_id)
 
+    def get_game_bookmarks(self, game_id: str = "") -> dict:
+        """Returns saved in-game map slot bookmarks & categories for `game_id` (or active profile)."""
+        if not self.game_mgr:
+            return {"success": False, "ok": False, "error": "Game manager unavailable.", "bookmarks": [], "categories": []}
+        gid = str(game_id or self.game_mgr.data.get("active_profile") or "").strip()
+        if not gid or not self.game_mgr.get_profile(gid):
+            return {"success": False, "ok": False, "error": "Game profile not found.", "bookmarks": [], "categories": []}
+        bm_cfg = (
+            self.game_mgr._get_merged_bookmarks_config(gid)
+            if hasattr(self.game_mgr, "_get_merged_bookmarks_config")
+            else {}
+        )
+        kb_enabled = bool((bm_cfg.get("keyboard_navigation") or {}).get("enabled"))
+        bookmarks = self.game_mgr.get_game_bookmarks(gid)
+        categories = self.game_mgr.get_game_bookmark_categories(gid)
+        return {
+            "success": True,
+            "ok": True,
+            "game_id": gid,
+            "bookmarks": bookmarks,
+            "categories": categories,
+            "keyboard_enabled": kb_enabled,
+        }
+
+    def save_game_bookmark(
+        self,
+        game_id: str = "",
+        preferred_name: str = "",
+        category: str = "",
+        slot: int = 1,
+        in_game_name: str = "",
+        notes: str = "",
+        bookmark_id: str = "",
+    ) -> dict:
+        """Creates or updates a saved in-game map slot bookmark."""
+        if not self.game_mgr:
+            return {"success": False, "ok": False, "error": "Game manager unavailable."}
+        gid = str(game_id or self.game_mgr.data.get("active_profile") or "").strip()
+        res = self.game_mgr.save_game_bookmark(
+            game_id=gid,
+            preferred_name=preferred_name,
+            category=category,
+            slot=slot,
+            in_game_name=in_game_name,
+            notes=notes,
+            bookmark_id=bookmark_id,
+        )
+        ok = bool(res.get("success"))
+        return {"ok": ok, "game_id": gid, **res}
+
+    def delete_game_bookmark(self, game_id: str = "", bookmark_id: str = "") -> dict:
+        """Deletes a saved in-game map slot bookmark by ID."""
+        if not self.game_mgr:
+            return {"success": False, "ok": False, "error": "Game manager unavailable."}
+        gid = str(game_id or self.game_mgr.data.get("active_profile") or "").strip()
+        res = self.game_mgr.delete_game_bookmark(gid, bookmark_id)
+        ok = bool(res.get("success"))
+        return {"ok": ok, "game_id": gid, **res}
+
+    def plot_game_bookmark(
+        self,
+        game_id: str = "",
+        bookmark_id: str = "",
+        category: str = "",
+        slot: int = 0,
+        async_run: bool = True,
+    ) -> dict:
+        """Plots a saved Game Bookmark (or explicit category + slot) via pure-keyboard navigation."""
+        if not self.game_mgr:
+            return {"success": False, "ok": False, "status": "error", "error": "Game manager unavailable."}
+        gid = str(game_id or self.game_mgr.data.get("active_profile") or "").strip()
+        if not gid:
+            return {"success": False, "ok": False, "status": "error", "error": "No active game profile."}
+        if hasattr(self.game_mgr, "get_input_mode") and self.game_mgr.get_input_mode(gid) == "spotter_only":
+            return {
+                "success": False,
+                "ok": False,
+                "status": "blocked_by_spotter_only",
+                "message": "Blocked by Spotter-Only input safety mode.",
+            }
+
+        target_bm = None
+        if bookmark_id:
+            for bm in self.game_mgr.get_game_bookmarks(gid):
+                if bm.get("id") == bookmark_id:
+                    target_bm = bm
+                    break
+            if not target_bm:
+                return {"success": False, "ok": False, "status": "not_found", "error": "Game bookmark not found."}
+            res_cat = str(target_bm.get("category") or "")
+            res_slot = int(target_bm.get("slot") or 1)
+            res_label = str(target_bm.get("preferred_name") or "")
+            res_ign = str(target_bm.get("in_game_name") or "")
+        else:
+            try:
+                res_slot = int(slot or 0)
+            except (TypeError, ValueError):
+                res_slot = 0
+            if res_slot < 1:
+                return {"success": False, "ok": False, "status": "error", "error": "Invalid bookmark slot."}
+            res_cat = str(category or "")
+            res_label = ""
+            res_ign = ""
+
+        prof = self.game_mgr.get_profile(gid) or {}
+        merged_map_controls: Dict[str, Any] = {}
+        mod = None
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(gid, profile=prof)
+            if isinstance(mod, dict) and isinstance(mod.get("map_controls"), dict):
+                merged_map_controls.update(mod["map_controls"])
+        except Exception:
+            pass
+        if isinstance(prof.get("map_controls"), dict):
+            merged_map_controls.update(prof["map_controls"])
+
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        client = (
+            getattr(eng, "genai_client", None)
+            or getattr(eng, "client", None)
+            or getattr(self.game_mgr, "vision_client", None)
+        ) if eng else getattr(self.game_mgr, "vision_client", None)
+        model_endpoint = "gemini-3.8-flash"
+        if eng and hasattr(eng, "_get_tier2_game_model"):
+            try:
+                model_endpoint = eng._get_tier2_game_model() or model_endpoint
+            except Exception:
+                pass
+        tel_adapter = getattr(self.game_mgr, "active_telemetry_adapter", None) or getattr(self.game_mgr, "ed_watcher", None)
+
+        from core.game_nav import GameNavigator, resolve_preferred_game_process
+        nav = GameNavigator(
+            client=client,
+            model_endpoint=model_endpoint,
+            target_process=resolve_preferred_game_process(prof, mod, fallback="EliteDangerous64.exe"),
+            map_controls=merged_map_controls or None,
+            game_name=prof.get("display_name") or gid,
+            keybinds=prof.get("keybinds") or {},
+            telemetry_adapter=tel_adapter,
+        )
+
+        def _do_plot() -> Dict[str, Any]:
+            try:
+                self._focus_active_game_window(gid)
+                return nav.route_to_map_bookmark(
+                    bookmark_number=res_slot,
+                    category=res_cat,
+                    bookmark_label=res_label,
+                    in_game_name=res_ign,
+                )
+            except Exception as exc:
+                logger.warning("[GAME_NAV] plot_game_bookmark failed: %s", exc)
+                return {"status": "error", "message": str(exc)}
+
+        pretty_target = res_label or f"{res_cat or 'Favorites'} #{res_slot}"
+        if async_run:
+            threading.Thread(target=_do_plot, daemon=True, name="PlotGameBookmark").start()
+            return {
+                "ok": True,
+                "success": True,
+                "status": "executed",
+                "bookmark_title": pretty_target,
+                "message": f"Plotting game bookmark '{pretty_target}'...",
+            }
+        plot_res = _do_plot()
+        ok_flag = isinstance(plot_res, dict) and plot_res.get("status") in ("success", "verified_done", "routed", "partial")
+        return {
+            "ok": ok_flag,
+            "success": ok_flag,
+            "status": (plot_res.get("status") if isinstance(plot_res, dict) else "error") or "executed",
+            "message": (plot_res.get("message") if isinstance(plot_res, dict) else "") or "",
+            **(plot_res if isinstance(plot_res, dict) else {}),
+        }
+
     def scan_game_pois(self, game_id: str) -> dict:
         """Scans telemetry history and declarative module default_pois to populate/update POIs."""
         return self.game_mgr.scan_game_pois(game_id)
@@ -15813,25 +15988,32 @@ class GuiBridge:
         if not getattr(self, "game_mgr", None):
             return False
         prof = self.game_mgr.get_profile(game_id) or {}
-        candidates: List[str] = []
+        raw_candidates: List[str] = []
         for raw_c in [
             prof.get("process_name"),
             prof.get("executable"),
             *(prof.get("executables") or []),
-            prof.get("display_name"),
         ]:
             s = str(raw_c or "").strip()
-            if s and s not in candidates:
-                candidates.append(s)
+            if s and s not in raw_candidates:
+                raw_candidates.append(s)
         try:
             from core.game_modules import get_module_for_game
             mod = get_module_for_game(game_id, profile=prof) or {}
             for raw_c in (mod.get("executables") or []):
                 s = str(raw_c or "").strip()
-                if s and s not in candidates:
-                    candidates.append(s)
+                if s and s not in raw_candidates:
+                    raw_candidates.append(s)
         except Exception:
             pass
+        from core.game_nav import _is_launcher_exe
+        runtime_exes = [c for c in raw_candidates if c.lower().endswith(".exe") and not _is_launcher_exe(c)]
+        launcher_exes = [c for c in raw_candidates if c.lower().endswith(".exe") and _is_launcher_exe(c)]
+        other_cands = [c for c in raw_candidates if not c.lower().endswith(".exe")]
+        candidates = [*runtime_exes, *other_cands, *launcher_exes]
+        disp = str(prof.get("display_name") or "").strip()
+        if disp and disp not in candidates:
+            candidates.append(disp)
 
         if not candidates:
             return False
@@ -15882,6 +16064,7 @@ class GuiBridge:
 
         prof = self.game_mgr.get_profile(active_id) if active_id else None
         merged_map_controls: Dict[str, Any] = {}
+        mod = None
         try:
             from core.game_modules import get_module_for_game
             mod = get_module_for_game(active_id, profile=prof) if active_id else None
@@ -15905,11 +16088,11 @@ class GuiBridge:
             except Exception:
                 pass
 
-        from core.game_nav import GameNavigator
+        from core.game_nav import GameNavigator, resolve_preferred_game_process
         nav = GameNavigator(
             client=client,
             model_endpoint=model_endpoint,
-            target_process=(prof or {}).get("process_name") or (prof or {}).get("display_name") or "EliteDangerous64.exe",
+            target_process=resolve_preferred_game_process(prof, mod, fallback="EliteDangerous64.exe"),
             map_controls=merged_map_controls or None,
             game_name=(prof or {}).get("display_name") or active_id or "Elite Dangerous",
             keybinds=(prof or {}).get("keybinds") or {},
@@ -16135,6 +16318,35 @@ class GuiBridge:
             ok = bool(res.get("ok", res.get("success", True))) if isinstance(res, dict) else True
             msg = (res.get("error") if isinstance(res, dict) else "") or "Sent."
             return {"ok": ok, "status": "executed" if ok else "error", "message": msg, **(res if isinstance(res, dict) else {})}
+        if act == "list_game_bookmarks":
+            res = self.get_game_bookmarks(str(pl.get("game_id") or ""))
+            return {"action": act, **res}
+        if act == "save_game_bookmark":
+            res = self.save_game_bookmark(
+                game_id=str(pl.get("game_id") or ""),
+                preferred_name=str(pl.get("preferred_name") or ""),
+                category=str(pl.get("category") or ""),
+                slot=pl.get("slot", 1),
+                in_game_name=str(pl.get("in_game_name") or ""),
+                notes=str(pl.get("notes") or ""),
+                bookmark_id=str(pl.get("bookmark_id") or ""),
+            )
+            return {"action": act, **res}
+        if act == "delete_game_bookmark":
+            res = self.delete_game_bookmark(
+                game_id=str(pl.get("game_id") or ""),
+                bookmark_id=str(pl.get("bookmark_id") or ""),
+            )
+            return {"action": act, **res}
+        if act == "plot_game_bookmark":
+            res = self.plot_game_bookmark(
+                game_id=str(pl.get("game_id") or ""),
+                bookmark_id=str(pl.get("bookmark_id") or ""),
+                category=str(pl.get("category") or ""),
+                slot=pl.get("slot", 0),
+                async_run=bool(pl.get("async_run", True)),
+            )
+            return {"action": act, **res}
         if act == "extension_action":
             ext_action = str(pl.get("ext_action") or pl.get("action") or "").strip()
             ext_data = pl.get("data") if isinstance(pl.get("data"), dict) else {}

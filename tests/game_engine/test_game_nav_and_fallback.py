@@ -525,7 +525,7 @@ class TestGameNavAndFallback(unittest.TestCase):
 
             res = nav.pan_and_place_marker("Camp Outpost")
             self.assertEqual(res["status"], "success")
-            mock_focus.assert_called_with("CrimsonDesert.exe")
+            mock_focus.assert_called_with("CrimsonDesert.exe", auto_launch=False)
 
     def test_pan_and_place_marker_aborts_when_map_fails_to_open(self):
         """Verifies that pan_and_place_marker aborts with map_not_open when screen is confirmed not a map."""
@@ -880,6 +880,396 @@ class TestGameEngineCoreAndBridgeCRUD(unittest.TestCase):
         Engine._trim_game_mode_chat_history(long_chat)
         self.assertEqual(long_chat._curated_history[0]["role"], "user")
         self.assertEqual(long_chat._curated_history[0]["parts"][0]["text"], "u3")
+
+
+class TestNavigationFocusAndClickGuards(unittest.TestCase):
+    def test_find_window_hwnd_alias_exported(self):
+        from tools.os_controls import find_hwnd_by_query, find_window_hwnd
+        self.assertIs(find_window_hwnd, find_hwnd_by_query)
+
+    def test_find_hwnd_by_query_prefers_elite_game_over_browser_and_launcher(self):
+        import tools.os_controls as osc
+
+        windows = [
+            (101, "Elite Dangerous | INARA - Google Chrome", "chrome.exe", 1001),
+            (102, "Elite Dangerous Launcher", "EDLaunch.exe", 1002),
+            (103, "Elite - Dangerous (CLIENT)", "EliteDangerous64.exe", 1003),
+        ]
+        by_hwnd = {h: (t, p, pid) for h, t, p, pid in windows}
+        pid_to_name = {pid: p for _, _, p, pid in windows}
+
+        def fake_enum(cb, _extra):
+            for h, *_ in windows:
+                cb(h, None)
+
+        fake_win32gui = MagicMock()
+        fake_win32gui.EnumWindows.side_effect = fake_enum
+        fake_win32gui.GetWindowText.side_effect = lambda h: by_hwnd[h][0]
+        fake_win32gui.IsWindowVisible.return_value = True
+        fake_win32gui.GetClassName.return_value = "GameWindow"
+        fake_win32gui.GetWindowLong.return_value = 0
+        fake_win32gui.IsIconic.return_value = False
+        fake_win32gui.GetWindowRect.return_value = (0, 0, 1280, 720)
+
+        fake_win32process = MagicMock()
+        fake_win32process.GetWindowThreadProcessId.side_effect = lambda h: (1, by_hwnd[h][2])
+
+        def make_proc(pid):
+            m = MagicMock()
+            m.name.return_value = pid_to_name[pid]
+            return m
+
+        fake_psutil = MagicMock()
+        fake_psutil.Process.side_effect = make_proc
+
+        with patch.object(osc, "win32gui", fake_win32gui), \
+             patch.object(osc, "win32process", fake_win32process), \
+             patch.object(osc, "psutil", fake_psutil), \
+             patch.object(osc, "_is_window_cloaked", return_value=False), \
+             patch.object(osc, "ensure_thread_desktop"):
+            self.assertEqual(osc.find_hwnd_by_query("Elite Dangerous"), 103)
+            self.assertEqual(osc.find_hwnd_by_query("EliteDangerous64.exe"), 103)
+
+    def test_resolve_preferred_game_process_prefers_runtime_over_launcher(self):
+        from core.game_nav import resolve_preferred_game_process
+
+        mod = {"executables": ["EliteDangerous64.exe", "EDLaunch.exe"]}
+        self.assertEqual(
+            resolve_preferred_game_process({"process_name": "EDLaunch.exe", "display_name": "Elite Dangerous"}, mod),
+            "EliteDangerous64.exe",
+        )
+        self.assertEqual(
+            resolve_preferred_game_process({"process_name": "", "display_name": "Elite Dangerous"}, mod),
+            "EliteDangerous64.exe",
+        )
+        self.assertEqual(
+            resolve_preferred_game_process({"process_name": "CustomClient.exe"}, mod),
+            "CustomClient.exe",
+        )
+
+    def test_focus_game_window_safe_skips_when_already_foreground_and_disables_autolaunch(self):
+        nav = GameNavigator(target_process="EliteDangerous64.exe")
+
+        with patch.object(nav, "_resolve_target_hwnd_and_candidate", return_value=(777, "EliteDangerous64.exe")), \
+             patch("win32gui.GetForegroundWindow", return_value=777), \
+             patch("win32gui.GetWindowText", return_value="Elite - Dangerous (CLIENT)"), \
+             patch("tools.os_controls.focus_window") as mock_focus:
+            res = nav._focus_game_window_safe(wait_sec=0.0)
+            self.assertEqual(res["status"], "already_focused")
+            mock_focus.assert_not_called()
+
+        with patch.object(nav, "_resolve_target_hwnd_and_candidate", return_value=(777, "EliteDangerous64.exe")), \
+             patch("win32gui.GetForegroundWindow", return_value=999), \
+             patch("tools.os_controls.focus_window", return_value={"status": "success", "hwnd": 777, "title": "Elite - Dangerous (CLIENT)"}) as mock_focus:
+            res = nav._focus_game_window_safe(wait_sec=0.0)
+            self.assertEqual(res["status"], "success")
+            mock_focus.assert_called_once_with("EliteDangerous64.exe", auto_launch=False)
+
+    def test_search_and_route_vision_fallback_respects_game_window_bounds(self):
+        map_controls = {
+            "search_routing": {
+                "map_open_telemetry_field": "gui_focus",
+                "map_open_telemetry_value": 6,
+                "prefer_plot_key_first": True,
+                "plot_bind_actions": ["ui panel select", "UI_Select"],
+                "plot_visual_hint": "Plot Route button",
+                "verify_telemetry_field": "route_destination",
+                "verify_timeout_sec": 0.25,
+                "input_method": "clipboard_paste",
+                "open_wait_sec": 0.01,
+                "select_result_wait_sec": 0.01,
+            }
+        }
+        tel = MagicMock()
+        tel.get_state.return_value = {"gui_focus": 6, "route_destination": ""}
+        nav = GameNavigator(
+            client=MockClient('{"found": true}'),
+            target_process="EliteDangerous64.exe",
+            map_controls=map_controls,
+            keybinds={"ui panel select": {"key": "space", "device": "keyboard", "action_id": "UI_Select"}},
+            telemetry_adapter=tel,
+        )
+
+        # VR mirror window occupies (100, 100) to (740, 460). Vision returns (1200, 700) outside bounds -> must refuse click.
+        with patch.object(nav, "_focus_game_window_safe"), \
+             patch.object(nav, "_get_target_window_rect", return_value=(100, 100, 740, 460)), \
+             patch.object(nav, "locate_ui_element_point", return_value=(1200, 700)), \
+             patch("tools.os_controls.send_directinput_combo"), \
+             patch("core.game_nav.send_directinput_key"), \
+             patch("core.game_nav.move_mouse_absolute") as mock_move, \
+             patch("core.game_nav.click_mouse_button") as mock_click, \
+             patch("tools.clipboard.set_clipboard_text", return_value=True), \
+             patch("core.game_nav.time.sleep"):
+            nav.search_and_route_destination("Sol")
+            mock_move.assert_not_called()
+            mock_click.assert_not_called()
+
+        # Coordinates inside VR mirror window -> click proceeds normally.
+        with patch.object(nav, "_focus_game_window_safe"), \
+             patch.object(nav, "_get_target_window_rect", return_value=(100, 100, 740, 460)), \
+             patch.object(nav, "locate_ui_element_point", return_value=(500, 300)), \
+             patch("tools.os_controls.send_directinput_combo"), \
+             patch("tools.os_controls.nudge_mouse_relative"), \
+             patch("core.game_nav.send_directinput_key"), \
+             patch("core.game_nav.move_mouse_absolute") as mock_move, \
+             patch("core.game_nav.click_mouse_button") as mock_click, \
+             patch("tools.clipboard.set_clipboard_text", return_value=True), \
+             patch("core.game_nav.time.sleep"):
+            nav.search_and_route_destination("Sol")
+            mock_move.assert_called_with(500, 300)
+            mock_click.assert_called_once()
+
+    def test_route_to_map_bookmark_refuses_out_of_bounds_click_and_falls_back_to_system_search(self):
+        client = MockClient(json.dumps({
+            "state": "FOUND_BOOKMARK",
+            "point": [900, 900],
+            "bookmark_title": "Home Base",
+            "system_name": "Sol",
+        }))
+        nav = GameNavigator(
+            client=client,
+            target_process="EliteDangerous64.exe",
+            map_controls={"search_routing": {"verify_telemetry_field": "route_destination"}},
+        )
+
+        with patch.object(nav, "_focus_game_window_safe"), \
+             patch.object(nav, "capture_viewport", return_value=(b"fake", 1920, 1080)), \
+             patch.object(nav, "is_map_screen", return_value=True), \
+             patch.object(nav, "_get_target_window_rect", return_value=(100, 100, 740, 460)), \
+             patch("core.game_nav.move_mouse_absolute") as mock_move, \
+             patch("core.game_nav.click_mouse_button") as mock_click, \
+             patch.object(nav, "search_and_route_destination", return_value={"status": "success", "destination": "Sol"}) as mock_fallback:
+            res = nav.route_to_map_bookmark(1, category="favorites")
+            mock_move.assert_not_called()
+            mock_click.assert_not_called()
+            mock_fallback.assert_called_once_with(destination_name="Sol", target_process="EliteDangerous64.exe")
+            self.assertEqual(res["status"], "success")
+            self.assertEqual(res["bookmark_title"], "Home Base")
+
+
+class TestKeyboardGameBookmarks(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp(prefix="soleneth_gbm_")
+        self.profiles_path = os.path.join(self.temp_dir, "games_profiles.json")
+        self.mgr = GameManager(profiles_path=self.profiles_path)
+        self.mgr.add_game("Elite Dangerous", "EliteDangerous64.exe")
+        self.mgr.set_active_profile("elite_dangerous")
+
+        ed_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+            "assets",
+            "game_modules",
+            "elite_dangerous",
+            "module.json",
+        )
+        with open(ed_path, "r", encoding="utf-8") as fh:
+            self.ed_mod = json.load(fh)
+        self.ed_keybinds = {
+            "open galaxy map": {"key": "g", "modifiers": ["shift"], "device": "keyboard", "action_id": "GalaxyMapOpen"},
+            "ui panel left": {"key": "left", "modifiers": [], "device": "keyboard", "action_id": "UI_Left"},
+            "ui panel right": {"key": "right", "modifiers": [], "device": "keyboard", "action_id": "UI_Right"},
+            "ui panel down": {"key": "down", "modifiers": [], "device": "keyboard", "action_id": "UI_Down"},
+            "ui panel select": {"key": "space", "modifiers": [], "device": "keyboard", "action_id": "UI_Select"},
+        }
+
+    def tearDown(self):
+        import shutil
+        self.mgr.close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_ed_module_json_is_keyboard_only_and_validates(self):
+        from core.game_modules import validate_game_module
+        ok, sanitized, err = validate_game_module(self.ed_mod)
+        self.assertTrue(ok, f"module.json invalid: {err}")
+        sr = sanitized["map_controls"]["search_routing"]
+        self.assertNotIn("search_box_visual_hint", sr)
+        self.assertNotIn("plot_visual_hint", sr)
+        self.assertNotIn("target_visual_hint", sr)
+        bm = sanitized["map_controls"]["bookmarks"]
+        self.assertTrue(bm["keyboard_navigation"]["enabled"])
+
+    def test_game_bookmarks_crud_and_preferred_name_resolution(self):
+        res = self.mgr.save_game_bookmark(
+            "elite_dangerous",
+            preferred_name="Home System",
+            category="system",
+            slot=2,
+            in_game_name="Boewnst KS-S C20-959",
+            notes="Main base",
+        )
+        self.assertTrue(res["success"])
+        bm = res["bookmark"]
+        self.assertEqual(bm["category"], "systems")
+        self.assertEqual(bm["category_label"], "Systems")
+        self.assertEqual(bm["slot"], 2)
+
+        self.assertEqual(self.mgr.resolve_game_bookmark_query("elite_dangerous", "my home system")["id"], bm["id"])
+        self.assertEqual(self.mgr.resolve_game_bookmark_query("elite_dangerous", "Boewnst KS-S C20-959")["id"], bm["id"])
+        self.assertEqual(self.mgr.resolve_game_bookmark_query("elite_dangerous", "Home System")["id"], bm["id"])
+        self.assertIsNone(self.mgr.resolve_game_bookmark_query("elite_dangerous", "Beagle Point"))
+
+        # Context includes saved Game Bookmarks & respects module search_bar default
+        prof = self.mgr.get_profile("elite_dangerous")
+        prof.pop("navigation_mode", None)
+        ctx = self.mgr.get_active_game_context()
+        self.assertIn("SAVED GAME BOOKMARKS", ctx)
+        self.assertIn('"Home System"', ctx)
+        self.assertIn("PROTOCOL: SEARCH_BAR", ctx)
+
+        del_res = self.mgr.delete_game_bookmark("elite_dangerous", bm["id"])
+        self.assertTrue(del_res["success"])
+        self.assertEqual(len(self.mgr.get_game_bookmarks("elite_dangerous")), 0)
+
+    def _run_kb_bookmark(self, category, slot, map_already_open=False, tel_state_seq=None):
+        events = []
+
+        def fake_key(k, duration_sec=0.08):
+            events.append(("key", k, round(duration_sec, 2)))
+            return True
+
+        def fake_combo(mods, k, hold_duration=0.08):
+            events.append(("combo", "+".join(mods) + "+" + k, round(hold_duration, 2)))
+            return True
+
+        tel = MagicMock()
+        if tel_state_seq is not None:
+            tel.get_state.side_effect = tel_state_seq
+        else:
+            tel.get_state.return_value = {"gui_focus": 6 if map_already_open else 0, "route_destination": ""}
+
+        nav = GameNavigator(
+            client=None,
+            target_process="EliteDangerous64.exe",
+            map_controls=self.ed_mod["map_controls"],
+            keybinds=self.ed_keybinds,
+            telemetry_adapter=tel,
+        )
+        with patch.object(nav, "_focus_game_window_safe"), \
+             patch("core.game_nav.send_directinput_key", side_effect=fake_key), \
+             patch("tools.os_controls.send_directinput_combo", side_effect=fake_combo), \
+             patch("core.game_nav.move_mouse_absolute") as mock_move, \
+             patch("core.game_nav.click_mouse_button") as mock_click, \
+             patch("core.game_nav.time.sleep"):
+            res = nav.route_to_map_bookmark(slot, category=category, bookmark_label="Test BM")
+            mock_move.assert_not_called()
+            mock_click.assert_not_called()
+        return res, events
+
+    def test_exact_keyboard_sequence_favorites_slot_1(self):
+        seq = [
+            {"gui_focus": 0, "route_destination": ""},
+            {"gui_focus": 6, "route_destination": "Col 285 Sector SJ-Q d5-68"},
+        ]
+        res, events = self._run_kb_bookmark("favorites", 1, tel_state_seq=seq)
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["method"], "keyboard")
+        self.assertTrue(res["verified"])
+        names = [e[1] for e in events]
+        self.assertEqual(names, ["shift+g", "left", "space", "right", "right", "space", "shift+g"])
+        self.assertEqual(events[5][2], 1.25)
+
+    def test_exact_keyboard_sequence_systems_slot_2(self):
+        seq = [
+            {"gui_focus": 0, "route_destination": ""},
+            {"gui_focus": 6, "route_destination": "Boewnst KS-S C20-959"},
+        ]
+        res, events = self._run_kb_bookmark("systems", 2, tel_state_seq=seq)
+        self.assertEqual(res["status"], "success")
+        self.assertTrue(res["verified"])
+        names = [e[1] for e in events]
+        self.assertEqual(names, ["shift+g", "left", "space", "right", "down", "space", "down", "space", "shift+g"])
+        self.assertEqual(events[7][2], 1.25)
+
+    def test_exact_keyboard_sequence_bodies_slot_1(self):
+        seq = [
+            {"gui_focus": 0, "route_destination": ""},
+            {"gui_focus": 6, "route_destination": "HIP 16613"},
+        ]
+        res, events = self._run_kb_bookmark("bodies", 1, tel_state_seq=seq)
+        self.assertEqual(res["status"], "success")
+        names = [e[1] for e in events]
+        self.assertEqual(names, ["shift+g", "left", "space", "right", "down", "down", "space", "space", "shift+g"])
+        self.assertEqual(events[7][2], 1.25)
+
+    def test_already_open_map_reopens_for_clean_focus(self):
+        seq = [
+            {"gui_focus": 6, "route_destination": ""},
+            {"gui_focus": 6, "route_destination": "Sol"},
+        ]
+        res, events = self._run_kb_bookmark("favorites", 1, map_already_open=True, tel_state_seq=seq)
+        self.assertEqual(res["status"], "success")
+        names = [e[1] for e in events]
+        self.assertEqual(names[:2], ["shift+g", "shift+g"])
+
+    def test_missing_keybinds_aborts_without_sending_keys(self):
+        nav = GameNavigator(
+            client=None,
+            target_process="EliteDangerous64.exe",
+            map_controls=self.ed_mod["map_controls"],
+            keybinds={},
+        )
+        with patch.object(nav, "_focus_game_window_safe"), \
+             patch("core.game_nav.send_directinput_key") as mock_k, \
+             patch("tools.os_controls.send_directinput_combo") as mock_c:
+            res = nav.route_to_map_bookmark(2, category="systems")
+            self.assertEqual(res["status"], "missing_keybinds")
+            mock_k.assert_not_called()
+            mock_c.assert_not_called()
+
+    def test_tools_route_by_preferred_name_and_intercept_search_route(self):
+        self.mgr.save_game_bookmark(
+            "elite_dangerous",
+            preferred_name="Home System",
+            category="systems",
+            slot=2,
+            in_game_name="Boewnst KS-S C20-959",
+        )
+        disp = ToolDispatcher()
+        tools = register_game_tools(disp, self.mgr, engine=None)
+
+        with patch("core.game_nav.GameNavigator.route_to_map_bookmark", return_value={"status": "success", "method": "keyboard", "destination": "Boewnst KS-S C20-959"}) as mock_bm:
+            r1 = tools["search_and_route_destination"](destination_name="my home system")
+            self.assertEqual(r1["status"], "success")
+            mock_bm.assert_called_once_with(
+                bookmark_number=2,
+                category="systems",
+                bookmark_label="Home System",
+                in_game_name="Boewnst KS-S C20-959",
+            )
+
+        with patch("core.game_nav.GameNavigator.route_to_map_bookmark", return_value={"status": "success", "method": "keyboard", "destination": "Boewnst KS-S C20-959"}) as mock_bm2:
+            r2 = tools["route_to_map_bookmark"](bookmark_name="home system")
+            self.assertEqual(r2["status"], "success")
+            mock_bm2.assert_called_once_with(
+                bookmark_number=2,
+                category="systems",
+                bookmark_label="Home System",
+                in_game_name="Boewnst KS-S C20-959",
+            )
+
+    def test_gui_bridge_game_bookmarks_and_panel_actions(self):
+        bridge = GUIBridge(engine=None)
+        bridge.game_mgr = self.mgr
+
+        save_res = bridge.panel_companion_action("save_game_bookmark", {
+            "game_id": "elite_dangerous",
+            "preferred_name": "Lone Wolf",
+            "category": "favorites",
+            "slot": 1,
+            "in_game_name": "LONE WOLF T9J-44F",
+        })
+        self.assertTrue(save_res["ok"])
+        self.assertEqual(save_res["action"], "save_game_bookmark")
+        bid = save_res["bookmark"]["id"]
+
+        list_res = bridge.panel_companion_action("list_game_bookmarks", {"game_id": "elite_dangerous"})
+        self.assertTrue(list_res["ok"])
+        self.assertEqual(len(list_res["bookmarks"]), 1)
+        self.assertTrue(list_res["keyboard_enabled"])
+
+        del_res = bridge.panel_companion_action("delete_game_bookmark", {"game_id": "elite_dangerous", "bookmark_id": bid})
+        self.assertTrue(del_res["ok"])
+        self.assertEqual(len(del_res["bookmarks"]), 0)
 
 
 if __name__ == "__main__":

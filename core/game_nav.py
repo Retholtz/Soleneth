@@ -173,6 +173,51 @@ def should_target_next_hop_instead_of_plot(hop_res: Any, telemetry_state: Option
     return False
 
 
+def _is_launcher_exe(name: str) -> bool:
+    """Returns True if an executable or process name looks like a launcher (e.g. EDLaunch.exe)."""
+    base = str(name or "").strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if not base:
+        return False
+    stem = base[:-4] if base.endswith(".exe") else base
+    return stem.endswith("launch") or stem.endswith("launcher")
+
+
+def resolve_preferred_game_process(
+    profile: Optional[Dict[str, Any]] = None,
+    module_data: Optional[Dict[str, Any]] = None,
+    fallback: str = "",
+) -> str:
+    """
+    Resolves the preferred runtime executable/process target for window lookup and focus.
+    Prefers non-launcher `.exe` entries from profile/module `executables` when the
+    profile's `process_name` is blank or points at a launcher (e.g. EDLaunch.exe).
+    """
+    prof = profile if isinstance(profile, dict) else {}
+    mod = module_data if isinstance(module_data, dict) else {}
+
+    primary = str(prof.get("process_name") or prof.get("executable") or "").strip()
+    exe_candidates: List[str] = []
+    for src in (prof.get("executables") or [], mod.get("executables") or []):
+        if isinstance(src, (list, tuple)):
+            for item in src:
+                s = str(item or "").strip()
+                if s and s not in exe_candidates:
+                    exe_candidates.append(s)
+
+    if not primary or _is_launcher_exe(primary):
+        for cand in exe_candidates:
+            if cand.lower().endswith(".exe") and not _is_launcher_exe(cand):
+                return cand
+        for cand in exe_candidates:
+            if not _is_launcher_exe(cand):
+                return cand
+
+    if primary:
+        return primary
+    disp = str(prof.get("display_name") or "").strip()
+    return disp or str(fallback or "").strip()
+
+
 class UniversalGameNavigator:
     """
     Game-agnostic agent that autonomously inspects UI legends,
@@ -199,6 +244,129 @@ class UniversalGameNavigator:
         self.telemetry_adapter = telemetry_adapter
         self._last_capture_origin: Tuple[int, int] = (0, 0)
 
+    def _resolve_target_hwnd_and_candidate(self, target_process: Optional[str] = None) -> Tuple[Optional[int], str]:
+        """Resolves the active game window HWND and matching process candidate (preferring non-launcher siblings)."""
+        proc = str(target_process or getattr(self, "target_process", "") or "").strip()
+        if not proc:
+            return None, ""
+        candidates: List[str] = []
+        if _is_launcher_exe(proc):
+            try:
+                from core.game_manager import _get_paired_executables
+                for sib in _get_paired_executables(proc):
+                    s = str(sib or "").strip()
+                    if s and not _is_launcher_exe(s) and s not in candidates:
+                        candidates.append(s)
+            except Exception:
+                pass
+        if proc not in candidates:
+            candidates.append(proc)
+        try:
+            import win32gui
+            from tools.os_controls import find_window_hwnd
+
+            for cand in candidates:
+                hwnd = find_window_hwnd(cand)
+                if hwnd and win32gui.IsWindow(hwnd):
+                    return int(hwnd), cand
+        except Exception:
+            pass
+        return None, ""
+
+    def _resolve_target_hwnd(self, target_process: Optional[str] = None) -> Optional[int]:
+        """Resolves the active game window HWND for `target_process`."""
+        hwnd, _ = self._resolve_target_hwnd_and_candidate(target_process)
+        return hwnd
+
+    def _get_target_window_rect(self, target_process: Optional[str] = None) -> Optional[Tuple[int, int, int, int]]:
+        """Returns `(left, top, right, bottom)` for the non-minimized game window, or None if unavailable."""
+        hwnd = self._resolve_target_hwnd(target_process)
+        if not hwnd:
+            return None
+        try:
+            import win32gui
+            if not win32gui.IsWindow(hwnd) or win32gui.IsIconic(hwnd):
+                return None
+            l, t, r, b = win32gui.GetWindowRect(hwnd)
+            if r > l and b > t:
+                return (int(l), int(t), int(r), int(b))
+        except Exception:
+            pass
+        return None
+
+    def _is_point_inside_game_window(
+        self,
+        px: int,
+        py: int,
+        target_process: Optional[str] = None,
+    ) -> Tuple[bool, Optional[Tuple[int, int, int, int]]]:
+        """
+        Checks whether absolute desktop coordinates `(px, py)` fall inside the game window bounds.
+        Returns `(is_inside, rect)`; if no window rect is resolvable (e.g. non-Windows or headless tests),
+        returns `(True, None)` so callers degrade gracefully.
+        """
+        rect = self._get_target_window_rect(target_process)
+        if rect is None:
+            return True, None
+        l, t, r, b = rect
+        m = 2 if (r - l) > 20 and (b - t) > 20 else 0
+        return ((l + m) <= px <= (r - m) and (t + m) <= py <= (b - m)), rect
+
+    def _focus_game_window_safe(
+        self,
+        target_process: Optional[str] = None,
+        wait_sec: float = 0.15,
+    ) -> Dict[str, Any]:
+        """
+        Safely focuses the active game window without auto-launching or disrupting focus
+        when the game window is already in the foreground.
+        """
+        proc = str(target_process or getattr(self, "target_process", "") or "").strip()
+        if not proc:
+            return {"status": "skipped"}
+
+        hwnd, matched_cand = self._resolve_target_hwnd_and_candidate(proc)
+        if hwnd:
+            try:
+                import win32gui
+                if win32gui.GetForegroundWindow() == hwnd:
+                    title = ""
+                    try:
+                        title = win32gui.GetWindowText(hwnd) or ""
+                    except Exception:
+                        pass
+                    logger.info(
+                        "[GAME_NAV] Target window already foreground: proc=%r hwnd=%s title=%r",
+                        matched_cand or proc,
+                        hwnd,
+                        title,
+                    )
+                    return {"status": "already_focused", "hwnd": hwnd, "title": title}
+            except Exception:
+                pass
+
+        focus_target = matched_cand if (matched_cand and matched_cand != proc) else proc
+        try:
+            from tools.os_controls import focus_window
+            res = focus_window(focus_target, auto_launch=False)
+        except Exception as e:
+            logger.debug("[GAME_NAV] Focus window attempt failed for %r: %s", focus_target, e)
+            return {"status": "error", "message": str(e)}
+
+        status = res.get("status") if isinstance(res, dict) else ("success" if res else "unknown")
+        focused_hwnd = res.get("hwnd") if isinstance(res, dict) else hwnd
+        focused_title = res.get("title") if isinstance(res, dict) else ""
+        logger.info(
+            "[GAME_NAV] Focus target=%r -> status=%s hwnd=%s title=%r",
+            focus_target,
+            status,
+            focused_hwnd,
+            focused_title,
+        )
+        if wait_sec > 0 and status in ("success", "warning"):
+            time.sleep(wait_sec)
+        return res if isinstance(res, dict) else {"status": status}
+
     def _resolve_target_monitor(self, sct) -> Dict[str, int]:
         """
         Resolves the monitor dictionary containing the active game window (if `target_process`
@@ -214,19 +382,15 @@ class UniversalGameNavigator:
             return default_mon
 
         try:
-            import win32gui
-            from tools.os_controls import find_window_hwnd
-
-            hwnd = find_window_hwnd(proc)
-            if hwnd and win32gui.IsWindow(hwnd):
-                l, t, r, b = win32gui.GetWindowRect(hwnd)
-                if r > l and b > t:
-                    cx = (l + r) // 2
-                    cy = (t + b) // 2
-                    for mon in monitors[1:]:
-                        ml, mt = mon["left"], mon["top"]
-                        if ml <= cx < ml + mon["width"] and mt <= cy < mt + mon["height"]:
-                            return mon
+            rect = self._get_target_window_rect(proc)
+            if rect:
+                l, t, r, b = rect
+                cx = (l + r) // 2
+                cy = (t + b) // 2
+                for mon in monitors[1:]:
+                    ml, mt = mon["left"], mon["top"]
+                    if ml <= cx < ml + mon["width"] and mt <= cy < mt + mon["height"]:
+                        return mon
         except Exception:
             pass
         return default_mon
@@ -558,6 +722,15 @@ class UniversalGameNavigator:
                 if pt:
                     y_norm, x_norm = pt
                     target_px, target_py = self._norm_to_screen_px(x_norm, y_norm, width, height)
+                    inside, win_rect = self._is_point_inside_game_window(target_px, target_py)
+                    if not inside:
+                        logger.warning(
+                            "[GAME_NAV] Refused out-of-bounds Vision CLICK_TARGET (%d, %d) outside game window %s",
+                            target_px,
+                            target_py,
+                            win_rect,
+                        )
+                        continue
                     move_cursor_to_point(target_px, target_py, screen_width=width, screen_height=height)
                     time.sleep(0.1)
                     click_mouse(waypoint_btn)
@@ -740,12 +913,7 @@ If the element is not visible on screen, return {{"found": false}}.
 
         proc = target_process or getattr(self, "target_process", "")
         if proc:
-            try:
-                from tools.os_controls import focus_window
-                focus_window(proc)
-                time.sleep(0.15)
-            except Exception:
-                pass
+            self._focus_game_window_safe(proc, wait_sec=0.15)
 
         # 1. Resolve map-open keyboard bind dynamically from synced binds
         map_candidates = []
@@ -781,6 +949,13 @@ If the element is not visible on screen, return {{"found": false}}.
         if map_is_open is None:
             initial_frame, _, _ = self.capture_viewport()
             map_is_open = self.is_map_screen(initial_frame)
+        logger.info(
+            "[GAME_NAV] search_and_route_destination start: dest=%r mode=%s proc=%r map_is_open=%s",
+            dest_clean,
+            action_mode,
+            proc,
+            map_is_open,
+        )
         if not map_is_open:
             if resolved_map_key:
                 if resolved_map_mods:
@@ -881,11 +1056,20 @@ If the element is not visible on screen, return {{"found": false}}.
         if not focused_via_steps and search_hint and self.client:
             pt = self.locate_ui_element_point(search_hint)
             if pt:
-                move_mouse_absolute(pt[0], pt[1])
-                time.sleep(0.1)
-                click_mouse_button("left", hold_duration=0.06)
-                time.sleep(0.2)
-                focused_via_vision = True
+                inside, win_rect = self._is_point_inside_game_window(pt[0], pt[1], proc)
+                if not inside:
+                    logger.warning(
+                        "[GAME_NAV] Refused out-of-bounds Vision search click (%d, %d) outside game window %s",
+                        pt[0],
+                        pt[1],
+                        win_rect,
+                    )
+                else:
+                    move_mouse_absolute(pt[0], pt[1])
+                    time.sleep(0.1)
+                    click_mouse_button("left", hold_duration=0.06)
+                    time.sleep(0.2)
+                    focused_via_vision = True
 
         if not focused_via_steps and not focused_via_vision and eff_focus_key:
             send_directinput_key(eff_focus_key, duration_sec=0.1)
@@ -958,8 +1142,13 @@ If the element is not visible on screen, return {{"found": false}}.
             from tools.os_controls import nudge_mouse_relative
             if pre_plot_move_center:
                 try:
-                    _, vw, vh = self.capture_viewport()
-                    cx, cy = self._norm_to_screen_px(500, 500, vw, vh)
+                    win_rect = self._get_target_window_rect(proc)
+                    if win_rect:
+                        cx = (win_rect[0] + win_rect[2]) // 2
+                        cy = (win_rect[1] + win_rect[3]) // 2
+                    else:
+                        _, vw, vh = self.capture_viewport()
+                        cx, cy = self._norm_to_screen_px(500, 500, vw, vh)
                     move_mouse_absolute(cx, cy)
                     time.sleep(0.08)
                 except Exception:
@@ -976,7 +1165,23 @@ If the element is not visible on screen, return {{"found": false}}.
                 return False
             from tools.os_controls import nudge_mouse_relative
             plot_pt = self.locate_ui_element_point(plot_hint)
+            logger.info(
+                "[GAME_NAV] Vision fallback triggered for %s %r (pt=%s)",
+                action_mode,
+                dest_clean,
+                plot_pt,
+            )
             if not plot_pt:
+                return False
+            inside, win_rect = self._is_point_inside_game_window(plot_pt[0], plot_pt[1], proc)
+            if not inside:
+                logger.warning(
+                    "[GAME_NAV] Refused out-of-bounds Vision %s click (%d, %d) outside game window %s",
+                    action_mode,
+                    plot_pt[0],
+                    plot_pt[1],
+                    win_rect,
+                )
                 return False
             move_mouse_absolute(plot_pt[0], plot_pt[1])
             nudge_mouse_relative(1, 0)
@@ -1036,7 +1241,19 @@ If the element is not visible on screen, return {{"found": false}}.
             _try_plot_via_key()
             if verification_expected:
                 verified_route, route_jumps = _check_route_verified(min(2.5, verify_timeout))
-                if not verified_route and plot_hint and self.client:
+                if verified_route:
+                    logger.info(
+                        "[GAME_NAV] Keyboard %s verified for %r (jumps=%s)",
+                        action_mode,
+                        dest_clean,
+                        route_jumps,
+                    )
+                elif plot_hint and self.client:
+                    logger.info(
+                        "[GAME_NAV] Keyboard %s unverified after timeout for %r — attempting Vision fallback",
+                        action_mode,
+                        dest_clean,
+                    )
                     if _try_plot_via_vision():
                         verified_route, route_jumps = _check_route_verified(verify_timeout)
         else:
@@ -1127,12 +1344,7 @@ If the element is not visible on screen, return {{"found": false}}.
             return {"status": "error", "message": "Missing vision client or slot list for ui_align_sweep."}
         proc = getattr(self, "target_process", "")
         if proc:
-            try:
-                from tools.os_controls import focus_window
-                focus_window(proc)
-                time.sleep(0.08)
-            except Exception:
-                pass
+            self._focus_game_window_safe(proc, wait_sec=0.08)
 
         def _read_cursor_pos() -> Optional[Tuple[int, int]]:
             try:
@@ -1298,7 +1510,7 @@ If the element is not visible on screen, return {{"found": false}}.
         - Automatic Panel Cleanup: Closes any temporary side panel/overlay opened during the task
           via `cleanup_keys` so the player's view returns cleanly to gameplay.
         """
-        from tools.os_controls import focus_window, nudge_mouse_relative
+        from tools.os_controls import nudge_mouse_relative
 
         fail_fast = bool(no_retry_on_failure) or (max_attempts is not None and int(max_attempts) <= 1)
         clean_failure_callout = str(failure_callout or "").strip()
@@ -1350,11 +1562,7 @@ If the element is not visible on screen, return {{"found": false}}.
 
         proc = target_process or getattr(self, "target_process", "")
         if proc:
-            try:
-                focus_window(proc)
-                time.sleep(0.1)
-            except Exception:
-                pass
+            self._focus_game_window_safe(proc, wait_sec=0.1)
 
         def _format_synced_ui_binds() -> str:
             """
@@ -1536,6 +1744,15 @@ If the element is not visible on screen, return {{"found": false}}.
                 pt = act_spec.get("point")
                 if isinstance(pt, (list, tuple)) and len(pt) == 2:
                     px, py = self._norm_to_screen_px(float(pt[1]), float(pt[0]), vw, vh)
+                    inside, win_rect = self._is_point_inside_game_window(px, py, proc)
+                    if not inside:
+                        logger.warning(
+                            "[GAME_NAV] Refused out-of-bounds replay CLICK (%d, %d) outside game window %s",
+                            px,
+                            py,
+                            win_rect,
+                        )
+                        return
                     btn = str(act_spec.get("button") or "left").lower().strip()
                     hold_s = max(0.05, min(1.5, float(act_spec.get("hold_ms") or 90) / 1000.0))
                     move_mouse_absolute(px, py)
@@ -1991,6 +2208,16 @@ Return ONLY valid JSON:
                     continue
                 y_norm, x_norm = float(pt[0]), float(pt[1])
                 px, py = self._norm_to_screen_px(x_norm, y_norm, width, height)
+                inside, win_rect = self._is_point_inside_game_window(px, py, proc)
+                if not inside:
+                    logger.warning(
+                        "[GAME_NAV] Refused out-of-bounds adaptive CLICK (%d, %d) outside game window %s",
+                        px,
+                        py,
+                        win_rect,
+                    )
+                    history.append(f"Refused out-of-bounds CLICK ({px}, {py}) outside game window {win_rect}")
+                    continue
                 btn = str(decision.get("button") or "left").lower().strip()
                 hold_ms = max(50, min(1500, int(decision.get("hold_ms") or 90)))
                 move_mouse_absolute(px, py)
@@ -2131,59 +2358,69 @@ Return ONLY JSON:
         bookmark_number: int,
         category: str = "",
         target_process: Optional[str] = None,
+        bookmark_label: str = "",
+        in_game_name: str = "",
     ) -> Dict[str, Any]:
         """
         Universal Declarative Map Bookmark Navigator (100% game-agnostic).
 
         Reads `map_controls["bookmarks"]` from the active game module:
-        - Defaults `category` to `default_category` (e.g. 'favorites') when omitted.
-        - Opens the map if not already visible, navigates to the Bookmarks panel and target category,
-          locates item #`bookmark_number` via Vision, plots the route via click-and-hold, and
-          automatically falls back to `search_and_route_destination(extracted_system)` if a parent
-          routable system/region name is printed beneath the bookmark entry.
+        - When `keyboard_navigation.enabled` is True (e.g. Elite Dangerous Odyssey), runs a
+          pure-keyboard, zero-mouse, VR-safe sequence using synced keybinds.
+        - Otherwise falls back to the Vision click-and-hold path with optional system search fallback.
         """
-        from tools.os_controls import focus_window, send_directinput_combo, nudge_mouse_relative
+        from tools.os_controls import send_directinput_combo, nudge_mouse_relative
 
         try:
             idx_num = max(1, int(bookmark_number))
         except (TypeError, ValueError):
             return {"status": "error", "message": f"Invalid bookmark number: {bookmark_number!r}."}
 
-        if not self.client:
-            return {"status": "error", "message": "Vision client unavailable for bookmark navigation."}
-
         ctrl = getattr(self, "map_controls", {}) or {}
         bm_cfg = ctrl.get("bookmarks") if isinstance(ctrl.get("bookmarks"), dict) else {}
         routing_cfg = ctrl.get("search_routing") if isinstance(ctrl.get("search_routing"), dict) else {}
+        kb_cfg = bm_cfg.get("keyboard_navigation") if isinstance(bm_cfg.get("keyboard_navigation"), dict) else {}
+        use_keyboard_nav = bool(kb_cfg.get("enabled"))
+
+        if not use_keyboard_nav and not self.client:
+            return {"status": "error", "message": "Vision client unavailable for bookmark navigation."}
 
         default_cat = str(bm_cfg.get("default_category") or "favorites").strip()
         allowed_cats = [str(c).strip() for c in (bm_cfg.get("categories") or []) if str(c).strip()]
+        cat_labels = bm_cfg.get("category_labels") if isinstance(bm_cfg.get("category_labels"), dict) else {}
         raw_cat = str(category or "").strip().lower().replace(" ", "_").replace("-", "_")
         if not raw_cat:
             resolved_cat = default_cat
         else:
             # Fuzzy match singular/plural category names (e.g. 'system' -> 'systems', 'favourite' -> 'favorites')
             resolved_cat = raw_cat
-            for c in allowed_cats:
-                cl = c.lower()
-                if cl == raw_cat or cl.rstrip("s") == raw_cat.rstrip("s") or raw_cat in cl:
-                    resolved_cat = c
-                    break
-            if raw_cat in ("favourite", "favourites", "fav", "favs", "favorite"):
+            if raw_cat in ("favourite", "favourites", "fav", "favs", "favorite", "favorites"):
                 resolved_cat = default_cat
+            else:
+                for c in allowed_cats:
+                    cl = c.lower()
+                    cl_lbl = str(cat_labels.get(c) or "").strip().lower().replace(" ", "_").replace("-", "_")
+                    if cl == raw_cat or cl_lbl == raw_cat or cl.rstrip("s") == raw_cat.rstrip("s") or (len(raw_cat) >= 4 and raw_cat in cl):
+                        resolved_cat = c
+                        break
 
-        pretty_cat = resolved_cat.replace("_", " ").title()
-        plot_hold_sec = float(bm_cfg.get("plot_hold_sec") or routing_cfg.get("plot_hold_sec") or 1.2)
+        if allowed_cats and resolved_cat not in allowed_cats:
+            if use_keyboard_nav:
+                return {
+                    "status": "invalid_category",
+                    "category": raw_cat,
+                    "message": f"Unknown bookmark category '{category}'. Available categories: {', '.join(allowed_cats)}.",
+                }
+            section_idx = 0
+        else:
+            section_idx = allowed_cats.index(resolved_cat) if (allowed_cats and resolved_cat in allowed_cats) else 0
+
+        pretty_cat = str(cat_labels.get(resolved_cat) or resolved_cat.replace("_", " ").title()).strip()
+        plot_hold_sec = float(bm_cfg.get("plot_hold_sec") or routing_cfg.get("plot_hold_sec") or 1.25)
 
         proc = target_process or getattr(self, "target_process", "")
-        if proc:
-            try:
-                focus_window(proc)
-                time.sleep(0.12)
-            except Exception:
-                pass
 
-        # 1. Ensure the map screen is open
+        # Resolve map-open bind (shared by keyboard and Vision paths)
         map_candidates = []
         if routing_cfg.get("map_open_action"):
             map_candidates.append(str(routing_cfg["map_open_action"]))
@@ -2195,13 +2432,214 @@ Return ONLY JSON:
         resolved_map_key, resolved_map_mods = self._resolve_keyboard_bind(map_candidates, fallback_key=fallback_map_key)
         open_wait = float(routing_cfg.get("open_wait_sec") or 1.2)
 
+        def _press_bind(key_name: str, mods: List[str], hold_s: float) -> None:
+            if mods:
+                send_directinput_combo(mods, key_name, hold_duration=hold_s)
+            else:
+                send_directinput_key(key_name, duration_sec=hold_s)
+
+        # --- PURE KEYBOARD BOOKMARK NAVIGATION (Zero mouse, zero Vision, VR-safe) ---
+        if use_keyboard_nav:
+            missing_binds: List[str] = []
+
+            def _resolve_required(actions: Any, label_fallback: str = "") -> Tuple[str, List[str]]:
+                act_list = [str(a).strip() for a in (actions or []) if str(a).strip()]
+                if not act_list:
+                    return "", []
+                k, mods = self._resolve_keyboard_bind(act_list, fallback_key="")
+                if not k:
+                    lbl = label_fallback or act_list[0]
+                    if lbl not in missing_binds:
+                        missing_binds.append(lbl)
+                return k, mods
+
+            open_steps_resolved: List[Tuple[str, List[str], float, float]] = []
+            for st_spec in (kb_cfg.get("open_bookmarks_steps") or []):
+                if isinstance(st_spec, dict) and st_spec.get("bind_actions"):
+                    sk, sm = _resolve_required(st_spec["bind_actions"])
+                    hs = max(0.05, float(st_spec.get("hold_ms") or 90) / 1000.0)
+                    ds = max(0.05, float(st_spec.get("delay_ms") or 220) / 1000.0)
+                    open_steps_resolved.append((sk, sm, hs, ds))
+
+            first_cat_steps_resolved: List[Tuple[str, List[str], float, float]] = []
+            cat_down_bind: Tuple[str, List[str]] = ("", [])
+            cat_enter_bind: Tuple[str, List[str]] = ("", [])
+            if section_idx == 0:
+                for st_spec in (kb_cfg.get("first_category_enter_steps") or []):
+                    if isinstance(st_spec, dict) and st_spec.get("bind_actions"):
+                        sk, sm = _resolve_required(st_spec["bind_actions"])
+                        hs = max(0.05, float(st_spec.get("hold_ms") or 90) / 1000.0)
+                        ds = max(0.05, float(st_spec.get("delay_ms") or 220) / 1000.0)
+                        first_cat_steps_resolved.append((sk, sm, hs, ds))
+            else:
+                cat_down_bind = _resolve_required(kb_cfg.get("category_step_down_actions") or ["ui panel down", "UI_Down"])
+                cat_enter_bind = _resolve_required(kb_cfg.get("category_enter_actions") or ["ui panel select", "UI_Select"])
+
+            item_down_bind: Tuple[str, List[str]] = ("", [])
+            if idx_num > 1:
+                item_down_bind = _resolve_required(kb_cfg.get("item_step_down_actions") or ["ui panel down", "UI_Down"])
+
+            plot_bind = _resolve_required(kb_cfg.get("plot_bind_actions") or ["ui panel select", "UI_Select"])
+
+            if not resolved_map_key:
+                missing_binds.append(map_candidates[0])
+
+            if missing_binds:
+                return {
+                    "status": "missing_keybinds",
+                    "method": "keyboard",
+                    "missing_keybinds": missing_binds,
+                    "category": pretty_cat,
+                    "bookmark_number": idx_num,
+                    "message": (
+                        f"Missing synced keybind(s) required for keyboard bookmark navigation: {', '.join(missing_binds)}. "
+                        f"Please run 'Scan / Sync Keybinds' in the Games tab."
+                    ),
+                }
+
+            if proc:
+                self._focus_game_window_safe(proc, wait_sec=0.15)
+
+            adapter = getattr(self, "telemetry_adapter", None)
+            open_tel_field = str(routing_cfg.get("map_open_telemetry_field") or "").strip()
+            open_tel_val = routing_cfg.get("map_open_telemetry_value")
+            verify_route_field = str(routing_cfg.get("verify_telemetry_field") or "").strip()
+            verify_dest_field = str(routing_cfg.get("target_verify_telemetry_field") or "").strip()
+            prev_route = ""
+            prev_dest = ""
+            map_is_open = False
+            if adapter is not None and hasattr(adapter, "get_state"):
+                try:
+                    st0 = adapter.get_state() or {}
+                    if verify_route_field:
+                        prev_route = str(st0.get(verify_route_field) or "").strip()
+                    if verify_dest_field:
+                        prev_dest = str(st0.get(verify_dest_field) or "").strip()
+                    if open_tel_field and open_tel_val is not None:
+                        map_is_open = (st0.get(open_tel_field) == open_tel_val)
+                except Exception:
+                    pass
+
+            step_hold_s = max(0.05, float(kb_cfg.get("step_hold_ms") or 90) / 1000.0)
+            step_delay_s = max(0.05, float(kb_cfg.get("step_delay_ms") or 200) / 1000.0)
+            cat_enter_delay_s = max(0.08, float(kb_cfg.get("category_enter_delay_ms") or 320) / 1000.0)
+
+            display_title = str(bookmark_label or in_game_name or f"{pretty_cat} #{idx_num}").strip()
+            logger.info(
+                "[GAME_NAV] Keyboard bookmark route: category=%s (section=%d) slot=%d label=%r map_open=%s",
+                resolved_cat,
+                section_idx,
+                idx_num,
+                display_title,
+                map_is_open,
+            )
+
+            # 1. Guarantee fresh Galaxy Map cursor state
+            if map_is_open and kb_cfg.get("reopen_if_already_open", True):
+                _press_bind(resolved_map_key, resolved_map_mods, 0.12)
+                time.sleep(0.65)
+                _press_bind(resolved_map_key, resolved_map_mods, 0.12)
+                time.sleep(open_wait)
+            elif not map_is_open:
+                _press_bind(resolved_map_key, resolved_map_mods, 0.12)
+                time.sleep(open_wait)
+
+            # 2. Open Bookmarks panel and focus inner category bar (★ Favourites)
+            for sk, sm, hs, ds in open_steps_resolved:
+                _press_bind(sk, sm, hs)
+                time.sleep(ds)
+
+            # 3. Enter target category & land on Bookmark #1
+            if section_idx == 0:
+                for sk, sm, hs, ds in first_cat_steps_resolved:
+                    _press_bind(sk, sm, hs)
+                    time.sleep(ds)
+            else:
+                for _ in range(section_idx):
+                    _press_bind(cat_down_bind[0], cat_down_bind[1], step_hold_s)
+                    time.sleep(step_delay_s)
+                _press_bind(cat_enter_bind[0], cat_enter_bind[1], step_hold_s)
+                time.sleep(cat_enter_delay_s)
+
+            # 4. Move down to requested 1-indexed slot
+            for _ in range(max(0, idx_num - 1)):
+                _press_bind(item_down_bind[0], item_down_bind[1], step_hold_s)
+                time.sleep(step_delay_s)
+
+            # 5. Hold Select to plot route (zero mouse clicks!)
+            _press_bind(plot_bind[0], plot_bind[1], max(0.15, plot_hold_sec))
+            time.sleep(0.4)
+
+            # 6. Verify via live telemetry if available
+            verified_route = None
+            route_jumps = None
+            verify_timeout = float(routing_cfg.get("verify_timeout_sec") or 3.0)
+            has_telemetry = bool((verify_route_field or verify_dest_field) and adapter is not None and hasattr(adapter, "get_state"))
+            if has_telemetry:
+                target_ign_low = str(in_game_name or "").strip().lower()
+                deadline = time.time() + max(0.2, verify_timeout)
+                while time.time() < deadline:
+                    try:
+                        st = adapter.get_state() or {}
+                        r_val = str(st.get(verify_route_field) or "").strip() if verify_route_field else ""
+                        d_val = str(st.get(verify_dest_field) or "").strip() if verify_dest_field else ""
+                        if r_val and (
+                            r_val.lower() != prev_route.lower()
+                            or (target_ign_low and r_val.lower() == target_ign_low)
+                        ):
+                            verified_route = r_val
+                            route_jumps = st.get("route_jumps")
+                            break
+                        if d_val and (
+                            d_val.lower() != prev_dest.lower()
+                            or (target_ign_low and d_val.lower() == target_ign_low)
+                        ):
+                            verified_route = d_val
+                            route_jumps = st.get("route_jumps")
+                            break
+                    except Exception:
+                        break
+                    time.sleep(0.2)
+
+            should_close = bool(bm_cfg.get("close_map_on_verified", routing_cfg.get("close_map_on_verified", False)))
+            if should_close and (verified_route or not has_telemetry):
+                try:
+                    time.sleep(0.25)
+                    _press_bind(resolved_map_key, resolved_map_mods, 0.12)
+                except Exception:
+                    pass
+
+            dest_out = verified_route or in_game_name or display_title
+            jump_note = f" ({route_jumps} jumps)" if route_jumps is not None else ""
+            if verified_route:
+                msg = f"Plotted route via {pretty_cat} bookmark #{idx_num} ('{display_title}') to '{verified_route}'{jump_note}."
+            elif has_telemetry:
+                msg = f"Selected {pretty_cat} bookmark #{idx_num} ('{display_title}') and held Select to plot (awaiting telemetry confirmation)."
+            else:
+                msg = f"Selected {pretty_cat} bookmark #{idx_num} ('{display_title}') and held Select to plot."
+
+            return {
+                "status": "success" if (verified_route or not has_telemetry) else "partial",
+                "method": "keyboard",
+                "verified": bool(verified_route),
+                "category": pretty_cat,
+                "category_id": resolved_cat,
+                "section_index": section_idx,
+                "bookmark_number": idx_num,
+                "bookmark_title": display_title,
+                "destination": dest_out,
+                "route_jumps": route_jumps,
+                "message": msg,
+            }
+
+        # --- VISION CLICK FALLBACK (For modules without keyboard_navigation) ---
+        if proc:
+            self._focus_game_window_safe(proc, wait_sec=0.12)
+
         init_frame, _, _ = self.capture_viewport()
         if not self.is_map_screen(init_frame):
             if resolved_map_key:
-                if resolved_map_mods:
-                    send_directinput_combo(resolved_map_mods, resolved_map_key, hold_duration=0.12)
-                else:
-                    send_directinput_key(resolved_map_key, duration_sec=0.12)
+                _press_bind(resolved_map_key, resolved_map_mods, 0.12)
                 time.sleep(open_wait)
 
         # 2. Ensure Bookmarks panel & target category tab are open (up to 3 quick vision steps)
@@ -2246,6 +2684,21 @@ Return ONLY JSON:
 
             if st_code in ("NEED_OPEN_BOOKMARKS", "NEED_SWITCH_CATEGORY") and isinstance(pt, (list, tuple)) and len(pt) == 2:
                 px, py = self._norm_to_screen_px(float(pt[1]), float(pt[0]), vw, vh)
+                inside, win_rect = self._is_point_inside_game_window(px, py, proc)
+                if not inside:
+                    logger.warning(
+                        "[GAME_NAV] Refused out-of-bounds bookmark %s click (%d, %d) outside game window %s",
+                        st_code,
+                        px,
+                        py,
+                        win_rect,
+                    )
+                    return {
+                        "status": "click_out_of_bounds",
+                        "category": pretty_cat,
+                        "bookmark_number": idx_num,
+                        "message": f"Refused bookmark click outside game window bounds ({px}, {py}).",
+                    }
                 move_mouse_absolute(px, py)
                 nudge_mouse_relative(1, 0)
                 time.sleep(0.16)
@@ -2280,11 +2733,20 @@ Return ONLY JSON:
         if isinstance(pt, (list, tuple)) and len(pt) == 2:
             _, vw, vh = self.capture_viewport()
             px, py = self._norm_to_screen_px(float(pt[1]), float(pt[0]), vw, vh)
-            move_mouse_absolute(px, py)
-            nudge_mouse_relative(1, 0)
-            time.sleep(0.16)
-            click_mouse_button("left", hold_duration=max(0.15, plot_hold_sec))
-            time.sleep(0.5)
+            inside, win_rect = self._is_point_inside_game_window(px, py, proc)
+            if not inside:
+                logger.warning(
+                    "[GAME_NAV] Refused out-of-bounds bookmark item click (%d, %d) outside game window %s",
+                    px,
+                    py,
+                    win_rect,
+                )
+            else:
+                move_mouse_absolute(px, py)
+                nudge_mouse_relative(1, 0)
+                time.sleep(0.16)
+                click_mouse_button("left", hold_duration=max(0.15, plot_hold_sec))
+                time.sleep(0.5)
 
         # 4. Verify via live telemetry if configured; if not locked in and we read the parent system name,
         #    automatically fall back to search_and_route_destination(bm_system)!
@@ -2501,12 +2963,7 @@ If neither the landmark nor its containing region/anchor can be found, return {{
         # 0. Ensure game window has foreground focus so DirectInput / SendInput registers
         proc = target_process or getattr(self, "target_process", "")
         if proc:
-            try:
-                from tools.os_controls import focus_window
-                focus_window(proc)
-                time.sleep(0.15)
-            except Exception as e:
-                print(f"[DEBUG] [GAME_NAV] Focus window attempt: {e}")
+            self._focus_game_window_safe(proc, wait_sec=0.15)
 
         # 1. Open the in-game map if not already displayed
         initial_frame, width, height = self.capture_screen()
@@ -2525,12 +2982,7 @@ If neither the landmark nor its containing region/anchor can be found, return {{
             if is_map_result is False:
                 # If explicit false, re-focus window and retry keypress once
                 if proc:
-                    try:
-                        from tools.os_controls import focus_window
-                        focus_window(proc)
-                        time.sleep(0.15)
-                    except Exception:
-                        pass
+                    self._focus_game_window_safe(proc, wait_sec=0.15)
                 send_directinput_key("m", duration_sec=0.15)
                 time.sleep(0.6)
                 check_frame2, _, _ = self.capture_screen()
@@ -2578,6 +3030,22 @@ If neither the landmark nor its containing region/anchor can be found, return {{
 
         # 4. Click target coordinates (or gamepad button if in controller mode)
         px, py = coords
+        if not use_gamepad:
+            inside, win_rect = self._is_point_inside_game_window(px, py, proc)
+            if not inside:
+                logger.warning(
+                    "[GAME_NAV] Refused out-of-bounds marker click (%d, %d) outside game window %s",
+                    px,
+                    py,
+                    win_rect,
+                )
+                return {
+                    "status": "click_out_of_bounds",
+                    "success": False,
+                    "landmark": landmark_description,
+                    "placed_at": [px, py],
+                    "message": f"Refused to click outside game window bounds at ({px}, {py}) for '{landmark_description}'.",
+                }
         move_mouse_absolute(px, py)
         time.sleep(0.15)
         if use_gamepad:
@@ -2602,9 +3070,18 @@ If neither the landmark nor its containing region/anchor can be found, return {{
             else:
                 alt_btn = "left" if click_button == "right" else "right"
                 print(f"[INFO] [GAME_NAV] Marker not confirmed with {click_button} click. Retrying with {alt_btn} click at ({px}, {py})...")
-                move_mouse_absolute(px, py)
-                time.sleep(0.1)
-                click_mouse_button(alt_btn, hold_duration=0.1)
+                inside, win_rect = self._is_point_inside_game_window(px, py, proc)
+                if not inside:
+                    logger.warning(
+                        "[GAME_NAV] Refused out-of-bounds retry marker click (%d, %d) outside game window %s",
+                        px,
+                        py,
+                        win_rect,
+                    )
+                else:
+                    move_mouse_absolute(px, py)
+                    time.sleep(0.1)
+                    click_mouse_button(alt_btn, hold_duration=0.1)
             time.sleep(0.4)
             verification = self.verify_marker_placement(landmark_description)
             marker_seen = (
@@ -2631,6 +3108,23 @@ If neither the landmark nor its containing region/anchor can be found, return {{
                 c_y_norm, c_x_norm = correct_pt
                 corr_px, corr_py = self._norm_to_screen_px(c_x_norm, c_y_norm, width, height)
 
+                if not use_gamepad:
+                    inside, win_rect = self._is_point_inside_game_window(corr_px, corr_py, proc)
+                    if not inside:
+                        logger.warning(
+                            "[GAME_NAV] Refused out-of-bounds auto-correction click (%d, %d) outside game window %s",
+                            corr_px,
+                            corr_py,
+                            win_rect,
+                        )
+                        return {
+                            "status": "click_out_of_bounds",
+                            "success": False,
+                            "placed_at": [corr_px, corr_py],
+                            "initial_point": [px, py],
+                            "landmark": landmark_description,
+                            "message": f"Refused auto-correction click outside game window bounds at ({corr_px}, {corr_py}).",
+                        }
                 move_mouse_absolute(corr_px, corr_py)
                 time.sleep(0.15)
                 if use_gamepad:

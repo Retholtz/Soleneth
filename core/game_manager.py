@@ -2262,6 +2262,24 @@ class GameManager:
             if poi_lines:
                 parts.append("REMEMBERED POIs & ASSETS (route to parent system/region):\n" + "\n".join(poi_lines))
 
+        # 3b. Saved Game Bookmarks (In-Game Map Slots — Pure Keyboard)
+        gb_list = self.get_game_bookmarks(active_id)
+        if gb_list:
+            gb_lines = []
+            for gb in gb_list[:20]:
+                pname = str(gb.get("preferred_name") or "").strip()
+                cat_lbl = str(gb.get("category_label") or gb.get("category") or "Favourites").strip()
+                slot_num = int(gb.get("slot") or 1)
+                ign = str(gb.get("in_game_name") or "").strip()
+                ign_str = f", In-Game: {ign}" if ign else ""
+                if pname:
+                    gb_lines.append(f'- "{pname}" (Category: {cat_lbl}, Slot #{slot_num}{ign_str})')
+            if gb_lines:
+                parts.append(
+                    "SAVED GAME BOOKMARKS (In-Game Map Slots — route via `route_to_map_bookmark` using Preferred Name or category+slot):\n"
+                    + "\n".join(gb_lines)
+                )
+
         # 4b. Per-Game Cross-Session Memory & Player Preferences (Bounded core + telemetry-matched context)
         if self.get_game_memory_enabled(active_id):
             selected_mems, total_mems = self.select_game_memories_for_prompt(active_id)
@@ -2391,7 +2409,7 @@ class GameManager:
         )
 
         # 8. In-Game Map Navigation Directive
-        nav_mode = profile.get("navigation_mode", "controller").lower().strip()
+        nav_mode = self.get_navigation_mode(active_id)
         nav_directives = {
             "controller": (
                 "MAP NAVIGATION MODE: VIRTUAL CONTROLLER (ViGEmBus)\n"
@@ -5263,6 +5281,240 @@ class GameManager:
             del known[poi_id]
             self._save_profiles(self.data, target_game_id=game_id)
         return {"success": True, "pois": self.get_merged_pois(game_id)}
+
+    # --- Game Bookmarks (In-Game Map Slot Mapping — Pure Keyboard) ---
+
+    def _get_merged_bookmarks_config(self, game_id: str) -> Dict[str, Any]:
+        """Merges `map_controls.bookmarks` from module metadata and game profile."""
+        from core.game_modules import get_module_for_game
+        profile = self.get_profile(game_id) or {}
+        mod = None
+        try:
+            mod = get_module_for_game(game_id, profile=profile) if game_id else None
+        except Exception:
+            mod = None
+        merged: Dict[str, Any] = {}
+        mod_bm = ((mod or {}).get("map_controls") or {}).get("bookmarks")
+        if isinstance(mod_bm, dict):
+            merged.update(mod_bm)
+        prof_bm = (profile.get("map_controls") or {}).get("bookmarks")
+        if isinstance(prof_bm, dict):
+            merged.update(prof_bm)
+        return merged
+
+    def get_game_bookmark_categories(self, game_id: str) -> List[Dict[str, Any]]:
+        """Returns ordered bookmark categories `[{id, label, index}]` for a game."""
+        bm_cfg = self._get_merged_bookmarks_config(game_id)
+        raw_cats = [str(c).strip() for c in (bm_cfg.get("categories") or []) if str(c).strip()]
+        if not raw_cats:
+            raw_cats = [str(bm_cfg.get("default_category") or "favorites").strip() or "favorites"]
+        labels_map = bm_cfg.get("category_labels") if isinstance(bm_cfg.get("category_labels"), dict) else {}
+        out: List[Dict[str, Any]] = []
+        for idx, cid in enumerate(raw_cats):
+            lbl = str(labels_map.get(cid) or cid.replace("_", " ").title()).strip()
+            out.append({"id": cid, "label": lbl, "index": idx})
+        return out
+
+    def normalize_game_bookmark_category(self, game_id: str, raw_category: str) -> str:
+        """Normalizes singular/plural and US/UK bookmark category names to the canonical category ID."""
+        bm_cfg = self._get_merged_bookmarks_config(game_id)
+        default_cat = str(bm_cfg.get("default_category") or "favorites").strip() or "favorites"
+        cats = self.get_game_bookmark_categories(game_id)
+        allowed_ids = [c["id"] for c in cats]
+        raw = str(raw_category or "").strip().lower().replace(" ", "_").replace("-", "_")
+        if not raw:
+            return default_cat
+        if raw in ("favourite", "favourites", "fav", "favs", "favorite", "favorites"):
+            return default_cat
+        for c in cats:
+            cid = c["id"].lower()
+            clbl = c["label"].lower().replace(" ", "_").replace("-", "_")
+            if cid == raw or clbl == raw:
+                return c["id"]
+        for c in cats:
+            cid = c["id"].lower()
+            if cid.rstrip("s") == raw.rstrip("s") or (len(raw) >= 4 and raw in cid):
+                return c["id"]
+        return raw if not allowed_ids else default_cat
+
+    def get_game_bookmarks(self, game_id: str) -> List[Dict[str, Any]]:
+        """Returns sanitized `game_bookmarks` sorted by `(category_index, slot, preferred_name)`."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return []
+        raw_list = profile.get("game_bookmarks")
+        if not isinstance(raw_list, list):
+            return []
+        cats = self.get_game_bookmark_categories(game_id)
+        cat_lookup = {c["id"]: c for c in cats}
+        bm_cfg = self._get_merged_bookmarks_config(game_id)
+        default_cat = str(bm_cfg.get("default_category") or (cats[0]["id"] if cats else "favorites")).strip()
+
+        cleaned: List[Dict[str, Any]] = []
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            pname = str(item.get("preferred_name") or "").strip()
+            if not pname:
+                continue
+            cat_id = self.normalize_game_bookmark_category(game_id, str(item.get("category") or default_cat))
+            try:
+                slot = max(1, int(item.get("slot") or 1))
+            except (TypeError, ValueError):
+                slot = 1
+            meta = cat_lookup.get(cat_id) or {"label": cat_id.replace("_", " ").title(), "index": 99}
+            cleaned.append({
+                "id": str(item.get("id") or f"gb_{abs(hash((pname.lower(), cat_id, slot))) % 100000000:08x}"),
+                "preferred_name": pname,
+                "in_game_name": str(item.get("in_game_name") or "").strip(),
+                "category": cat_id,
+                "category_label": meta["label"],
+                "category_index": int(meta["index"]),
+                "slot": slot,
+                "notes": str(item.get("notes") or "").strip(),
+            })
+        cleaned.sort(key=lambda r: (r["category_index"], r["slot"], r["preferred_name"].lower()))
+        return cleaned
+
+    def save_game_bookmark(
+        self,
+        game_id: str,
+        preferred_name: str,
+        category: str,
+        slot: int,
+        in_game_name: str = "",
+        notes: str = "",
+        bookmark_id: str = "",
+    ) -> Dict[str, Any]:
+        """Creates or updates a game bookmark slot entry (`preferred_name`, `category`, `slot`)."""
+        import uuid
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        pname = str(preferred_name or "").strip()
+        if not pname:
+            return {"success": False, "error": "Preferred name is required."}
+        try:
+            slot_num = int(slot)
+        except (TypeError, ValueError):
+            return {"success": False, "error": f"Invalid bookmark slot: {slot!r}."}
+        if slot_num < 1:
+            return {"success": False, "error": "Slot number must be 1 or greater."}
+
+        cat_id = self.normalize_game_bookmark_category(game_id, category)
+        items = profile.setdefault("game_bookmarks", [])
+        if not isinstance(items, list):
+            items = []
+            profile["game_bookmarks"] = items
+
+        bid = str(bookmark_id or "").strip()
+        target_idx: Optional[int] = None
+        if bid:
+            for i, it in enumerate(items):
+                if isinstance(it, dict) and str(it.get("id") or "") == bid:
+                    target_idx = i
+                    break
+        if target_idx is None:
+            for i, it in enumerate(items):
+                if isinstance(it, dict) and str(it.get("preferred_name") or "").strip().lower() == pname.lower():
+                    target_idx = i
+                    bid = str(it.get("id") or bid)
+                    break
+
+        entry = {
+            "id": bid or f"gb_{uuid.uuid4().hex[:8]}",
+            "preferred_name": pname,
+            "in_game_name": str(in_game_name or "").strip(),
+            "category": cat_id,
+            "slot": slot_num,
+            "notes": str(notes or "").strip(),
+        }
+        if target_idx is not None:
+            items[target_idx] = entry
+        else:
+            items.append(entry)
+
+        self._save_profiles(self.data, target_game_id=game_id)
+        all_bms = self.get_game_bookmarks(game_id)
+        enriched = next((b for b in all_bms if b["id"] == entry["id"]), entry)
+        return {
+            "success": True,
+            "bookmark": enriched,
+            "bookmarks": all_bms,
+            "categories": self.get_game_bookmark_categories(game_id),
+        }
+
+    def delete_game_bookmark(self, game_id: str, bookmark_id: str) -> Dict[str, Any]:
+        """Deletes a saved game bookmark by ID."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        bid = str(bookmark_id or "").strip()
+        items = profile.get("game_bookmarks")
+        if isinstance(items, list) and bid:
+            new_items = [it for it in items if not (isinstance(it, dict) and str(it.get("id") or "") == bid)]
+            if len(new_items) != len(items):
+                profile["game_bookmarks"] = new_items
+                self._save_profiles(self.data, target_game_id=game_id)
+        return {
+            "success": True,
+            "bookmarks": self.get_game_bookmarks(game_id),
+            "categories": self.get_game_bookmark_categories(game_id),
+        }
+
+    def resolve_game_bookmark_query(self, game_id: str, query: str) -> Optional[Dict[str, Any]]:
+        """
+        Matches a natural-language voice query (e.g. 'my home system', 'Boewnst KS-S C20-959')
+        against saved `game_bookmarks` by `preferred_name` or `in_game_name`.
+        """
+        bookmarks = self.get_game_bookmarks(game_id)
+        if not bookmarks:
+            return None
+
+        def _norm(val: str) -> str:
+            s = str(val or "").lower().strip()
+            s = re.sub(r"[^a-z0-9\s\-]+", " ", s)
+            s = re.sub(r"\s+", " ", s).strip()
+            return s
+
+        q_clean = _norm(query)
+        q_clean = re.sub(r"^(?:to\s+)?(?:game\s+bookmark|bookmark)\s+", "", q_clean).strip()
+        q_clean = re.sub(r"^(?:my|the|our)\s+", "", q_clean).strip()
+        if not q_clean:
+            return None
+
+        # 1. Exact match on preferred_name
+        for bm in bookmarks:
+            if _norm(bm.get("preferred_name", "")) == q_clean:
+                return bm
+
+        # 2. Exact match on in_game_name
+        for bm in bookmarks:
+            ign = _norm(bm.get("in_game_name", ""))
+            if ign and ign == q_clean:
+                return bm
+
+        # 3. Substring match on preferred_name (len >= 3), preferring longest match
+        pref_matches: List[Tuple[int, Dict[str, Any]]] = []
+        for bm in bookmarks:
+            pn = _norm(bm.get("preferred_name", ""))
+            if len(pn) >= 3 and (pn in q_clean or (len(q_clean) >= 3 and q_clean in pn)):
+                pref_matches.append((len(pn), bm))
+        if pref_matches:
+            pref_matches.sort(key=lambda pair: -pair[0])
+            return pref_matches[0][1]
+
+        # 4. Substring match on in_game_name (len >= 4)
+        ign_matches: List[Tuple[int, Dict[str, Any]]] = []
+        for bm in bookmarks:
+            ign = _norm(bm.get("in_game_name", ""))
+            if len(ign) >= 4 and ign in q_clean:
+                ign_matches.append((len(ign), bm))
+        if ign_matches:
+            ign_matches.sort(key=lambda pair: -pair[0])
+            return ign_matches[0][1]
+
+        return None
 
     def scan_game_pois(self, game_id: str) -> Dict[str, Any]:
         """

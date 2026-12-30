@@ -3031,6 +3031,40 @@
         </div>
       </div>
 
+      <details id="routeGameBookmarksDetails" class="panel-card ship-accordion" style="margin-top:10px;">
+        <summary>
+          <span>⭐ Game Bookmarks</span>
+          <span id="gbmCountPill" class="sys-source-pill">0 SAVED</span>
+        </summary>
+        <div class="ship-acc-body">
+          <div class="bm-toolbar">
+            <select id="gbmCategoryFilter" class="bm-select" aria-label="Game Bookmark Category">
+              <option value="all">All Categories</option>
+            </select>
+            <input id="gbmSearchInput" type="search" class="search-input" style="flex:1;min-width:130px;margin:0;" placeholder="Search game bookmarks..." />
+            <button type="button" id="btnGbmAdd" class="plotter-btn">+ Add</button>
+            <button type="button" id="btnGbmRefresh" class="plotter-btn">Refresh</button>
+          </div>
+          <div id="gbmEditorForm" class="hidden" style="margin-top:8px;padding:8px;border-radius:6px;background:rgba(15,23,42,0.75);border:1px solid rgba(56,189,248,0.25);display:flex;flex-direction:column;gap:6px;">
+            <input id="gbmEditId" type="hidden" value="" />
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:6px;">
+              <input id="gbmPreferredName" type="text" class="search-input" style="margin:0;" placeholder="Preferred Name (e.g. Home System)" />
+              <select id="gbmCategory" class="bm-select" aria-label="Category"></select>
+              <input id="gbmSlot" type="number" min="1" step="1" class="search-input" style="margin:0;" value="1" placeholder="Slot #" />
+              <input id="gbmInGameName" type="text" class="search-input" style="margin:0;" placeholder="In-Game Name (optional)" />
+            </div>
+            <div style="display:flex;gap:6px;justify-content:flex-end;">
+              <button type="button" id="btnGbmSave" class="plotter-btn">Save</button>
+              <button type="button" id="btnGbmCancel" class="plotter-btn">Cancel</button>
+            </div>
+          </div>
+          <div id="gbmStatusMsg" style="font-size:0.71rem;color:var(--tone-emerald-text);" class="hidden"></div>
+          <div id="gbmList" class="scroll-list" style="max-height:240px;">
+            <div class="empty-msg">Expand to load game bookmarks...</div>
+          </div>
+        </div>
+      </details>
+
       <details id="routeBookmarksDetails" class="panel-card ship-accordion" style="margin-top:10px;">
         <summary>
           <span>🔖 Custom Bookmarks</span>
@@ -3566,6 +3600,11 @@
       let bookmarksLoaded = false;
       let bmFolderFilter = 'all';
       let bmSearchText = '';
+      let gameBookmarksCache = [];
+      let gameBookmarkCategories = [];
+      let gameBookmarksLoaded = false;
+      let gbmCategoryFilter = 'all';
+      let gbmSearchText = '';
       let autoSwitchEnabled = false;
       let autoSwitchUserToggled = false;
       let lastManualTabTs = 0;
@@ -3721,6 +3760,9 @@
         }
         if (key === 'route' && !bookmarksLoaded) {
           requestBookmarksList();
+        }
+        if (key === 'route' && !gameBookmarksLoaded) {
+          requestGameBookmarksList();
         }
         if (key === 'piracy' && !piracyOverviewRequested) {
           requestPiracyOverview();
@@ -4035,6 +4077,90 @@
           ext_action: 'list_bookmarks',
           data: { folder: bmFolderFilter, search: bmSearchText },
         });
+      }
+
+      function requestGameBookmarksList() {
+        gameBookmarksLoaded = true;
+        postAction('list_game_bookmarks', {});
+      }
+
+      function syncGameBookmarkCategorySelects() {
+        const cats = Array.isArray(gameBookmarkCategories) && gameBookmarkCategories.length
+          ? gameBookmarkCategories
+          : [
+              { id: 'favorites', label: 'Favourites', index: 0 },
+              { id: 'systems', label: 'Systems', index: 1 },
+              { id: 'bodies', label: 'Bodies', index: 2 },
+              { id: 'stations', label: 'Stations', index: 3 },
+              { id: 'settlements', label: 'Settlements', index: 4 },
+            ];
+        const filterEl = document.getElementById('gbmCategoryFilter');
+        if (filterEl) {
+          const prev = gbmCategoryFilter || 'all';
+          filterEl.innerHTML = `<option value="all">All Categories</option>` + cats.map((c) => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join('');
+          filterEl.value = cats.some((c) => c.id === prev) ? prev : 'all';
+        }
+        const editSel = document.getElementById('gbmCategory');
+        if (editSel) {
+          const prevEdit = editSel.value;
+          editSel.innerHTML = cats.map((c) => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join('');
+          if (prevEdit && cats.some((c) => c.id === prevEdit)) editSel.value = prevEdit;
+        }
+      }
+
+      function openGbmEditor(bm) {
+        syncGameBookmarkCategorySelects();
+        const form = document.getElementById('gbmEditorForm');
+        const idEl = document.getElementById('gbmEditId');
+        const prefEl = document.getElementById('gbmPreferredName');
+        const catEl = document.getElementById('gbmCategory');
+        const slotEl = document.getElementById('gbmSlot');
+        const ignEl = document.getElementById('gbmInGameName');
+        if (bm) {
+          if (idEl) idEl.value = bm.id || '';
+          if (prefEl) prefEl.value = bm.preferred_name || '';
+          if (catEl && bm.category) catEl.value = bm.category;
+          if (slotEl) slotEl.value = String(bm.slot || 1);
+          if (ignEl) ignEl.value = bm.in_game_name || '';
+        } else {
+          if (idEl) idEl.value = '';
+          if (prefEl) prefEl.value = '';
+          if (catEl && gbmCategoryFilter !== 'all') catEl.value = gbmCategoryFilter;
+          if (slotEl) slotEl.value = '1';
+          if (ignEl) ignEl.value = '';
+        }
+        if (form) form.classList.remove('hidden');
+        if (prefEl) prefEl.focus();
+      }
+
+      function renderGameBookmarksSection() {
+        const listEl = document.getElementById('gbmList');
+        const pillEl = document.getElementById('gbmCountPill');
+        if (!listEl) return;
+        syncGameBookmarkCategorySelects();
+        const q = gbmSearchText.trim().toLowerCase();
+        const all = Array.isArray(gameBookmarksCache) ? gameBookmarksCache : [];
+        const rows = all.filter((bm) => {
+          if (gbmCategoryFilter !== 'all' && String(bm.category || '') !== gbmCategoryFilter) return false;
+          if (!q) return true;
+          return `${bm.preferred_name || ''} ${bm.in_game_name || ''} ${bm.category_label || ''} ${bm.notes || ''}`.toLowerCase().includes(q);
+        });
+        if (pillEl) pillEl.textContent = `${all.length} SAVED`;
+        const html = rows.length
+          ? rows.map((bm) => `
+              <div class="bm-row">
+                <div style="min-width:0;flex:1;">
+                  <div><strong>${esc(bm.preferred_name)}</strong> <span class="sys-mini-tag">${esc(bm.category_label || bm.category)} #${Number(bm.slot || 1)}</span></div>
+                  ${bm.in_game_name ? `<div style="font-size:0.69rem;color:var(--text-dim);">${esc(bm.in_game_name)}</div>` : ''}
+                </div>
+                <div style="display:flex;gap:5px;flex-shrink:0;">
+                  <button type="button" class="plotter-copy-btn" data-gbm-plot="${esc(bm.id)}">Plot</button>
+                  <button type="button" class="plotter-btn" style="padding:2px 7px;font-size:0.68rem;" data-gbm-edit="${esc(bm.id)}" title="Edit game bookmark">✎</button>
+                  <button type="button" class="plotter-btn danger" style="padding:2px 7px;font-size:0.68rem;" data-gbm-del="${esc(bm.id)}" title="Delete game bookmark">✕</button>
+                </div>
+              </div>`).join('')
+          : '<div class="empty-msg">No game bookmarks saved yet. Click + Add to map a Preferred Name to an in-game slot.</div>';
+        setHtmlIfChanged(listEl, html);
       }
 
       /* === CAREER TAB === */
@@ -7676,8 +7802,37 @@
           setInlineFullscreenState(msg.fullscreen);
         } else if (msg.type === 'soleneth:switch_panel_tab') {
           if (msg.tab) switchPanelTab(msg.tab);
+        } else if (msg.type === 'soleneth:game_bookmarks_sync') {
+          gameBookmarksLoaded = true;
+          gameBookmarksCache = Array.isArray(msg.bookmarks) ? msg.bookmarks : [];
+          if (Array.isArray(msg.categories)) gameBookmarkCategories = msg.categories;
+          renderGameBookmarksSection();
         } else if (msg.type === 'soleneth:action_result') {
           const res = msg.result || {};
+          const topAct = String(msg.action || res.action || '');
+          if (topAct === 'list_game_bookmarks' && res.ok) {
+            gameBookmarksCache = Array.isArray(res.bookmarks) ? res.bookmarks : [];
+            if (Array.isArray(res.categories)) gameBookmarkCategories = res.categories;
+            renderGameBookmarksSection();
+          } else if (topAct === 'save_game_bookmark' || topAct === 'delete_game_bookmark') {
+            const gSt = document.getElementById('gbmStatusMsg');
+            if (gSt) {
+              gSt.textContent = res.ok ? (topAct === 'save_game_bookmark' ? 'Game bookmark saved.' : 'Game bookmark deleted.') : (res.error || res.message || 'Failed.');
+              gSt.classList.remove('hidden');
+            }
+            if (res.ok) {
+              if (Array.isArray(res.bookmarks)) gameBookmarksCache = res.bookmarks;
+              if (Array.isArray(res.categories)) gameBookmarkCategories = res.categories;
+              document.getElementById('gbmEditorForm')?.classList.add('hidden');
+              renderGameBookmarksSection();
+            }
+          } else if (topAct === 'plot_game_bookmark') {
+            const gSt = document.getElementById('gbmStatusMsg');
+            if (gSt) {
+              gSt.textContent = res.message || res.error || '';
+              gSt.classList.toggle('hidden', !gSt.textContent);
+            }
+          }
           if (res.plotter && latestStateMsg && latestStateMsg.telemetry) {
             latestStateMsg.telemetry.plotter = res.plotter;
             if (activeTab === 'route') renderRouteTab(latestStateMsg.telemetry);
@@ -8517,6 +8672,69 @@
 
       document.getElementById('btnRefreshStats')?.addEventListener('click', () => {
         requestCommanderHistoryStats();
+      });
+
+      document.getElementById('routeGameBookmarksDetails')?.addEventListener('toggle', (e) => {
+        if (e.target && e.target.open && !gameBookmarksLoaded) {
+          requestGameBookmarksList();
+        }
+      });
+
+      document.getElementById('gbmCategoryFilter')?.addEventListener('change', (e) => {
+        gbmCategoryFilter = (e.target && e.target.value) || 'all';
+        renderGameBookmarksSection();
+      });
+
+      document.getElementById('gbmSearchInput')?.addEventListener('input', (e) => {
+        gbmSearchText = (e.target && e.target.value) || '';
+        renderGameBookmarksSection();
+      });
+
+      document.getElementById('btnGbmRefresh')?.addEventListener('click', () => {
+        requestGameBookmarksList();
+      });
+
+      document.getElementById('btnGbmAdd')?.addEventListener('click', () => {
+        const det = document.getElementById('routeGameBookmarksDetails');
+        if (det) det.open = true;
+        openGbmEditor(null);
+      });
+
+      document.getElementById('btnGbmCancel')?.addEventListener('click', () => {
+        document.getElementById('gbmEditorForm')?.classList.add('hidden');
+      });
+
+      document.getElementById('btnGbmSave')?.addEventListener('click', () => {
+        const preferred_name = String(document.getElementById('gbmPreferredName')?.value || '').trim();
+        const category = String(document.getElementById('gbmCategory')?.value || '').trim();
+        const slot = Number(document.getElementById('gbmSlot')?.value || 1);
+        const in_game_name = String(document.getElementById('gbmInGameName')?.value || '').trim();
+        const bookmark_id = String(document.getElementById('gbmEditId')?.value || '').trim();
+        const gSt = document.getElementById('gbmStatusMsg');
+        if (!preferred_name) {
+          if (gSt) { gSt.textContent = 'Preferred Name is required.'; gSt.classList.remove('hidden'); }
+          return;
+        }
+        postAction('save_game_bookmark', { preferred_name, category, slot, in_game_name, bookmark_id });
+      });
+
+      document.getElementById('gbmList')?.addEventListener('click', (event) => {
+        const plotBtn = event.target && event.target.closest ? event.target.closest('[data-gbm-plot]') : null;
+        if (plotBtn) {
+          postAction('plot_game_bookmark', { bookmark_id: plotBtn.getAttribute('data-gbm-plot') || '' });
+          return;
+        }
+        const editBtn = event.target && event.target.closest ? event.target.closest('[data-gbm-edit]') : null;
+        if (editBtn) {
+          const bid = editBtn.getAttribute('data-gbm-edit') || '';
+          const found = (Array.isArray(gameBookmarksCache) ? gameBookmarksCache : []).find((b) => b.id === bid);
+          if (found) openGbmEditor(found);
+          return;
+        }
+        const delBtn = event.target && event.target.closest ? event.target.closest('[data-gbm-del]') : null;
+        if (delBtn) {
+          postAction('delete_game_bookmark', { bookmark_id: delBtn.getAttribute('data-gbm-del') || '' });
+        }
       });
 
       document.getElementById('routeBookmarksDetails')?.addEventListener('toggle', (e) => {

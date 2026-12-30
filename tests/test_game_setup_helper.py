@@ -104,8 +104,13 @@ class TestGameSetupHelperSanitizer(unittest.TestCase):
         prof_hints = step3_widgets["profile_prefs"].get("field_hints", {})
         for key in ("navigation_mode", "guidance_level", "confirmation_level", "response_length"):
             self.assertIn(key, prof_hints)
-        self.assertIn("Mouse & Keyboard", prof_hints["navigation_mode"].get("recommended", ""))
+        self.assertIn("Search Bar", prof_hints["navigation_mode"].get("recommended", ""))
         self.assertIn("Walkthrough", prof_hints["guidance_level"].get("recommended", ""))
+
+        fake_mgr = MagicMock()
+        fake_mgr.data = {"profiles": {"elite_dangerous": {"display_name": "Elite Dangerous"}}}
+        state = build_game_setup_state("elite_dangerous", fake_mgr, sanitized, {})
+        self.assertEqual(state["default_navigation_mode"], "search_bar")
 
         cc_hints = step3_widgets["chitchat"].get("field_hints", {})
         for key in ("web_discovery", "translate_english", "radio_bandpass"):

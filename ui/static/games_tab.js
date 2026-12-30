@@ -1020,7 +1020,12 @@ function renderActiveGameDetail() {
         telBtn.onclick = handleToggleTelemetry;
     }
     if (navSelect) {
-        navSelect.value = profile.navigation_mode || 'controller';
+        navSelect.value = profile.navigation_mode || profile.default_navigation_mode || 'controller';
+        if (!profile.navigation_mode && window.pywebview?.api?.get_navigation_mode && activeGameId) {
+            window.pywebview.api.get_navigation_mode(activeGameId).then((r) => {
+                if (r && r.success && r.navigation_mode) navSelect.value = r.navigation_mode;
+            }).catch(() => {});
+        }
         navSelect.onchange = async (e) => {
             const newMode = e.target.value;
             try {
@@ -1187,8 +1192,9 @@ function renderActiveGameDetail() {
     // Custom Visual & Multi-Step Macros Table
     refreshGameMacrosTable(activeGameId, profile);
 
-    // Points of Interest & Saved Locations Table + Module POI Extension Slot
+    // Points of Interest & Saved Locations Table + Game Bookmarks + Module POI Extension Slot
     refreshGamePoisTable(activeGameId);
+    refreshGameBookmarksSection(activeGameId);
     refreshModulePoiExtraSection(activeGameId);
 
     // Declarative Module Callouts Row (populated dynamically from active extension)
@@ -1805,6 +1811,314 @@ async function deleteGamePoi(poiId, poiName) {
     } catch (e) {
         console.error("delete_game_poi error:", e);
     }
+}
+
+// =========================================================================
+// Game Bookmarks (In-Game Map Slot Mapping — Pure Keyboard, Linked w/ Bridge)
+// =========================================================================
+
+let gameBookmarksState = {
+    bookmarks: [],
+    categories: [],
+    keyboardEnabled: false,
+    activeCategory: 'all',
+    search: '',
+    collapsed: false,
+    editingId: '',
+};
+
+function _pushGameBookmarksToPanel() {
+    if (!mountedPanelIframe || !mountedPanelIframe.contentWindow) return;
+    try {
+        mountedPanelIframe.contentWindow.postMessage({
+            type: 'soleneth:game_bookmarks_sync',
+            bookmarks: gameBookmarksState.bookmarks,
+            categories: gameBookmarksState.categories,
+            keyboard_enabled: gameBookmarksState.keyboardEnabled,
+        }, '*');
+    } catch (_) {}
+}
+
+async function refreshGameBookmarksSection(gameId) {
+    const slot = document.getElementById('game-bookmarks-section');
+    if (!slot) return;
+    if (!gameId || !window.pywebview?.api?.get_game_bookmarks) {
+        slot.classList.add('hidden');
+        slot.innerHTML = '';
+        return;
+    }
+    try {
+        const res = await window.pywebview.api.get_game_bookmarks(gameId);
+        if (gameId !== activeGameId) return;
+        if (!res || !res.success) {
+            slot.classList.add('hidden');
+            return;
+        }
+        gameBookmarksState.bookmarks = Array.isArray(res.bookmarks) ? res.bookmarks : [];
+        gameBookmarksState.categories = Array.isArray(res.categories) ? res.categories : [];
+        gameBookmarksState.keyboardEnabled = Boolean(res.keyboard_enabled);
+        slot.classList.remove('hidden');
+        _ensureGameBookmarksCardMounted(slot);
+        _renderGameBookmarksCard();
+        _pushGameBookmarksToPanel();
+    } catch (err) {
+        console.error('refreshGameBookmarksSection error:', err);
+        slot.classList.add('hidden');
+    }
+}
+
+function _ensureGameBookmarksCardMounted(slot) {
+    if (document.getElementById('card-game-bookmarks')) return;
+    slot.innerHTML = `
+      <section class="game-card plotter-accordion" id="card-game-bookmarks" data-game-section="intel_game_bookmarks">
+        <div class="plotter-accordion-header" id="header-game-bookmarks" role="button" tabindex="0" aria-expanded="true">
+          <div class="plotter-header-left">
+            <span class="plotter-accordion-chevron" id="chevron-game-bookmarks">▾</span>
+            <div>
+              <div class="plotter-title-row">
+                <h3 style="margin: 0;">⭐ GAME BOOKMARKS</h3>
+                <span class="plotter-subtitle" id="game-bookmarks-count-pill">0 saved</span>
+              </div>
+              <div class="plotter-summary-pill" style="margin-top: 2px;">Map your in-game bookmark slots (Category + Slot #) to a Preferred Name for pure-keyboard VR-safe voice routing (e.g. "plot course to my home system").</div>
+            </div>
+          </div>
+          <div class="plotter-header-actions" style="display: flex; align-items: center; gap: 8px;" onclick="event.stopPropagation();">
+            <button type="button" id="btn-add-game-bookmark" class="btn-primary-sm btn-primary-blue">+ Add Game Bookmark</button>
+          </div>
+        </div>
+        <div class="plotter-accordion-body" id="body-game-bookmarks">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px;">
+            <div id="game-bookmark-cat-pills" style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px;"></div>
+            <input type="text" id="input-gbm-search" class="modal-input" style="width: 220px; padding: 5px 10px; font-size: 0.8rem;" placeholder="Search game bookmarks..." autocomplete="off" />
+          </div>
+
+          <div id="gbm-editor-panel" class="hidden" style="margin-bottom: 14px; padding: 12px; border-radius: 8px; background: var(--bg-panel); border: 1px solid rgba(56, 189, 248, 0.25);">
+            <input type="hidden" id="input-gbm-id" value="" />
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px;">
+              <div>
+                <label class="modal-label" for="input-gbm-preferred" style="font-size: 0.74rem;">Preferred Name *</label>
+                <input type="text" id="input-gbm-preferred" class="modal-input" placeholder="e.g. Home System" autocomplete="off" />
+              </div>
+              <div>
+                <label class="modal-label" for="select-gbm-category" style="font-size: 0.74rem;">Category *</label>
+                <select id="select-gbm-category" class="hud-select" style="width: 100%;"></select>
+              </div>
+              <div>
+                <label class="modal-label" for="input-gbm-slot" style="font-size: 0.74rem;">Slot # (1-indexed) *</label>
+                <input type="number" id="input-gbm-slot" class="modal-input" min="1" step="1" value="1" />
+              </div>
+              <div>
+                <label class="modal-label" for="input-gbm-ingamename" style="font-size: 0.74rem;">In-Game Name (Optional)</label>
+                <input type="text" id="input-gbm-ingamename" class="modal-input" placeholder="e.g. Boewnst KS-S C20-959" autocomplete="off" />
+              </div>
+            </div>
+            <div style="margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+              <input type="text" id="input-gbm-notes" class="modal-input" style="flex: 1; min-width: 200px;" placeholder="Notes (optional)..." autocomplete="off" />
+              <button type="button" id="btn-gbm-save" class="btn-primary-sm">Save Game Bookmark</button>
+              <button type="button" id="btn-gbm-cancel" class="btn-secondary-sm">Cancel</button>
+            </div>
+            <div id="gbm-editor-error" class="field-hint hidden" style="color: var(--accent-rose); margin-top: 6px;"></div>
+          </div>
+
+          <table class="game-table" id="table-game-bookmarks">
+            <thead>
+              <tr>
+                <th>PREFERRED NAME</th>
+                <th>CATEGORY</th>
+                <th style="width: 80px;">SLOT #</th>
+                <th>IN-GAME NAME</th>
+                <th style="width: 185px;">ACTIONS</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-game-bookmarks"></tbody>
+          </table>
+        </div>
+      </section>
+    `;
+
+    const card = document.getElementById('card-game-bookmarks');
+    const header = document.getElementById('header-game-bookmarks');
+    const chevron = document.getElementById('chevron-game-bookmarks');
+    const toggleCollapse = () => {
+        gameBookmarksState.collapsed = !gameBookmarksState.collapsed;
+        card?.classList.toggle('collapsed', gameBookmarksState.collapsed);
+        if (header) header.setAttribute('aria-expanded', gameBookmarksState.collapsed ? 'false' : 'true');
+        if (chevron) chevron.textContent = gameBookmarksState.collapsed ? '▸' : '▾';
+    };
+    header?.addEventListener('click', toggleCollapse);
+    header?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggleCollapse();
+        }
+    });
+
+    document.getElementById('btn-add-game-bookmark')?.addEventListener('click', () => {
+        if (gameBookmarksState.collapsed) toggleCollapse();
+        _openGameBookmarkEditor(null);
+    });
+    document.getElementById('btn-gbm-cancel')?.addEventListener('click', () => {
+        document.getElementById('gbm-editor-panel')?.classList.add('hidden');
+        gameBookmarksState.editingId = '';
+    });
+    document.getElementById('btn-gbm-save')?.addEventListener('click', _saveGameBookmarkFromSettings);
+    document.getElementById('input-gbm-search')?.addEventListener('input', (e) => {
+        gameBookmarksState.search = e.target.value || '';
+        _renderGameBookmarksCard();
+    });
+}
+
+function _openGameBookmarkEditor(bm) {
+    const panel = document.getElementById('gbm-editor-panel');
+    const errEl = document.getElementById('gbm-editor-error');
+    const catSel = document.getElementById('select-gbm-category');
+    if (errEl) errEl.classList.add('hidden');
+    if (catSel) {
+        catSel.innerHTML = (gameBookmarksState.categories || [])
+            .map((c) => `<option value="${escapeGameHtml(c.id)}">${escapeGameHtml(c.label)}</option>`)
+            .join('');
+    }
+    const idEl = document.getElementById('input-gbm-id');
+    const prefEl = document.getElementById('input-gbm-preferred');
+    const slotEl = document.getElementById('input-gbm-slot');
+    const ignEl = document.getElementById('input-gbm-ingamename');
+    const notesEl = document.getElementById('input-gbm-notes');
+    if (bm) {
+        gameBookmarksState.editingId = bm.id || '';
+        if (idEl) idEl.value = bm.id || '';
+        if (prefEl) prefEl.value = bm.preferred_name || '';
+        if (catSel) catSel.value = bm.category || (gameBookmarksState.categories[0]?.id || 'favorites');
+        if (slotEl) slotEl.value = String(bm.slot || 1);
+        if (ignEl) ignEl.value = bm.in_game_name || '';
+        if (notesEl) notesEl.value = bm.notes || '';
+    } else {
+        gameBookmarksState.editingId = '';
+        if (idEl) idEl.value = '';
+        if (prefEl) prefEl.value = '';
+        if (catSel) catSel.value = (gameBookmarksState.activeCategory !== 'all' ? gameBookmarksState.activeCategory : (gameBookmarksState.categories[0]?.id || 'favorites'));
+        if (slotEl) slotEl.value = '1';
+        if (ignEl) ignEl.value = '';
+        if (notesEl) notesEl.value = '';
+    }
+    panel?.classList.remove('hidden');
+    prefEl?.focus();
+}
+
+async function _saveGameBookmarkFromSettings() {
+    const errEl = document.getElementById('gbm-editor-error');
+    const preferredName = String(document.getElementById('input-gbm-preferred')?.value || '').trim();
+    const category = String(document.getElementById('select-gbm-category')?.value || '').trim();
+    const slot = Number(document.getElementById('input-gbm-slot')?.value || 1);
+    const inGameName = String(document.getElementById('input-gbm-ingamename')?.value || '').trim();
+    const notes = String(document.getElementById('input-gbm-notes')?.value || '').trim();
+    const bookmarkId = String(document.getElementById('input-gbm-id')?.value || '').trim();
+
+    if (!preferredName) {
+        if (errEl) { errEl.textContent = 'Preferred Name is required.'; errEl.classList.remove('hidden'); }
+        return;
+    }
+    if (!Number.isInteger(slot) || slot < 1) {
+        if (errEl) { errEl.textContent = 'Slot # must be a whole number >= 1.'; errEl.classList.remove('hidden'); }
+        return;
+    }
+    if (!activeGameId || !window.pywebview?.api?.save_game_bookmark) return;
+    try {
+        const res = await window.pywebview.api.save_game_bookmark(activeGameId, preferredName, category, slot, inGameName, notes, bookmarkId);
+        if (!res || !res.success) {
+            if (errEl) { errEl.textContent = res?.error || 'Failed to save game bookmark.'; errEl.classList.remove('hidden'); }
+            return;
+        }
+        gameBookmarksState.bookmarks = Array.isArray(res.bookmarks) ? res.bookmarks : [];
+        if (Array.isArray(res.categories)) gameBookmarksState.categories = res.categories;
+        document.getElementById('gbm-editor-panel')?.classList.add('hidden');
+        _renderGameBookmarksCard();
+        _pushGameBookmarksToPanel();
+        window.solenethUI?.showToast?.(`Saved Game Bookmark "${preferredName}"`);
+    } catch (err) {
+        if (errEl) { errEl.textContent = String(err); errEl.classList.remove('hidden'); }
+    }
+}
+
+function _renderGameBookmarksCard() {
+    const pill = document.getElementById('game-bookmarks-count-pill');
+    const pillsWrap = document.getElementById('game-bookmark-cat-pills');
+    const tbody = document.getElementById('tbody-game-bookmarks');
+    if (!tbody) return;
+    const all = gameBookmarksState.bookmarks || [];
+    if (pill) pill.textContent = `${all.length} saved`;
+
+    if (pillsWrap) {
+        const usedIds = new Set(all.map((b) => b.category));
+        const catPills = [{ id: 'all', label: 'All' }].concat(
+            (gameBookmarksState.categories || []).filter((c) => usedIds.has(c.id) || c.index < 5)
+        );
+        pillsWrap.innerHTML = catPills.map((c) => {
+            const active = gameBookmarksState.activeCategory === c.id;
+            return `<button type="button" class="btn-secondary-sm ${active ? 'active' : ''}" style="padding: 3px 9px; font-size: 0.74rem; ${active ? 'border-color: var(--accent-blue, #38bdf8); color: #fff;' : ''}" data-gbm-cat-pill="${escapeGameHtml(c.id)}">${escapeGameHtml(c.label)}</button>`;
+        }).join('');
+        pillsWrap.querySelectorAll('[data-gbm-cat-pill]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                gameBookmarksState.activeCategory = btn.getAttribute('data-gbm-cat-pill') || 'all';
+                _renderGameBookmarksCard();
+            });
+        });
+    }
+
+    const q = (gameBookmarksState.search || '').trim().toLowerCase();
+    const rows = all.filter((bm) => {
+        if (gameBookmarksState.activeCategory !== 'all' && bm.category !== gameBookmarksState.activeCategory) return false;
+        if (!q) return true;
+        return `${bm.preferred_name || ''} ${bm.in_game_name || ''} ${bm.category_label || ''} ${bm.notes || ''}`.toLowerCase().includes(q);
+    });
+
+    if (!rows.length) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-dim); padding: 14px;">No Game Bookmarks saved yet. Click <strong>+ Add Game Bookmark</strong> to map a Preferred Name (like "Home System") to an in-game slot.</td></tr>`;
+        return;
+    }
+
+    tbody.innerHTML = rows.map((bm) => `
+      <tr>
+        <td><strong>${escapeGameHtml(bm.preferred_name)}</strong>${bm.notes ? `<div style="font-size:0.72rem;color:var(--text-dim);">${escapeGameHtml(bm.notes)}</div>` : ''}</td>
+        <td><span class="badge-pill">${escapeGameHtml(bm.category_label || bm.category)}</span></td>
+        <td>#${Number(bm.slot || 1)}</td>
+        <td style="color: var(--text-dim);">${escapeGameHtml(bm.in_game_name || '—')}</td>
+        <td>
+          <div style="display:flex;gap:5px;flex-wrap:nowrap;">
+            <button type="button" class="btn-secondary-sm" style="padding:3px 7px;font-size:0.72rem;" data-gbm-plot="${escapeGameHtml(bm.id)}">Plot</button>
+            <button type="button" class="btn-secondary-sm" style="padding:3px 7px;font-size:0.72rem;" data-gbm-edit="${escapeGameHtml(bm.id)}">Edit</button>
+            <button type="button" class="btn-secondary-sm" style="padding:3px 7px;font-size:0.72rem;color:var(--accent-rose,#fb7185);" data-gbm-del="${escapeGameHtml(bm.id)}">✕</button>
+          </div>
+        </td>
+      </tr>
+    `).join('');
+
+    tbody.querySelectorAll('[data-gbm-plot]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            const bid = btn.getAttribute('data-gbm-plot') || '';
+            if (!activeGameId || !window.pywebview?.api?.plot_game_bookmark) return;
+            const res = await window.pywebview.api.plot_game_bookmark(activeGameId, bid);
+            window.solenethUI?.showToast?.(res?.message || res?.error || 'Plotting bookmark...');
+        });
+    });
+    tbody.querySelectorAll('[data-gbm-edit]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const bid = btn.getAttribute('data-gbm-edit') || '';
+            const found = all.find((x) => x.id === bid);
+            if (found) _openGameBookmarkEditor(found);
+        });
+    });
+    tbody.querySelectorAll('[data-gbm-del]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            const bid = btn.getAttribute('data-gbm-del') || '';
+            if (!activeGameId || !window.pywebview?.api?.delete_game_bookmark) return;
+            const res = await window.pywebview.api.delete_game_bookmark(activeGameId, bid);
+            if (res && res.success) {
+                gameBookmarksState.bookmarks = Array.isArray(res.bookmarks) ? res.bookmarks : [];
+                _renderGameBookmarksCard();
+                _pushGameBookmarksToPanel();
+            }
+        });
+    });
 }
 
 // =========================================================================
@@ -10322,6 +10636,10 @@ const DESKTOP_PANEL_ALLOWED_ACTIONS = new Set([
     'fullscreen_inline_ack',
     'extension_action',
     'set_ship_autodock',
+    'list_game_bookmarks',
+    'save_game_bookmark',
+    'delete_game_bookmark',
+    'plot_game_bookmark',
 ]);
 
 window.addEventListener('message', async (event) => {
@@ -10398,6 +10716,13 @@ window.addEventListener('message', async (event) => {
             let res = { ok: false, status: 'unavailable', message: 'Desktop bridge unavailable.' };
             if (window.pywebview?.api?.panel_companion_action) {
                 res = await window.pywebview.api.panel_companion_action(action, payload);
+                if (['save_game_bookmark', 'delete_game_bookmark', 'list_game_bookmarks'].includes(action) && res?.ok) {
+                    if (Array.isArray(res.bookmarks)) gameBookmarksState.bookmarks = res.bookmarks;
+                    if (Array.isArray(res.categories)) gameBookmarksState.categories = res.categories;
+                    if (typeof _renderGameBookmarksCard === 'function' && document.getElementById('card-game-bookmarks')) {
+                        _renderGameBookmarksCard();
+                    }
+                }
                 if (['skip_plotter_hop', 'clear_plotter_route', 'set_active_plotter_route', 'toggle_chitchat', 'extension_action', 'set_ship_autodock'].includes(action)) {
                     if (typeof renderEdPlotterState === 'function' && res?.plotter) {
                         renderEdPlotterState(res.plotter);

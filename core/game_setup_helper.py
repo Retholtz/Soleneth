@@ -654,5 +654,6 @@ def build_game_setup_state(
         "telemetry_enabled": bool(profile.get("telemetry_enabled", False)),
         "economy_mode": bool(profile.get("economy_mode", False)),
         "local_stt_enabled": profile.get("local_stt_enabled", True) is not False,
+        "default_navigation_mode": str(mod.get("navigation_mode") or "").strip(),
         "special_instructions": special_instructions,
     }
