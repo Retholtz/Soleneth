@@ -2332,6 +2332,24 @@
                     <button type="button" id="import-url-btn" class="cyber-btn btn-primary-sm">Import Web URL</button>
                   </div>
                   <div id="import-url-status" class="url-import-status hidden" role="status"></div>
+                  <div id="import-url-fallback" class="url-import-fallback hidden">
+                    <div class="url-fallback-header">
+                      <span id="import-url-fallback-hint" class="url-fallback-hint">Automated fetch failed. Save this URL manually:</span>
+                      <div class="url-fallback-actions">
+                        <button type="button" id="btn-save-url-link-only" class="cyber-btn btn-primary-sm" title="Save the URL as a lightweight project link reference without scraping page content">🔗 Save as Link Reference</button>
+                        <button type="button" id="btn-toggle-url-paste" class="cyber-btn-small" title="Paste text copied from your browser for this URL">📋 Paste Page Text</button>
+                        <button type="button" id="btn-dismiss-url-fallback" class="cyber-btn-small cyber-btn-ghost-sm" title="Dismiss fallback options">✕</button>
+                      </div>
+                    </div>
+                    <div id="import-url-paste-panel" class="url-fallback-paste-panel hidden">
+                      <input type="text" id="import-url-fallback-title" class="modal-input" placeholder="Optional title (auto-generated from URL if blank)">
+                      <textarea id="import-url-fallback-text" class="game-scratchpad-textarea" rows="5" placeholder="Copy text from your browser and paste it here (leave blank to save link only)..."></textarea>
+                      <div class="url-fallback-paste-footer">
+                        <button type="button" id="btn-cancel-url-paste" class="cyber-btn-small cyber-btn-ghost-sm">Cancel</button>
+                        <button type="button" id="btn-save-url-pasted" class="cyber-btn btn-primary-sm">💾 Save URL + Pasted Text</button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
                 <!-- File Table -->
@@ -2374,6 +2392,14 @@
                         <option value="helium_medium">Helium (Medium)</option>
                         <option value="helium_high">Helium (High)</option>
                         <option value="neon_high">Neon (High)</option>
+                      </select>
+                    </label>
+                    <label class="proj-ctrl-label" for="project-max-steps" title="Maximum reasoning &amp; tool steps per turn (higher values allow deeper multi-file edits at higher token cost)">
+                      <span>🔁 Steps:</span>
+                      <select id="project-max-steps" class="hud-select sm proj-steps-select">
+                        <option value="12" selected>12 (Standard)</option>
+                        <option value="20">20 (Extended)</option>
+                        <option value="30">30 (Deep)</option>
                       </select>
                     </label>
                     <label class="proj-web-toggle" title="Off by default (strictly reviews project docs unless toggled on or explicitly requested in chat)">

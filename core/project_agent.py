@@ -20,6 +20,7 @@ from google.genai import types
 from core.api_telemetry import api_feature_context
 from core.logger import get_logger
 from core.model_discovery import build_thinking_config, format_model_display_name, resolve_tier_model
+from core.project_service import DEFAULT_PROJECT_MAX_STEPS, normalize_project_max_steps
 
 logger = get_logger("ProjectAgent")
 
@@ -217,12 +218,12 @@ def _extract_response_text(response: Any) -> str:
         parts = getattr(content, "parts", None) or []
         for part in parts:
             t = getattr(part, "text", None)
-            if t and not getattr(part, "thought", False):
-                text_parts.append(str(t))
+            if isinstance(t, str) and t and not getattr(part, "thought", False):
+                text_parts.append(t)
     if not text_parts:
         fallback = getattr(response, "text", None)
-        if fallback:
-            text_parts.append(str(fallback))
+        if isinstance(fallback, str) and fallback:
+            text_parts.append(fallback)
     return "".join(text_parts).strip()
 
 
@@ -263,7 +264,7 @@ class ProjectReasoningRunner:
         dispatcher: Any,
         session_mgr: Any,
         notify_fn: Any,
-        max_iterations: int = 12,
+        max_iterations: Optional[int] = None,
     ):
         self._client_getter = client_getter
         self._config_getter = config_getter
@@ -271,7 +272,12 @@ class ProjectReasoningRunner:
         self.dispatcher = dispatcher
         self.session_mgr = session_mgr
         self.notify = notify_fn
-        self.max_iterations = max(4, int(max_iterations))
+        self._explicit_max_iterations: Optional[int] = (
+            normalize_project_max_steps(max_iterations) if max_iterations is not None else None
+        )
+        self.max_iterations: int = (
+            self._explicit_max_iterations if self._explicit_max_iterations is not None else DEFAULT_PROJECT_MAX_STEPS
+        )
 
     def _resolve_model_and_level(
         self,
@@ -534,10 +540,20 @@ class ProjectReasoningRunner:
         display_text: Optional[str] = None,
         web_search_override: Optional[bool] = None,
         reasoning_mode_override: Optional[str] = None,
+        max_steps_override: Optional[int] = None,
     ) -> Dict[str, Any]:
         clean_text = (user_text or "").strip()
         if not clean_text:
             return {"status": "error", "message": "Empty project message."}
+
+        if max_steps_override is not None:
+            eff_max_steps = normalize_project_max_steps(max_steps_override)
+        elif self._explicit_max_iterations is not None:
+            eff_max_steps = self._explicit_max_iterations
+        elif hasattr(self.project_service, "get_max_steps"):
+            eff_max_steps = normalize_project_max_steps(self.project_service.get_max_steps(project_id))
+        else:
+            eff_max_steps = self.max_iterations
 
         client = self._client_getter() if callable(self._client_getter) else None
         if client is None and hasattr(self.dispatcher, "_get_or_init_genai_client"):
@@ -598,7 +614,8 @@ class ProjectReasoningRunner:
             "content": (
                 f"🧠 [PROJECT AGENT] Model: {model_label} ({thinking_lvl}) | "
                 f"Docs attached: {docs_badge} | "
-                f"Web Search: {'ON' if allow_web else 'OFF'}"
+                f"Web Search: {'ON' if allow_web else 'OFF'} | "
+                f"Max Steps: {eff_max_steps}"
             ),
             "workspace_type": "project",
             "context_id": project_id,
@@ -630,12 +647,16 @@ class ProjectReasoningRunner:
         grounding_links: List[Tuple[str, str]] = []
         used_neon = "neon" in model_id.lower()
         used_tools: List[str] = []
+        step_actions: List[str] = []
+        modified_files: List[str] = []
+        steps_used = 0
         recitation_retries = 0
         last_finish_reason = ""
         last_tool_error = ""
         hit_max_iterations = False
 
-        for step in range(1, self.max_iterations + 1):
+        for step in range(1, eff_max_steps + 1):
+            steps_used = step
             gen_config = types.GenerateContentConfig(**cfg_kwargs)
 
             def _call_model(s: int = step, cfg_obj: types.GenerateContentConfig = gen_config):
@@ -680,7 +701,7 @@ class ProjectReasoningRunner:
                     not final_answer
                     and "RECITATION" in finish_reason.upper()
                     and recitation_retries < 1
-                    and step < self.max_iterations
+                    and step < eff_max_steps
                 ):
                     logger.warning(
                         "[PROJECT_AGENT] Model response blocked by %s on step %d; retrying with paraphrase guidance.",
@@ -745,6 +766,34 @@ class ProjectReasoningRunner:
                 res_dict = dict(raw_res) if isinstance(raw_res, dict) else {"result": raw_res}
                 binary_parts = res_dict.pop("_binary_parts", None)
                 jpeg_bytes = res_dict.pop("_jpeg_bytes", None)
+                status_tag = str(res_dict.get("status") or "ok")
+                hint = str(
+                    fn_args.get("filename")
+                    or fn_args.get("file_path")
+                    or fn_args.get("url")
+                    or fn_args.get("query")
+                    or ""
+                ).strip()
+                if len(hint) > 60:
+                    hint = hint[:57] + "..."
+                step_actions.append(
+                    f"Step {step}: {fn_name}({hint}) -> {status_tag}" if hint else f"Step {step}: {fn_name}() -> {status_tag}"
+                )
+                if (
+                    fn_name in ("patch_project_file", "save_project_artifact", "create_project_deliverable", "import_project_url")
+                    and status_tag == "success"
+                ):
+                    saved_dict = res_dict.get("saved") if isinstance(res_dict.get("saved"), dict) else {}
+                    meta_dict = res_dict.get("metadata") if isinstance(res_dict.get("metadata"), dict) else {}
+                    saved_fn = str(
+                        fn_args.get("filename")
+                        or saved_dict.get("filename")
+                        or meta_dict.get("filename")
+                        or res_dict.get("filename")
+                        or ""
+                    ).strip()
+                    if saved_fn and saved_fn not in modified_files:
+                        modified_files.append(saved_fn)
                 if res_dict.get("status") in ("error", "blocked"):
                     last_tool_error = str(
                         res_dict.get("message") or res_dict.get("error") or f"{fn_name} returned {res_dict.get('status')}"
@@ -757,9 +806,9 @@ class ProjectReasoningRunner:
                 if jpeg_bytes:
                     tool_parts.append(types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg"))
 
-            if step == self.max_iterations - 2 and self.max_iterations >= 5:
+            if step == eff_max_steps - 2 and eff_max_steps >= 5:
                 tool_parts.append(types.Part.from_text(text=(
-                    f"[PROJECT AGENT BUDGET NOTICE] Only 2 steps remain out of {self.max_iterations}. "
+                    f"[PROJECT AGENT BUDGET NOTICE] Only 2 steps remain out of {eff_max_steps}. "
                     "Immediately create any requested deliverable and provide your final summary now."
                 )))
 
@@ -769,11 +818,67 @@ class ProjectReasoningRunner:
 
         if not final_answer:
             if hit_max_iterations:
+                checkpoint_text = ""
+                try:
+                    wrapup_cfg_kwargs = {
+                        k: v for k, v in cfg_kwargs.items()
+                        if k not in ("tools", "tool_config")
+                    }
+                    wrapup_contents = list(contents)
+                    wrapup_contents.append(types.Content(
+                        role="user",
+                        parts=[types.Part.from_text(text=(
+                            f"[SYSTEM CHECKPOINT — STEP LIMIT {eff_max_steps}/{eff_max_steps} REACHED]\n"
+                            "You have reached the maximum step limit for this turn and tools are now disabled. "
+                            "Do NOT attempt to call any tools. Write a concise, factual progress checkpoint so the user can resume seamlessly:\n"
+                            "### Completed So Far\n"
+                            "- Exact edits/files already saved on disk or findings gathered.\n"
+                            "### Remaining Work\n"
+                            "- What still needs to be completed.\n"
+                            "### Exact Next Step\n"
+                            "- The single concrete action to perform first when resumed."
+                        ))],
+                    ))
+                    wrapup_cfg = types.GenerateContentConfig(**wrapup_cfg_kwargs)
+
+                    def _call_wrapup(cfg_obj: types.GenerateContentConfig = wrapup_cfg):
+                        with api_feature_context("dossier_creation", "project_checkpoint_wrapup", loop_step=eff_max_steps + 1):
+                            return client.models.generate_content(
+                                model=model_id,
+                                contents=wrapup_contents,
+                                config=cfg_obj,
+                            )
+
+                    wrapup_resp = await loop.run_in_executor(None, _call_wrapup)
+                    checkpoint_text = _extract_response_text(wrapup_resp)
+                except Exception as wrap_err:
+                    logger.warning("[PROJECT_AGENT] Checkpoint wrap-up failed: %s", wrap_err)
+
+                fallback_lines: List[str] = []
+                if modified_files:
+                    fallback_lines.append(f"- **Files updated on disk:** {', '.join(modified_files)}")
+                if step_actions:
+                    fallback_lines.append("- **Recent actions:**")
+                    for act in step_actions[-6:]:
+                        fallback_lines.append(f"  - {act}")
+                fallback_summary = ("### Progress Summary\n" + "\n".join(fallback_lines)) if fallback_lines else ""
+
                 err_detail = f" Last tool error: {last_tool_error}" if last_tool_error else ""
-                final_answer = (
-                    f"Project reasoning reached its maximum step limit ({self.max_iterations}/{self.max_iterations}) "
-                    f"before finishing.{err_detail} Please check project files or retry with a more specific step."
+                header = (
+                    f"Project reasoning reached its maximum step limit ({eff_max_steps}/{eff_max_steps}) "
+                    f"before finishing.{err_detail}"
                 )
+                summary_block = checkpoint_text or fallback_summary
+                if summary_block:
+                    final_answer = (
+                        f"{header}\n\n"
+                        f"{summary_block}\n\n"
+                        "Click **Continue** below to resume from this checkpoint with a fresh step budget."
+                    )
+                else:
+                    final_answer = (
+                        f"{header} Please check project files or retry with a more specific step."
+                    )
             elif "RECITATION" in last_finish_reason.upper():
                 final_answer = (
                     "The model response was blocked by Gemini's recitation/copyright filter (FinishReason.RECITATION) "
@@ -829,6 +934,8 @@ class ProjectReasoningRunner:
             "content": final_answer,
             "workspace_type": "project",
             "context_id": project_id,
+            "hit_max_iterations": hit_max_iterations,
+            "max_steps": eff_max_steps,
         })
         self.notify("status", {
             "state": "standby",
@@ -841,4 +948,7 @@ class ProjectReasoningRunner:
             "thinking_level": thinking_lvl,
             "web_search": allow_web,
             "answer": final_answer,
+            "hit_max_iterations": hit_max_iterations,
+            "max_steps": eff_max_steps,
+            "steps_used": steps_used,
         }

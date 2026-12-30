@@ -451,6 +451,182 @@ class TestProjectsRefactor(unittest.IsolatedAsyncioTestCase):
         self.assertIn(".doc-image-preview", css)
         self.assertIn(".dossier-paper-page.is-image-mode", css)
 
+    def test_project_max_steps_persistence_and_clamping(self):
+        # Default is 12
+        self.assertEqual(self.project_svc.get_max_steps("oppe_policy"), 12)
+
+        # Updating to valid presets persists cleanly
+        self.project_svc.update_project("oppe_policy", max_steps=20)
+        self.assertEqual(self.project_svc.get_max_steps("oppe_policy"), 20)
+        self.project_svc.update_project("oppe_policy", max_steps=30)
+        self.assertEqual(self.project_svc.get_max_steps("oppe_policy"), 30)
+
+        # Clamping out-of-range & invalid values
+        self.project_svc.update_project("oppe_policy", max_steps=1)
+        self.assertEqual(self.project_svc.get_max_steps("oppe_policy"), 4)
+        self.project_svc.update_project("oppe_policy", max_steps=200)
+        self.assertEqual(self.project_svc.get_max_steps("oppe_policy"), 30)
+        self.project_svc.update_project("oppe_policy", max_steps="not_a_number")
+        self.assertEqual(self.project_svc.get_max_steps("oppe_policy"), 12)
+
+        # GuiBridge.update_project forwards max_steps
+        bridge = object.__new__(GuiBridge)
+        bridge.project_service = self.project_svc
+        bridge._on_engine_event = MagicMock()
+        bridge._broadcast_companion_tabs_updated = MagicMock()
+        res = bridge.update_project("oppe_policy", max_steps=20)
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(self.project_svc.get_max_steps("oppe_policy"), 20)
+
+    async def test_project_agent_uses_project_max_steps_and_override(self):
+        self.project_svc.update_project("oppe_policy", max_steps=5)
+        cfg = {"tier2_medium_model": "gemini-helium:medium", "tier2_high_model": "gemini-helium:high"}
+        dispatcher = ToolDispatcher(config_getter=lambda: cfg)
+        dispatcher.dispatch = AsyncMock(return_value={"status": "success", "matches": []})
+
+        fc_loop = SimpleNamespace(name="search_project_file", args={"filename": "index.html", "query": "ttrpg"})
+        resp_loop = MagicMock()
+        resp_loop.function_calls = [fc_loop]
+        resp_loop.text = ""
+        resp_loop.candidates = [SimpleNamespace(
+            content=SimpleNamespace(role="model", parts=[SimpleNamespace(function_call=fc_loop)]),
+            grounding_metadata=None,
+            finish_reason="STOP",
+        )]
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = resp_loop
+
+        runner = ProjectReasoningRunner(
+            client_getter=lambda: mock_client,
+            config_getter=lambda: cfg,
+            project_service=self.project_svc,
+            dispatcher=dispatcher,
+            session_mgr=self.session_mgr,
+            notify_fn=lambda *a, **kw: None,
+        )
+
+        # Uses project-level max_steps (5)
+        res1 = await runner.run_turn(project_id="oppe_policy", user_text="Inspect index.html")
+        self.assertTrue(res1["hit_max_iterations"])
+        self.assertEqual(res1["max_steps"], 5)
+        self.assertEqual(res1["steps_used"], 5)
+        self.assertIn("maximum step limit (5/5)", res1["answer"])
+
+        # Explicit max_steps_override (4) overrides project setting (5)
+        res2 = await runner.run_turn(project_id="oppe_policy", user_text="Inspect index.html", max_steps_override=4)
+        self.assertTrue(res2["hit_max_iterations"])
+        self.assertEqual(res2["max_steps"], 4)
+        self.assertEqual(res2["steps_used"], 4)
+        self.assertIn("maximum step limit (4/4)", res2["answer"])
+
+    async def test_project_agent_checkpoint_wrapup_on_step_limit(self):
+        cfg = {"tier2_medium_model": "gemini-helium:medium", "tier2_high_model": "gemini-helium:high"}
+        dispatcher = ToolDispatcher(config_getter=lambda: cfg)
+        dispatcher.dispatch = AsyncMock(return_value={"status": "success", "filename": "index.html"})
+
+        fc_patch = SimpleNamespace(name="patch_project_file", args={"filename": "index.html"})
+        resp_tool = MagicMock()
+        resp_tool.function_calls = [fc_patch]
+        resp_tool.text = ""
+        resp_tool.candidates = [SimpleNamespace(
+            content=SimpleNamespace(role="model", parts=[SimpleNamespace(function_call=fc_patch)]),
+            grounding_metadata=None,
+            finish_reason="STOP",
+        )]
+
+        checkpoint_md = (
+            "### Completed So Far\n"
+            "- Updated header navigation in `index.html`.\n"
+            "### Remaining Work\n"
+            "- Add About tab content and Buy Me a Coffee link.\n"
+            "### Exact Next Step\n"
+            "- Patch `#tab-about` section."
+        )
+        resp_wrapup = MagicMock()
+        resp_wrapup.function_calls = []
+        resp_wrapup.text = checkpoint_md
+        resp_wrapup.candidates = [SimpleNamespace(
+            content=SimpleNamespace(role="model", parts=[SimpleNamespace(text=checkpoint_md, thought=False)]),
+            grounding_metadata=None,
+            finish_reason="STOP",
+        )]
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = [resp_tool, resp_tool, resp_tool, resp_tool, resp_wrapup]
+
+        events = []
+        runner = ProjectReasoningRunner(
+            client_getter=lambda: mock_client,
+            config_getter=lambda: cfg,
+            project_service=self.project_svc,
+            dispatcher=dispatcher,
+            session_mgr=self.session_mgr,
+            notify_fn=lambda et, d: events.append((et, d)),
+            max_iterations=4,
+        )
+
+        res = await runner.run_turn(project_id="oppe_policy", user_text="Update index.html")
+        self.assertTrue(res["hit_max_iterations"])
+        self.assertEqual(res["max_steps"], 4)
+        self.assertEqual(res["steps_used"], 4)
+        self.assertIn("maximum step limit (4/4)", res["answer"])
+        self.assertIn("### Completed So Far", res["answer"])
+        self.assertIn("### Remaining Work", res["answer"])
+        self.assertIn("Continue", res["answer"])
+
+        # 5th call (wrap-up) must have tools disabled
+        wrapup_cfg = mock_client.models.generate_content.call_args_list[4][1]["config"]
+        self.assertFalse(getattr(wrapup_cfg, "tools", None))
+
+        # Assistant chat_event carries hit_max_iterations & max_steps
+        assistant_ev = [d for et, d in events if et == "chat_event" and d.get("type") == "assistant"]
+        self.assertEqual(len(assistant_ev), 1)
+        self.assertTrue(assistant_ev[0]["hit_max_iterations"])
+        self.assertEqual(assistant_ev[0]["max_steps"], 4)
+
+        # Turn memory persisted checkpoint text
+        self.assertTrue(self.session_mgr.history)
+        self.assertEqual(self.session_mgr.history[-1]["role"], "model")
+        self.assertIn("### Completed So Far", self.session_mgr.history[-1]["parts"][0]["text"])
+
+    async def test_project_agent_checkpoint_deterministic_fallback_when_wrapup_fails(self):
+        cfg = {"tier2_medium_model": "gemini-helium:medium", "tier2_high_model": "gemini-helium:high"}
+        dispatcher = ToolDispatcher(config_getter=lambda: cfg)
+        dispatcher.dispatch = AsyncMock(return_value={"status": "success", "filename": "index.html"})
+
+        fc_patch = SimpleNamespace(name="patch_project_file", args={"filename": "index.html"})
+        resp_tool = MagicMock()
+        resp_tool.function_calls = [fc_patch]
+        resp_tool.text = ""
+        resp_tool.candidates = [SimpleNamespace(
+            content=SimpleNamespace(role="model", parts=[SimpleNamespace(function_call=fc_patch)]),
+            grounding_metadata=None,
+            finish_reason="STOP",
+        )]
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = [
+            resp_tool, resp_tool, resp_tool, resp_tool, RuntimeError("wrapup timeout")
+        ]
+
+        runner = ProjectReasoningRunner(
+            client_getter=lambda: mock_client,
+            config_getter=lambda: cfg,
+            project_service=self.project_svc,
+            dispatcher=dispatcher,
+            session_mgr=self.session_mgr,
+            notify_fn=lambda *a, **kw: None,
+            max_iterations=4,
+        )
+
+        res = await runner.run_turn(project_id="oppe_policy", user_text="Update index.html")
+        self.assertEqual(res["status"], "success")
+        self.assertTrue(res["hit_max_iterations"])
+        self.assertIn("maximum step limit (4/4)", res["answer"])
+        self.assertIn("### Progress Summary", res["answer"])
+        self.assertIn("index.html", res["answer"])
+        self.assertIn("patch_project_file", res["answer"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -159,6 +159,19 @@ _LEGACY_PROJECT_REASONING_MAP = {
     "hydrogen_high": "helium_high",
 }
 
+DEFAULT_PROJECT_MAX_STEPS = 12
+MIN_PROJECT_MAX_STEPS = 4
+MAX_PROJECT_MAX_STEPS = 30
+VALID_PROJECT_MAX_STEPS_PRESETS = (12, 20, 30)
+
+
+def normalize_project_max_steps(raw_steps: Any) -> int:
+    try:
+        val = int(raw_steps)
+    except (TypeError, ValueError):
+        return DEFAULT_PROJECT_MAX_STEPS
+    return max(MIN_PROJECT_MAX_STEPS, min(MAX_PROJECT_MAX_STEPS, val))
+
 
 def normalize_project_reasoning_mode(raw_mode: Any) -> str:
     clean_mode = str(raw_mode or "auto").strip().lower()
@@ -232,6 +245,7 @@ class ProjectService:
             "description": description.strip(),
             "custom_instructions": instructions.strip(),
             "reasoning_mode": "auto",
+            "max_steps": DEFAULT_PROJECT_MAX_STEPS,
             "notebooklm": {
                 "sync_enabled": False,
                 "notebook_id": None
@@ -256,6 +270,7 @@ class ProjectService:
         sync_enabled: Optional[bool] = None,
         notebook_id: Optional[str] = None,
         reasoning_mode: Optional[str] = None,
+        max_steps: Optional[int] = None,
     ) -> Dict[str, Any]:
         if project_id not in self.data.get("projects", {}):
             return {"status": "error", "message": f"Project '{project_id}' not found."}
@@ -272,6 +287,8 @@ class ProjectService:
             clean_mode = _LEGACY_PROJECT_REASONING_MAP.get(clean_mode, clean_mode)
             if clean_mode in VALID_PROJECT_REASONING_MODES:
                 proj["reasoning_mode"] = clean_mode
+        if max_steps is not None:
+            proj["max_steps"] = normalize_project_max_steps(max_steps)
 
         nb = proj.setdefault("notebooklm", {"sync_enabled": False, "notebook_id": None})
         if sync_enabled is not None:
@@ -286,6 +303,10 @@ class ProjectService:
     def get_reasoning_mode(self, project_id: str) -> str:
         proj = self.data.get("projects", {}).get(project_id, {})
         return normalize_project_reasoning_mode(proj.get("reasoning_mode"))
+
+    def get_max_steps(self, project_id: str) -> int:
+        proj = self.data.get("projects", {}).get(project_id, {})
+        return normalize_project_max_steps(proj.get("max_steps", DEFAULT_PROJECT_MAX_STEPS))
 
     def delete_project(self, project_id: str) -> bool:
         if project_id not in self.data["projects"]:
@@ -1291,6 +1312,7 @@ class ProjectService:
         content_type: str = ""
         last_error_status: Optional[int] = None
         last_error_msg: Optional[str] = None
+        challenge_detected: bool = False
 
         # Strategy 1: Async aiohttp with modern browser headers and certifi SSL
         try:
@@ -1310,10 +1332,20 @@ class ProjectService:
                         hdrs = getattr(resp, "headers", None)
                         content_type = str(hdrs.get("Content-Type", "") or "").lower() if isinstance(hdrs, Mapping) else ""
                     else:
+                        challenge_detected = True
+                        if last_error_status is None:
+                            last_error_status = 403
+                            last_error_msg = "Bot challenge page"
                         logger.info(f"[PROJECT] aiohttp received challenge page for '{target_url}', attempting fallback...")
                 else:
                     last_error_status = resp.status
                     last_error_msg = f"HTTP {resp.status}"
+                    hdrs = getattr(resp, "headers", None)
+                    if isinstance(hdrs, Mapping):
+                        cf_mit = str(hdrs.get("Cf-Mitigated", "") or hdrs.get("cf-mitigated", "") or "").lower()
+                        srv = str(hdrs.get("Server", "") or hdrs.get("server", "") or "").lower()
+                        if "challenge" in cf_mit or ("cloudflare" in srv and resp.status in (403, 503)):
+                            challenge_detected = True
                     logger.info(f"[PROJECT] aiohttp received status {resp.status} for '{target_url}', attempting fallback...")
         except Exception as e:
             logger.info(f"[PROJECT] aiohttp fetch error for '{target_url}': {e}, attempting fallback...")
@@ -1321,15 +1353,29 @@ class ProjectService:
 
         # Strategy 2: requests.Session fallback (handles cookies, complex redirect chains, and alternate TLS handling)
         if not html_text:
+            req_diag: Dict[str, Any] = {}
+
             def _requests_fetch() -> Optional[tuple]:
                 try:
                     s = requests.Session()
                     s.headers.update(DEFAULT_SCRAPE_HEADERS)
                     r = s.get(target_url, timeout=10, verify=certifi.where())
-                    if r.status_code == 200 and not is_bot_challenge_page(r.text):
+                    if r.status_code == 200:
+                        if isinstance(r.text, str) and is_bot_challenge_page(r.text):
+                            req_diag["challenge"] = True
+                        else:
+                            hdrs = getattr(r, "headers", None)
+                            ct = str(hdrs.get("Content-Type", "") or "").lower() if isinstance(hdrs, Mapping) else ""
+                            return (r.text, ct)
+                    else:
+                        if "status" not in req_diag:
+                            req_diag["status"] = r.status_code
                         hdrs = getattr(r, "headers", None)
-                        ct = str(hdrs.get("Content-Type", "") or "").lower() if isinstance(hdrs, Mapping) else ""
-                        return (r.text, ct)
+                        if isinstance(hdrs, Mapping):
+                            cf_mit = str(hdrs.get("Cf-Mitigated", "") or hdrs.get("cf-mitigated", "") or "").lower()
+                            srv = str(hdrs.get("Server", "") or hdrs.get("server", "") or "").lower()
+                            if "challenge" in cf_mit or ("cloudflare" in srv and r.status_code in (403, 503)):
+                                req_diag["challenge"] = True
                 except Exception as ex:
                     logger.debug(f"[PROJECT] requests fallback error for '{target_url}': {ex}")
                 return None
@@ -1340,6 +1386,12 @@ class ProjectService:
                     html_text, content_type = req_res[0], req_res[1]
                 elif isinstance(req_res, str):
                     html_text = req_res
+                else:
+                    if req_diag.get("challenge"):
+                        challenge_detected = True
+                    if last_error_status is None and req_diag.get("status"):
+                        last_error_status = req_diag["status"]
+                        last_error_msg = f"HTTP {last_error_status}"
             except Exception:
                 pass
 
@@ -1352,8 +1404,30 @@ class ProjectService:
                 logger.warning(f"[PROJECT] Headless browser fallback failed for '{target_url}': {e}")
 
         if not html_text:
-            err = last_error_msg or (f"HTTP {last_error_status}" if last_error_status else "Unable to retrieve page content")
-            return {"status": "error", "message": f"Failed to fetch {target_url} ({err})"}
+            if challenge_detected:
+                error_code = "bot_challenge"
+                message = (
+                    f"Blocked by site bot protection (HTTP {last_error_status or 403}) for {target_url}. "
+                    "Save it as a Link Reference or paste page text below."
+                )
+            elif last_error_status in (401, 403, 429, 503):
+                error_code = "http_blocked"
+                message = (
+                    f"Site blocked automated access (HTTP {last_error_status}) for {target_url}. "
+                    "Save it as a Link Reference or paste page text below."
+                )
+            else:
+                error_code = "fetch_failed"
+                err = last_error_msg or (f"HTTP {last_error_status}" if last_error_status else "Unable to retrieve page content")
+                message = f"Failed to fetch {target_url} ({err})"
+            return {
+                "status": "error",
+                "message": message,
+                "error_code": error_code,
+                "http_status": last_error_status,
+                "url": target_url,
+                "fallback_available": True,
+            }
 
         is_plain_text = any(
             ct in content_type for ct in ("text/plain", "text/markdown", "application/json")
@@ -1415,3 +1489,76 @@ class ProjectService:
         )
         logger.info(f"[PROJECT] Imported URL '{target_url}' as '{filename}' into project '{project_id}'.")
         return {"status": "success", "metadata": meta, "file": meta}
+
+    def save_url_reference(
+        self,
+        project_id: str,
+        url: str,
+        title: Optional[str] = None,
+        content: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Saves a web URL as a lightweight project link reference or manual text paste
+        without attempting to scrape the remote page (useful for bot-protected sites).
+        """
+        raw_url = (url or "").strip().strip('"').strip("'")
+        if not raw_url:
+            return {"status": "error", "message": "No URL provided."}
+
+        if not raw_url.startswith(("http://", "https://")):
+            target_url = "https://" + raw_url
+        else:
+            target_url = raw_url
+
+        parsed = urllib.parse.urlparse(target_url)
+        if not parsed.netloc:
+            return {"status": "error", "message": f"Invalid URL '{url}'"}
+
+        raw_title = (title or "").strip()
+        if raw_title:
+            page_title = re.sub(r'\s+', ' ', raw_title).strip()
+        else:
+            host = parsed.netloc
+            if host.lower().startswith("www."):
+                host = host[4:]
+            path_parts = [urllib.parse.unquote(p).strip() for p in parsed.path.split("/") if p.strip()]
+            page_title = f"{host} - {' / '.join(path_parts[:2])}" if path_parts else (host or "web_link")
+
+        clean_title = re.sub(r'[^a-zA-Z0-9_-]', '_', page_title)
+        clean_title = re.sub(r'_{2,}', '_', clean_title).strip('_-')[:50]
+        if not clean_title:
+            clean_title = f"web_link_{int(time.time())}"
+        filename = f"{clean_title}.md"
+
+        pasted_body = (content or "").strip()
+        ingested_iso = datetime.now(timezone.utc).isoformat()
+        if pasted_body:
+            save_mode = "manual_text"
+            final_md = (
+                f"# {page_title}\n"
+                f"**Source:** {target_url}\n"
+                f"**Mode:** Manual Text Paste\n"
+                f"**Ingested:** {ingested_iso}\n\n"
+                f"---\n\n"
+                f"{pasted_body}"
+            )
+        else:
+            save_mode = "link_reference"
+            final_md = (
+                f"# {page_title}\n"
+                f"**Source:** {target_url}\n"
+                f"**Mode:** Link Reference (page content was not scraped)\n"
+                f"**Ingested:** {ingested_iso}\n\n"
+                f"---\n\n"
+                f"Reference link saved to project: [{page_title}]({target_url})\n"
+            )
+
+        meta = self.add_file(
+            project_id=project_id,
+            filename=filename,
+            content_bytes=final_md.encode("utf-8"),
+            source_type="scraped_url",
+            source_url=target_url,
+        )
+        logger.info(f"[PROJECT] Saved URL reference ({save_mode}) '{target_url}' as '{filename}' into project '{project_id}'.")
+        return {"status": "success", "mode": save_mode, "metadata": meta, "file": meta}

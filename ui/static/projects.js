@@ -17,6 +17,41 @@ let projDocViewerSourceHtml = '';
 let projDocViewerHtmlMode = 'preview';
 let projDocViewerDarkMode = false;
 let projDocViewerZoom = 'fit';
+let _pendingFallbackUrl = '';
+
+function hideImportUrlFallback() {
+    _pendingFallbackUrl = '';
+    const box = document.getElementById('import-url-fallback');
+    const pastePanel = document.getElementById('import-url-paste-panel');
+    const titleInput = document.getElementById('import-url-fallback-title');
+    const textInput = document.getElementById('import-url-fallback-text');
+    if (box) box.classList.add('hidden');
+    if (pastePanel) pastePanel.classList.add('hidden');
+    if (titleInput) titleInput.value = '';
+    if (textInput) textInput.value = '';
+}
+
+function showImportUrlFallback(url, errorCode = '') {
+    _pendingFallbackUrl = String(url || '').trim();
+    const box = document.getElementById('import-url-fallback');
+    const hint = document.getElementById('import-url-fallback-hint');
+    const pastePanel = document.getElementById('import-url-paste-panel');
+    const titleInput = document.getElementById('import-url-fallback-title');
+    const textInput = document.getElementById('import-url-fallback-text');
+    if (hint) {
+        if (errorCode === 'bot_challenge') {
+            hint.textContent = 'This site uses bot protection (e.g., Cloudflare). Save it manually instead:';
+        } else if (errorCode === 'http_blocked') {
+            hint.textContent = 'This site blocked automated fetching. Save it manually instead:';
+        } else {
+            hint.textContent = 'Could not fetch page automatically. Save it manually instead:';
+        }
+    }
+    if (pastePanel) pastePanel.classList.add('hidden');
+    if (titleInput) titleInput.value = '';
+    if (textInput) textInput.value = '';
+    if (box) box.classList.remove('hidden');
+}
 
 function setImportUrlStatus(msg, kind = '') {
     const statusEl = document.getElementById('import-url-status');
@@ -123,6 +158,8 @@ async function selectProject(pid) {
 }
 
 async function renderActiveProjectWorkspace() {
+    hideImportUrlFallback();
+    setImportUrlStatus('');
     const projects = (currentProjectsData && currentProjectsData.projects) ? currentProjectsData.projects : {};
     const proj = activeProjectId ? projects[activeProjectId] : null;
 
@@ -134,6 +171,7 @@ async function renderActiveProjectWorkspace() {
     const deleteBtn = document.getElementById('delete-project-btn');
     const instInput = document.getElementById('project-instructions');
     const reasoningSel = document.getElementById('project-reasoning-mode');
+    const maxStepsSel = document.getElementById('project-max-steps');
     const filesBody = document.getElementById('project-files-body');
 
     if (!proj) {
@@ -145,6 +183,7 @@ async function renderActiveProjectWorkspace() {
         if (deleteBtn) deleteBtn.disabled = true;
         if (instInput) { instInput.value = ''; instInput.disabled = true; }
         if (reasoningSel) { reasoningSel.value = 'auto'; reasoningSel.disabled = true; }
+        if (maxStepsSel) { maxStepsSel.value = '12'; maxStepsSel.disabled = true; }
         if (filesBody) {
             filesBody.innerHTML = `
                 <tr>
@@ -192,6 +231,12 @@ async function renderActiveProjectWorkspace() {
     if (reasoningSel) {
         reasoningSel.disabled = false;
         reasoningSel.value = proj.reasoning_mode || 'auto';
+    }
+    if (maxStepsSel) {
+        maxStepsSel.disabled = false;
+        const savedSteps = String(proj.max_steps || 12);
+        const hasOpt = Array.from(maxStepsSel.options).some(o => o.value === savedSteps);
+        maxStepsSel.value = hasOpt ? savedSteps : '12';
     }
 
     const chatHeading = document.getElementById('project-chat-heading');
@@ -625,6 +670,39 @@ async function handleSaveProjectReasoningMode() {
     }
 }
 
+async function handleSaveProjectMaxSteps() {
+    if (!activeProjectId) return;
+    const sel = document.getElementById('project-max-steps');
+    if (!sel) return;
+    const stepsVal = parseInt(sel.value, 10) || 12;
+
+    // Immediately update any active Continue button label in the chat thread
+    document.querySelectorAll('#projectChatHistory .proj-continue-btn').forEach(btn => {
+        if (!btn.disabled) {
+            btn.textContent = `▶ Continue (+${stepsVal} steps)`;
+        }
+    });
+
+    if (!window.pywebview?.api?.update_project) return;
+    try {
+        const res = await window.pywebview.api.update_project(
+            activeProjectId,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            stepsVal
+        );
+        if (res && res.status === 'success' && currentProjectsData.projects[activeProjectId]) {
+            currentProjectsData.projects[activeProjectId].max_steps = stepsVal;
+        }
+    } catch (e) {
+        console.error('Failed saving project max steps:', e);
+    }
+}
+
 async function handleOpenWebUrl(url) {
     if (!url) return;
     if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.open_external_url) {
@@ -717,19 +795,25 @@ async function handleImportProjectUrl() {
         importBtn.disabled = true;
         importBtn.textContent = 'Scraping...';
     }
+    hideImportUrlFallback();
     setImportUrlStatus(`Importing web page (${url})…`);
 
     try {
         const res = await window.pywebview.api.import_project_url(activeProjectId, url);
         if (res && res.status === 'success') {
             urlInput.value = '';
+            hideImportUrlFallback();
             const fname = (res.file && res.file.filename) || (res.metadata && res.metadata.filename) || 'web page';
             setImportUrlStatus(`Imported ${fname}`, 'success');
             await refreshProjectFilesList();
         } else {
             const errMsg = (res && res.message) || "Failed to import URL.";
             setImportUrlStatus(errMsg, 'error');
-            alert(errMsg);
+            if (res && res.fallback_available) {
+                showImportUrlFallback(res.url || url, res.error_code || '');
+            } else {
+                alert(errMsg);
+            }
         }
     } catch (e) {
         console.error("Failed importing project URL:", e);
@@ -741,6 +825,69 @@ async function handleImportProjectUrl() {
             importBtn.disabled = false;
             importBtn.textContent = origText;
         }
+    }
+}
+
+async function handleSaveUrlFallback(includePastedText) {
+    const urlInput = document.getElementById('import-url-input');
+    const titleInput = document.getElementById('import-url-fallback-title');
+    const textInput = document.getElementById('import-url-fallback-text');
+    const linkOnlyBtn = document.getElementById('btn-save-url-link-only');
+    const togglePasteBtn = document.getElementById('btn-toggle-url-paste');
+    const savePastedBtn = document.getElementById('btn-save-url-pasted');
+
+    let targetUrl = (_pendingFallbackUrl || (urlInput ? urlInput.value : '') || '').trim();
+    if (!targetUrl) {
+        setImportUrlStatus('No URL to save.', 'error');
+        return;
+    }
+    if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
+        targetUrl = 'https://' + targetUrl;
+    }
+    if (!activeProjectId) {
+        setImportUrlStatus('Please create or select a project first.', 'error');
+        return;
+    }
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.save_project_url_reference) {
+        setImportUrlStatus('Desktop bridge not ready yet. Please retry.', 'error');
+        return;
+    }
+
+    const titleVal = includePastedText && titleInput ? titleInput.value.trim() : '';
+    const textVal = includePastedText && textInput ? textInput.value : '';
+
+    if (linkOnlyBtn) linkOnlyBtn.disabled = true;
+    if (togglePasteBtn) togglePasteBtn.disabled = true;
+    if (savePastedBtn) savePastedBtn.disabled = true;
+    setImportUrlStatus('Saving URL reference…');
+
+    try {
+        const res = await window.pywebview.api.save_project_url_reference(
+            activeProjectId,
+            targetUrl,
+            titleVal,
+            textVal
+        );
+        if (res && res.status === 'success') {
+            if (urlInput) urlInput.value = '';
+            hideImportUrlFallback();
+            const fname = (res.file && res.file.filename) || (res.metadata && res.metadata.filename) || 'web_link.md';
+            const label = res.mode === 'manual_text'
+                ? `Saved URL with pasted text: ${fname}`
+                : `Saved link reference: ${fname}`;
+            setImportUrlStatus(label, 'success');
+            await refreshProjectFilesList();
+        } else {
+            const errMsg = (res && res.message) || 'Failed to save URL reference.';
+            setImportUrlStatus(errMsg, 'error');
+        }
+    } catch (e) {
+        console.error('Failed saving URL fallback reference:', e);
+        setImportUrlStatus('Error saving URL reference: ' + e, 'error');
+    } finally {
+        if (linkOnlyBtn) linkOnlyBtn.disabled = false;
+        if (togglePasteBtn) togglePasteBtn.disabled = false;
+        if (savePastedBtn) savePastedBtn.disabled = false;
     }
 }
 
@@ -958,6 +1105,11 @@ function initProjectsEvents() {
         reasoningSel.onchange = handleSaveProjectReasoningMode;
     }
 
+    const maxStepsSel = document.getElementById('project-max-steps');
+    if (maxStepsSel) {
+        maxStepsSel.onchange = handleSaveProjectMaxSteps;
+    }
+
     // In-App Project Document Viewer Modal Controls
     const docModal = document.getElementById('modal-project-doc-viewer');
     const docCloseBtn = document.getElementById('projDocCloseBtn');
@@ -1106,12 +1258,82 @@ function initProjectsEvents() {
         });
     }
 
+    const saveUrlLinkOnlyBtn = document.getElementById('btn-save-url-link-only');
+    if (saveUrlLinkOnlyBtn) {
+        saveUrlLinkOnlyBtn.onclick = () => handleSaveUrlFallback(false);
+    }
+
+    const toggleUrlPasteBtn = document.getElementById('btn-toggle-url-paste');
+    if (toggleUrlPasteBtn) {
+        toggleUrlPasteBtn.onclick = () => {
+            const pastePanel = document.getElementById('import-url-paste-panel');
+            if (!pastePanel) return;
+            const willOpen = pastePanel.classList.contains('hidden');
+            pastePanel.classList.toggle('hidden', !willOpen);
+            if (willOpen) {
+                const textInput = document.getElementById('import-url-fallback-text');
+                if (textInput) textInput.focus();
+            }
+        };
+    }
+
+    const cancelUrlPasteBtn = document.getElementById('btn-cancel-url-paste');
+    if (cancelUrlPasteBtn) {
+        cancelUrlPasteBtn.onclick = () => {
+            const pastePanel = document.getElementById('import-url-paste-panel');
+            if (pastePanel) pastePanel.classList.add('hidden');
+        };
+    }
+
+    const saveUrlPastedBtn = document.getElementById('btn-save-url-pasted');
+    if (saveUrlPastedBtn) {
+        saveUrlPastedBtn.onclick = () => handleSaveUrlFallback(true);
+    }
+
+    const dismissUrlFallbackBtn = document.getElementById('btn-dismiss-url-fallback');
+    if (dismissUrlFallbackBtn) {
+        dismissUrlFallbackBtn.onclick = hideImportUrlFallback;
+    }
+
     initProjectChatUI();
+}
+
+async function sendProjectChatText(text) {
+    const cleanText = String(text || '').trim();
+    if (!cleanText || !activeProjectId) return;
+
+    const webSearch = Boolean(document.getElementById('project-web-search-toggle')?.checked);
+    const reasoningMode = document.getElementById('project-reasoning-mode')?.value || 'auto';
+    const maxSteps = parseInt(document.getElementById('project-max-steps')?.value || '12', 10) || 12;
+
+    try {
+        if (window.pywebview && window.pywebview.api) {
+            if (window.pywebview.api.send_workspace_message) {
+                await window.pywebview.api.send_workspace_message(
+                    'project',
+                    activeProjectId,
+                    cleanText,
+                    webSearch,
+                    reasoningMode,
+                    maxSteps
+                );
+            } else if (window.pywebview.api.send_chat_message) {
+                await window.pywebview.api.send_chat_message(cleanText);
+            }
+        }
+    } catch (err) {
+        renderProjectChatBubble({ type: 'error', content: `Failed to send: ${err}` });
+    }
 }
 
 function renderProjectChatBubble(item) {
     const container = document.getElementById('projectChatHistory');
     if (!container) return;
+
+    const isAssistant = (item.type === 'assistant' || item.role === 'model');
+    if (item.type === 'user' || isAssistant) {
+        container.querySelectorAll('.proj-continue-bar').forEach(el => el.remove());
+    }
 
     const bubble = document.createElement('div');
     const safeType = String(item.type || 'system').replace(/[^a-zA-Z0-9_-]/g, '');
@@ -1124,7 +1346,7 @@ function renderProjectChatBubble(item) {
     let senderLabel = 'SYSTEM';
     if (item.type === 'user') {
         senderLabel = item.source === 'voice' ? 'USER [VOICE]' : 'USER [TEXT]';
-    } else if (item.type === 'assistant' || item.role === 'model') {
+    } else if (isAssistant) {
         senderLabel = (item.agent_name || 'SOLENETH').toUpperCase();
     } else if (item.type === 'tool') {
         senderLabel = item.name || 'PROJECT TOOL';
@@ -1153,7 +1375,7 @@ function renderProjectChatBubble(item) {
         return s;
     };
 
-    const bodyHtml = (item.type === 'assistant' || item.role === 'model')
+    const bodyHtml = isAssistant
         ? formatAssistantMd(item.content)
         : escape(item.content);
 
@@ -1174,6 +1396,34 @@ function renderProjectChatBubble(item) {
     `;
     if (imgCardHtml && typeof window.bindChatImageCardEvents === 'function') {
         window.bindChatImageCardEvents(bubble, item);
+    }
+
+    const hitStepLimit = isAssistant && (
+        Boolean(item.hit_max_iterations) ||
+        String(item.content || '').startsWith('Project reasoning reached its maximum step limit (')
+    );
+    if (hitStepLimit) {
+        const curSteps = parseInt(
+            document.getElementById('project-max-steps')?.value || String(item.max_steps || 12),
+            10
+        ) || 12;
+        const bar = document.createElement('div');
+        bar.className = 'proj-continue-bar';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'cyber-btn btn-primary-sm proj-continue-btn';
+        btn.textContent = `▶ Continue (+${curSteps} steps)`;
+        btn.title = 'Resume from the checkpoint above using the selected step budget';
+        btn.onclick = async () => {
+            if (btn.disabled) return;
+            btn.disabled = true;
+            btn.textContent = 'Continuing…';
+            await sendProjectChatText(
+                'Continue from the checkpoint above. Do not redo already completed edits; finish the remaining work and summarize what was completed.'
+            );
+        };
+        bar.appendChild(btn);
+        bubble.appendChild(bar);
     }
 
     container.appendChild(bubble);
@@ -1255,26 +1505,7 @@ function initProjectChatUI() {
                 window.pywebview.api.set_input_focused(false);
             }
 
-            const webSearch = Boolean(document.getElementById('project-web-search-toggle')?.checked);
-            const reasoningMode = document.getElementById('project-reasoning-mode')?.value || 'auto';
-
-            try {
-                if (window.pywebview && window.pywebview.api) {
-                    if (window.pywebview.api.send_workspace_message) {
-                        await window.pywebview.api.send_workspace_message(
-                            'project',
-                            activeProjectId,
-                            text,
-                            webSearch,
-                            reasoningMode
-                        );
-                    } else if (window.pywebview.api.send_chat_message) {
-                        await window.pywebview.api.send_chat_message(text);
-                    }
-                }
-            } catch (err) {
-                renderProjectChatBubble({ type: 'error', content: `Failed to send: ${err}` });
-            }
+            await sendProjectChatText(text);
         };
     }
 

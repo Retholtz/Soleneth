@@ -12082,6 +12082,7 @@ class GuiBridge:
         sync_enabled: Optional[bool] = None,
         notebook_id: Optional[str] = None,
         reasoning_mode: Optional[str] = None,
+        max_steps: Optional[int] = None,
     ) -> Dict[str, Any]:
         res = self.project_service.update_project(
             project_id=project_id,
@@ -12091,6 +12092,7 @@ class GuiBridge:
             sync_enabled=sync_enabled,
             notebook_id=notebook_id,
             reasoning_mode=reasoning_mode,
+            max_steps=max_steps,
         )
         if res.get("status") == "success" and sync_enabled:
             self.sync_project(project_id)
@@ -12416,6 +12418,31 @@ class GuiBridge:
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
+    def _post_import_url_sync(self, project_id: str, res: Dict[str, Any]) -> None:
+        p_data = self.project_service.data.get("projects", {}).get(project_id, {})
+        if p_data.get("notebooklm", {}).get("sync_enabled"):
+            nb_id = self._ensure_project_cloud_store(project_id)
+            meta = res.get("metadata") or res.get("file") or {}
+            saved_fname = meta.get("filename")
+            if nb_id and saved_fname:
+                try:
+                    p_dir = self.project_service.get_project_dir(project_id)
+                    fpath = os.path.join(p_dir, saved_fname)
+                    self._run_async_coro(
+                        self.notebooklm_service.batch_create_sources(
+                            nb_id,
+                            [{"displayName": saved_fname, "filePath": fpath}]
+                        ),
+                        close_services=(self.notebooklm_service,),
+                    )
+                except Exception as e:
+                    logger.debug(f"[GUI_BRIDGE] Cloud URL sync warning: {e}")
+        try:
+            self._on_engine_event("project_update", {"project_id": project_id})
+            self._broadcast_companion_tabs_updated()
+        except Exception:
+            pass
+
     def import_project_url(self, project_id: str, url: str) -> Dict[str, Any]:
         logger.info(f"[GUI_BRIDGE] import_project_url project='{project_id}' url='{url}'")
         try:
@@ -12429,29 +12456,30 @@ class GuiBridge:
             logger.error(f"[GUI_BRIDGE] import_project_url failed for '{url}': {err_detail}")
             return {"status": "error", "message": f"Failed to import URL: {err_detail}"}
         if res.get("status") == "success":
-            p_data = self.project_service.data.get("projects", {}).get(project_id, {})
-            if p_data.get("notebooklm", {}).get("sync_enabled"):
-                nb_id = self._ensure_project_cloud_store(project_id)
-                meta = res.get("metadata") or res.get("file") or {}
-                saved_fname = meta.get("filename")
-                if nb_id and saved_fname:
-                    try:
-                        p_dir = self.project_service.get_project_dir(project_id)
-                        fpath = os.path.join(p_dir, saved_fname)
-                        self._run_async_coro(
-                            self.notebooklm_service.batch_create_sources(
-                                nb_id,
-                                [{"displayName": saved_fname, "filePath": fpath}]
-                            ),
-                            close_services=(self.notebooklm_service,),
-                        )
-                    except Exception as e:
-                        logger.debug(f"[GUI_BRIDGE] Cloud URL sync warning: {e}")
-            try:
-                self._on_engine_event("project_update", {"project_id": project_id})
-                self._broadcast_companion_tabs_updated()
-            except Exception:
-                pass
+            self._post_import_url_sync(project_id, res)
+        return res
+
+    def save_project_url_reference(
+        self,
+        project_id: str,
+        url: str,
+        title: str = "",
+        content: str = "",
+    ) -> Dict[str, Any]:
+        logger.info(f"[GUI_BRIDGE] save_project_url_reference project='{project_id}' url='{url}'")
+        try:
+            res = self.project_service.save_url_reference(
+                project_id=project_id,
+                url=url,
+                title=title,
+                content=content,
+            )
+        except Exception as exc:
+            err_detail = str(exc).strip() or type(exc).__name__
+            logger.error(f"[GUI_BRIDGE] save_project_url_reference failed for '{url}': {err_detail}")
+            return {"status": "error", "message": f"Failed to save URL reference: {err_detail}"}
+        if res.get("status") == "success":
+            self._post_import_url_sync(project_id, res)
         return res
 
     # ------------------------------------------------------------------
@@ -14009,6 +14037,7 @@ class GuiBridge:
         text: str,
         web_search: Optional[bool] = None,
         reasoning_mode: Optional[str] = None,
+        max_steps: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Sends a text message routed to a specific workspace context."""
         clean_text = (text or "").strip()
@@ -14096,6 +14125,8 @@ class GuiBridge:
                     send_kwargs["web_search_override"] = bool(web_search)
                 if reasoning_mode:
                     send_kwargs["reasoning_mode_override"] = str(reasoning_mode).strip().lower()
+                if max_steps is not None:
+                    send_kwargs["max_steps_override"] = max_steps
             coro = eng.send_text(prompt_to_send, **send_kwargs)
             asyncio.run_coroutine_threadsafe(coro, self._loop)
             return {"success": True, "session_id": sid}

@@ -237,6 +237,120 @@ class TestProjectService(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res_url2["status"], "success")
             mock_startfile.assert_called_once_with("https://crateandbarrel.com")
 
+    @patch("aiohttp.ClientSession.get")
+    @patch("requests.Session.get")
+    @patch("core.project_service.fetch_with_headless_browser")
+    async def test_import_url_bot_challenge_returns_fallback_metadata(
+        self, mock_browser, mock_requests_get, mock_aio_get
+    ):
+        self.service.create_project("cf_proj", "Cloudflare Project")
+
+        mock_aio_resp = AsyncMock()
+        mock_aio_resp.status = 403
+        mock_aio_resp.headers = {"Server": "cloudflare", "Cf-Mitigated": "challenge"}
+        mock_aio_get.return_value.__aenter__.return_value = mock_aio_resp
+
+        mock_req_resp = MagicMock()
+        mock_req_resp.status_code = 403
+        mock_req_resp.headers = {"Server": "cloudflare", "Cf-Mitigated": "challenge"}
+        mock_requests_get.return_value = mock_req_resp
+
+        mock_browser.return_value = None
+
+        res = await self.service.import_url("cf_proj", "https://buymeacoffee.com/retholtz")
+        self.assertEqual(res["status"], "error")
+        self.assertEqual(res["error_code"], "bot_challenge")
+        self.assertEqual(res["http_status"], 403)
+        self.assertEqual(res["url"], "https://buymeacoffee.com/retholtz")
+        self.assertTrue(res["fallback_available"])
+        self.assertIn("bot protection", res["message"].lower())
+
+    @patch("aiohttp.ClientSession.get")
+    @patch("requests.Session.get")
+    @patch("core.project_service.fetch_with_headless_browser")
+    async def test_import_url_http_403_returns_http_blocked(
+        self, mock_browser, mock_requests_get, mock_aio_get
+    ):
+        self.service.create_project("blocked_proj", "Blocked Project")
+
+        mock_aio_resp = AsyncMock()
+        mock_aio_resp.status = 403
+        mock_aio_resp.headers = {}
+        mock_aio_get.return_value.__aenter__.return_value = mock_aio_resp
+
+        mock_req_resp = MagicMock()
+        mock_req_resp.status_code = 403
+        mock_req_resp.headers = {}
+        mock_requests_get.return_value = mock_req_resp
+
+        mock_browser.return_value = None
+
+        res = await self.service.import_url("blocked_proj", "https://example.com/private")
+        self.assertEqual(res["status"], "error")
+        self.assertEqual(res["error_code"], "http_blocked")
+        self.assertEqual(res["http_status"], 403)
+        self.assertTrue(res["fallback_available"])
+
+    def test_save_url_reference_link_only(self):
+        self.service.create_project("link_proj", "Link Project")
+
+        res = self.service.save_url_reference("link_proj", "https://buymeacoffee.com/retholtz")
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["mode"], "link_reference")
+        self.assertEqual(res["metadata"]["source_type"], "scraped_url")
+        self.assertEqual(res["metadata"]["source_url"], "https://buymeacoffee.com/retholtz")
+
+        p_dir = self.service.get_project_dir("link_proj")
+        with open(os.path.join(p_dir, res["metadata"]["filename"]), "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("**Source:** https://buymeacoffee.com/retholtz", content)
+        self.assertIn("Link Reference", content)
+
+    def test_save_url_reference_with_pasted_text_and_title(self):
+        self.service.create_project("paste_proj", "Paste Project")
+
+        res = self.service.save_url_reference(
+            "paste_proj",
+            "buymeacoffee.com/retholtz",
+            title="Buy Me a Coffee - Retholtz",
+            content="Support Soleneth development and follow updates.",
+        )
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["mode"], "manual_text")
+        self.assertEqual(res["metadata"]["source_type"], "scraped_url")
+        self.assertEqual(res["metadata"]["source_url"], "https://buymeacoffee.com/retholtz")
+
+        p_dir = self.service.get_project_dir("paste_proj")
+        with open(os.path.join(p_dir, res["metadata"]["filename"]), "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("# Buy Me a Coffee - Retholtz", content)
+        self.assertIn("**Source:** https://buymeacoffee.com/retholtz", content)
+        self.assertIn("Support Soleneth development and follow updates.", content)
+
+    def test_gui_bridge_save_project_url_reference(self):
+        from core.gui_bridge import GuiBridge
+
+        mock_bridge = MagicMock()
+        mock_bridge.project_service = self.service
+        self.service.create_project("bridge_proj", "Bridge Project")
+
+        def _call_post_sync(pid, res):
+            return GuiBridge._post_import_url_sync(mock_bridge, pid, res)
+
+        mock_bridge._post_import_url_sync.side_effect = _call_post_sync
+
+        res = GuiBridge.save_project_url_reference(
+            mock_bridge,
+            "bridge_proj",
+            "https://buymeacoffee.com/retholtz",
+            title="Retholtz Coffee",
+            content="Thanks for supporting!",
+        )
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["mode"], "manual_text")
+        mock_bridge._on_engine_event.assert_called_once_with("project_update", {"project_id": "bridge_proj"})
+        mock_bridge._broadcast_companion_tabs_updated.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

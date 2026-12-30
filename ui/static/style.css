@@ -3621,6 +3621,70 @@ select option,
     background: rgba(6, 78, 59, 0.28);
 }
 
+.url-import-fallback {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid rgba(0, 229, 255, 0.35);
+    background: var(--bg-panel);
+}
+
+.url-fallback-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.url-fallback-hint {
+    font-size: 0.78rem;
+    color: var(--text-dim);
+}
+
+.url-fallback-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.url-fallback-paste-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+}
+
+.url-fallback-paste-panel .modal-input,
+.url-fallback-paste-panel textarea {
+    width: 100%;
+    box-sizing: border-box;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    color: var(--text-main);
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+}
+
+.url-fallback-paste-panel .modal-input:focus,
+.url-fallback-paste-panel textarea:focus {
+    outline: none;
+    border-color: var(--accent-cyan);
+}
+
+.url-fallback-paste-footer {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 8px;
+}
+
 .url-importer input:focus {
     outline: none;
     border-color: var(--accent-cyan);
@@ -7059,6 +7123,26 @@ body.bridge-fullscreen-active #game-active-banner {
   font-size: 0.74rem;
   padding: 3px 8px;
   min-width: 165px;
+}
+
+.proj-steps-select {
+  font-size: 0.74rem;
+  padding: 3px 8px;
+  min-width: 118px;
+}
+
+.proj-continue-bar {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.proj-continue-btn {
+  font-size: 0.76rem;
+  padding: 5px 12px;
 }
 
 .proj-web-toggle {

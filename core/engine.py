@@ -5215,6 +5215,7 @@ class SolenethEngine:
         display_text: Optional[str] = None,
         web_search_override: Optional[bool] = None,
         reasoning_mode_override: Optional[str] = None,
+        max_steps_override: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Executes a Project workspace turn via the reasoning-first ProjectReasoningRunner."""
         project_id = (
@@ -5238,6 +5239,7 @@ class SolenethEngine:
                 display_text=display_text,
                 web_search_override=web_search_override,
                 reasoning_mode_override=reasoning_mode_override,
+                max_steps_override=max_steps_override,
             )
         except Exception as e:
             logger.error(f"[ENGINE] Project reasoning turn failed: {e}", exc_info=True)
@@ -5260,6 +5262,7 @@ class SolenethEngine:
         display_text: Optional[str] = None,
         web_search_override: Optional[bool] = None,
         reasoning_mode_override: Optional[str] = None,
+        max_steps_override: Optional[int] = None,
     ):
         """Queues a typed message to the active workspace (Project reasoning runner or Live session)."""
         clean_text = text.strip()
@@ -5290,6 +5293,7 @@ class SolenethEngine:
                 display_text=shown_text,
                 web_search_override=web_search_override,
                 reasoning_mode_override=reasoning_mode_override,
+                max_steps_override=max_steps_override,
             )
             return
 
