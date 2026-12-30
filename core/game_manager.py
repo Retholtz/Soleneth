@@ -32,6 +32,7 @@ NON_PROFILE_GAME_FILES = {
     GAMES_STATE_FILE,
     "elite_dangerous_plotter.json",
     "eddn_exobio_queue.json",
+    "ed_radio_history.json",
 }
 GAMES_PROFILES_PATH = user_data_path("data", "games_profiles.json")
 

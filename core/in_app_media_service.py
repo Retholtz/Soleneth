@@ -2339,7 +2339,7 @@ class InAppMediaService:
         verified = False
         song_mode_checked = False
         if svc != "youtube_tv" and not is_video_streamer:
-            max_wait = 6.0 if svc in ("spotify", "pandora") else 4.5
+            max_wait = 8.0 if svc == "youtube_music" else (6.0 if svc in ("spotify", "pandora") else 4.5)
             deadline = time.time() + max_wait
             time.sleep(1.2)
             while time.time() < deadline:
@@ -2368,6 +2368,11 @@ class InAppMediaService:
                 except Exception:
                     pass
                 time.sleep(0.6)
+            if not verified:
+                logger.warning(
+                    f"[IN-APP MEDIA] Playback did not confirm 'Playing' within {max_wait:.1f}s "
+                    f"for {meta['label']} (query='{clean_q}')."
+                )
 
         state = self.get_now_playing_state() or {"active": True}
         self._emit_state(state)

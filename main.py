@@ -204,6 +204,18 @@ def main():
     main_logger = get_logger("Main")
     webview_cache_dir = get_webview_cache_dir()
     os.environ["WEBVIEW2_USER_DATA_FOLDER"] = webview_cache_dir
+    _wv2_flags = (
+        "--autoplay-policy=no-user-gesture-required",
+        "--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-renderer-backgrounding",
+    )
+    _existing_wv2_args = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").strip()
+    _merged_wv2_tokens = _existing_wv2_args.split() if _existing_wv2_args else []
+    for _flag in _wv2_flags:
+        if _flag not in _merged_wv2_tokens:
+            _merged_wv2_tokens.append(_flag)
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(_merged_wv2_tokens)
 
     # Check for elevation argument (--elevate or --admin)
     if "--elevate" in sys.argv or "--admin" in sys.argv:

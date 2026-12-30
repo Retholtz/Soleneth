@@ -55,6 +55,61 @@ FREQUENCY_INTERVALS_SEC: Dict[str, Optional[Tuple[float, float]]] = {
 
 POP_CULTURE_CAMEO_PROB: float = 0.14
 POP_CULTURE_CAMEO_COOLDOWN_SEC: float = 720.0
+RADIO_HISTORY_FILE: str = "ed_radio_history.json"
+RADIO_HISTORY_MAX_LINES: int = 100
+RADIO_HISTORY_TTL_SEC: float = 7.0 * 86400.0
+RADIO_TOPIC_COOLDOWN_SEC: float = 72.0 * 3600.0
+_RADIO_TROPE_PATTERNS: Tuple[Tuple[str, re.Pattern], ...] = (
+    (
+        "cruise liners / passenger liner memes ('top 1%', Beluga/Orca/Lynx sightseeing)",
+        re.compile(r"\b(cruise\s+liner|passenger\s+liner|luxury\s+liner|top\s*1\s*%|top\s+one\s+percent|beluga|orca|dolphin|highliner|sightseeing\s+liner)\b", re.IGNORECASE),
+    ),
+    (
+        "wedding barges / ceremonies / matrimony",
+        re.compile(r"\b(wedding|bride|groom|matrimony|vows|reception\s+barge)\b", re.IGNORECASE),
+    ),
+    (
+        "coffee / caffeine / mug jokes",
+        re.compile(r"\b(coffee|espresso|caffeine|mug|hutton\s+mug)\b", re.IGNORECASE),
+    ),
+    (
+        "forgetting limpets jokes",
+        re.compile(r"\b(forgot\s+(?:the\s+)?limpets?|remember(?:ed)?\s+(?:the\s+)?limpets?|out\s+of\s+limpets?)\b", re.IGNORECASE),
+    ),
+)
+
+
+def detect_recent_radio_tropes(
+    entries: Sequence[Dict[str, Any]],
+    now_ts: Optional[float] = None,
+    cooldown_sec: float = RADIO_TOPIC_COOLDOWN_SEC,
+) -> List[str]:
+    """Returns trope labels seen in recent timestamped radio lines within cooldown_sec."""
+    now_v = float(now_ts) if now_ts is not None else time.time()
+    cutoff = now_v - float(cooldown_sec)
+    recent_texts: List[str] = []
+    for ent in entries:
+        if not isinstance(ent, dict):
+            continue
+        txt = str(ent.get("text") or "").strip()
+        if not txt:
+            continue
+        try:
+            ts = float(ent.get("ts") or 0.0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        if ts >= cutoff or ts == 0.0:
+            recent_texts.append(txt)
+    if not recent_texts:
+        return []
+    combined = " \n ".join(recent_texts)
+    hits: List[str] = []
+    for label, pat in _RADIO_TROPE_PATTERNS:
+        if pat.search(combined):
+            hits.append(label)
+    return hits
+
+
 _CAMEO_ALLOWED_ACCENTS = frozenset({
     "default", "american", "british", "scottish", "irish", "australian", "canadian", "french", "german", "nordic",
 })
@@ -1403,8 +1458,16 @@ class AmbientRadioEngine:
         self._comms_exchange_cooldown_sec: float = COMMS_EXCHANGE_COOLDOWN_SEC
         self._last_comms_exchange_ts: float = 0.0
         self._recent_pop_culture_cameos: Deque[str] = collections.deque(maxlen=40)
-        self._recent_radio_lines: Deque[str] = collections.deque(maxlen=30)
+        self._recent_radio_lines: Deque[str] = collections.deque(maxlen=RADIO_HISTORY_MAX_LINES)
+        self._recent_radio_entries: Deque[Dict[str, Any]] = collections.deque(maxlen=RADIO_HISTORY_MAX_LINES)
         self._recent_npc_facilities: Deque[str] = collections.deque(maxlen=8)
+        games_dir = getattr(game_manager, "games_dir", None) if game_manager is not None else None
+        self._radio_history_path: Optional[str] = (
+            os.path.join(str(games_dir), RADIO_HISTORY_FILE)
+            if isinstance(games_dir, str) and games_dir.strip()
+            else None
+        )
+        self._load_radio_history()
         self._running = True
         self._loop_thread: Optional[threading.Thread] = None
 
@@ -1415,6 +1478,100 @@ class AmbientRadioEngine:
                 name="AmbientRadioLoop",
             )
             self._loop_thread.start()
+
+    def _load_radio_history(self) -> None:
+        """Loads rolling cross-session ambient radio history from disk, pruning stale entries."""
+        path = self._radio_history_path
+        if not path or not os.path.isfile(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                payload = json.load(fh)
+        except Exception as exc:
+            logger.debug(f"Could not load radio history from {path}: {exc}")
+            return
+        if not isinstance(payload, dict):
+            return
+        cutoff = time.time() - RADIO_HISTORY_TTL_SEC
+        with self._lock:
+            raw_lines = payload.get("lines")
+            if isinstance(raw_lines, list):
+                for item in raw_lines:
+                    if isinstance(item, dict):
+                        txt = str(item.get("text") or "").strip()[:140]
+                        try:
+                            ts = float(item.get("ts") or 0.0)
+                        except (TypeError, ValueError):
+                            ts = 0.0
+                        if txt and (ts <= 0.0 or ts >= cutoff):
+                            self._recent_radio_entries.append({"text": txt, "ts": ts})
+                            self._recent_radio_lines.append(txt)
+                    elif isinstance(item, str) and item.strip():
+                        txt = item.strip()[:140]
+                        self._recent_radio_entries.append({"text": txt, "ts": 0.0})
+                        self._recent_radio_lines.append(txt)
+            raw_cameos = payload.get("pop_culture_cameos")
+            if isinstance(raw_cameos, list):
+                for c in raw_cameos[-40:]:
+                    if isinstance(c, str) and c.strip():
+                        self._recent_pop_culture_cameos.append(c.strip())
+            raw_facs = payload.get("npc_facilities")
+            if isinstance(raw_facs, list):
+                for f in raw_facs[-8:]:
+                    if isinstance(f, str) and f.strip():
+                        self._recent_npc_facilities.append(f.strip())
+
+    def _save_radio_history(self) -> None:
+        """Atomically persists rolling cross-session ambient radio history to disk."""
+        path = self._radio_history_path
+        if not path:
+            return
+        cutoff = time.time() - RADIO_HISTORY_TTL_SEC
+        with self._lock:
+            kept_entries = [
+                e for e in self._recent_radio_entries
+                if isinstance(e, dict) and e.get("text") and (float(e.get("ts") or 0.0) <= 0.0 or float(e.get("ts") or 0.0) >= cutoff)
+            ][-RADIO_HISTORY_MAX_LINES:]
+            payload = {
+                "version": 1,
+                "updated_ts": time.time(),
+                "lines": kept_entries,
+                "pop_culture_cameos": list(self._recent_pop_culture_cameos),
+                "npc_facilities": list(self._recent_npc_facilities),
+            }
+        try:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            tmp_path = f"{path}.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, path)
+        except Exception as exc:
+            logger.debug(f"Could not save radio history to {path}: {exc}")
+
+    def _record_radio_lines(self, lines: Sequence[str], facilities: Sequence[str] = (), ts: Optional[float] = None) -> None:
+        """Records spoken ambient radio lines into the rolling cross-session log and persists them."""
+        now_v = float(ts) if ts is not None else time.time()
+        with self._lock:
+            for ln in lines:
+                txt = str(ln or "").strip()[:140]
+                if not txt:
+                    continue
+                self._recent_radio_lines.append(txt)
+                self._recent_radio_entries.append({"text": txt, "ts": now_v})
+            for fac in facilities:
+                fac_clean = str(fac or "").strip()
+                if fac_clean:
+                    self._recent_npc_facilities.append(fac_clean)
+        self._save_radio_history()
+
+    def _get_recent_radio_context(self) -> Tuple[List[str], List[str]]:
+        """Returns (recent_lines, recent_tropes) under lock for prompt deduplication."""
+        with self._lock:
+            lines = list(self._recent_radio_lines)
+            tropes = detect_recent_radio_tropes(self._recent_radio_entries)
+        return lines, tropes
 
     def _resolve_journal_indexer(self) -> Any:
         if self.journal_indexer is not None:
@@ -2610,6 +2767,12 @@ class AmbientRadioEngine:
             if recent_lines
             else ""
         )
+        recent_tropes = [str(t).strip() for t in (system_ctx.get("recent_radio_tropes") or []) if str(t).strip()]
+        avoid_tropes = (
+            f"Do NOT use these recently covered themes/jokes (wait until future sessions): {'; '.join(recent_tropes)}. "
+            if recent_tropes
+            else ""
+        )
         galactic_clause = build_galactic_directive_clause(galactic_ctx, system_name) if galactic_ctx else ""
         return (
             f"Write ONE realistic, original 1-2 sentence over-the-air ship-to-ship or traffic-control radio transmission "
@@ -2622,6 +2785,7 @@ class AmbientRadioEngine:
             f"{body_rule}"
             f"{cmdr_rule}"
             f"{avoid_radio}"
+            f"{avoid_tropes}"
             f"Do NOT quote canned game lines, and NEVER use the term 'NPC' or 'NPCs' — refer to everyone in-universe (pilots, pirates, traders, security, locals). "
             f"Output ONLY the spoken radio dialogue (no stage directions or quotes)."
         )
@@ -2952,6 +3116,12 @@ class AmbientRadioEngine:
             if recent_lines
             else ""
         )
+        recent_tropes = [str(t).strip() for t in (system_ctx.get("recent_radio_tropes") or []) if str(t).strip()]
+        avoid_tropes = (
+            f"Do NOT use these recently covered themes/jokes: {'; '.join(recent_tropes)}. "
+            if recent_tropes
+            else ""
+        )
         galactic_clause = build_galactic_directive_clause(galactic_ctx, system_name) if galactic_ctx else ""
         return (
             f"Write ONE crisp, immersive 1-2 sentence ambient station radio broadcast from {station} "
@@ -2960,6 +3130,7 @@ class AmbientRadioEngine:
             f"Valid landing pads at this facility are Pads {lo}-{hi} "
             f"(if mentioning a pad, use Pad {pad_num} or another pad strictly within {lo}-{hi}; NEVER mention a pad outside {lo}-{hi}).{slot_rule}{env_rule} "
             f"{avoid_radio}"
+            f"{avoid_tropes}"
             f"NEVER refer to pilots, ships, or visitors as 'NPC' or 'NPCs'. "
             f"Sound like authentic flight deck / ATC chatter. Output ONLY the spoken radio line."
         )
@@ -3109,6 +3280,7 @@ class AmbientRadioEngine:
         is_criminal = bool(standing.get("is_criminal"))
         local_wanted = bool(standing.get("local_wanted"))
         local_hostile = bool(standing.get("local_hostile"))
+        powerplay_hostile = bool(standing.get("powerplay_hostile"))
         local_fine = bool(standing.get("local_active_fine"))
         notoriety = int(standing.get("notoriety") or 0)
         ext_bounties = int(standing.get("external_bounties_total") or 0)
@@ -3168,6 +3340,12 @@ class AmbientRadioEngine:
                 tone_directive = (
                     f"TONE (LAWFUL PORT — HOSTILE): {addr} has Hostile standing with {faction_name or 'this station'}. "
                     f"Sound icy, terse, and openly hostile — remind them they are not welcome here."
+                )
+            elif powerplay_hostile and rep_tier == "Unfriendly":
+                tone_directive = (
+                    f"TONE (LAWFUL PORT — POWERPLAY HOSTILE & UNFRIENDLY): {addr} has Unfriendly standing with "
+                    f"{faction_name or 'this station'} and this sector is hostile to their Powerplay pledge. "
+                    f"Sound cold, terse, and unwelcome — remind them they are only tolerated here for basic transit."
                 )
             elif rep_tier in ("Allied", "Friendly") and has_ext_record:
                 ext_desc = f"Notoriety {notoriety}" if notoriety >= 1 else ""
@@ -5145,7 +5323,8 @@ class AmbientRadioEngine:
                 local_bounty_cr = 0
 
         local_wanted = bool(ev_wanted or legal_low in ("wanted", "warrant") or local_bounty_cr > 0)
-        local_hostile = bool(reputation_tier == "Hostile" or legal_low == "hostile")
+        powerplay_hostile = bool(legal_low == "hostile")
+        local_hostile = bool(reputation_tier == "Hostile")
         local_active_fine = bool(ev_fine or local_fine_cr > 0)
         has_external_criminal_record = bool(notoriety >= 1 or external_bounties_total > 0)
 
@@ -5154,6 +5333,7 @@ class AmbientRadioEngine:
             or local_hostile
             or local_wanted
             or has_external_criminal_record
+            or (powerplay_hostile and reputation_tier in ("Unfriendly", "Hostile"))
         )
 
         return {
@@ -5176,6 +5356,7 @@ class AmbientRadioEngine:
             "legal_state": legal_state,
             "local_wanted": local_wanted,
             "local_hostile": local_hostile,
+            "powerplay_hostile": powerplay_hostile,
             "local_active_fine": local_active_fine,
             "notoriety": notoriety,
             "external_bounties_total": external_bounties_total,
@@ -5547,7 +5728,9 @@ class AmbientRadioEngine:
                 with self._lock:
                     pad_num = self._pick_valid_pad(station_type_hint, sender, exclude_pad=self._last_chatter_pad)
                     self._last_chatter_pad = pad_num
-                    ctx["recent_radio_lines"] = list(self._recent_radio_lines)
+                recent_lines_ctx, recent_tropes_ctx = self._get_recent_radio_context()
+                ctx["recent_radio_lines"] = recent_lines_ctx
+                ctx["recent_radio_tropes"] = recent_tropes_ctx
                 ctx["pad_num"] = pad_num
                 prompt = self.build_station_chatter_prompt(ctx, galactic_ctx=galactic_ctx)
                 voice_name, accent = self.tts_manager.voice_selector.select_voice(sender, allegiance=allegiance)
@@ -5570,8 +5753,10 @@ class AmbientRadioEngine:
             with self._lock:
                 cameo_cd_ok = (now_ts - self._last_pop_culture_cameo_ts) >= self._pop_culture_cameo_cooldown_sec
                 exchange_cd_ok = (now_ts - self._last_comms_exchange_ts) >= self._comms_exchange_cooldown_sec
-                ctx["recent_radio_lines"] = list(self._recent_radio_lines)
                 recent_facs = list(self._recent_npc_facilities)
+            recent_lines_ctx, recent_tropes_ctx = self._get_recent_radio_context()
+            ctx["recent_radio_lines"] = recent_lines_ctx
+            ctx["recent_radio_tropes"] = recent_tropes_ctx
             featured_fac, prompt_facs = self._select_randomized_facilities(
                 ctx.get("known_facilities") or [],
                 recent_facilities=recent_facs,
@@ -5813,15 +5998,15 @@ class AmbientRadioEngine:
                                 )
                                 with self._lock:
                                     self._last_comms_exchange_ts = time.time()
-                                    self._recent_radio_lines.append(clean_l1[:140])
-                                    self._recent_radio_lines.append(clean_l2[:140])
-                                    for fac in (ctx.get("known_facilities") or []):
-                                        fac_clean = str(fac or "").strip()
-                                        if fac_clean and (
-                                            re.search(rf"(?<!\w){re.escape(fac_clean)}(?!\w)", clean_l1, re.IGNORECASE)
-                                            or re.search(rf"(?<!\w){re.escape(fac_clean)}(?!\w)", clean_l2, re.IGNORECASE)
-                                        ):
-                                            self._recent_npc_facilities.append(fac_clean)
+                                matched_facs = [
+                                    str(fac or "").strip()
+                                    for fac in (ctx.get("known_facilities") or [])
+                                    if str(fac or "").strip() and (
+                                        re.search(rf"(?<!\w){re.escape(str(fac).strip())}(?!\w)", clean_l1, re.IGNORECASE)
+                                        or re.search(rf"(?<!\w){re.escape(str(fac).strip())}(?!\w)", clean_l2, re.IGNORECASE)
+                                    )
+                                ]
+                                self._record_radio_lines((clean_l1, clean_l2), facilities=matched_facs)
                                 ex_res: Dict[str, Any] = {
                                     "action": "npc_comms_exchange",
                                     "sender": sender,
@@ -5938,13 +6123,16 @@ class AmbientRadioEngine:
                             cameo_meta["speaker_name"],
                             allegiance=allegiance,
                         )
-                with self._lock:
-                    self._recent_radio_lines.append(line[:140])
-                    if mode == "npc":
-                        for fac in (ctx.get("known_facilities") or []):
-                            fac_clean = str(fac or "").strip()
-                            if fac_clean and re.search(rf"(?<!\w){re.escape(fac_clean)}(?!\w)", line, re.IGNORECASE):
-                                self._recent_npc_facilities.append(fac_clean)
+                matched_facs_single = (
+                    [
+                        str(fac or "").strip()
+                        for fac in (ctx.get("known_facilities") or [])
+                        if str(fac or "").strip() and re.search(rf"(?<!\w){re.escape(str(fac).strip())}(?!\w)", line, re.IGNORECASE)
+                    ]
+                    if mode == "npc"
+                    else []
+                )
+                self._record_radio_lines((line,), facilities=matched_facs_single)
                 queued = self._speak_ambient(
                     game_id=game_id,
                     text=line,
