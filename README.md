@@ -4,11 +4,11 @@ Soleneth is a Windows voice-first desktop assistant, video game co-pilot, projec
 
 **Maintainer / Author:** Michael T. Retholtz (Mike) — [soleneth.com](https://soleneth.com)
 
-## Download & Install
+## Download & Verification
 
-**[Download Soleneth-Setup.exe](https://github.com/Retholtz/Soleneth/releases/download/Installer/Soleneth-Setup.exe)**
+Download the latest Windows installer (`Soleneth-Setup.exe`) from the [GitHub Releases](https://github.com/Retholtz/Soleneth/releases/tag/Installer) page — or use the [direct download link](https://github.com/Retholtz/Soleneth/releases/download/Installer/Soleneth-Setup.exe). Each release includes its matching **SHA-256 checksum** and a **live VirusTotal scan link** right alongside the download. For verification instructions and security details, see [SECURITY.md](./SECURITY.md).
 
-- This installer link is a versionless permalink and is updated as needed.
+- The direct installer link is a versionless permalink and is updated as needed.
 - The installer bundles the required prerequisites (**Microsoft Edge WebView2 Runtime**, **Microsoft Visual C++ Redistributable (x64)**, and **ViGEmBus**).
 - On launch, a popup displays the newest version and will download and install updates automatically if confirmed.
 
