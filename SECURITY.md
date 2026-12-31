@@ -15,7 +15,11 @@ Please include as much helpful detail as possible—such as the affected version
 
 Official Soleneth Windows installers and release archives are distributed exclusively through [GitHub Releases](https://github.com/Retholtz/Soleneth/releases), accompanied by published **SHA-256** checksums and **VirusTotal** scan links.
 
+<<<<<<< HEAD
 Soleneth's Windows binaries are built for transparent open-source distribution, with Authenticode code signing via Certum Open Source is in progress for official releases.
+=======
+Soleneth's Windows binaries are built for transparent open-source distribution, with Authenticode code signing provided via **Certum Open Source**.
+>>>>>>> a38af047ef6a02eb983b8697e56449e4619f9e08
 
 You can verify a downloaded installer's checksum in PowerShell:
 
